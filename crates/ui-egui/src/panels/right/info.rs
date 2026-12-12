@@ -2,13 +2,64 @@ use super::{Icon, LightcraftApp, PhotoId, Sense, Tokens, divider, header, json, 
 
 fn original_pair(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     use crate::i18n::{tr, tr_format};
-    if let Some(other) = app.session.catalog.paired_original(id).and_then(|peer| app.session.catalog.photo(peer)) {
-        ui.label(tr_format!("Paired original · {name}", name = other.file_name));
-    } else if ui.button(tr("Find matching RAW or JPEG")).clicked() {
-        match app.run("photo.autoPair", json!({"id":id})) {
-            Ok(v) if v["changed"] == 0 => app.toast(ui.ctx(), tr("No unambiguous match found")),
-            Err(e) => app.toast_error(ui.ctx(), e),
-            _ => {}
+    let Some(photo) = app.session.catalog.photo(id).cloned() else { return };
+    let paired = app.session.catalog.paired_original(id);
+    let selected = &app.session.selection.ids;
+    let candidate = paired.or_else(|| {
+        if selected.len() != 2 || !selected.contains(&id) {
+            return None;
+        }
+        selected.iter().copied().find(|&x| x != id && app.session.catalog.paired_original(x).is_none())
+    });
+    let other = candidate
+        .and_then(|peer| app.session.catalog.photo(peer))
+        .filter(|p| p.original_kind().is_some() && p.original_kind() != photo.original_kind())
+        .cloned();
+    let Some(other) = other else {
+        if ui.button(tr("Find matching RAW or JPEG")).clicked() {
+            match app.run("photo.autoPair", json!({"id":id})) {
+                Ok(v) if v["changed"] == 0 => app.toast(ui.ctx(), tr("No unambiguous match found")),
+                Err(e) => app.toast_error(ui.ctx(), e),
+                _ => {}
+            }
+        }
+        return;
+    };
+    let linked = paired.is_some();
+    let mismatch = photo.capture_conflicts(&other);
+    ui.label(if linked {
+        tr_format!("Paired original · {name}", name = other.file_name)
+    } else {
+        tr_format!("Selected original · {name}", name = other.file_name)
+    });
+    if other.deleted {
+        ui.label(tr("The other original is in Recently Deleted."));
+    } else {
+        for p in [&photo, &other] {
+            let captured = p.captured.as_deref().unwrap_or_default();
+            ui.label(format!("{}  {} × {}  {}  {}", p.format, p.width, p.height, captured, p.meta.camera));
+        }
+        if mismatch {
+            ui.label(tr("The capture details differ."));
+        }
+        if ui.button(tr("Compare originals")).clicked() {
+            let result = app.run("library.select", json!({"ids":[id,other.id],"active":id})).and_then(|_| crate::panels::compare::enter_compare(app));
+            if let Err(e) = result {
+                app.toast_error(ui.ctx(), e);
+            }
+        }
+    }
+    let action = if linked {
+        tr("Unpair originals")
+    } else if mismatch {
+        tr("Pair despite different capture details")
+    } else {
+        tr("Pair originals")
+    };
+    if (linked || !other.deleted) && ui.button(action).clicked() {
+        let cmd = if linked { "photo.unpairOriginals" } else { "photo.pairOriginals" };
+        if let Err(e) = app.run(cmd, json!({"ids":[id,other.id],"confirmMismatch":mismatch})) {
+            app.toast_error(ui.ctx(), e);
         }
     }
 }
