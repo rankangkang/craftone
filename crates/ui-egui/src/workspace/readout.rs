@@ -43,9 +43,11 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut Ui, library: bool) {
         return;
     }
     let frame = Frame::NONE.fill(super::material::surround(ui)).inner_margin(Margin::symmetric(12, 0));
-    egui::Panel::top("workspace-source").exact_size(30.).frame(frame).show(ui, |ui| {
+    let comparing = library && app.ui.view == ViewMode::Compare;
+    egui::Panel::top("workspace-source").exact_size(if comparing { 36. } else { 30. }).frame(frame).show(ui, |ui| {
         let r = ui.max_rect();
-        let search = library || focus || ui.memory(|m| m.has_focus(crate::text_field::id("field:search")));
+        let editing = focus || ui.memory(|m| m.has_focus(crate::text_field::id("field:search")));
+        let search = editing || (library && (!comparing || r.width() > 760.));
         let field_width = if search && r.width() > 490. { (r.width() * 0.26).clamp(120., 260.) } else { 0. };
         let mut end = r.right();
         if field_width > 0. {
@@ -58,6 +60,10 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut Ui, library: bool) {
         let mut row = ui.new_child(egui::UiBuilder::new().max_rect(space).layout(Layout::left_to_right(Align::Center)));
         row.set_clip_rect(row.clip_rect().intersect(space));
         let width = row.available_width();
+        if comparing && width >= 350. {
+            super::console::comparison_tools(app, &mut row);
+            return;
+        }
         if let Some(p) = app.session.active().and_then(|id| app.session.catalog.photo(id)) {
             let title = &p.file_name;
             let galley = widgets::one_line(row.painter(), title, t.semibold(12.), super::material::mat_ink(ui), width * 0.7);

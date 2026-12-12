@@ -32,7 +32,7 @@ pub(crate) fn expanded(ui: &UiState, page: FilterPage) -> bool {
 mod strip;
 
 pub(crate) use bar::title;
-pub(crate) use console::{comparison_tools, console, footer, inspector, status};
+pub(crate) use console::{console, footer, inspector, status};
 pub(crate) use controls::{in_workspace, parameter_row, set_photo};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use export::preflight;

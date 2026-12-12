@@ -13,7 +13,7 @@ LightCraft opens a new library in a photo grid. The title bar identifies the lib
 
 - Use **Focus review** to hide both shelves together and press it again to restore them. In a grid, stars, flags and labels apply to the selection. **Mixed** means at least one value differs. In Loupe, Compare, Survey and Develop those controls change only the active photo. To mark several photos together, return to the grid.
 - Compare with multiple photos to step through the selection. The filmstrip and position readout follow that group in the current sort order. A Shift-click stays inside it. Toggle **Selected only** to browse the whole source or recover the group. With a single starting photo, Compare uses the source. Press **↑** to promote the candidate and advance. In Survey, **/** removes a photo from the selection without changing its flag or deleting it. Custom bindings take priority.
-- Turn off **Link views** to pan the two photos separately. Re-enable it to move them together with their relative framing intact. Use **Fit** or **100%** to set both zoom levels.
+- Turn off **Link views** to pan the two photos separately. Re-enable it to move them together with their relative framing intact. Use **Fit** or **100%** to set both zoom levels. In a short window, the controls stay in the header. Selected only and Link views are also in the photo toolbar’s View menu.
 
 ## Adjust and synchronize
 

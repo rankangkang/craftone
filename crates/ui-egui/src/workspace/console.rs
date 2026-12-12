@@ -17,8 +17,9 @@ pub(crate) fn comparison_tools(app: &mut LightcraftApp, ui: &mut Ui) {
     let scoped = super::review::scoped(app);
     let linked = app.ui.workflow.as_ref().is_none_or(|w| !w.review.unlocked);
     ui.spacing_mut().item_spacing.x = 4.;
-    key(app, ui, "workspace.compareScope", "Selected only", Some(scoped), true);
-    if scoped && ui.available_width() > 322. {
+    let narrow = ui.available_width() < 510.;
+    super::bar::command_key(app, ui, "workspace.compareScope", "Selected only", Some(scoped), true, narrow.then_some(112.));
+    if scoped && ui.available_width() > 390. {
         let photos = super::review::candidates(app);
         let active = app.session.active();
         if let Some(index) = photos.iter().position(|id| Some(*id) == active) {
@@ -28,9 +29,25 @@ pub(crate) fn comparison_tools(app: &mut LightcraftApp, ui: &mut Ui) {
         }
     }
     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-        key(app, ui, "view.zoom100", "100%", Some(matches!(app.ui.zoom, crate::state::Zoom::Percent(100.))), true);
-        key(app, ui, "view.zoomFit", "Fit", Some(app.ui.zoom == crate::state::Zoom::Fit), true);
-        key(app, ui, "workspace.compareLink", "Link views", Some(linked), true);
+        super::bar::command_key(
+            app,
+            ui,
+            "view.zoom100",
+            "100%",
+            Some(matches!(app.ui.zoom, crate::state::Zoom::Percent(100.))),
+            true,
+            narrow.then_some(60.),
+        );
+        super::bar::command_key(app, ui, "view.zoomFit", "Fit", Some(app.ui.zoom == crate::state::Zoom::Fit), true, narrow.then_some(52.));
+        super::bar::command_key(app, ui, "workspace.compareLink", "Link views", Some(linked), true, narrow.then_some(96.));
+        if ui.available_width() > 130.
+            && let Some(photo) = app.session.active().and_then(|id| app.session.catalog.photo(id))
+        {
+            let t = Tokens::get(ui.ctx());
+            let label = widgets::one_line(ui.painter(), &photo.file_name, t.semibold(12.), super::material::mat_ink(ui), ui.available_width() - 12.);
+            let r = ui.label(label).on_hover_text(&photo.file_name);
+            widgets::register_response("grid:title", r.rect, &r);
+        }
     });
 }
 
@@ -237,6 +254,14 @@ fn options(app: &mut LightcraftApp, ui: &mut Ui, lib: bool, strip: bool, w: f32)
                 views(app, ui);
                 if app.ui.view == ViewMode::Compare {
                     ui.separator();
+                    let scoped = super::review::scoped(app);
+                    let linked = app.ui.workflow.as_ref().is_none_or(|w| !w.review.unlocked);
+                    for (cmd, label, on) in [("workspace.compareScope", "Selected only", scoped), ("workspace.compareLink", "Link views", linked)] {
+                        if ui.selectable_label(on, i18n::tr(label)).clicked() {
+                            execute(app, ui, cmd);
+                            ui.close();
+                        }
+                    }
                     for (cmd, name) in [("compare.makeSelect", "Make Candidate the Select"), ("compare.swap", "Swap")] {
                         if ui.button(i18n::tr(name)).clicked() {
                             execute(app, ui, cmd);
@@ -272,6 +297,7 @@ fn options(app: &mut LightcraftApp, ui: &mut Ui, lib: bool, strip: bool, w: f32)
             }
         })
         .response;
+    widgets::register_response("workspace:viewMenu", r.rect, &r);
     if !lib && w < 360. {
         super::strip::remember_opener(ui, r.id);
     }

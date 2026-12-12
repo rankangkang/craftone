@@ -856,3 +856,23 @@ fn switching_tools_keeps_photo_and_pending_error_clear_of_panel_feedback() {
     assert!(label.top() >= h.app.canvas_rect.unwrap().bottom());
     assert!(!label.intersects(workspace_rect(&h, "workspace:selection")));
 }
+
+#[test]
+fn short_compare_keeps_scope_and_link_controls_clear_of_the_photos() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_cloned()[..3].to_vec();
+    app.run("library.select", json!({"ids":ids,"active":ids[0]})).unwrap();
+    app.run("view.compare", Value::Null).unwrap();
+    let mut h = Headless::new(app, [640., 400.], 1.);
+    h.step();
+    h.step();
+    let canvas = h.app.canvas_rect.unwrap();
+    let scope = workspace_rect(&h, "workspace:workspace.compareScope");
+    let link = workspace_rect(&h, "workspace:workspace.compareLink");
+    assert!(scope.right() <= link.left() && scope.bottom() <= canvas.top() && link.bottom() <= canvas.top());
+    request(&mut h, "ui.clickWidget", json!({"id":"workspace:workspace.compareLink"}));
+    assert!(h.app.ui.workflow.as_ref().unwrap().review.unlocked);
+    request(&mut h, "ui.clickWidget", json!({"id":"workspace:workspace.compareScope"}));
+    assert!(!review::scoped(&h.app));
+    assert_eq!(h.app.canvas_rect, Some(canvas));
+}

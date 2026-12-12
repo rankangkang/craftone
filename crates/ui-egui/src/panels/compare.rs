@@ -555,13 +555,7 @@ pub fn show_compare(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         super::empty_message(ui, canvas, "Nothing to compare", "Select two photos, then choose View → Compare (Shift+C)");
         return;
     };
-    let mut area = canvas.shrink(18.0);
-    if app.ui.workflow.is_some() && area.width() > 380. && area.height() > 240. {
-        let strip = Rect::from_min_size(area.min - vec2(0., 12.), vec2(area.width(), 28.));
-        let mut controls = ui.new_child(egui::UiBuilder::new().max_rect(strip).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        crate::workspace::comparison_tools(app, &mut controls);
-        area.min.y += 22.;
-    }
+    let area = canvas.shrink(18.0);
     let half = (area.width() - 16.0) / 2.0;
     let panes = [
         (sel, Rect::from_min_size(area.min, vec2(half, area.height())), "Select", 0u8),
