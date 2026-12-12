@@ -193,9 +193,54 @@ fn photos_imports(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
+fn update_set(s: &mut Session, p: &Value, delete: bool) -> Result<Value> {
+    use crate::export::variants::{VariantSet, validate_variants};
+    let cmd = if delete { "export.deleteSet" } else { "export.saveSet" };
+    let name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+        .ok_or_else(|| bad(cmd, "Enter an output set name"))?;
+    let mut sets = s.export_sets.clone();
+    let at = sets.iter().position(|set| set.name.eq_ignore_ascii_case(name));
+    if delete {
+        let i = at.ok_or_else(|| bad(cmd, "Unknown output set"))?;
+        sets.remove(i);
+    } else {
+        let set = VariantSet { name: name.to_owned(), variants: serde_json::from_value(p["variants"].clone()).map_err(|e| bad(cmd, e.to_string()))? };
+        validate_variants(&set.variants).map_err(|e| bad(cmd, e))?;
+        if let Some(i) = at {
+            if p.get("replace").and_then(Value::as_bool) != Some(true) {
+                return Err(bad(cmd, "This output set already exists. Choose another name or update it."));
+            }
+            sets[i] = set;
+        } else {
+            sets.push(set);
+        }
+    }
+    let old = std::mem::replace(&mut s.export_sets, sets);
+    if let Err(e) = s.save_prefs() {
+        s.export_sets = old;
+        return Err(e);
+    }
+    Ok(json!(s.export_sets))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     #[allow(unused_mut)]
     let mut v = vec![
+        cmd!(query "export.sets","List Output Sets",[],None,"{} → saved multi-output presets",always,|s,_|Ok(json!(s.export_sets))),
+        cmd!(
+            "export.saveSet",
+            "Save Output Set",
+            [],
+            None,
+            "{name, variants, replace?} — store output settings without a destination or photo IDs",
+            always,
+            |s, p| update_set(s, p, false)
+        ),
+        cmd!("export.deleteSet", "Delete Output Set", [], None, "{name} — remove a saved output set", always, |s, p| update_set(s, p, true)),
         cmd!(query "export.contactSheet", "Export Contact Sheet PDF", [], None,
             "{path, ids?: photo ids (default selection), paper?: a4|letter, landscape?: bool, columns?: 1..8, rows?: 1..10, captions?: bool} → {path, pages, photos, bytes}; replaces an existing output, never an original",
             always, |s, p| {

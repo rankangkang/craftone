@@ -373,6 +373,7 @@ pub struct Session {
     pub last_merge: std::collections::BTreeMap<String, serde_json::Value>,
     /// The user's export presets (built-ins: [`export::builtin_presets`]), persisted in prefs.json.
     pub export_presets: Vec<export::ExportPreset>,
+    pub export_sets: Vec<export::variants::VariantSet>,
     /// The Print module's current layout, image settings, page, guides and job (`print.*`). Lives
     /// with the session, so the app, CLI, control channel and MCP all see the same print.
     pub print: print::template::PrintSettings,
@@ -565,6 +566,7 @@ impl Session {
             last_export: None,
             last_merge: Default::default(),
             export_presets: Vec::new(),
+            export_sets: Vec::new(),
             print: Default::default(),
             print_templates: Vec::new(),
             print_template_folders: Vec::new(),

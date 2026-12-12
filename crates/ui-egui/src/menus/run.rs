@@ -1539,7 +1539,8 @@ fn ui_commands_10(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
                 .and_then(|p| p["dir"].as_str())
                 .map(str::to_string)
                 .unwrap_or_else(crate::control::default_export_dir);
-            app.ui.dialog = Some(Dialog::ExportVariants { dir, variants: lightcraft_engine::export::variants::Variant::defaults() });
+            app.ui.dialog =
+                Some(Dialog::ExportVariants { set_name: String::new(), dir, variants: lightcraft_engine::export::variants::Variant::defaults() });
             Ok(Value::Null)
         }
         "dialog.export" => {

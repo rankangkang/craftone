@@ -424,6 +424,7 @@ pub(super) fn variants(
     ui: &mut egui::Ui,
     dir: &mut String,
     variants: &mut Vec<lightcraft_engine::export::variants::Variant>,
+    set_name: &mut String,
 ) {
     use crate::{
         i18n::{tr, tr_format},
@@ -433,6 +434,7 @@ pub(super) fn variants(
         ExportFormat as F, OutputSpace as C,
         variants::{Variant, validate_variants},
     };
+    output_sets(app, ui, variants, set_name);
     super::frame::field(ui, "Folder", |ui| {
         super::frame::trailing_button_row(ui, |ui| {
             if let Some(pick) = app.services.pick_folder.as_mut()
@@ -510,4 +512,52 @@ pub(super) fn variants(
     if let Err(message) = validate_variants(variants) {
         ui.label(tr(&message));
     }
+}
+
+fn output_sets(app: &mut LightcraftApp, ui: &mut egui::Ui, variants: &mut Vec<lightcraft_engine::export::variants::Variant>, name: &mut String) {
+    use crate::{i18n::tr, text_field::TextField};
+    use serde_json::json;
+    super::frame::field(ui, "Output set", |ui| {
+        let mut changed = false;
+        let r = crate::widgets::combo_box("outputSet").selected_text(tr("Load saved set…")).show_ui(ui, |ui| {
+            if app.session.export_sets.is_empty() {
+                ui.label(tr("No saved output sets"));
+            }
+            for set in &app.session.export_sets {
+                if ui.selectable_label(*name == set.name, &set.name).clicked() {
+                    changed = true;
+                    name.clone_from(&set.name);
+                    variants.clone_from(&set.variants);
+                    ui.close();
+                }
+            }
+        });
+        crate::widgets::name_combo(&r.response, tr("Load saved set…"));
+        if changed {
+            r.response.request_focus();
+        }
+    });
+    super::frame::field(ui, "Set name", |ui| {
+        TextField::singleline("field:outputSetName", name).label(tr("Set name")).width(ui.available_width()).show(ui);
+    });
+    let exists = app.session.export_sets.iter().any(|s| s.name.eq_ignore_ascii_case(name.trim()));
+    ui.horizontal_wrapped(|ui| {
+        let label = tr(if exists { "Update output set" } else { "Save output set" });
+        if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(label)).clicked() {
+            match app.run("export.saveSet", json!({"name":name,"variants":variants,"replace":exists})) {
+                Err(e) => app.toast_error(ui.ctx(), e),
+                Ok(_) => app.toast(ui.ctx(), tr("Output set saved")),
+            }
+        }
+        if exists && ui.button(tr("Delete output set")).clicked() {
+            match app.run("export.deleteSet", json!({"name":name})) {
+                Err(e) => app.toast_error(ui.ctx(), e),
+                Ok(_) => {
+                    name.clear();
+                    app.toast(ui.ctx(), tr("Output set deleted"));
+                }
+            }
+        }
+    });
+    ui.separator();
 }

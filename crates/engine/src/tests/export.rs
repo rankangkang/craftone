@@ -1937,3 +1937,33 @@ fn export_variants_validate_every_output_and_read_back_different_sizes_spaces_an
     assert_eq!(std::fs::read_dir(root.join("Print")).unwrap().count(), 2);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn export_variants_saved_sets_survive_reopen_and_keep_the_new_target_independent() {
+    use crate::export::variants::MultiBatch;
+    let root = temp_dir("output-sets");
+    let mut s = Session::new();
+    s.open_library(&root, true).unwrap();
+    let args = json!({"name":"Print and screen","variants":[{"subfolder":"Print","format":"tiff","longEdge":96},{"subfolder":"Small","format":"jpeg","longEdge":44}]});
+    s.execute("export.saveSet", &args).unwrap();
+    assert!(s.execute("export.saveSet", &args).is_err());
+    let mut broken = args.clone();
+    broken["replace"] = json!(true);
+    broken["variants"][0]["subfolder"] = json!("../outside");
+    assert!(s.execute("export.saveSet", &broken).is_err());
+    drop(s);
+    let mut s = Session::new();
+    s.open_library(&root, false).unwrap();
+    let sets = s.execute("export.sets", &json!({})).unwrap();
+    assert_eq!(sets[0]["variants"][1]["longEdge"], 44);
+    let output = root.join("Separate");
+    let id = s.active().unwrap();
+    let plan = MultiBatch::prepare(&mut s, &json!({"dir":output,"variantSet":"print and screen","id":id})).unwrap();
+    let r = plan.run(&mut crate::export::write_file_new, &mut |_, _, _| true).unwrap();
+    assert_eq!(r["written"], 2);
+    assert!(r["files"].as_array().unwrap().iter().all(|e| std::path::Path::new(e["path"].as_str().unwrap()).starts_with(&output)));
+    s.execute("export.deleteSet", &json!({"name":"Print and screen"})).unwrap();
+    assert!(s.export_sets.is_empty());
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -78,6 +78,12 @@ pub fn validate_variants(variants: &[Variant]) -> Result<Vec<ExportOptions>, Str
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VariantSet {
+    pub name: String,
+    pub variants: Vec<Variant>,
+}
+
 pub struct MultiBatch {
     destination: Destination,
     groups: Vec<(ExportOptions, Vec<PreparedExport>)>,
@@ -87,14 +93,20 @@ pub struct MultiBatch {
 impl MultiBatch {
     pub fn prepare(s: &mut Session, params: &Value) -> Result<Self, String> {
         let obj = params.as_object().ok_or("Expected export options")?;
-        if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "dir" | "variants" | "ids" | "id" | "background")) {
+        if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "dir" | "variants" | "variantSet" | "ids" | "id" | "background")) {
             return Err(format!("Unexpected multi-output option {k}"));
         }
         if params.get("background").is_some_and(|b| !b.is_boolean()) {
             return Err("Expected a boolean background option".into());
         }
         let dir = params.get("dir").and_then(Value::as_str).filter(|d| !d.trim().is_empty()).ok_or("Choose an output folder")?.to_owned();
-        let specs: Vec<Variant> = serde_json::from_value(params["variants"].clone()).map_err(|e| e.to_string())?;
+        let specs: Vec<Variant> = match (params.get("variants"), params.get("variantSet")) {
+            (Some(v), None) => serde_json::from_value(v.clone()).map_err(|e| e.to_string())?,
+            (None, Some(Value::String(name))) => {
+                s.export_sets.iter().find(|set| set.name.eq_ignore_ascii_case(name.trim())).ok_or("Unknown output set")?.variants.clone()
+            }
+            _ => return Err("Provide either variants or one named output set".into()),
+        };
         let opts = validate_variants(&specs)?;
         let mut ids = s.targets(params).map_err(|e| e.to_string())?;
         if ids.is_empty() {

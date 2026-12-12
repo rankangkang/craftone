@@ -261,6 +261,8 @@ pub enum Dialog {
         clipboard: u64,
     },
     ExportVariants {
+        #[serde(default)]
+        set_name: String,
         dir: String,
         variants: Vec<lightcraft_engine::export::variants::Variant>,
     },

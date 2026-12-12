@@ -309,6 +309,8 @@ struct PrefsFile {
     last_merge: std::collections::BTreeMap<String, serde_json::Value>,
     /// The user's export presets.
     export_presets: Vec<crate::export::ExportPreset>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    export_sets: Vec<crate::export::variants::VariantSet>,
     /// Print templates.
     print_templates: Vec<crate::print::template::PrintTemplate>,
     /// Print Template Browser folders, empty ones included.
@@ -680,6 +682,7 @@ impl Session {
         self.last_export = prefs.last_export;
         self.last_merge = prefs.last_merge;
         self.export_presets = prefs.export_presets;
+        self.export_sets = prefs.export_sets;
         // a user preset whose name shadows a built-in one could never be selected or exported
         // (the built-ins are looked up first); it gets a name of its own instead
         self.rename_shadowing_export_presets();
@@ -1082,6 +1085,7 @@ impl Session {
             last_export: self.last_export.clone(),
             last_merge: self.last_merge.clone(),
             export_presets: self.export_presets.clone(),
+            export_sets: self.export_sets.clone(),
             print_templates: self.print_templates.clone(),
             print_template_folders: self.print_template_folders.clone(),
             metadata_presets: self.metadata_presets.clone(),
