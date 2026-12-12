@@ -91,6 +91,7 @@ pub enum SortKey {
     FileName,
     Rating,
     Flag,
+    ColorLabel,
     FileSize,
     /// A shuffle fixed by [`Sort::seed`]: the same seed always gives the same order, and photos
     /// added or edited later never reshuffle the others. Pick a new seed to reshuffle.
@@ -126,6 +127,7 @@ impl Sort {
                 };
                 rank(a.flag).cmp(&rank(b.flag))
             }
+            SortKey::ColorLabel => a.label.cmp(&b.label),
             SortKey::FileSize => a.file_size.cmp(&b.file_size),
             SortKey::Random => shuffle_rank(self.seed, a.id).cmp(&shuffle_rank(self.seed, b.id)),
         }

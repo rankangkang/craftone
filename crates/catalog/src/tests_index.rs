@@ -228,3 +228,18 @@ fn library_sort_flags_follow_edits_and_preserve_natural_ties() {
     sort.ascending = true;
     assert_eq!(c.query(&filter, &sort), updated.into_iter().rev().collect::<Vec<_>>());
 }
+
+#[test]
+fn library_sort_labels_use_palette_order_and_leave_unlabeled_photos_together() {
+    let mut c = library();
+    let (red, blue, none) = (PhotoId(7), PhotoId(2), PhotoId(5));
+    c.apply(Op::SetLabel { id: blue, label: Some(ColorLabel::Blue) }).unwrap();
+    c.apply(Op::SetLabel { id: red, label: Some(ColorLabel::Red) }).unwrap();
+    let sort = Sort { key: SortKey::ColorLabel, ascending: true, ..Default::default() };
+    let ids = c.query(&Filter::default(), &sort);
+    let at = |id| ids.iter().position(|&x| x == id).unwrap();
+    assert!(at(none) < at(red) && at(red) < at(blue));
+    let op = Op::SetLabelName { label: ColorLabel::Blue, name: Some("A".into()) };
+    c.apply(op).unwrap();
+    assert_eq!(ids, c.query(&Filter::default(), &sort));
+}

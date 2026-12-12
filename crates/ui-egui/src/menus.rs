@@ -40,6 +40,7 @@ pub(crate) const SORT_OPTIONS: &[(&str, lightcraft_catalog::SortKey)] = {
         ("File Name", SortKey::FileName),
         ("Rating", SortKey::Rating),
         ("Flag", SortKey::Flag),
+        ("Color Label", SortKey::ColorLabel),
         ("File Size", SortKey::FileSize),
         ("Random", SortKey::Random),
     ]
