@@ -19,19 +19,12 @@ fn cap_color_range_samples(shape: &mut MaskShape) {
 
 fn requested_shape(s: &mut Session, kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
     if kind == "people" {
-        let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
         if p.get("person").is_some() || p.get("parts").is_some() {
-            return Err(bad(c, "This selection covers all people"));
+            return Err(bad(c, "Use part for a single region or mask.createPeople for selected people"));
         }
-        let seg = if p.get("seg").is_some() {
-            let stored = seg_param(p).filter(|g| g.bounds().is_some() && g.logits().is_some_and(|v| v.iter().any(|&l| l > 0.)));
-            Some(stored.ok_or_else(|| bad(c, "invalid or empty people selection"))?)
-        } else {
-            let info = s.people_source(id)?;
-            let orientation = s.develop_of(id).unwrap_or_default().orientation;
-            info.mattes.as_deref().and_then(|m| m.people_selection(orientation))
-        };
-        return Ok(MaskShape::People { person: 0, parts: Vec::new(), seg });
+        let part = people::part(p)?;
+        let seg = people::stored_or_embedded(s, p, part)?;
+        return Ok(MaskShape::People { person: 0, parts: part.into_iter().map(str::to_owned).collect(), seg });
     }
     if kind != "highlights" {
         return shape_from(kind, p, c);
@@ -125,13 +118,14 @@ fn resolve_ai(s: &mut Session, shape: &mut MaskShape, c: &str) -> Result<Later> 
     let background = s.segmenter.background;
     match shape {
         MaskShape::People { seg: Some(_), .. } | MaskShape::Object { seg: Some(_), .. } | MaskShape::Prompt { seg: Some(_), .. } => {}
-        MaskShape::People { seg, .. } => {
+        MaskShape::People { seg, parts, .. } => {
+            let prompt = parts.first().map(|key| people::concept(key)).transpose()?.unwrap_or("person");
             if background {
                 s.segmenter.require_model()?;
-                return Ok(Later::Text("person".into()));
+                return Ok(Later::Text(prompt.into()));
             }
-            let found = segment(s, |s| s.segment_text(id, "person"))?;
-            *seg = Some(found.ok_or_else(|| ai_err("No people found in this photo."))?);
+            let found = segment(s, |s| s.segment_text(id, prompt))?;
+            *seg = Some(found.ok_or_else(|| ai_err(format!("No selection found for {prompt}.")))?);
         }
         MaskShape::Object { hint, exclude, .. } if !hint.is_empty() && background => {
             // refused here, not when the worker later fails at the model's limit after "pending"
@@ -289,7 +283,7 @@ fn find(masks: &mut [Mask], id: u32, c: &str) -> Result<usize> {
     masks.iter().position(|m| m.id == id).ok_or_else(|| bad(c, format!("no mask {id}")))
 }
 
-mod people;
+pub(super) mod people;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -307,7 +301,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create People Masks",
             [],
             None,
-            "{batch, people:[1,…], separate?:bool (default true)} — numbered candidates from mask.findPeople",
+            "{batch, people:[1,…], part?:skin|hair|face|faceSkin|bodySkin|clothes|eyes|eyebrows|nose|lips|teeth|glasses, separate?:bool (default true)} — numbered candidates from mask.findPeople",
             has_active,
             people::create
         ),
@@ -322,7 +316,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create New Mask",
             [],
             None,
-            "{kind: brush|linear|radial|sky|subject|background|people|highlights|luminanceRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…]; prompt: text; people: embedded people or model; object/prompt/people: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
+            "{kind: brush|linear|radial|sky|subject|background|people|highlights|luminanceRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…]; prompt: text; people: optional part as in mask.createPeople, embedded people or model; object/prompt/people: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
             has_active,
             |s, p| {
                 let kind = str_param(p, "kind").unwrap_or("radial").to_string();
@@ -331,7 +325,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = str_param(p, "name").map(str::to_string);
                 if let Later::Text(text) = &later {
                     let id = s.active().ok_or_else(|| bad("mask.add", "no active photo"))?;
-                    segment(s, |s| s.segment_text_later(id, text, json!({"kind":kind, "name":name})))?;
+                    segment(s, |s| s.segment_text_later(id, text, json!({"kind":kind, "name":name, "part":p.get("part")})))?;
                     return Ok(json!({"pending": true}));
                 }
                 let next = s.active().and_then(|id| s.develop_of(id)).map(|d| d.next_mask_id()).unwrap_or(1);
@@ -372,7 +366,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 let later = resolve_ai(s, &mut shape, "mask.addComponent")?;
                 if let Later::Text(text) = &later {
                     let op = p.get("op").and_then(Value::as_str).unwrap_or("add");
-                    segment(s, |s| s.segment_text_later(id, text, json!({"kind":kind, "id":mid, "op":op, "invert":bool_or(p,"invert",false)})))?;
+                    segment(s, |s| {
+                        s.segment_text_later(
+                            id,
+                            text,
+                            json!({"kind":kind, "id":mid, "op":op, "invert":bool_or(p,"invert",false), "part":p.get("part")}),
+                        )
+                    })?;
                     return Ok(json!({"pending": true}));
                 }
                 let mut comp = 0;

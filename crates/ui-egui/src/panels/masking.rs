@@ -59,7 +59,13 @@ fn kind_label(s: &MaskShape) -> (&'static str, Icon) {
         MaskShape::Background => ("Background", Icon::Invert),
         MaskShape::Object { .. } => ("Object", Icon::Target),
         MaskShape::Prompt { .. } => ("Describe", Icon::Chat),
-        MaskShape::People { .. } => ("People", Icon::Subject),
+        MaskShape::People { parts, .. } => {
+            let label = lightcraft_engine::cmd::PERSON_PARTS
+                .iter()
+                .find(|(key, _, _)| parts.first().is_some_and(|p| p == key))
+                .map_or("People", |(_, name, _)| *name);
+            (label, Icon::Subject)
+        }
         MaskShape::Landscape { .. } => ("Landscape", Icon::Sky),
     }
 }
@@ -677,6 +683,18 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
         let _ = app.run("mask.update", json!({"component": comp, "shape": shape}));
     };
     match shape {
+        MaskShape::People { parts, seg: Some(_), .. } if parts.is_empty() => {
+            ui.menu_button(crate::i18n::tr("Intersect with part"), |ui| {
+                for &(key, label, _) in lightcraft_engine::cmd::PERSON_PARTS {
+                    if ui.button(crate::i18n::tr(label)).clicked() {
+                        ui.close();
+                        if let Err(e) = app.run_typed("mask.addComponent", json!({"kind":"people","part":key,"op":"intersect"})) {
+                            app.ai_error(ui.ctx(), e, None);
+                        }
+                    }
+                }
+            });
+        }
         MaskShape::LuminanceRange { lo, hi, lo_feather, hi_feather } => {
             ui.label(egui::RichText::new(crate::i18n::tr("Select Luminance Range")).color(t.text_dim).size(11.5));
             let (lo, hi) = (*lo, *hi);

@@ -96,7 +96,11 @@ impl Mattes {
     /// Save the union of *whole* people. Part mattes are not substitutes for a person.
     /// The decoder already applied EXIF orientation. Apply only the user's turn here.
     pub fn people_selection(&self, orientation: Orientation) -> Option<SegMask> {
-        let planes = self.of(&[MatteKind::Person]);
+        self.selection(MatteKind::Person, orientation)
+    }
+
+    pub fn selection(&self, kind: MatteKind, orientation: Orientation) -> Option<SegMask> {
+        let planes = self.of(&[kind]);
         let side = planes.iter().map(|p| p.width.max(p.height)).max()?.min(lightcraft_develop::segmask::MAX_SIDE);
         let mut alpha = Plane::new(side, side);
         for plane in planes {

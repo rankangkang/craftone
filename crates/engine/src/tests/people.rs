@@ -90,3 +90,28 @@ fn changed_model_input_invalidates_the_batch() {
     assert!(s.execute("mask.createPeople", &json!({"batch":list["batch"],"people":[1]})).is_err());
     assert!(s.develop_of(s.active().unwrap()).unwrap().masks.is_empty());
 }
+
+#[test]
+fn selected_part_is_clipped_to_one_person_and_an_empty_intersection_is_atomic() {
+    let mut s = with_mattes();
+    let id = s.active().unwrap();
+    let list = s.execute("mask.findPeople", &json!({})).unwrap();
+    let batch = &list["batch"];
+    let region = lightcraft_develop::SegMask::from_logits(2, &[10., -10., 10., -10.]);
+    for invalid in [json!({"batch":batch,"people":[1,2],"part":"hair","seg":region}), json!({"batch":batch,"people":[1],"part":"unknown"})] {
+        assert!(s.execute("mask.createPeople", &invalid).is_err());
+        assert!(s.develop_of(id).unwrap().masks.is_empty());
+    }
+    s.execute("mask.createPeople", &json!({"batch":batch,"people":[2],"part":"hair"})).unwrap();
+    let d = s.develop_of(id).unwrap();
+    let MaskShape::People { seg: Some(seg), parts, .. } = &d.masks[0].components[0].shape else { panic!("missing part") };
+    assert_eq!(parts, &["hair"]);
+    let g = SegGrid::new(seg).unwrap();
+    assert!(g.logit(Point::new(0.8, 0.1)) > 0.);
+    assert!(g.logit(Point::new(0.2, 0.1)) < 0.);
+    assert!(g.logit(Point::new(0.8, 0.8)) < 0.);
+    s.execute("mask.addComponent", &json!({"kind":"people","part":"hair","op":"subtract"})).unwrap();
+    let after = s.develop_of(id).unwrap();
+    assert_eq!(after.masks[0].components.len(), 2);
+    assert_eq!(after.masks[0].components[1].op, lightcraft_develop::MaskOp::Subtract);
+}

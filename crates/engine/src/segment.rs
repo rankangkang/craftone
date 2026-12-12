@@ -831,7 +831,13 @@ impl Session {
                 let Ok(seg) = serde_json::to_value(seg) else { return };
                 p["seg"] = seg;
                 p["text"] = serde_json::json!(text);
-                let r = if p.get("id").is_some() { self.execute("mask.addComponent", &p) } else { self.execute("mask.add", &p) };
+                let r = if p.get("batch").is_some() {
+                    self.execute("mask.createPeople", &p)
+                } else if p.get("id").is_some() {
+                    self.execute("mask.addComponent", &p)
+                } else {
+                    self.execute("mask.add", &p)
+                };
                 match r {
                     Ok(_) => {
                         polled.changed = true;

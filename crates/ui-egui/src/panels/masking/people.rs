@@ -9,6 +9,7 @@ struct Choices {
     selected: Vec<bool>,
     previews: Vec<egui::TextureHandle>,
     separate: bool,
+    part: Option<&'static str>,
 }
 
 impl Choices {
@@ -30,7 +31,7 @@ impl Choices {
                 ui.ctx().load_texture("person-selection", egui::ColorImage::from_gray([64, 64], &gray), egui::TextureOptions::LINEAR)
             })
             .collect();
-        Self { batch: people.batch.clone(), selected: vec![false; people.candidates.len()], previews, separate: true }
+        Self { batch: people.batch.clone(), selected: vec![false; people.candidates.len()], previews, part: None, separate: true }
     }
 }
 
@@ -70,11 +71,17 @@ pub(super) fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         }
     });
     let chosen: Vec<_> = choices.selected.iter().enumerate().filter_map(|(i, &yes)| yes.then_some(i + 1)).collect();
+    let mut parts = vec![(None, "Whole person", "whole")];
+    parts.extend(lightcraft_engine::cmd::PERSON_PARTS.iter().map(|&(key, label, _)| (Some(key), label, key)));
+    if let Some(selection) = crate::widgets::labeled_dropdown(ui, "personPart", "Part", "", &parts, choices.part) {
+        choices.part = selection;
+    }
     ui.checkbox(&mut choices.separate, tr("Separate masks"));
     let cancel = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     ui.horizontal_wrapped(|ui| {
-        if ui.add_enabled(!chosen.is_empty(), egui::Button::new(tr("Create"))).clicked()
-            && let Err(e) = app.run("mask.createPeople", json!({"batch":choices.batch,"people":chosen,"separate":choices.separate}))
+        if ui.add_enabled(!chosen.is_empty() && !app.session.segmenter.busy(), egui::Button::new(tr("Create"))).clicked()
+            && let Err(e) =
+                app.run("mask.createPeople", json!({"batch":choices.batch,"people":chosen,"separate":choices.separate,"part":choices.part}))
         {
             app.toast_error(ui.ctx(), e);
         }
