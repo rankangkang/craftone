@@ -84,6 +84,39 @@ fn detached_archive_decodes_keeps_edits_shares_copies_and_disambiguates_names() 
 }
 
 #[test]
+fn archived_stack_can_rebuild_with_original_library_and_photo_tree_offline() {
+    let sandbox = Sandbox::new("archive-project");
+    let mut s = sandbox.session();
+    let ids = [12, 90, 211].map(|green| import(&mut s, &sandbox.photo(&green.to_string(), green)));
+    let master = s
+        .execute(
+            "merge.stack",
+            &json!({"ids":ids,"align":false,"mode":"mean","autoSettings":false,
+        "disabled":[3],"strokes":[{"action":"keep","source":1,"radius":0.1,"points":[[0.25,0.5]]}]}),
+        )
+        .unwrap();
+    let guard = s.activity.start("archive", "Archive", Cancel::Yes);
+    let result = Archive::capture(&s).unwrap().run(&sandbox.0.join("output"), &guard.handle()).unwrap();
+    s.close_library().unwrap();
+    drop(s);
+    fs::rename(sandbox.0.join("photos"), sandbox.0.join("offline")).unwrap();
+    fs::rename(sandbox.0.join("source"), sandbox.0.join("old")).unwrap();
+    let mut copy = Session::new().with_fs();
+    copy.open_library(&result.path, false).unwrap();
+    let id = &master["id"];
+    let project = copy.execute("merge.project", &json!({"id":id})).unwrap();
+    assert_eq!(project["ids"], json!(ids));
+    assert_eq!(project["params"]["disabled"], json!([3]));
+    let next = copy.execute("merge.rebuild", &json!({"id":id,"changes":{"disabled":[],"master":"tiff32"}})).unwrap();
+    assert_ne!(next["id"], *id);
+    let path = original(&copy, PhotoId(next["id"].as_u64().unwrap()));
+    assert!(path.starts_with(&result.path));
+    let decoded = lightcraft_codecs::decode(&fs::read(path).unwrap(), Default::default()).unwrap();
+    assert!(decoded.float && decoded.bit_depth == 32);
+    assert!(decoded.image.get(5, 6)[1] < decoded.image.get(15, 6)[1], "the kept region should use the darker source");
+}
+
+#[test]
 fn closed_source_remains_untouched_and_a_bad_original_publishes_nothing() {
     let sandbox = Sandbox::new("missing");
     let mut s = sandbox.session();
