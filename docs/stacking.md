@@ -25,3 +25,7 @@ This mode retains aligned samples. The engine checks estimated working memory ag
 ## Median
 
 Use `median` to suppress moving objects when the background is visible in a majority of frames. Each pixel and channel uses the middle value among valid samples, averaging the central pair for even counts. This mode has the same memory check as robust mean. Tests move a bright column across a stationary gradient and check odd and even input counts.
+
+## Add
+
+Use `add` for additive multiple exposures. Each valid frame adds its linear values without averaging or clamping at white. The DNG encoder records its normalizing scale in the exposure metadata. Disable Auto Settings to assess the original brightness. Tests compare summed energy against the mean on signed and above-white channels.

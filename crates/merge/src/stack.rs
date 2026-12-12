@@ -13,6 +13,7 @@ pub enum Mode {
     Mean,
     RobustMean,
     Median,
+    Add,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -144,9 +145,7 @@ fn reduce(mode: Mode, image: &mut Rgb32f, frames: &[(Rgb32f, Vec<bool>)], progre
 fn contribution(mode: Mode, image: &Rgb32f, valid: &[bool]) -> Plane {
     match mode {
         Mode::Focus => focus(image, valid),
-        Mode::Mean | Mode::RobustMean | Mode::Median => {
-            Plane::from_fn(image.width, image.height, |x, y| if valid[y * image.width + x] { 1.0 } else { 0.0 })
-        }
+        _ => Plane::from_fn(image.width, image.height, |x, y| if valid[y * image.width + x] { 1.0 } else { 0.0 }),
     }
 }
 
@@ -163,7 +162,8 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
     let sample = options.mode.needs_samples();
     let mut frames = Vec::new();
     let span = if sample { 0.55 } else { 1.0 };
-    let mut weights = if sample { Plane::new(0, 0) } else { contribution(options.mode, &frame.image, &vec![true; frame.image.data.len()]) };
+    let blend = options.mode == Mode::Add;
+    let mut weights = if sample || blend { Plane::new(0, 0) } else { contribution(options.mode, &frame.image, &vec![true; frame.image.data.len()]) };
     for i in 1..count {
         check(progress, span * i as f32 / count as f32, "Reading stack")?;
         let next = load(i)?;
@@ -184,6 +184,16 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
             frames.push((img, valid));
             continue;
         }
+        if blend {
+            frame.image.data.par_iter_mut().enumerate().for_each(|(j, p)| {
+                if valid[j] {
+                    for (a, b) in p.iter_mut().zip(img.data[j]) {
+                        *a += b;
+                    }
+                }
+            });
+            continue;
+        }
         let scores = contribution(options.mode, &img, &valid);
         frame.image.data.par_iter_mut().zip(&mut weights.data).enumerate().for_each(|(j, (p, total))| {
             let score = scores.data[j];
@@ -197,6 +207,7 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
     if sample {
         reduce(options.mode, &mut frame.image, &frames, progress)?;
     }
+    validate(&frame)?;
     if let Some(wb) = frame.wb_multipliers {
         frame.color.set_as_shot_multipliers(wb);
     }
@@ -207,6 +218,28 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn solid(mode: Mode, colors: &[[f32; 3]]) -> [f32; 3] {
+        combine(
+            colors.len(),
+            &Options { mode, align: false },
+            |i| Ok(Frame::from_linear_rec2020(Rgb32f::from_fn(4, 4, |_, _| colors[i]), None)),
+            &crate::no_progress,
+        )
+        .unwrap()
+        .frame
+        .image
+        .get(1, 1)
+    }
+
+    #[test]
+    fn additive_retains_energy_above_white_and_negative_values() {
+        let colors = [[0.6, 0.7, -0.25], [0.8, 0.5, 0.125], [0.5, 0.0, 0.0]];
+        let sum = solid(Mode::Add, &colors);
+        let avg = solid(Mode::Mean, &colors);
+        assert!(sum[0] > 1.0 && sum[2] < 0.0);
+        assert!(sum.iter().zip(avg).all(|(s, a)| (s - a * colors.len() as f32).abs() < 1e-5));
+    }
 
     #[test]
     fn median_removes_a_moving_object_and_centers_an_even_sample() {

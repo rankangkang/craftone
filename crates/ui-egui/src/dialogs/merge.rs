@@ -508,7 +508,13 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
             }
             if opts.command == "merge.stack" {
                 use lightcraft_engine::merge::stacking::Mode;
-                let methods = [(Mode::Focus, "Focus stacking"), (Mode::Mean, "Mean"), (Mode::RobustMean, "Robust mean"), (Mode::Median, "Median")];
+                let methods = [
+                    (Mode::Focus, "Focus stacking"),
+                    (Mode::Mean, "Mean"),
+                    (Mode::RobustMean, "Robust mean"),
+                    (Mode::Median, "Median"),
+                    (Mode::Add, "Add"),
+                ];
                 let label = methods.iter().find(|(mode, _)| *mode == opts.mode).map_or("Method", |(_, label)| *label);
                 let caption = ui.label(crate::i18n::tr("Method"));
                 crate::widgets::combo_box("stackMethod")
