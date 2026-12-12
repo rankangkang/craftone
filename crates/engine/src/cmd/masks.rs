@@ -27,11 +27,7 @@ fn requested_shape(s: &mut Session, kind: &str, p: &Value, c: &str) -> Result<Ma
             let stored = seg_param(p).filter(|g| g.bounds().is_some() && g.logits().is_some_and(|v| v.iter().any(|&l| l > 0.)));
             Some(stored.ok_or_else(|| bad(c, "invalid or empty people selection"))?)
         } else {
-            let mut info = s.source_info(id);
-            if info.raw && info.mattes.is_none() && !s.media.has_source(id, crate::media::SourceLevel::Preview) {
-                s.source_now(id, crate::media::SourceLevel::Preview).map_err(ai_err)?;
-                info = s.source_info(id);
-            }
+            let info = s.people_source(id)?;
             let orientation = s.develop_of(id).unwrap_or_default().orientation;
             info.mattes.as_deref().and_then(|m| m.people_selection(orientation))
         };
@@ -293,8 +289,34 @@ fn find(masks: &mut [Mask], id: u32, c: &str) -> Result<usize> {
     masks.iter().position(|m| m.id == id).ok_or_else(|| bad(c, format!("no mask {id}")))
 }
 
+mod people;
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(query "mask.findPeople", "Find People", [], None,
+            "{} → {batch, source, pending, candidates:[{person,bounds}]} — detect without editing", has_active, |s, _| {
+                s.find_people()?;
+                people::list(s)
+            }
+        ),
+        cmd!(query "mask.people", "List Detected People", [], None,
+            "{} → pending or detected people on the current photo", has_active, |s, _| people::list(s)
+        ),
+        cmd!(
+            "mask.createPeople",
+            "Create People Masks",
+            [],
+            None,
+            "{batch, people:[1,…], separate?:bool (default true)} — numbered candidates from mask.findPeople",
+            has_active,
+            people::create
+        ),
+        cmd!(query "mask.dismissPeople", "Dismiss People", [], None,
+            "{} — discard candidates and ignore pending results", has_active, |s, _| {
+                s.dismiss_people();
+                ok()
+            }
+        ),
         cmd!(
             "mask.add",
             "Create New Mask",

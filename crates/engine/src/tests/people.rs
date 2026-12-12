@@ -50,3 +50,43 @@ fn missing_people_data_never_creates_a_saliency_mask() {
         assert!(s.develop_of(s.active().unwrap()).unwrap().masks.is_empty());
     }
 }
+
+#[test]
+fn candidates_are_scoped_and_created_together_without_reusing_a_number() {
+    let mut s = with_mattes();
+    let id = s.active().unwrap();
+    let old = s.execute("mask.findPeople", &json!({})).unwrap();
+    let found = s.execute("mask.findPeople", &json!({})).unwrap();
+    let people = found["candidates"].as_array().unwrap();
+    assert_eq!(people.len(), 2);
+    assert!(people[0]["bounds"][2].as_f64().unwrap() < people[1]["bounds"][0].as_f64().unwrap());
+    for invalid in
+        [json!({"batch":old["batch"],"people":[1]}), json!({"batch":found["batch"],"people":[1,3]}), json!({"batch":found["batch"],"people":[2,2]})]
+    {
+        assert!(s.execute("mask.createPeople", &invalid).is_err());
+    }
+    assert!(s.develop_of(id).unwrap().masks.is_empty());
+    let p = json!({"batch":found["batch"],"people":[2,1]});
+    s.execute("mask.createPeople", &p).unwrap();
+    assert!(s.execute("mask.createPeople", &p).is_err());
+    let d = s.develop_of(id).unwrap();
+    assert_eq!(d.masks.len(), 2);
+    assert_ne!(d.masks[0].id, d.masks[1].id);
+    assert_ne!(d.masks[0].components, d.masks[1].components);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.develop_of(id).unwrap().masks.is_empty());
+    let again = s.execute("mask.findPeople", &json!({})).unwrap();
+    s.execute("mask.createPeople", &json!({"batch":again["batch"],"people":[2,1],"separate":false})).unwrap();
+    let d = s.develop_of(id).unwrap();
+    assert_eq!(d.masks.len(), 1);
+    assert_eq!(d.masks[0].components.len(), 2);
+}
+
+#[test]
+fn changed_model_input_invalidates_the_batch() {
+    let mut s = with_mattes();
+    let list = s.execute("mask.findPeople", &json!({})).unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":1.})).unwrap();
+    assert!(s.execute("mask.createPeople", &json!({"batch":list["batch"],"people":[1]})).is_err());
+    assert!(s.develop_of(s.active().unwrap()).unwrap().masks.is_empty());
+}

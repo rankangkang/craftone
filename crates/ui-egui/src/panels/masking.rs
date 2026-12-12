@@ -91,6 +91,7 @@ fn tile_layout(width: f32, label: impl Fn(f32) -> f32) -> (usize, f32, f32) {
     (2, room(2).max(24.0), 9.5)
 }
 
+mod people;
 mod workbench;
 
 /// Focus only belongs to the current photo and mask. With no explicit selection the
@@ -124,6 +125,7 @@ const TILES: [(&str, &str, Icon); 10] = [
 
 fn create(app: &mut LightcraftApp, ui: &egui::Ui, kind: &str) {
     let result = match kind {
+        "findPeople" => return people::start(app, ui),
         "people" => return start_people(app, ui, "new"),
         "object" => return start_object(app, ui.ctx(), "new"),
         "prompt" => return start_describe(app, "new"),
@@ -157,7 +159,8 @@ fn classic_picker(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let width = ui.available_width();
     let (cols, tile, size) = tile_layout(width, widest);
     egui::Grid::new("mask-tiles").spacing(vec2(TILE_GAP, TILE_GAP)).show(ui, |ui| {
-        for (i, (kind, label, icon)) in TILES.iter().enumerate() {
+        let people = [("people", "People", Icon::Subject), ("findPeople", "Find People", Icon::Target)];
+        for (i, (kind, label, icon)) in TILES.iter().chain(&people).enumerate() {
             let (r, resp) = ui.allocate_exact_size(vec2(tile, 52.0), Sense::click());
             crate::widgets::announce(&resp, crate::i18n::tr(label));
             register(ui, format!("maskNew:{kind}"), r);
@@ -180,11 +183,6 @@ fn classic_picker(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
         }
     });
-    let people = ui.button(crate::i18n::tr("People"));
-    register(ui, "maskNew:people", people.rect);
-    if people.clicked() {
-        start_people(app, ui, "new");
-    }
     if ui.button(crate::i18n::tr("Select Highlights")).clicked() {
         create(app, ui, "highlights");
     }
@@ -407,6 +405,7 @@ pub(crate) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 fn creation_status(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     describe_field(app, ui, true);
+    people::picker(app, ui);
     let seg = &app.session.segmenter;
     let status = if seg.analyzing() {
         Some("Analyzing the photo for AI masks…")
@@ -903,6 +902,7 @@ pub(crate) fn start_object(app: &mut LightcraftApp, ctx: &egui::Context, op: &st
 /// after the model was installed.
 pub(crate) fn begin_ai(app: &mut LightcraftApp, kind: &str, op: &str) -> Result<serde_json::Value, String> {
     match kind {
+        "findPeople" => app.run("mask.findPeople", json!({})),
         "people" => {
             if op == "new" {
                 app.run("mask.add", json!({"kind":"people"}))

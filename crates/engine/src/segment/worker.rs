@@ -51,6 +51,7 @@ pub enum Kind {
     Prepare,
     Clicks(Vec<lightcraft_segment::Click>),
     Text(String),
+    People,
     /// The photo's subject among its people and animals (`Sam3::segment_subject`); `focus`: where
     /// the camera focused (normalized), when the file records it. No result: the subject is
     /// something else.
@@ -598,6 +599,7 @@ fn remote_job(state: &mut State, shared: &Shared, job: &mut Job, endpoint: &str)
     let operation = match std::mem::replace(&mut job.kind, Kind::Prepare) {
         Kind::Prepare => Operation::Prepare,
         Kind::Text(text) => Operation::Text(text),
+        Kind::People => return Err("Individual people require the local model. The remote worker only returns one selection.".into()),
         Kind::Subject { focus } => Operation::Subject(focus.map(|(x, y)| [x, y])),
         Kind::Clicks(clicks) => Operation::Clicks(clicks.iter().map(|c| [c.x, c.y, if c.positive { 1.0 } else { 0.0 }]).collect()),
         Kind::Detail { prompt, region: r } => {
@@ -654,6 +656,14 @@ fn run_job(state: &mut State, shared: &Shared, job: &mut Job, failed: Option<&st
             let (m, enc) = encoded(state, shared, job, failed)?;
             let p = m.segment_clicks(enc, &clicks)?;
             Ok(Some(SegMask::from_logits(side, &p.logits)))
+        }
+        Kind::People => {
+            let (m, enc) = encoded(state, shared, job, failed)?;
+            let detections = m.segment_people(enc, 0.5)?;
+            shared.backend.lock().unwrap_or_else(PoisonError::into_inner).heads = Some(m.heads_device());
+            let Tag::People { masks, .. } = &mut job.tag else { return Err(Failure::Other("Missing people request".into())) };
+            *masks = detections.iter().take(33).map(|d| SegMask::from_logits(side, &d.mask.logits)).collect();
+            Ok(None)
         }
         Kind::Text(text) => {
             let (m, enc) = encoded(state, shared, job, failed)?;

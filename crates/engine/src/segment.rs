@@ -27,6 +27,8 @@ use lightcraft_develop::{MaskShape, SegMask};
 use lightcraft_geom::Point;
 
 use crate::Session;
+mod people;
+pub use people::{Candidate, People};
 
 /// Long edge of the image the model sees.
 pub const INPUT_EDGE: usize = 1008;
@@ -62,6 +64,8 @@ pub(crate) enum Tag {
     Clicks { photo: PhotoId, mask: u32, comp: usize, hint: Vec<Point>, exclude: Vec<Point> },
     /// A Describe selection: a new mask (`mask: None`) or a component combined by `op`.
     NewPrompt { photo: PhotoId, key: u64, library: u64, params: serde_json::Value, text: String },
+    /// A single inference carries all the candidates back to the requesting batch.
+    People { batch: String, masks: Vec<SegMask> },
     /// A zoomed-in pass for a component, computed from `shape` (without its detail).
     Detail { photo: PhotoId, mask: u32, comp: usize, shape: MaskShape },
     /// Find Subject for component `comp` of mask `mask` (an Object waiting for it): the people /
@@ -175,6 +179,8 @@ pub struct Segmenter {
     /// desktop app); otherwise commands wait for their result (CLI, MCP, tests).
     pub background: bool,
     pending: Option<PendingClicks>,
+    people: Option<People>,
+    people_serial: u64,
     messages: Vec<String>,
     #[cfg(feature = "sam")]
     worker: worker::Worker,
@@ -195,6 +201,8 @@ impl Default for Segmenter {
             run_on: RunOn::Auto,
             background: false,
             pending: None,
+            people: None,
+            people_serial: 0,
             messages: Vec::new(),
             #[cfg(feature = "sam")]
             worker: worker::Worker::default(),
@@ -777,6 +785,11 @@ impl Session {
         polled.messages.extend(o.notice);
         match o.tag {
             Tag::Wait => {}
+            Tag::People { batch, masks } => {
+                if let Err(message) = self.receive_people(&batch, o.result.map(|_| masks)) {
+                    polled.messages.push(message);
+                }
+            }
             Tag::Prepare => {
                 if let Err(e) = o.result {
                     polled.messages.push(e);
