@@ -232,7 +232,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 .map(|style|json!({"id":style.id,"name":style.name,"make":style.make,"group":style.group,
                     "selected":active.is_some_and(|p|p.develop.profile.id==style.id),
                     "favorite":s.profile_favorites.iter().any(|id|id==style.id)})).collect::<Vec<_>>();
-            Ok(json!({"styles":list,"approximate":true,"cameraMake":active.map(|p|&p.meta.make)}))
+            Ok(json!({"styles":list,"approximate":true,"cameraMake":active.map(|p|&p.meta.make),"detected":active.and_then(|p|p.meta.camera_style.as_deref()).and_then(crate::pipeline::profiles::camera::find).map(|v|v.id)}))
         }),
         cmd!(query "profiles.menu", "Profile Menu", [], None, "{} — favourites, recent (newest first) and groups", always, |s, _| Ok(s.profile_menu())),
         cmd!(query "history.list", "List History", [], None, "{id?} — returns {history: labels oldest first, cursor: index of the step the settings are at (later steps can be returned to), versions}", has_active, |s, p| {

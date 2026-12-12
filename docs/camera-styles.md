@@ -13,3 +13,9 @@ The [X-T5 image quality guide](https://fujifilm-dsc.com/en/manual/x-t5/menu_shoo
 ## SONY metadata group
 
 The [ILCE-7RM5 shooting guide](https://helpguide.sony.net/ilc/2230/v1/en/contents/TP0002911200.html) documents ten capture modes. The ten interpretations here range from gentle skin tones to higher contrast and matte rendering, with two monochrome treatments. The recipe changes after capture are independent of the existing camera model calibration. These are artistic approximations. The tests check for distinct results and reversibility, without asserting a color match to the camera.
+
+## Capture mode detection
+
+Import reads camera metadata using the existing TIFF and maker-note reader. Supported values come from the public [FUJIFILM tag table](https://exiftool.sourceforge.net/TagNames/FujiFilm.html) and [SONY tag table](https://exiftool.sourceforge.net/TagNames/Sony.html). For FUJIFILM, a monochrome filter in tag 0x1003 takes precedence over the base mode in 0x1401. For SONY, a known string in 0xb020 maps to one of the ten related styles. Unsupported values, missing fields and truncated notes produce no suggestion. No scene classifier is used.
+
+The profile browser shows the match for a new import or a reloaded original. Choose **Apply approximate style** to use it. Automation reads the active photo's `detected` ID from `cameraStyles.list` and passes the ID to `develop.profile`. Identification alone preserves the current edit, including an imported sidecar profile. Catalog format 16 persists the suggestion. Tests use synthetic TIFF entries and an original, generated PNG. Verification with camera files from different firmware versions is pending.

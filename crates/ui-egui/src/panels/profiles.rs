@@ -70,6 +70,18 @@ pub(crate) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 
 fn groups(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings, side: bool) {
     let t = Tokens::get(ui.ctx());
+    if let Some(style) =
+        app.session.catalog.photo(id).and_then(|p| p.meta.camera_style.as_deref()).and_then(lightcraft_engine::pipeline::profiles::camera::find)
+    {
+        let name = crate::i18n::tr(style.name);
+        ui.label(crate::i18n::tr_format!("Capture style match · {name}", name = name));
+        if d.profile.id != style.id
+            && ui.button(crate::i18n::tr("Apply approximate style")).clicked()
+            && let Err(e) = app.run("develop.profile", json!({"id":style.id,"amount":100}))
+        {
+            app.toast_error(ui.ctx(), e);
+        }
+    }
     // (title, cell tag, imported LUT folder, profiles)
     let mut sections: Vec<(&str, &str, bool, Vec<(String, String, String)>)> = Vec::new();
     let favs: Vec<(String, String, String)> = app

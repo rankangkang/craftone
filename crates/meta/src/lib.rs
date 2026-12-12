@@ -14,6 +14,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod capture;
+pub use capture::{CaptureMode, capture_mode};
 mod convert;
 mod exif;
 pub mod focus;

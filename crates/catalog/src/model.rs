@@ -171,6 +171,9 @@ pub fn parse_shutter_seconds(s: &str) -> Option<f64> {
 #[serde(default)]
 pub struct Meta {
     pub camera: String,
+    /// A suggested creative profile derived from the recorded capture mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_style: Option<String>,
     /// The camera's maker, from Exif `Make` (`camera` is maker and model together).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub make: String,

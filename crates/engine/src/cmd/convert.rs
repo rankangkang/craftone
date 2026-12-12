@@ -227,6 +227,9 @@ pub(crate) fn content_op(id: lightcraft_catalog::PhotoId, ph: &lightcraft_catalo
 fn fill_missing_meta(id: lightcraft_catalog::PhotoId, ph: &lightcraft_catalog::Photo, info: &crate::media::ProbeInfo) -> Vec<Op> {
     let (mut m, src) = (ph.meta.clone(), &info.meta);
     let before = m.clone();
+    if m.camera_style.is_none() || ph.content_hash != info.content_hash {
+        m.camera_style.clone_from(&src.camera_style);
+    }
     if m.camera.is_empty() {
         m.camera = src.camera.clone();
     }

@@ -8,6 +8,7 @@ pub(super) fn meta_of(m: &lightcraft_meta::Metadata) -> (Meta, Option<String>) {
     let camera = [m.make.clone().unwrap_or_default(), m.model.clone().unwrap_or_default()].join(" ").trim().to_string();
     let meta = Meta {
         camera,
+        camera_style: None,
         make: m.make.clone().unwrap_or_default(),
         lens_make: m.lens_make.clone().unwrap_or_default(),
         // (a camera that writes no lens name, like Nikon's DSLRs, still says what range the lens covers)
@@ -149,7 +150,8 @@ fn ext_upper(name: &str) -> String {
 pub fn probe_bytes(name: &str, bytes: &[u8]) -> Result<ProbeInfo, String> {
     let content_hash = Some(lightcraft_preview::hash_bytes(bytes).to_string());
     let m = lightcraft_meta::extract(bytes);
-    let (meta, captured) = meta_of(&m);
+    let (mut meta, captured) = meta_of(&m);
+    meta.camera_style = super::styles::identify(bytes, &meta.make).map(str::to_owned);
     let xmp = embedded_or_exif_xmp(bytes, &m);
     if lightcraft_raw::probe(bytes).is_some() {
         let raw = match lightcraft_raw::probe_info(bytes).map_err(|e| preview_reason(bytes, e)) {
@@ -180,7 +182,10 @@ pub fn probe_bytes(name: &str, bytes: &[u8]) -> Result<ProbeInfo, String> {
         let (meta, captured) = {
             let mut m = m.clone();
             m.fill_missing(&raw.metadata);
-            meta_of(&m)
+            let (mut from_raw, captured) = meta_of(&m);
+            from_raw.camera_style =
+                if from_raw.make == meta.make { meta.camera_style } else { super::styles::identify(bytes, &from_raw.make).map(str::to_owned) };
+            (from_raw, captured)
         };
         let (w, h) = raw.developed_size();
         let (mut w, mut h) = (w.max(1) as u32, h.max(1) as u32);
