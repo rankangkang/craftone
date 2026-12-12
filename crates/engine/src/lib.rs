@@ -87,6 +87,7 @@ pub mod slide_title;
 pub mod slideshow;
 pub mod slideshow_export;
 pub mod smart;
+pub mod stack_review;
 pub mod sync;
 mod sync_same;
 pub mod text;

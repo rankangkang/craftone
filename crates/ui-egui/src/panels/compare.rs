@@ -48,8 +48,108 @@ pub fn compare_pair(app: &mut LightcraftApp) -> Option<(PhotoId, PhotoId)> {
     Some((sel, cand))
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct StackTour {
+    library: u64,
+    grid: ViewMode,
+    pub(crate) group: lightcraft_engine::stack_review::StackReview,
+}
+
+pub(crate) fn tour(app: &LightcraftApp) -> Option<&StackTour> {
+    app.ui.stack_review.as_ref().filter(|t| app.ui.view == ViewMode::Compare && t.library == app.session.library_generation())
+}
+
+pub(crate) fn stack(app: &mut LightcraftApp, direction: i8) -> Result<Value, String> {
+    let current = tour(app);
+    if direction != 0 && current.is_none() {
+        return Err("Start a stack comparison first".into());
+    }
+    let grid = current.map(|t| t.grid).unwrap_or(if app.ui.view == ViewMode::SquareGrid { ViewMode::SquareGrid } else { ViewMode::PhotoGrid });
+    let from = current.and_then(|t| t.group.members.first().copied()).or_else(|| app.session.active()).ok_or("Choose a stack")?;
+    let group = app.session.stack_review(from, direction)?;
+    let [a, b, ..] = group.members.as_slice() else { return Err("Choose a stack with at least two members".into()) };
+    let (a, b) = (*a, *b);
+    app.run("library.select", json!({"ids":[a,b],"active":b}))?;
+    if let Some(w) = app.ui.workflow.as_mut() {
+        w.review.scoped = false;
+        w.review.saved.clear();
+        w.review.offset = Default::default();
+        w.review.zoom = [None, None];
+        w.review.unlocked = false;
+    }
+    app.ui.view = ViewMode::Compare;
+    app.ui.compare = Some((a.0, b.0));
+    let result = json!({"select":a,"candidate":b,"stack":group.stack,"members":group.members,"next":group.next,"previous":group.previous});
+    app.ui.stack_review = Some(StackTour { library: app.session.library_generation(), grid, group });
+    Ok(result)
+}
+
+pub(crate) fn refresh_stack(app: &mut LightcraftApp) -> Result<(), String> {
+    let Some(current) = tour(app) else { return Ok(()) };
+    let stack = current.group.stack;
+    let Some(id) = app.session.catalog.stack(stack).map(|s| s.top()) else {
+        return finish_stack(app).map(|_| ());
+    };
+    let Ok(group) = app.session.stack_review(id, 0) else { return finish_stack(app).map(|_| ()) };
+    let Some((a, b)) = app.ui.compare else { return Ok(()) };
+    let mut left = PhotoId(a);
+    let mut right = PhotoId(b);
+    if !group.members.contains(&left) {
+        left = group.members.iter().copied().find(|&p| p != right).ok_or("Missing stack member")?;
+    }
+    if !group.members.contains(&right) {
+        right = group.members.iter().copied().find(|&p| p != left).ok_or("Missing stack member")?;
+    }
+    if let Some(t) = app.ui.stack_review.as_mut() {
+        t.group = group;
+    }
+    if (a, b) != (left.0, right.0) {
+        let active = app.session.active().filter(|&x| x == left || x == right).unwrap_or(right);
+        select_pair(app, left, right, active);
+    }
+    Ok(())
+}
+
+pub(crate) fn finish_stack(app: &mut LightcraftApp) -> Result<Value, String> {
+    let current = tour(app).ok_or("No stack comparison in progress")?;
+    let (grid, stack) = (current.grid, current.group.stack);
+    let visible = app.session.visible_cloned();
+    let target = app
+        .session
+        .active()
+        .filter(|id| visible.contains(id) && app.session.catalog.stack_of(*id).is_some_and(|s| s.id == stack))
+        .or_else(|| visible.iter().copied().find(|p| app.session.catalog.stack_of(*p).is_some_and(|s| s.id == stack)))
+        .or_else(|| visible.first().copied());
+    app.run("library.select", json!({"ids":target.into_iter().collect::<Vec<_>>()}))?;
+    app.ui.stack_review = None;
+    app.ui.compare = None;
+    app.ui.view = grid;
+    Ok(json!({"active":target}))
+}
+
+fn stack_controls(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    let Some(current) = tour(app) else {
+        return;
+    };
+    let (previous, next) = (current.group.previous, current.group.next);
+    ui.horizontal_wrapped(|ui| {
+        for (cmd, label, enabled) in [
+            ("compare.previousStack", "Previous Stack", previous),
+            ("compare.nextStack", "Next Stack", next),
+            ("compare.finishStack", "Finish Stack Comparison", true),
+        ] {
+            if ui.add_enabled(enabled, egui::Button::new(crate::i18n::tr(label))).clicked()
+                && let Err(e) = app.run(cmd, json!({}))
+            {
+                app.toast_error(ui.ctx(), e);
+            }
+        }
+    });
+}
+
 /// Enter Compare with the current selection (the active photo becomes the select).
 pub fn enter_compare(app: &mut LightcraftApp) -> Result<Value, String> {
+    app.ui.stack_review = None;
     if let Some(w) = app.ui.workflow.as_mut() {
         w.review.scoped = app.session.selection.ids.len() > 1;
         w.review.saved.clear();
@@ -101,6 +201,9 @@ pub fn swap(app: &mut LightcraftApp) -> Result<Value, String> {
 /// active (the one the Edit panel and the rating keys act on). A photo already on the other side
 /// swaps the two. The photo becomes the active one, so what is edited is always on screen.
 pub fn set_photo(app: &mut LightcraftApp, id: PhotoId, side: Option<&str>) -> Result<Value, String> {
+    if tour(app).is_some_and(|t| !t.group.members.contains(&id)) {
+        return Err("Choose a member of this stack or finish stack comparison".into());
+    }
     if app.session.catalog.photo(id).is_none_or(|p| p.deleted) {
         return Err(format!("no photo {}", id.0));
     }
@@ -550,6 +653,10 @@ fn slot_index(s: Slot) -> u8 {
 }
 
 pub fn show_compare(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    stack_controls(app, ui);
+    if app.ui.view != ViewMode::Compare {
+        return;
+    }
     let canvas = area_and_filmstrip(app, ui);
     let Some((sel, cand)) = compare_pair(app) else {
         super::empty_message(ui, canvas, "Nothing to compare", "Select two photos, then choose View → Compare (Shift+C)");

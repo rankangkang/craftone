@@ -253,6 +253,18 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(json!({"ids": made.iter().map(|i| i.0).collect::<Vec<_>>()}))
             }
         ),
+        cmd!(query "stack.review","Inspect Stack Comparison",[],None,"{id?,direction?:current|next|previous} → eligible members in this view, including collapsed members",always,|s,p|{
+            let c="stack.review";
+            let from=super::photo_id(p,c)?.or(s.active()).ok_or_else(||bad(c,"No active photo"))?;
+            let direction=match p.get("direction") {
+                None=>0,
+                Some(Value::String(v)) if v=="current"=>0,
+                Some(Value::String(v)) if v=="next"=>1,
+                Some(Value::String(v)) if v=="previous"=>-1,
+                _=>return Err(bad(c,"Choose current, next or previous")),
+            };
+            Ok(json!(s.stack_review(from,direction).map_err(|e|bad(c,e))?))
+        }),
         cmd!(
             "stack.group",
             "Group into Stack",

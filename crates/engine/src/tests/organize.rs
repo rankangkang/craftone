@@ -562,3 +562,19 @@ fn virtual_copy_rename_is_searchable_reversible_and_does_not_rename_the_file() {
     drop(s);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn stack_review_respects_album_boundaries_while_looking_inside_a_collapsed_stack() {
+    let mut s = Session::with_demo();
+    let ids = s.visible_cloned();
+    let group = &ids[..3];
+    let album = s.execute("album.create", &json!({"name":"Stack scope","addSelected":false})).unwrap()["id"].clone();
+    s.execute("album.addPhotos", &json!({"id":album,"ids":[group[0],group[2]]})).unwrap();
+    s.execute("stack.group", &json!({"ids":group,"top":group[0],"collapsed":true})).unwrap();
+    s.execute("library.source", &json!({"kind":"album","id":album})).unwrap();
+    assert_eq!(s.visible(), &[group[0]]);
+    let info = s.execute("stack.review", &json!({"id":group[0]})).unwrap();
+    assert_eq!(info["members"], json!([group[0], group[2]]));
+    assert_eq!(s.visible(), &[group[0]]);
+    assert!(s.execute("stack.review", &json!({"id":group[0],"direction":"next"})).is_err());
+}

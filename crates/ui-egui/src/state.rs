@@ -409,6 +409,8 @@ pub struct UiState {
     /// Compare view: (select, candidate) photo ids.
     #[serde(skip)]
     pub compare: Option<(u64, u64)>,
+    #[serde(skip)]
+    pub(crate) stack_review: Option<crate::panels::compare::StackTour>,
     /// Reference view: the reference photo.
     #[serde(skip)]
     pub reference: Option<u64>,
@@ -715,6 +717,7 @@ impl Default for UiState {
             local_roots: Vec::new(),
             local_browse_root: None,
             compare: None,
+            stack_review: None,
             reference: None,
             toast: None,
             last_find_missing: None,

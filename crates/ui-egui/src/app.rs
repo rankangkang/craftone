@@ -239,7 +239,24 @@ impl LightcraftApp {
         // UI passes still counts as changed)
         self.selection_changes();
         let r = self.run_command(id, params);
-        if r.is_ok() && self.ui.workflow.is_some() && matches!(id, "library.filter" | "library.clearFilter" | "library.toggleFilters") {
+        if self.ui.view != state::ViewMode::Compare {
+            self.ui.stack_review = None;
+        }
+        if r.is_ok()
+            && crate::panels::compare::tour(self).is_some()
+            && matches!(
+                id,
+                "library.source"
+                    | "library.sort"
+                    | "library.filter"
+                    | "library.clearFilter"
+                    | "library.toggleFilters"
+                    | "photo.delete"
+                    | "stack.ungroup"
+            )
+        {
+            crate::panels::compare::refresh_stack(self).map_err(CommandError::from)?;
+        } else if r.is_ok() && self.ui.workflow.is_some() && matches!(id, "library.filter" | "library.clearFilter" | "library.toggleFilters") {
             crate::workspace::follow_results(self).map_err(CommandError::from)?;
         }
         // the panel a command left on show is noted now, not at the next frame, success or not: the next command

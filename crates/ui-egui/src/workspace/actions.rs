@@ -106,6 +106,9 @@ pub(crate) fn mark(app: &mut LightcraftApp, id: &str, mut params: Value, advance
 /// The engine also supports editing by ID outside a filter. In the interactive
 /// workspace, never leave hidden photos armed for a rating or a batch edit.
 pub(crate) fn follow_results(app: &mut LightcraftApp) -> Result<(), String> {
+    if compare::tour(app).is_some() {
+        return compare::refresh_stack(app);
+    }
     let (_, visible) = app.session.visible_shared();
     let old = app.session.active();
     let mut selected = app.session.selection.ids.clone();

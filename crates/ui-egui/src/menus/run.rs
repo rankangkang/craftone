@@ -322,6 +322,11 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
 /// Part 1 of 12 of the UI commands; `None` means the id is not one of this part's.
 fn ui_commands_1(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Value) -> Option<Result<Value, String>> {
     let r: Result<Value, String> = match id {
+        "view.photoGrid" | "view.squareGrid" | "view.gridToggle" if crate::panels::compare::tour(app).is_some() => {
+            crate::panels::compare::finish_stack(app).inspect(|_| {
+                app.ui.view = if id == "view.squareGrid" { ViewMode::SquareGrid } else { ViewMode::PhotoGrid };
+            })
+        }
         "view.photoGrid" => {
             app.ui.view = ViewMode::PhotoGrid;
             Ok(Value::Null)
@@ -479,6 +484,10 @@ fn ui_commands_2(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             Ok(Value::Null)
         }
         "view.compare" => crate::panels::compare::enter_compare(app),
+        "view.compareStack" => crate::panels::compare::stack(app, 0),
+        "compare.previousStack" => crate::panels::compare::stack(app, -1),
+        "compare.nextStack" => crate::panels::compare::stack(app, 1),
+        "compare.finishStack" => crate::panels::compare::finish_stack(app),
         "view.focusPoint" => {
             // {on?}; no params toggles. The camera's focus point (Sony, from the file) over the photo.
             app.ui.settings.focus_point = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.settings.focus_point);
@@ -1787,6 +1796,8 @@ fn view_back_command(app: &mut LightcraftApp, ctx: &egui::Context) -> Result<Val
         panel(app, ctx, RightPanel::Crop, "Crop, Rotate, Geometry");
     } else if app.ui.view == ViewMode::People && app.ui.person_page.is_some() {
         app.ui.person_page = None;
+    } else if crate::panels::compare::tour(app).is_some() {
+        return crate::panels::compare::finish_stack(app);
     } else if matches!(app.ui.view, ViewMode::Compare | ViewMode::Survey | ViewMode::Reference) {
         app.ui.view = ViewMode::Detail;
     } else if app.ui.view == ViewMode::Detail {

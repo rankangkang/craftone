@@ -1485,6 +1485,12 @@ fn context_menu_file_actions(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if let Some(id) = app.session.active() {
         super::right::rename_copy(app, ui, id);
     }
+    if app.session.active().is_some_and(|id| app.session.catalog.stack_of(id).is_some())
+        && ui.button(crate::i18n::tr("Compare Stack")).clicked()
+        && let Err(e) = app.run("view.compareStack", json!({}))
+    {
+        app.toast_error(ui.ctx(), e);
+    }
     if ui.button(crate::i18n::tr("Create Virtual Copy")).clicked() {
         let _ = app.run("photo.virtualCopy", json!({}));
     }

@@ -27,3 +27,9 @@ Use **Rename Virtual Copy…** in Info or the grid menu. `photo.renameCopy` take
 Moving the history cursor keeps the forward steps available as before. Editing from an older point moves the displaced steps into **Earlier Edits** below History. Choosing one applies it as a new edit. The active history and Earlier Edits each keep the 200 most recent steps. Clear History clears both lists and can be undone. Virtual copies start with their own history.
 
 `history.list` returns `earlierEdits` in saved order. Pass a zero-based index to `history.restoreEarlier` for the active photo. The archive is stored with the photo, including shared mask data.
+
+## Compare stacks
+
+Select a stacked photo and choose **Compare Stack** in View or the grid menu. Stepping through candidates stays within that stack. Use **Next Stack** and **Previous Stack** to visit stacks in grid order. Only groups with at least two members in the current view qualify. The compare controls include members hidden by collapsing a stack while respecting the album and filters. **Finish Stack Comparison** or Escape returns to the grid, selecting the active member if visible or the stack's visible representative. No stack is permanently expanded.
+
+The headless query `stack.review` accepts an optional photo ID and a direction of `current`, `previous` or `next`. It returns the matching IDs in stack order and reports available neighbors. UI commands are `view.compareStack`, `compare.previousStack`, `compare.nextStack` and `compare.finishStack`.

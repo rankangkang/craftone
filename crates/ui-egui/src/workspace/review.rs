@@ -26,6 +26,15 @@ struct ReviewOrder {
 /// Navigation, the visible position and the strip use the same source order.
 /// A pointer move should not scan a six-figure catalog again.
 pub(crate) fn candidates(app: &mut LightcraftApp) -> std::sync::Arc<[PhotoId]> {
+    if let Some(tour) = crate::panels::compare::tour(app) {
+        return tour
+            .group
+            .members
+            .iter()
+            .copied()
+            .filter(|id| app.session.catalog.stack_of(*id).is_some_and(|s| s.id == tour.group.stack) && crate::panels::compare::live(app, *id))
+            .collect();
+    }
     let (generation, visible) = app.session.visible_shared();
     let Some(w) = app.ui.workflow.as_mut().filter(|w| w.review.scoped) else { return visible };
     let library = app.session.library_generation();
