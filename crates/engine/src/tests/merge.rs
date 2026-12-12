@@ -372,3 +372,45 @@ fn trail_sequence_is_ordered_cumulative_and_never_overwrites_a_previous_run() {
     assert!(s.execute("merge.stack", &params).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn saved_project_reopens_with_brush_and_exclusions_and_rebuilds_a_new_master() {
+    let root = temp_dir("merge-project");
+    let lib = root.join("library");
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(240, 160, &[-1.0, 0.0, 1.0]).unwrap().into_iter().enumerate() {
+        let file = root.join(format!("test{i}.dng"));
+        std::fs::write(&file, bytes).unwrap();
+        paths.push(file.to_string_lossy().to_string());
+    }
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    let ids = import(&mut s, paths.clone());
+    let params = json!({"ids":ids,"mode":"mean","disabled":[3],"align":false,"autoSettings":false,
+        "strokes":[{"source":1,"action":"keep","points":[[0.5,0.4]],"radius":0.15}]});
+    let original = s.execute("merge.stack", &params).unwrap();
+    let file = original["path"].as_str().unwrap();
+    let before = std::fs::read(file).unwrap();
+    s.close_library().unwrap();
+    drop(s);
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    let target = json!({"id":original["id"]});
+    let recipe = s.execute("merge.project", &target).unwrap();
+    assert_eq!(recipe["ids"], json!(ids));
+    assert_eq!(recipe["params"]["disabled"], params["disabled"]);
+    let strokes = |v: &serde_json::Value| serde_json::from_value::<Vec<lightcraft_merge::stack::brush::Stroke>>(v["strokes"].clone()).unwrap();
+    assert_eq!(strokes(&recipe["params"]), strokes(&params));
+    let repeat = s.execute("merge.rebuild", &target).unwrap();
+    assert_eq!(repeat["id"], original["id"]);
+    let revised = s.execute("merge.rebuild", &json!({"id":original["id"],"changes":{"strokes":[],"disabled":[]}})).unwrap();
+    assert_ne!(revised["id"], original["id"]);
+    assert_eq!(std::fs::read(file).unwrap(), before);
+    assert_eq!(s.execute("merge.project", &target).unwrap(), recipe);
+    assert!(s.execute("merge.rebuild", &json!({"id":original["id"],"changes":{"ids":[]}})).is_err());
+    std::fs::copy(&paths[2], &paths[0]).unwrap();
+    let err = s.execute("merge.rebuild", &target).unwrap_err();
+    assert!(err.to_string().contains("changed"), "{err}");
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}

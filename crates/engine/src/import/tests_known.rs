@@ -145,7 +145,7 @@ fn original_pairs_span_import_batches_and_undo_with_the_second_file() {
             sidecar: None,
             placed: None,
         };
-        let prepared = Prepared { scanned: 1, skipped: Default::default(), items: vec![PreparedItem::Ready(Box::new(ready))] };
+        let prepared = Prepared { scanned: 1, skipped: Default::default(), merge_project: None, items: vec![PreparedItem::Ready(Box::new(ready))] };
         commit_prepared(&mut s, &ImportOptions::default(), "2026-01-01", prepared).unwrap()
     };
     let raw = add("album/a.dng", MediaKind::Raw, "DNG").imported[0];

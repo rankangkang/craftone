@@ -60,8 +60,44 @@ fn run_batch(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"merged": merged, "failed": failed}))
 }
 
+fn project(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = super::photo_id(p, "merge.project")?.or_else(|| s.active()).ok_or_else(|| bad("merge.project", "Select a merge master"))?;
+    s.merge_project(id)
+}
+
+fn rebuild(s: &mut Session, p: &Value) -> Result<Value> {
+    let recipe = project(s, p)?;
+    let mut options = recipe["params"].clone();
+    if let Some(changes) = p.get("changes") {
+        let changes = changes.as_object().ok_or_else(|| bad("merge.rebuild", "Expected an object of changes"))?;
+        for (key, value) in changes {
+            if options.get(key).is_none() {
+                return Err(bad("merge.rebuild", format!("Unknown merge option {key}")));
+            }
+            options[key] = value.clone();
+        }
+    }
+    options["ids"] = recipe["ids"].clone();
+    for k in ["preview", "previewPath"] {
+        if let Some(v) = p.get(k) {
+            options[k] = v.clone();
+        }
+    }
+    run(s, recipe["command"].as_str().ok_or_else(|| bad("merge.rebuild", "Missing project type"))?, &options)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(query "merge.project","Read Merge Project",[],None,"{id?} → {command, ids, params}",super::always,project),
+        cmd!(
+            "merge.rebuild",
+            "Rebuild Merge Project",
+            [],
+            None,
+            "{id?, changes?: option overrides, preview=false, previewPath?}",
+            can_merge,
+            rebuild
+        ),
         cmd!(
             "merge.stack",
             "Image Stack",

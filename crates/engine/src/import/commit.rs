@@ -313,6 +313,7 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
                 p.kind = info.kind;
                 p.file_size = info.file_size;
                 p.file_modified = info.file_modified;
+                p.merge_project = prepared.merge_project.clone();
                 p.as_shot_wb = info.as_shot_wb;
                 p.content_hash = info.content_hash;
                 p.embedded_lens = info.embedded_lens.map(Box::new);

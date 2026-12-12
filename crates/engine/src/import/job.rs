@@ -66,6 +66,7 @@ pub struct ImportJob {
 /// The outcome of [`ImportJob::prepare`] for one batch, in file order.
 #[derive(Debug, Default)]
 pub struct Prepared {
+    pub(crate) merge_project: Option<std::sync::Arc<lightcraft_catalog::MergeProject>>,
     pub scanned: usize,
     /// What [`ImportJob::prepare`]'s folder walk left out.
     pub skipped: super::types::Skipped,

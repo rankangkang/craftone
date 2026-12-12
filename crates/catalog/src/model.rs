@@ -337,6 +337,14 @@ pub struct HistoryStep {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MergeProject {
+    pub version: u32,
+    pub command: String,
+    pub sources: Vec<(PhotoId, Option<String>)>,
+    pub params: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Photo {
     pub id: PhotoId,
     pub source: Source,
@@ -351,6 +359,9 @@ pub struct Photo {
     /// Observed on import or reloading the original, independent of catalog edits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_modified: Option<String>,
+    /// Origin of a merged master, retained in the same import record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_project: Option<Arc<MergeProject>>,
     /// ISO 8601 local capture time.
     #[serde(default)]
     pub captured: Option<String>,
@@ -522,6 +533,7 @@ impl Photo {
             height,
             file_size: 0,
             file_modified: None,
+            merge_project: None,
             captured: None,
             imported: imported.to_string(),
             meta: Meta::default(),

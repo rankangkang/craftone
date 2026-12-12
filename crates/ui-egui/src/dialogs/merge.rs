@@ -46,6 +46,7 @@ pub struct MergeDialog {
     pub fill_edges: bool,
     /// HDR panorama: photos per bracket (0 = from EXIF).
     pub bracket: u32,
+    pub max_megapixels: Option<f64>,
 }
 
 impl Default for MergeDialog {
@@ -69,6 +70,7 @@ impl Default for MergeDialog {
             auto_crop: true,
             fill_edges: false,
             bracket: 0,
+            max_megapixels: None,
         }
     }
 }
@@ -187,6 +189,18 @@ pub fn open(app: &mut LightcraftApp, command: &str) -> Result<Value, String> {
     if ids.len() < 2 {
         return Err("select at least 2 photos to merge".into());
     }
+    show_project(app, ids, last_options(app, command))
+}
+
+pub fn reopen(app: &mut LightcraftApp) -> Result<Value, String> {
+    let project = app.session.execute("merge.project", &json!({})).map_err(|e| e.to_string())?;
+    let ids = serde_json::from_value(project["ids"].clone()).map_err(|e| e.to_string())?;
+    let mut opts: MergeDialog = serde_json::from_value(project["params"].clone()).map_err(|e| e.to_string())?;
+    opts.command = project["command"].as_str().ok_or("Missing project type")?.to_owned();
+    show_project(app, ids, opts)
+}
+
+fn show_project(app: &mut LightcraftApp, ids: Vec<PhotoId>, opts: MergeDialog) -> Result<Value, String> {
     app.merge.ids = ids;
     app.merge.error = None;
     // a preview that failed before is tried again, or the dialog would show neither a preview nor its error (#2708)
@@ -198,7 +212,7 @@ pub fn open(app: &mut LightcraftApp, command: &str) -> Result<Value, String> {
     if let Some(t) = app.merge.preview_task.take() {
         t.cancel.store(true, Ordering::Relaxed);
     }
-    app.ui.dialog = Some(crate::state::Dialog::Merge { opts: last_options(app, command) });
+    app.ui.dialog = Some(crate::state::Dialog::Merge { opts });
     Ok(json!({"photos": app.merge.ids.len()}))
 }
 

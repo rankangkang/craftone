@@ -73,6 +73,7 @@
 //! | 17 | original modification time | `Photo.file_modified`, `Op::SetFileModified` |
 //! | 18 | rename a virtual copy | `Op::SetCopyName` |
 //! | 19 | retained earlier edits | `Photo.earlier_edits`, `Op::SetEarlierEdits` |
+//! | 20 | merge project on a master | `Photo.merge_project` |
 //!
 //! Rules:
 //! - **Bump [`VERSION`]** (and add a row above) in the change that adds an [`Op`] variant or a
@@ -117,7 +118,7 @@ pub const LOG: &str = "catalog.log";
 const FORMAT: &str = "lightcraft-catalog";
 /// The catalog format this build writes (and the newest it reads). See the module docs →
 /// *Format versions*; bump it whenever an [`Op`] variant or a serialized field is added.
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 
 /// When [`Journal::wants_snapshot`] says it's time to compact the log.
 #[derive(Clone, Copy, Debug)]

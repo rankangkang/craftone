@@ -77,3 +77,17 @@ Use `exclude` to remove a contribution. The total limit is 65,536 points. The te
 ## Source frames
 
 Uncheck a frame in **Source frames** to recompute without it. Re-enabling restores the frame and any strokes that refer to it. Source positions stay fixed. The first enabled light now sets the reference, so check placement again after changing it. The command accepts `disabled` as an array of one-based positions. The CLI accepts repeated `--disable-frame N`. A disabled source is never decoded or grouped under the result. A selected dark frame must remain enabled. Tests use a deliberately unreadable excluded frame and check stroke suspension and recovery.
+
+## Reopening a master
+
+Select a master made with this version and choose **Photo → Photo Merge → Reopen Merge Project…**. Review the original order, brush strokes, disabled frames, dark selection and merge settings, then change the recipe and merge again. A different recipe generates a separate master. An exact repeat can select the existing master, preserving its edits. Automatic edits applied after import, preview options and grouping do not change the pixel recipe. Sequence delivery needs to be enabled explicitly each time.
+
+This also applies to HDR merges, panoramas and HDR panoramas. Catalog format 20 stores the project on the new photo at import. Back up the library along with the originals. The exported image alone cannot reopen a project in an unrelated library. Older masters without a project still open as regular photos. Reconnect missing sources. When an original has a recorded content hash, the worker verifies its bytes before rendering.
+
+For automation, `merge.project` takes a master `id` or uses the current photo. It returns `command`, ordered `ids` and `params`. Send `merge.rebuild` the same master ID and a `changes` object. Original IDs stay fixed. Both `preview` and `previewPath` are available. For example, this previews the project on photo 40 with the second source disabled.
+
+```json
+{"id":40,"changes":{"disabled":[2]},"preview":true,"previewPath":"check.png"}
+```
+
+The restart test uses generated shifted DNGs to check project identity, unchanged repeats, independent revisions, source replacement and preservation of the original master.

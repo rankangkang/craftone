@@ -269,13 +269,14 @@ fn op_variants_are_versioned() {
             Op::SetEarlierEdits { .. } => 19,
         }
     }
+    /// v20 stores `Photo.merge_project`.
     /// v19: `Photo.earlier_edits`.
     /// v17: `Photo.file_modified`.
     /// v16: `Meta.camera_style`.
     /// v15: original pairs and mask settings.
     /// v14: `Analysis.rank` (v13: Lens Blur in develop settings and mask adjustments; v12: `Catalog.grids` and `SegMask.grid`;
     /// v11: `EmbeddedLens.source`; v10: `Mask.on_photo`; v9: `Photo.preview_checked` and `Op::SetContent.preview_checked`).
-    const NEWEST_FIELDS: u32 = 19;
+    const NEWEST_FIELDS: u32 = 20;
     let newest = since(&Op::PairOriginals { raw: PhotoId(1), jpeg: PhotoId(2), linked: true })
         .max(since(&Op::SetFileModified { id: PhotoId(1), modified: None }))
         .max(since(&Op::SetCopyName { id: PhotoId(1), name: None }))

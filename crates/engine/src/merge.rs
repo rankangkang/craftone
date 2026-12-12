@@ -9,6 +9,7 @@
 //! rendered image (with the deghost overlay when asked) instead of a file.
 
 use std::sync::Arc;
+mod project;
 mod sequence;
 
 use lightcraft_catalog::{PhotoId, Source};
@@ -93,6 +94,7 @@ pub struct MergeJob {
     /// `Some(edge)`: preview at that frame size; `None`: the full-resolution merge.
     pub preview: Option<usize>,
     pub read: ByteReader,
+    project: lightcraft_catalog::MergeProject,
 }
 
 /// What a merge produced.
@@ -277,7 +279,11 @@ impl MergeJob {
                 .collect();
             metadata.caption = Some(format!("Merged from {}", names.join(", ")));
         }
-        metadata.software = Some("LightCraft Photo Merge".into());
+        // Distinct recipes can produce identical pixels. Keep those masters
+        // distinct under content deduplication. Post-import edits, grouping
+        // and preview-only options must not bypass stale-master checks.
+        let signature = lightcraft_preview::hash_bytes(&serde_json::to_vec(&(&self.kind, &self.project.sources)).map_err(err)?);
+        metadata.software = Some(format!("LightCraft Photo Merge {signature}"));
         let dng = lightcraft_merge::write_linear_dng(&image, &color, orientation, &metadata, baseline, samples, &lens).map_err(err)?;
         info["width"] = json!(image.width);
         info["height"] = json!(image.height);
@@ -503,7 +509,8 @@ impl Session {
             Some(r) => r.clone(),
             None => Arc::new(|path: &str| std::fs::read(path).map_err(|e| format!("{path}: {e}"))),
         };
-        Ok(MergeJob { kind, finish, sources, preview: preview.then_some(PREVIEW_EDGE), read })
+        let (project, read) = project::capture(self, &kind, &finish, &sources, read);
+        Ok(MergeJob { kind, finish, sources, preview: preview.then_some(PREVIEW_EDGE), read, project })
     }
 
     /// Write a finished (non-preview) merge next to its first source, import it, select it and
@@ -554,7 +561,7 @@ impl Session {
                 .map_err(|e| EngineError::Other(format!("could not write the merged DNG next to {first}: {e}")))?
                 .to_string_lossy()
                 .to_string();
-            let report = match crate::import::import(self, std::slice::from_ref(&path), crate::import::ImportMode::Add) {
+            let report = match project::import(self, &path, &job.project) {
                 Ok(report) => report,
                 Err(e) => {
                     let _ = std::fs::remove_file(&path);
