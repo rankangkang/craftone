@@ -17,7 +17,10 @@ pub enum Mode {
     Lighten,
     Darken,
     Screen,
+    StarTrails,
 }
+
+pub const MAX_TRAIL_FRAMES: usize = 2048;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -153,6 +156,14 @@ fn contribution(mode: Mode, image: &Rgb32f, valid: &[bool]) -> Plane {
 }
 
 pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> Result<Frame>, progress: &Progress) -> Result<Stack> {
+    if options.mode == Mode::StarTrails {
+        if options.align {
+            return Err(MergeError::Mismatch("Turn off alignment to preserve star motion".into()));
+        }
+        if count > MAX_TRAIL_FRAMES {
+            return Err(MergeError::Mismatch(format!("Use at most {MAX_TRAIL_FRAMES} star trail frames")));
+        }
+    }
     let minimum = if options.mode == Mode::RobustMean { 3 } else { 2 };
     if count < minimum {
         return Err(MergeError::TooFew(count, minimum));
@@ -166,7 +177,11 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
     let mut frames = Vec::new();
     let span = if sample { 0.55 } else { 1.0 };
     let blend = matches!(options.mode, Mode::Add | Mode::Lighten | Mode::Darken | Mode::Screen);
-    let mut weights = if sample || blend { Plane::new(0, 0) } else { contribution(options.mode, &frame.image, &vec![true; frame.image.data.len()]) };
+    let mut weights = if sample || blend || options.mode == Mode::StarTrails {
+        Plane::new(0, 0)
+    } else {
+        contribution(options.mode, &frame.image, &vec![true; frame.image.data.len()])
+    };
     for i in 1..count {
         check(progress, span * i as f32 / count as f32, "Reading stack")?;
         let next = load(i)?;
@@ -185,6 +200,14 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
         check(progress, span * (i as f32 + 0.5) / count as f32, "Combining stack")?;
         if sample {
             frames.push((img, valid));
+            continue;
+        }
+        if options.mode == Mode::StarTrails {
+            frame.image.data.par_iter_mut().zip(&img.data).for_each(|(out, p)| {
+                if align::luma(*p) > align::luma(*out) {
+                    *out = *p;
+                }
+            });
             continue;
         }
         if blend {
@@ -238,6 +261,36 @@ mod tests {
         .frame
         .image
         .get(1, 1)
+    }
+
+    #[test]
+    fn trails_retain_the_brightest_color_across_a_long_ordered_series() {
+        let mut loaded = 0;
+        let trails = Options { mode: Mode::StarTrails, align: false };
+        let star = [0.4, 0.9, 0.6];
+        let background = [0.6, 0.01, 0.02];
+        let image = combine(
+            2048,
+            &trails,
+            |i| {
+                assert_eq!(loaded, i);
+                loaded += 1;
+                Ok(Frame::from_linear_rec2020(
+                    Rgb32f::from_fn(32, 2, |x, y| if x == i / 64 && y == 0 && i % 64 == 63 { star } else { background }),
+                    None,
+                ))
+            },
+            &crate::no_progress,
+        )
+        .unwrap()
+        .frame
+        .image;
+        for x in 0..32 {
+            assert_eq!(image.get(x, 0), star);
+            assert_eq!(image.get(x, 1), background);
+        }
+        assert!(combine(2049, &trails, |_| panic!("should reject before decoding"), &crate::no_progress).is_err());
+        assert!(combine(2, &Options { align: true, ..trails }, |_| panic!("cannot align"), &crate::no_progress).is_err());
     }
 
     #[test]

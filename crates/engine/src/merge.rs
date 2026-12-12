@@ -417,7 +417,11 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
     let kind = match id {
         "merge.stack" => {
             let mode = serde_json::from_value(p.get("mode").cloned().unwrap_or(json!("focus"))).map_err(|e| bad(format!("mode: {e}")))?;
-            let align = p.get("align").map(|a| a.as_bool().ok_or_else(|| bad("Expected a boolean for align".into()))).transpose()?.unwrap_or(true);
+            let align = p
+                .get("align")
+                .map(|a| a.as_bool().ok_or_else(|| bad("Expected a boolean for align".into())))
+                .transpose()?
+                .unwrap_or(mode != stacking::Mode::StarTrails);
             MergeKind::Stack { options: lightcraft_merge::stack::Options { mode, align } }
         }
         "merge.hdr" => MergeKind::Hdr { hdr },

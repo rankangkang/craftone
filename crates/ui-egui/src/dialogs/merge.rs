@@ -165,7 +165,11 @@ pub fn last_options(app: &LightcraftApp, command: &str) -> MergeDialog {
 
 /// Open the merge dialog for the selection, with the options of the last merge of this kind.
 pub fn open(app: &mut LightcraftApp, command: &str) -> Result<Value, String> {
-    let ids = app.session.selected();
+    let mut ids = app.session.selected();
+    if command == "merge.stack" {
+        let order: std::collections::HashMap<_, _> = app.session.visible().iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
+    }
     if ids.len() < 2 {
         return Err("select at least 2 photos to merge".into());
     }
@@ -517,6 +521,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                     (Mode::Lighten, "Lighten"),
                     (Mode::Darken, "Darken"),
                     (Mode::Screen, "Screen"),
+                    (Mode::StarTrails, "Star trails"),
                 ];
                 let label = methods.iter().find(|(mode, _)| *mode == opts.mode).map_or("Method", |(_, label)| *label);
                 let caption = ui.label(crate::i18n::tr("Method"));
@@ -529,7 +534,12 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                     })
                     .response
                     .labelled_by(caption.id);
-                ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));
+                if opts.mode == Mode::StarTrails {
+                    opts.align = false;
+                    ui.label(crate::i18n::tr("Fixed camera · up to 2048 frames in grid order"));
+                } else {
+                    ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));
+                }
             }
             if opts.is_hdr() {
                 ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));

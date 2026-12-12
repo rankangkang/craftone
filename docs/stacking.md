@@ -33,3 +33,9 @@ Use `add` for additive multiple exposures. Each valid frame adds its linear valu
 ## Other blend modes
 
 `lighten` keeps each channel maximum, `darken` keeps the minimum and `screen` multiplies the remaining headroom of each input. Screen bounds the channels to the unit interval. The equations follow [W3C separable blend modes](https://www.w3.org/TR/compositing-1/#blendingseparable) applied here in linear light. Tests vary which frame supplies each channel and reverse the input order.
+
+## Star trails
+
+Use `starTrails` for 2 to 2048 exposures from a fixed camera. The desktop starts in grid order, with any hidden selections at the end. The CLI follows its argument order. Sort chronologically first. Alignment is off because [apparent movement across the sky](https://www.nikonusa.com/learn-and-explore/c/tips-and-techniques/photographing-the-night-sky-star-trails) is the desired signal. The brightest sample at each position supplies all three channels together. Foreground lights and aircraft also accumulate.
+
+A generated 2048-frame series checks sequential reading through the last frame, preservation of star color and a stationary background. The resolution is deliberately small. This exercises the frame limit, without establishing throughput for full-size files.
