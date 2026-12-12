@@ -362,11 +362,19 @@ pub struct SliderOut {
 /// (comma or point) or `5600 K`, on the control's steps and clamped to its range. `None` when it
 /// isn't a finite number, so the slider keeps its value.
 pub fn typed_value(spec: &ControlSpec, text: &str) -> Option<f64> {
-    let t = text.trim().replace(',', ".");
-    let t = t.trim_end_matches(|c: char| c == '%' || c == 'K' || c == 'k' || c.is_whitespace());
-    let v: f64 = t.parse().ok().filter(|v: &f64| v.is_finite())?;
+    let v = numeric_input(text)?;
     let step = spec.step.max(1e-9);
     Some(((v / step).round() * step).clamp(spec.min, spec.max))
+}
+
+fn numeric_input(text: &str) -> Option<f64> {
+    let t = text.trim().replace(',', ".");
+    let t = t.trim_end_matches(|c: char| c == '%' || c == 'K' || c == 'k' || c.is_whitespace());
+    t.parse().ok().filter(|v: &f64| v.is_finite())
+}
+
+fn invalid_draft(spec: &ControlSpec, text: &str) -> bool {
+    numeric_input(text).is_none_or(|value| !(spec.min..=spec.max).contains(&value))
 }
 
 /// A slider's value as shown next to its label.
@@ -516,6 +524,13 @@ pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, 
         if enabled && (value_resp.hovered() || scrub.is_some()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
+    }
+    if workspace
+        && let Some((text, _, _)) = &typing
+        && invalid_draft(spec, text)
+    {
+        show_input_range(ui, &t, &g);
+        return out;
     }
     let ring = THUMB_RING;
     let tx = g.to_x(v);
@@ -717,6 +732,23 @@ fn scrub_value(ui: &mut Ui, g: &SliderLayout, value_resp: &Response, mut pos: f6
     }
 }
 
+/// Put the correction in the track slot so an error never moves adjacent sliders.
+fn show_input_range(ui: &mut Ui, t: &Tokens, g: &SliderLayout) {
+    let range = format!("{} … {}", g.spec.min, g.spec.max);
+    let hint = crate::i18n::tr_format!("Enter a number from {min} to {max}. Esc cancels.", min = g.spec.min, max = g.spec.max);
+    let r = g.track_rect;
+    ui.painter().rect_stroke(g.value_rect.expand(1.), 2., Stroke::new(1., t.caution), StrokeKind::Inside);
+    let text = format!("!  {range}  ·  Esc");
+    let galley = one_line(ui.painter(), &text, t.semibold(11.), t.text, r.width());
+    ui.painter().galley(r.center() - galley.size() / 2., galley, t.text);
+    let response = ui.interact(r, g.id.with("range-error"), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &hint));
+    register_response(format!("sliderError:{}", g.spec.id), r, &response);
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    ui.ctx().accesskit_node_builder(g.field_id(), |node| node.set_description(hint.clone()));
+    response.on_hover_text(hint);
+}
+
 /// The text field over the readout while a value is typed. Returns the draft to keep, if the edit goes on.
 fn edit_value(ui: &mut Ui, t: &Tokens, g: &SliderLayout, draft: Draft, out: &mut SliderOut) -> Option<Draft> {
     let (mut text, frames, pressed) = draft;
@@ -741,7 +773,11 @@ fn edit_value(ui: &mut Ui, t: &Tokens, g: &SliderLayout, draft: Draft, out: &mut
         .select_on_focus(true)
         .begin_edit(frames == 0)
         .show(&mut child);
-    if (frames < 2 || opening_release) && !matches!(field.ending, Some(crate::text_field::Ending::Return | crate::text_field::Ending::Escape)) {
+    let invalid = crate::workspace::in_workspace(ui.ctx()) && g.enabled && invalid_draft(g.spec, &text);
+    let retry = invalid && field.ending == Some(crate::text_field::Ending::Return);
+    if retry
+        || ((frames < 2 || opening_release) && !matches!(field.ending, Some(crate::text_field::Ending::Return | crate::text_field::Ending::Escape)))
+    {
         field.response.request_focus();
         let draft = (text, frames.saturating_add(1), pressed);
         ui.data_mut(|m| m.insert_temp(g.typing_id(), draft.clone()));
@@ -749,7 +785,7 @@ fn edit_value(ui: &mut Ui, t: &Tokens, g: &SliderLayout, draft: Draft, out: &mut
     }
     if field.ending.is_some() || !field.editing || !g.enabled {
         // Esc (or the slider turning off) keeps the old value; Return or clicking away applies
-        let cancelled = !g.enabled || field.cancelled();
+        let cancelled = !g.enabled || field.cancelled() || invalid;
         if crate::workspace::in_workspace(ui.ctx())
             && matches!(field.ending, Some(crate::text_field::Ending::Return | crate::text_field::Ending::Escape))
         {

@@ -670,3 +670,41 @@ fn preset_search_reveals_matches_inside_closed_groups_and_restores_disclosure() 
     assert!(visible(&h, &header));
     assert!(!visible(&h, &row));
 }
+
+#[test]
+fn invalid_readouts_cannot_clamp_a_batch_or_steal_focus_on_tab() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_cloned()[..2].to_vec();
+    app.run("library.select", json!({"ids":ids,"active":ids[0]})).unwrap();
+    app.run("develop.autoSync", json!({"on":true})).unwrap();
+    app.run("workspace.develop", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    let values = |h: &Headless| ids.iter().map(|id| h.app.session.develop_of(*id).unwrap().light.exposure).collect::<Vec<_>>();
+    let before = values(&h);
+    let undo = h.app.session.undo.len();
+    let field = crate::text_field::id("sliderField:light.exposure");
+    h.step();
+    for bad in ["99", "xx"] {
+        request(&mut h, "ui.clickWidget", json!({"id":"sliderValue:light.exposure"}));
+        request(&mut h, "ui.text", json!({"text":bad}));
+        request(&mut h, "ui.key", json!({"key":"Enter"}));
+        h.step();
+        assert_eq!(values(&h), before);
+        assert_eq!(h.app.session.undo.len(), undo);
+        assert!(h.view.ctx.memory(|m| m.has_focus(field)));
+        assert!(h.app.widgets.iter().any(|(id, _)| id == "sliderError:light.exposure"));
+        request(&mut h, "ui.key", json!({"key":if bad=="xx" {"Tab"} else {"Escape"}}));
+        h.step();
+        assert!(!h.view.ctx.memory(|m| m.has_focus(field)));
+        assert_eq!(values(&h), before);
+    }
+    request(&mut h, "ui.clickWidget", json!({"id":"sliderValue:light.exposure"}));
+    request(&mut h, "ui.text", json!({"text":"-123"}));
+    request(&mut h, "ui.key", json!({"key":"Enter"}));
+    request(&mut h, "ui.key", json!({"key":"A","cmd":true}));
+    request(&mut h, "ui.text", json!({"text":"1,25"}));
+    request(&mut h, "ui.key", json!({"key":"Enter"}));
+    assert!(values(&h).iter().all(|v| *v > 0.));
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(values(&h), before);
+}
