@@ -95,6 +95,7 @@ USAGE:
         --deghost none|low|medium|high   --no-align   --bracket N (HDR panorama)
         --projection auto|spherical|cylindrical|perspective   --boundary-warp 0..100
         --auto-crop   --fill-edges   --no-auto-settings
+        --inspect-source N   compare the Nth source at 100% (requires --preview)
         --preview OUT.png   only render a ≤ 1024 px preview (nothing written next to the files)
   lightcraft-cli synth-merge hdr|panorama -o DIR
       Write synthetic merge inputs (procedural scene; bracketed DNGs or overlapping PNG views).
@@ -454,6 +455,9 @@ fn merge(args: &[String]) -> Result<(), String> {
             "--disable-frame" if cmd == "merge.stack" => {
                 let n = take_value(args, &mut i, "--disable-frame")?.parse::<usize>().map_err(|e| e.to_string())?;
                 p.entry("disabled").or_insert_with(|| json!([])).as_array_mut().ok_or("Expected frame numbers")?.push(json!(n));
+            }
+            "--inspect-source" if cmd != "merge.hdrBatch" => {
+                p.insert("inspectSource".into(), json!(take_value(args, &mut i, "--inspect-source")?.parse::<usize>().map_err(|e| e.to_string())?));
             }
             "--sequence" if cmd == "merge.stack" => {
                 p.insert("sequence".into(), json!(true));

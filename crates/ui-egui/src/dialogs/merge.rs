@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
+mod inspection;
 mod source_brush;
 
 /// The dialog's options (also the parameters of the `merge.*` commands).
@@ -47,6 +48,8 @@ pub struct MergeDialog {
     /// HDR panorama: photos per bracket (0 = from EXIF).
     pub bracket: u32,
     pub max_megapixels: Option<f64>,
+    #[serde(skip)]
+    pub inspect_source: Option<usize>,
 }
 
 impl Default for MergeDialog {
@@ -71,6 +74,7 @@ impl Default for MergeDialog {
             fill_edges: false,
             bracket: 0,
             max_megapixels: None,
+            inspect_source: None,
         }
     }
 }
@@ -117,6 +121,7 @@ pub struct MergeTask {
 #[derive(Default)]
 pub struct MergeState {
     brush: source_brush::Brush,
+    inspect: inspection::Inspect,
     pub preview_task: Option<MergeTask>,
     pub final_task: Option<MergeTask>,
     /// The latest preview (texture, size, its options, stats) and the latest error.
@@ -146,7 +151,10 @@ impl MergeState {
 
 fn spawn(app: &LightcraftApp, options: &MergeDialog, ids: &[PhotoId], preview: bool) -> Result<MergeTask, String> {
     let (kind, finish) = lightcraft_engine::merge::parse(&options.command, &options.params()).map_err(|e| e.to_string())?;
-    let job = app.session.plan_merge(kind, finish, ids, preview).map_err(|e| e.to_string())?;
+    let mut job = app.session.plan_merge(kind, finish, ids, preview).map_err(|e| e.to_string())?;
+    if preview {
+        job.inspect_source = options.inspect_source;
+    }
     let progress = Arc::new(Mutex::new((0.0, "Starting".to_string())));
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = channel();
@@ -209,6 +217,7 @@ fn show_project(app: &mut LightcraftApp, ids: Vec<PhotoId>, opts: MergeDialog) -
     app.merge.preview_pixels = None;
     app.merge.zoom = None;
     app.merge.brush = Default::default();
+    app.merge.inspect = Default::default();
     if let Some(t) = app.merge.preview_task.take() {
         t.cancel.store(true, Ordering::Relaxed);
     }
@@ -309,6 +318,7 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
             }
         }
         None => {
+            app.merge.inspect = Default::default();
             if let Some(t) = app.merge.preview_task.take() {
                 t.cancel.store(true, Ordering::Relaxed);
             }
@@ -318,6 +328,8 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
         match t.rx.try_recv() {
             Ok(Ok(out)) => {
                 let Some(t) = app.merge.preview_task.take() else { return };
+                app.merge.inspect.images = out.comparison;
+                app.merge.inspect.size = [0; 2];
                 if let Some(mut img) = out.preview {
                     // shown through the monitor profile like every other preview
                     if let Some(d) = app.renderer.display()
@@ -483,7 +495,9 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
             let (rect, resp) = ui.allocate_exact_size(box_size, egui::Sense::click_and_drag());
             ui.painter().rect_filled(rect, 4.0, t.canvas);
             crate::widgets::register(ui, "merge.preview", rect);
-            if let Some((tex, size, _, _)) = &app.merge.preview {
+            if app.merge.inspect.images.is_some() {
+                inspection::draw(app, ui, &resp, rect);
+            } else if let Some((tex, size, _, _)) = &app.merge.preview {
                 let (tex, size) = (tex.id(), *size);
                 let (r, zoom) = preview_rect(rect, size, ui.ctx().pixels_per_point(), app.merge.zoom);
                 app.merge.zoom = zoom;
@@ -538,6 +552,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
             ui.set_width(236.0);
             egui::ScrollArea::vertical().max_height(402.0).id_salt("merge-options").auto_shrink([false, true]).show(ui, |ui| {
                 ui.set_width(220.0);
+                inspection::controls(app, ui, opts);
                 if opts.is_pano() {
                     ui.label(egui::RichText::new(crate::i18n::tr("Projection")).color(t.text_label));
                     for (v, l) in
@@ -617,7 +632,9 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                     if !opts.disabled.is_empty() {
                         ui.label(crate::i18n::tr_format!("{} frames disabled", opts.disabled.len()));
                     }
-                    app.merge.brush.controls(ui, opts, app.merge.ids.len(), name);
+                    if opts.inspect_source.is_none() {
+                        app.merge.brush.controls(ui, opts, app.merge.ids.len(), name);
+                    }
                     let caption = ui.label(crate::i18n::tr("Dark frame"));
                     let combo = crate::widgets::combo_box("darkFrame")
                         .width(190.0)

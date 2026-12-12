@@ -91,3 +91,9 @@ For automation, `merge.project` takes a master `id` or uses the current photo. I
 ```
 
 The restart test uses generated shifted DNGs to check project identity, unchanged repeats, independent revisions, source replacement and preservation of the original master.
+
+## Inspecting detail
+
+Choose **Compare at 100%** and select a source in any merge dialog. Choose a starting point by zooming the regular preview first. The left pane shows source pixels, the right shows master pixels. Drag either pane or use arrow keys with focus on the comparison. Both centers track the same point through registration. The source is shown at its own pixel scale, so rotation and magnification differences remain visible. Empty margins indicate missing coverage. A failed alignment retains original positions. The inspection uses the uncropped master and can require substantially more memory than the regular preview. Panning reuses the in-memory pair.
+
+Send `preview: true`, `inspectSource` (one-based) and an optional normalized `center` to a merge command. `previewPath` writes two native-pixel crops side by side. `sourcePoint` is null outside coverage. The CLI accepts `--inspect-source N --preview detail.png`. Full inspection never delivers a master or sequence. Tests compare individual samples, pan both panes with synthetic pointer input and map a projected panorama back to the middle camera.

@@ -9,7 +9,9 @@
 //! rendered image (with the deghost overlay when asked) instead of a file.
 
 use std::sync::Arc;
+mod inspect;
 mod project;
+pub use inspect::Comparison;
 mod sequence;
 
 use lightcraft_catalog::{PhotoId, Source};
@@ -93,6 +95,8 @@ pub struct MergeJob {
     pub sources: Vec<(PhotoId, String)>,
     /// `Some(edge)`: preview at that frame size; `None`: the full-resolution merge.
     pub preview: Option<usize>,
+    /// Optional 1-based source number for full-size inspection.
+    pub inspect_source: Option<usize>,
     pub read: ByteReader,
     project: lightcraft_catalog::MergeProject,
 }
@@ -103,6 +107,7 @@ pub struct MergeOutput {
     pub dng: Vec<u8>,
     /// Rendered preview (previews only).
     pub preview: Option<Rgba8>,
+    pub comparison: Option<Box<Comparison>>,
     /// Auto-crop rectangle (normalised x, y, w, h) for panoramas.
     pub crop: Option<[f64; 4]>,
     /// Statistics for the caller (exposures, alignment, projection, …).
@@ -143,6 +148,20 @@ impl MergeJob {
 
     /// Run the merge. `progress(fraction, stage)` returns false to cancel.
     pub fn run(&self, progress: &ProgressFn) -> std::result::Result<MergeOutput, String> {
+        if let Some(n) = self.inspect_source {
+            if self.preview.is_none() || n == 0 || n > self.sources.len() {
+                return Err("Choose an available preview source".into());
+            }
+            let mut full = self.clone();
+            full.preview = None;
+            full.finish.sequence = false;
+            return full.run_inner(progress, Some(n - 1));
+        }
+        self.run_inner(progress, None)
+    }
+
+    fn run_inner(&self, progress: &ProgressFn, inspect: Option<usize>) -> std::result::Result<MergeOutput, String> {
+        let mut registration = inspect::Registration::default();
         if self.sources.len() < self.kind.min_photos() {
             return Err(format!("select at least {} photos", self.kind.min_photos()));
         }
@@ -180,6 +199,10 @@ impl MergeJob {
                 let r = stacking::combine_with(self.sources.len(), options, load, &sub(0.0, 0.9), observe).map_err(|e| {
                     if let Some(seq) = &sequence { format!("{e}. {} PNG files written to {}", seq.written, seq.path().display()) } else { err(e) }
                 })?;
+                if let Some(index) = inspect {
+                    let k = r.used.iter().position(|i| *i == index).ok_or("Select an enabled light frame for inspection")?;
+                    registration.h = r.alignments[k].h;
+                }
                 let f = r.frame;
                 lens = f.lens;
                 let unaligned = if options.align { r.alignments.iter().skip(1).filter(|a| a.model == "identity").count() } else { 0 };
@@ -192,6 +215,9 @@ impl MergeJob {
                 let frames = self.load(false, progress, (0.0, 0.3))?;
                 let p = sub(0.3, 0.9);
                 let mut r = lightcraft_merge::merge_hdr(frames, hdr, &p).map_err(err)?;
+                if let Some(i) = inspect {
+                    registration.h = r.alignments[i].h;
+                }
                 lens = std::mem::take(&mut r.lens);
                 let info = json!({
                     "reference": self.sources[r.reference].0.0,
@@ -206,6 +232,9 @@ impl MergeJob {
                 let p = sub(0.25, 0.9);
                 let fit = fit_in_memory(pano, pixels(&frames), crate::memory::total_ram());
                 let r = lightcraft_merge::stitch(frames, &fit, &p).map_err(err)?;
+                if let Some(i) = inspect {
+                    registration.panorama(&r, i)?;
+                }
                 let info = pano_info(&r, &self.sources, pano, &fit);
                 (
                     r.image,
@@ -233,6 +262,11 @@ impl MergeJob {
                     let set: Vec<Frame> = it.by_ref().take(b).collect();
                     let p = sub(0.2 + 0.4 * g as f32 / groups as f32, 0.2 + 0.4 * (g + 1) as f32 / groups as f32);
                     let r = lightcraft_merge::merge_hdr(set, hdr, &p).map_err(err)?;
+                    if let Some(i) = inspect
+                        && i / b == g
+                    {
+                        registration.h = r.alignments[i % b].h;
+                    }
                     let mut f = Frame {
                         image: r.radiance,
                         clip: f32::INFINITY,
@@ -251,6 +285,9 @@ impl MergeJob {
                 let p = sub(0.6, 0.9);
                 let fit = fit_in_memory(pano, pixels(&merged), crate::memory::total_ram());
                 let r = lightcraft_merge::stitch(merged, &fit, &p).map_err(err)?;
+                if let Some(i) = inspect {
+                    registration.panorama(&r, i / b)?;
+                }
                 let mut info = pano_info(&r, &self.sources, pano, &fit);
                 info["bracket"] = json!(b);
                 (
@@ -287,12 +324,39 @@ impl MergeJob {
         let dng = lightcraft_merge::write_linear_dng(&image, &color, orientation, &metadata, baseline, samples, &lens).map_err(err)?;
         info["width"] = json!(image.width);
         info["height"] = json!(image.height);
-        let preview = match self.preview {
-            Some(edge) => Some(render_preview(&dng, edge, self.finish.auto_settings, crop, ghost.as_ref().filter(|_| self.finish.show_overlay))?),
-            None => None,
+        let edge = image.width.max(image.height);
+        if inspect.is_some() && image.data.len().saturating_mul(88) > merge_memory(crate::memory::total_ram()) as usize {
+            return Err("Not enough memory for full-size inspection".into());
+        }
+        drop(image);
+        let comparison = if let Some(i) = inspect {
+            if !progress(0.93, "Rendering full-size comparison") {
+                return Err("cancelled".into());
+            }
+            let master = render_preview(&dng, edge, self.finish.auto_settings, None, None)?;
+            if !progress(0.96, "Rendering source") {
+                return Err("cancelled".into());
+            }
+            let cmp = Comparison::load(self, i, master, registration)?;
+            info["inspectSource"] = json!(i + 1);
+            info["sourceSize"] = json!([cmp.source.width, cmp.source.height]);
+            info["masterSize"] = json!([cmp.master.width, cmp.master.height]);
+            Some(Box::new(cmp))
+        } else {
+            None
         };
-        progress(1.0, "Done");
-        Ok(MergeOutput { dng, preview, crop, info })
+        let preview = if let Some(cmp) = &comparison {
+            Some(cmp.view([0.5, 0.5], [260, 360]))
+        } else {
+            match self.preview {
+                Some(edge) => Some(render_preview(&dng, edge, self.finish.auto_settings, crop, ghost.as_ref().filter(|_| self.finish.show_overlay))?),
+                None => None,
+            }
+        };
+        if !progress(1.0, "Done") {
+            return Err("cancelled".into());
+        }
+        Ok(MergeOutput { dng, preview, crop, info, comparison })
     }
 }
 
@@ -510,7 +574,7 @@ impl Session {
             None => Arc::new(|path: &str| std::fs::read(path).map_err(|e| format!("{path}: {e}"))),
         };
         let (project, read) = project::capture(self, &kind, &finish, &sources, read);
-        Ok(MergeJob { kind, finish, sources, preview: preview.then_some(PREVIEW_EDGE), read, project })
+        Ok(MergeJob { kind, finish, sources, preview: preview.then_some(PREVIEW_EDGE), inspect_source: None, read, project })
     }
 
     /// Write a finished (non-preview) merge next to its first source, import it, select it and

@@ -216,6 +216,13 @@ fn panorama_command_with_auto_crop() {
     }
     let mut s = Session::new().with_fs();
     let ids = import(&mut s, paths);
+    let inspect =
+        s.execute("merge.panorama", &json!({"ids":ids,"projection":"cylindrical","boundaryWarp":50.0,"preview":true,"inspectSource":2})).unwrap();
+    for axis in 0..2 {
+        let at = inspect["sourcePoint"][axis].as_f64().unwrap() / inspect["sourceSize"][axis].as_f64().unwrap();
+        assert!((0.35..0.65).contains(&at), "{inspect}");
+    }
+    assert_eq!(s.catalog.photos().count(), ids.len());
     let r = s.execute("merge.panorama", &json!({"ids": ids, "projection": "cylindrical", "autoCrop": true, "autoSettings": false})).unwrap();
     assert_eq!(r["projection"], "cylindrical");
     assert_eq!(r["used"].as_array().unwrap().len(), 3);
@@ -413,4 +420,45 @@ fn saved_project_reopens_with_brush_and_exclusions_and_rebuilds_a_new_master() {
     assert!(err.to_string().contains("changed"), "{err}");
     drop(s);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn native_inspection_keeps_pixel_scale_and_maps_the_chosen_source_without_writing_a_master() {
+    let dir = temp_dir("inspect");
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(1200, 800, &[-0.5, 0.0, 0.5]).unwrap().into_iter().enumerate() {
+        let file = dir.join(format!("input{i}.dng"));
+        std::fs::write(&file, bytes).unwrap();
+        paths.push(file.to_string_lossy().to_string());
+    }
+    let mut s = Session::new().with_fs();
+    let ids = import(&mut s, paths);
+    let png = dir.join("compare.png");
+    let result = s
+        .execute(
+            "merge.stack",
+            &json!({"ids":ids,"mode":"starTrails","sequence":true,"inspectSource":2,"center":[0.25,0.4],"preview":true,"previewPath":png}),
+        )
+        .unwrap();
+    assert_eq!(result["masterSize"], json!([1200, 800]));
+    assert_eq!(result["sourceSize"], result["masterSize"]);
+    assert!(result["sequencePath"].is_null());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), ids.len() + 1);
+    assert_eq!(s.catalog.photos().count(), ids.len());
+    let cmp = lightcraft_merge::load_frame(&std::fs::read(png).unwrap(), None, true).unwrap();
+    assert_eq!(cmp.width(), cmp.height() * 2);
+    let (kind, finish) = crate::merge::parse("merge.hdr", &json!({"align":false,"autoSettings":false})).unwrap();
+    let ids: Vec<_> = ids.iter().map(|&id| lightcraft_catalog::PhotoId(id)).collect();
+    let mut job = s.plan_merge(kind, finish, &ids, true).unwrap();
+    job.inspect_source = Some(1);
+    let pair = job.run(&|_, _| true).unwrap().comparison.unwrap();
+    let center = [0.25, 0.5];
+    let view = pair.view(center, [64, 32]);
+    for i in 0..20 {
+        assert_eq!(view.get(32 + i, 16), pair.source.get(300 + i, 400));
+        assert_eq!(view.get(96 + i, 16), pair.master.get(300 + i, 400));
+    }
+    job.inspect_source = Some(0);
+    assert!(job.run(&|_, _| true).is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }

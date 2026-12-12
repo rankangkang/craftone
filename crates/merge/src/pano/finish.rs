@@ -63,34 +63,73 @@ fn edges(alpha: &Plane, vertical: bool) -> Option<(Vec<f64>, Vec<f64>)> {
     Some((smooth(&lo), smooth(&hi)))
 }
 
-fn stretch(img: &Rgb32f, alpha: &Plane, amount: f64, vertical: bool) -> (Rgb32f, Plane) {
-    let Some((lo, hi)) = edges(alpha, vertical) else { return (img.clone(), alpha.clone()) };
+/// Coordinates of the two one-dimensional resampling passes. Keep only
+/// edge profiles to map an inspection point back onto the panorama.
+#[derive(Clone, Debug, Default)]
+pub struct BoundaryMap {
+    vertical: Option<Axis>,
+    horizontal: Option<Axis>,
+}
+#[derive(Clone, Debug)]
+struct Axis {
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+    len: f64,
+    amount: f64,
+}
+impl Axis {
+    fn source(&self, i: usize, p: f64) -> f64 {
+        let t = p / self.len;
+        let src = self.lo[i] + t * (self.hi[i] - self.lo[i]);
+        (1.0 - self.amount) * p + self.amount * src
+    }
+    fn at(&self, u: f64, p: f64) -> f64 {
+        let idx = (u - 0.5).clamp(0.0, (self.lo.len() - 1) as f64);
+        let (a, b) = (idx.floor() as usize, idx.ceil() as usize);
+        self.source(a, p) * (1.0 - idx.fract()) + self.source(b, p) * idx.fract()
+    }
+}
+impl BoundaryMap {
+    pub fn original(&self, x: f64, y: f64) -> (f64, f64) {
+        let x = self.horizontal.as_ref().map_or(x, |axis| axis.at(y, x));
+        let y = self.vertical.as_ref().map_or(y, |axis| axis.at(x, y));
+        (x, y)
+    }
+}
+
+fn stretch(img: &Rgb32f, alpha: &Plane, amount: f64, vertical: bool) -> (Rgb32f, Plane, Option<Axis>) {
+    let Some((lo, hi)) = edges(alpha, vertical) else { return (img.clone(), alpha.clone(), None) };
     let (w, h) = (img.width, img.height);
     let len = if vertical { h } else { w } as f64;
+    let axis = Axis { lo, hi, len, amount };
     let mut out = Rgb32f::new(w, h);
     let mut oa = Plane::new(w, h);
     out.data.par_chunks_mut(w).zip(oa.data.par_chunks_mut(w)).enumerate().for_each(|(y, (row, arow))| {
         for x in 0..w {
             let (i, k) = if vertical { (x, y) } else { (y, x) };
-            let t = (k as f64 + 0.5) / len;
-            let src = lo[i] + t * (hi[i] - lo[i]);
-            let s = (1.0 - amount) * (k as f64 + 0.5) + amount * src;
+            let s = axis.source(i, k as f64 + 0.5);
             let (sx, sy) = if vertical { (x as f32 + 0.5, s as f32) } else { (s as f32, y as f32 + 0.5) };
             row[x] = img.sample_lanczos3(sx, sy);
             arow[x] = crate::features::bilinear(alpha, sx, sy);
         }
     });
-    (out, oa)
+    (out, oa, Some(axis))
 }
 
 /// Boundary warp by `amount` (0..1).
 pub fn boundary_warp(img: &Rgb32f, alpha: &Plane, amount: f64) -> (Rgb32f, Plane) {
+    let (i, a, _) = with_mapping(img, alpha, amount);
+    (i, a)
+}
+
+pub(super) fn with_mapping(img: &Rgb32f, alpha: &Plane, amount: f64) -> (Rgb32f, Plane, BoundaryMap) {
     if amount <= 0.0 {
-        return (img.clone(), alpha.clone());
+        return (img.clone(), alpha.clone(), BoundaryMap::default());
     }
     let amount = amount.min(1.0);
-    let (i1, a1) = stretch(img, alpha, amount, true);
-    stretch(&i1, &a1, amount, false)
+    let (i1, a1, vertical) = stretch(img, alpha, amount, true);
+    let (i, a, horizontal) = stretch(&i1, &a1, amount, false);
+    (i, a, BoundaryMap { horizontal, vertical })
 }
 
 /// Largest axis-aligned rectangle where `alpha ≥ 0.999`: (x, y, w, h) in pixels.
