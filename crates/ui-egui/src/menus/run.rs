@@ -269,6 +269,9 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
         let ctx = app.tasks.repaint.clone().unwrap_or_default();
         return Some(crate::lightroom_import::command(app, id, p, &ctx));
     }
+    if let Some(result) = crate::transfer::command(app, id, p, None) {
+        return Some(result);
+    }
     if id == "develop.auto" {
         return Some(crate::auto_settings::command(app, p));
     }

@@ -158,3 +158,48 @@ fn auto_sync_warns_once_and_manual_preview_identifies_the_conflicting_photo() {
     assert!(rows.iter().any(|r| r["photo"] == 3 && r["masks"]["added"] == 1));
     assert_eq!(s.execute("develop.sync", &groups).unwrap()["local"], preview["local"]);
 }
+
+#[test]
+fn transfer_cancel_or_version_conflict_writes_nothing_to_any_target() {
+    use crate::{activity::Cancel, cmd::prepare_transfer};
+    use std::sync::{Arc, atomic::AtomicBool};
+    let mut s = demo();
+    select(&mut s, &[1]);
+    s.execute("mask.add", &json!({"kind":"linear"})).unwrap();
+    s.execute("spot.add", &json!({"points":[[0.5,0.5]]})).unwrap();
+    select(&mut s, &[1, 2, 3]);
+    let p = json!({"groups":["spots","masks"]});
+    let original = s.develop_of(PhotoId(3)).unwrap();
+    let count = s.commits();
+    let plan = prepare_transfer(&mut s, "develop.sync", &p).unwrap();
+    let task = s.activity.start("transfer", "test", Cancel::Flag(Arc::new(AtomicBool::new(true))));
+    assert!(plan.run(Some(&task.handle())).is_err());
+    assert_eq!(s.commits(), count);
+    let done = prepare_transfer(&mut s, "develop.sync", &p).unwrap().run(None).unwrap();
+    select(&mut s, &[2]);
+    s.execute("mask.add", &json!({"kind":"brush"})).unwrap();
+    let changed = s.develop_of(PhotoId(2)).unwrap();
+    assert!(done.apply(&mut s).is_err());
+    assert_eq!(s.develop_of(PhotoId(2)).unwrap(), changed);
+    assert_eq!(s.develop_of(PhotoId(3)).unwrap(), original);
+    select(&mut s, &[1, 2, 3]);
+    let done = prepare_transfer(&mut s, "develop.sync", &p).unwrap().run(None).unwrap();
+    let r = s.execute_fn("develop.sync", |s| done.apply(s)).unwrap();
+    assert_eq!(r["changed"], 2);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.develop_of(PhotoId(2)).unwrap(), changed);
+    assert_eq!(s.develop_of(PhotoId(3)).unwrap(), original);
+}
+
+#[test]
+fn recopy_invalidates_a_prepared_paste_even_when_only_the_clipboard_changed() {
+    let mut s = demo();
+    select(&mut s, &[1]);
+    s.execute("mask.add", &json!({"kind":"linear"})).unwrap();
+    s.execute("develop.copy", &json!({"groups":["masks"]})).unwrap();
+    select(&mut s, &[2]);
+    let done = crate::cmd::prepare_transfer(&mut s, "develop.paste", &json!({})).unwrap().run(None).unwrap();
+    s.execute("develop.copy", &json!({"groups":["masks"]})).unwrap();
+    assert!(done.apply(&mut s).is_err());
+    assert!(s.develop_of(PhotoId(2)).unwrap().masks.is_empty());
+}

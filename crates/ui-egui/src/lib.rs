@@ -97,6 +97,7 @@ mod auto_settings;
 mod caches;
 mod clock;
 mod services;
+mod transfer;
 
 #[cfg(test)]
 use app::{import_tick_allowed, sam_download_ended, shot_ready};

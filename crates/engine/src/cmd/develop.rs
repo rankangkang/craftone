@@ -29,7 +29,7 @@ fn section_param(p: &Value, c: &str) -> Result<Section> {
     serde_json::from_value(v).map_err(|e| bad(c, e.to_string()))
 }
 
-fn groups_param(p: &Value, c: &str) -> Result<Option<Vec<SettingsGroup>>> {
+pub(super) fn groups_param(p: &Value, c: &str) -> Result<Option<Vec<SettingsGroup>>> {
     match p.get("groups") {
         None | Some(Value::Null) => Ok(None),
         Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| bad(c, format!("invalid `groups`: {e}"))),
@@ -1172,17 +1172,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Some("Cmd+Alt+V"),
             "{ids?, localMode?: merge|replace, preview?: bool, groups?: [settingsGroup] (default: the copy groups)} — from the photo that was active before this one",
             has_active,
-            |s, p| {
-                let c = "develop.pastePrevious";
-                let prev =
-                    s.previous_active.filter(|id| s.catalog.photo(*id).is_some_and(|ph| !ph.deleted)).ok_or_else(|| bad(c, "no previous photo"))?;
-                let groups = groups_param(p, c)?.unwrap_or_else(|| s.copy_groups.clone());
-                let (partial, origin) = super::transfer::copy(s, prev, &groups);
-                let ids = s.targets(p)?.into_iter().filter(|id| *id != prev).collect();
-                let mut result = super::transfer::apply(s, ids, partial, origin, p, c, "Paste from Previous")?;
-                result["from"] = json!(prev.0);
-                Ok(result)
-            }
+            |s, p| super::transfer::apply(s, p, "develop.pastePrevious")
         ),
         cmd!(
             "develop.paste",
@@ -1191,18 +1181,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Some("Cmd+V"),
             "{ids?, localMode?: merge|replace, preview?: bool, groups?: [settingsGroup] (paste only these of the copied groups)}",
             has_clipboard,
-            |s, p| {
-                let c = "develop.paste";
-                let mut clip = s.clipboard.clone().unwrap_or_default();
-                if let Some(only) = groups_param(p, c)? {
-                    // the clipboard holds whole groups: rebuild it with just the chosen (copied) ones
-                    let only: Vec<_> = only.into_iter().filter(|g| s.copy_groups.contains(g)).collect();
-                    let full = lightcraft_develop::apply_partial(&DevelopSettings::default(), &clip, 1.0);
-                    clip = lightcraft_develop::extract_groups(&full, &only);
-                }
-                let ids = s.targets(p)?;
-                super::transfer::apply(s, ids, clip, s.clipboard_origin.clone(), p, c, "Paste Settings")
-            }
+            |s, p| super::transfer::apply(s, p, "develop.paste")
         ),
         cmd!(
             "develop.sync",
@@ -1211,14 +1190,7 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             "{groups?, localMode?: merge|replace, preview?: bool} — copy the active photo's settings to all selected photos",
             has_selection,
-            |s, p| {
-                let c = "develop.sync";
-                let id = active(s, c)?;
-                let groups = groups_param(p, c)?.unwrap_or_else(SettingsGroup::default_copy);
-                let (partial, origin) = super::transfer::copy(s, id, &groups);
-                let ids = s.selection.ids.iter().copied().filter(|x| *x != id).collect();
-                super::transfer::apply(s, ids, partial, origin, p, c, "Sync Settings")
-            }
+            |s, p| super::transfer::apply(s, p, "develop.sync")
         ),
         cmd!(
             "develop.quickAdjust",

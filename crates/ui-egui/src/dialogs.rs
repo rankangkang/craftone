@@ -1424,19 +1424,11 @@ fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], com
     ));
     if review.clicked() {
         let mode = if app.ui.replace_local_edits { "replace" } else { "merge" };
-        match app.run(command, json!({"groups": groups, "localMode": mode, "preview": true})) {
-            Ok(result) => {
-                let v = &result["local"];
-                let text = crate::i18n::tr_format!(
-                    "Add {add} · Update {update} · Remove {remove} · Conflicts {conflicts} · Skip {skip}",
-                    add = v["added"],
-                    update = v["updated"],
-                    remove = v["removed"],
-                    conflicts = v["conflicts"],
-                    skip = v["skipped"]
-                );
-                ui.data_mut(|data| data.insert_temp(key, (text, std::sync::Arc::new(v["photos"].clone()))));
-            }
+        let params = json!({"groups":groups,"localMode":mode,"preview":true});
+        let result = crate::transfer::command(app, command, &params, Some(key)).unwrap_or_else(|| app.run(command, params));
+        match result {
+            Ok(v) if v["pending"] == true => {}
+            Ok(v) => store_local_preview(ui.ctx(), key, &v["local"]),
             Err(e) => app.toast_error(ui.ctx(), e),
         }
     }
@@ -1447,6 +1439,18 @@ fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], com
             ui.collapsing(crate::i18n::tr("By photo"), |ui| local_details(ui, key, groups, photos));
         }
     }
+}
+
+pub(crate) fn store_local_preview(ctx: &egui::Context, key: egui::Id, v: &serde_json::Value) {
+    let text = crate::i18n::tr_format!(
+        "Add {add} · Update {update} · Remove {remove} · Conflicts {conflicts} · Skip {skip}",
+        add = v["added"],
+        update = v["updated"],
+        remove = v["removed"],
+        conflicts = v["conflicts"],
+        skip = v["skipped"]
+    );
+    ctx.data_mut(|data| data.insert_temp(key, (text, std::sync::Arc::new(v["photos"].clone()))));
 }
 
 fn local_details(ui: &mut egui::Ui, key: egui::Id, groups: &[String], photos: &[serde_json::Value]) {

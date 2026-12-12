@@ -1,12 +1,17 @@
 //! Local edits are ordered collections. A normal settings patch replaces arrays,
 //! which is correct for curves and strokes, but loses unrelated masks and repairs.
-use crate::{Result, Session};
+use crate::{
+    Result, Session,
+    activity::TaskHandle,
+    media::{SourceLevel, SourceRef, source_identity},
+};
 use lightcraft_catalog::{Op, PhotoId, Source};
 use lightcraft_develop::{DevelopSettings, LocalSync, Mask, MaskShape, SettingsGroup, Spot, SpotMode};
 use lightcraft_geom::Point;
 use lightcraft_pipeline::geometry::Frame;
 use serde_json::{Value, json};
 use std::hash::{BuildHasher, RandomState};
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct Origin {
@@ -300,15 +305,93 @@ fn map_spot(src: &Spot, from: &Frame, to: &Frame) -> Option<Spot> {
     Some(spot)
 }
 
-pub(super) fn apply(
-    s: &mut Session,
-    ids: Vec<PhotoId>,
-    mut patch: Value,
+/// Captured on the command thread, before any target images are loaded.
+pub struct PreparedTransfer {
+    command: &'static str,
+    label: &'static str,
+    mode: Mode,
+    preview: bool,
     origin: Option<Origin>,
-    p: &Value,
-    cmd: &str,
-    label: &str,
-) -> Result<Value> {
+    patch: Value,
+    incoming: Option<Vec<Mask>>,
+    repairs: Option<Vec<Spot>>,
+    snapshot: Snapshot,
+    targets: Vec<Target>,
+    previous: Option<PhotoId>,
+}
+
+struct Target {
+    id: PhotoId,
+    before: Arc<DevelopSettings>,
+    source: Option<(SourceRef, lightcraft_pipeline::SourceInfo)>,
+    geometry: Option<Geometry>,
+}
+
+struct Geometry {
+    width: usize,
+    height: usize,
+    lens: Option<Box<lightcraft_develop::EmbeddedLens>>,
+    source: Source,
+    hash: Option<String>,
+}
+
+impl Geometry {
+    fn origin(&self, d: &DevelopSettings) -> Origin {
+        let mut frame = Frame::with_lens(self.width, self.height, &d.effective(), false, self.lens.as_deref());
+        frame.masks_on_photo = true;
+        Origin { frame, source: self.source.clone(), hash: self.hash.clone() }
+    }
+}
+
+struct Snapshot {
+    library: u64,
+    revision: u64,
+    clipboard: Option<u64>,
+    photos: Vec<(PhotoId, lightcraft_preview::Hash128, Arc<DevelopSettings>)>,
+}
+
+pub struct CompletedTransfer {
+    snapshot: Snapshot,
+    command: &'static str,
+    label: &'static str,
+    preview: bool,
+    changes: Vec<(PhotoId, DevelopSettings)>,
+    report: Report,
+    previous: Option<PhotoId>,
+}
+
+pub fn prepare_transfer(s: &mut Session, command: &str, p: &Value) -> Result<PreparedTransfer> {
+    use super::develop::groups_param;
+    let spec = super::find_command(command).ok_or_else(|| crate::EngineError::UnknownCommand(command.into()))?;
+    (spec.enabled)(s).map_err(|why| crate::EngineError::Disabled(command.into(), why))?;
+    let groups = groups_param(p, command)?;
+    let (cmd, label, source, ids, mut patch, origin) = match command {
+        "develop.paste" => {
+            let mut clip = s.clipboard.clone().ok_or_else(|| super::bad(command, "no copied settings"))?;
+            if let Some(only) = groups {
+                let only: Vec<_> = only.into_iter().filter(|g| s.copy_groups.contains(g)).collect();
+                let full = lightcraft_develop::apply_partial(&DevelopSettings::default(), &clip, 1.);
+                clip = lightcraft_develop::extract_groups(&full, &only);
+            }
+            ("develop.paste", "Paste Settings", None, s.targets(p)?, clip, s.clipboard_origin.clone())
+        }
+        "develop.pastePrevious" => {
+            let prev = s
+                .previous_active
+                .filter(|id| s.catalog.photo(*id).is_some_and(|ph| !ph.deleted))
+                .ok_or_else(|| super::bad(command, "no previous photo"))?;
+            let (patch, origin) = copy(s, prev, &groups.unwrap_or_else(|| s.copy_groups.clone()));
+            let ids = s.targets(p)?.into_iter().filter(|id| *id != prev).collect();
+            ("develop.pastePrevious", "Paste from Previous", Some(prev), ids, patch, origin)
+        }
+        "develop.sync" => {
+            let id = s.active().ok_or_else(|| super::bad(command, "no active photo"))?;
+            let (patch, origin) = copy(s, id, &groups.unwrap_or_else(SettingsGroup::default_copy));
+            let ids = s.selection.ids.iter().copied().filter(|x| *x != id).collect();
+            ("develop.sync", "Sync Settings", Some(id), ids, patch, origin)
+        }
+        _ => return Err(super::bad(command, "not a transfer command")),
+    };
     let mode = match p.get("localMode") {
         None => Mode::Merge,
         Some(v) if v == "merge" => Mode::Merge,
@@ -322,60 +405,157 @@ pub(super) fn apply(
     let obj = patch.as_object_mut().ok_or_else(|| super::bad(cmd, "invalid settings"))?;
     let incoming: Option<Vec<Mask>> = obj.remove("masks").map(serde_json::from_value).transpose().map_err(|e| super::bad(cmd, format!("{e}")))?;
     let repairs: Option<Vec<Spot>> = obj.remove("spots").map(serde_json::from_value).transpose().map_err(|e| super::bad(cmd, format!("{e}")))?;
-    let mut ops = Vec::new();
-    let mut report = Report::default();
-    for id in ids {
-        let Some(old) = s.develop_of(id) else { continue };
-        let mut d = lightcraft_develop::apply_partial(&old, &patch, 1.);
-        if incoming.is_some() || repairs.is_some() {
-            let (Some(from), Some(to)) = (origin.as_ref(), Origin::new(s, id, &d)) else { return Err(super::bad(cmd, "missing source geometry")) };
-            let (mut mask_counts, mut spot_counts) = (Counts::default(), Counts::default());
-            let mut identified = d.clone();
-            identify(id, &mut identified);
-            if let Some(items) = &incoming {
-                let before = identified.masks.clone();
-                masks(&mut identified, items, mode, &mut mask_counts, from, &to);
-                if identified.masks != before {
-                    d.masks = identified.masks;
-                    if mode == Mode::Replace {
-                        d.lens_blur.focus_mask = None;
-                    }
-                }
-            }
-            if let Some(items) = &repairs {
-                let before = identified.spots.clone();
-                // Load lazily, once per target. In particular, a preview must not
-                // record new RAW metadata or mutate the catalog via source_now.
-                let mut picker = None;
-                merge(&mut identified.spots, items, mode, &mut spot_counts, |src, _| {
-                    let mut spot = map_spot(src, &from.frame, &to.frame)?;
-                    if spot.auto_source == Some(true) && spot.mode != SpotMode::Fill {
-                        spot.source_offset = None;
-                        let prepared = picker.get_or_insert_with(|| {
-                            let photo = s.catalog.photo(id)?;
-                            let loaded = s.media.source_ref(photo, crate::media::SourceLevel::Thumb).load_source().ok()?;
-                            let info = loaded.info_or(s.source_info(id));
-                            Some(lightcraft_pipeline::spots::SourcePicker::new(&loaded.image, &info, &d))
-                        });
-                        spot.source_offset = Some(prepared.as_ref()?.pick(&spot, None)?);
-                    }
-                    Some(spot)
-                });
-                if identified.spots != before {
-                    d.spots = identified.spots;
-                }
-            }
-            report.add(id, mask_counts, spot_counts);
+    let local = incoming.is_some() || repairs.is_some();
+    if local && origin.is_none() {
+        return Err(super::bad(cmd, "missing source geometry"));
+    }
+    let pick = repairs.as_ref().is_some_and(|items| items.iter().any(|item| item.auto_source == Some(true) && item.mode != SpotMode::Fill));
+    let mut snapshot = Snapshot {
+        library: s.library_generation(),
+        revision: s.catalog.revision,
+        clipboard: (cmd == "develop.paste").then_some(s.clipboard_generation()),
+        photos: vec![],
+    };
+    let mut targets = Vec::with_capacity(ids.len());
+    for id in ids.into_iter().chain(source) {
+        let photo = s.catalog.photo(id).ok_or_else(|| super::bad(cmd, "missing transfer photo"))?;
+        let before = s.develop_of(id).ok_or_else(|| super::bad(cmd, "missing settings"))?;
+        snapshot.photos.push((id, source_identity(photo), before.clone()));
+        if Some(id) == source {
+            continue;
         }
-        if d != *old
-            && let Some(op) = s.develop_op(id, d, label)
+        let geometry = local.then(|| Geometry {
+            width: photo.width.max(1) as usize,
+            height: photo.height.max(1) as usize,
+            lens: photo.embedded_lens.clone(),
+            source: photo.source.clone(),
+            hash: photo.content_hash.clone(),
+        });
+        let source = if pick {
+            let reader = s.media.source_ref(photo, SourceLevel::Thumb);
+            Some((reader, s.source_info(id)))
+        } else {
+            None
+        };
+        targets.push(Target { id, before, source, geometry });
+    }
+    Ok(PreparedTransfer {
+        command: cmd,
+        label,
+        mode,
+        preview,
+        origin,
+        patch,
+        incoming,
+        repairs,
+        snapshot,
+        targets,
+        previous: source.filter(|_| cmd == "develop.pastePrevious"),
+    })
+}
+
+impl PreparedTransfer {
+    pub fn len(&self) -> usize {
+        self.targets.len()
+    }
+    pub fn needs_worker(&self) -> bool {
+        (self.len() > 8 && (self.incoming.is_some() || self.repairs.is_some())) || self.targets.iter().any(|t| t.source.is_some())
+    }
+    pub fn is_empty(&self) -> bool {
+        self.targets.is_empty()
+    }
+
+    pub fn run(self, progress: Option<&TaskHandle>) -> Result<CompletedTransfer> {
+        let Self { command, label, mode, preview, origin, patch, incoming, repairs, snapshot, targets, previous } = self;
+        let mut changes = Vec::new();
+        let mut report = Report::default();
+        let total = targets.len() as u64;
+        let check = || {
+            if progress.is_some_and(TaskHandle::is_cancelled) { Err(crate::EngineError::Other("Settings transfer cancelled".into())) } else { Ok(()) }
+        };
+        for (i, Target { id, before: old, source, geometry }) in targets.into_iter().enumerate() {
+            check()?;
+            let mut d = lightcraft_develop::apply_partial(&old, &patch, 1.);
+            if let (Some(from), Some(geometry)) = (origin.as_ref(), geometry) {
+                let to = geometry.origin(&d);
+                let (mut mask_counts, mut spot_counts) = (Counts::default(), Counts::default());
+                let mut identified = d.clone();
+                identify(id, &mut identified);
+                if let Some(items) = &incoming {
+                    let before = identified.masks.clone();
+                    masks(&mut identified, items, mode, &mut mask_counts, from, &to);
+                    if identified.masks != before {
+                        d.masks = identified.masks;
+                        if mode == Mode::Replace {
+                            d.lens_blur.focus_mask = None;
+                        }
+                    }
+                }
+                if let Some(items) = &repairs {
+                    let before = identified.spots.clone();
+                    // Load lazily, once per target. In particular, a preview must not
+                    // record new RAW metadata or mutate the catalog via source_now.
+                    let mut picker = None;
+                    merge(&mut identified.spots, items, mode, &mut spot_counts, |src, _| {
+                        let mut spot = map_spot(src, &from.frame, &to.frame)?;
+                        if spot.auto_source == Some(true) && spot.mode != SpotMode::Fill {
+                            spot.source_offset = None;
+                            let prepared = picker.get_or_insert_with(|| {
+                                let (reader, fallback) = source.as_ref()?;
+                                let loaded = reader.load_source().ok()?;
+                                let info = loaded.info_or(fallback.clone());
+                                Some(lightcraft_pipeline::spots::SourcePicker::new(&loaded.image, &info, &d))
+                            });
+                            spot.source_offset = Some(prepared.as_ref()?.pick(&spot, None)?);
+                        }
+                        Some(spot)
+                    });
+                    if identified.spots != before {
+                        d.spots = identified.spots;
+                    }
+                }
+                report.add(id, mask_counts, spot_counts);
+            }
+            if d != *old {
+                changes.push((id, d));
+            }
+            if let Some(progress) = progress {
+                progress.progress(i as u64 + 1, total);
+            }
+        }
+        check()?;
+        Ok(CompletedTransfer { snapshot, command, label, preview, changes, report, previous })
+    }
+}
+
+impl CompletedTransfer {
+    pub fn apply(self, s: &mut Session) -> Result<Value> {
+        let Self { snapshot, command, label, preview, changes, report, previous } = self;
+        if s.library_generation() != snapshot.library
+            || s.catalog.revision != snapshot.revision
+            || snapshot.clipboard.is_some_and(|g| g != s.clipboard_generation())
+            || snapshot.photos.iter().any(|(id, key, before)| {
+                s.catalog.photo(*id).is_none_or(|p| source_identity(p) != *key) || s.develop_of(*id).is_none_or(|d| d != *before)
+            })
         {
-            ops.push(op);
+            return Err(super::bad(command, "The library or copied settings changed. No settings applied."));
         }
+        let changed = changes.len();
+        if !preview && changed != 0 {
+            let ops = changes
+                .into_iter()
+                .map(|(id, d)| s.develop_op(id, d, label).ok_or_else(|| super::bad(command, "photo removed during transfer")))
+                .collect::<Result<Vec<_>>>()?;
+            s.commit(label, Op::Batch { ops })?;
+        }
+        let mut result = json!({"changed":changed,"local":report,"preview":preview});
+        if let Some(id) = previous {
+            result["from"] = json!(id.0);
+        }
+        Ok(result)
     }
-    let changed = ops.len();
-    if !preview && changed != 0 {
-        s.commit(label, Op::Batch { ops })?;
-    }
-    Ok(json!({"changed": changed, "local": report, "preview": preview}))
+}
+
+pub(super) fn apply(s: &mut Session, p: &Value, command: &str) -> Result<Value> {
+    prepare_transfer(s, command, p)?.run(None)?.apply(s)
 }
