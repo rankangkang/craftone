@@ -144,7 +144,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ..cmd!(
                 "photo.autoPair",
                 "Find RAW and JPEG Pairs",
-                ["Photo"],
+                ["Photo", "RAW and JPEG"],
                 None,
                 "{ids?, preview?} → {pairs:[[raw,jpeg]], changed} — find unambiguous same-folder matches for these photos across the library",
                 has_selection,

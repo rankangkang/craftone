@@ -61,13 +61,13 @@ fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "photo.pairInfo","Check Paired Original",["Photo"],None,"{id?} → {original,partner?,conflict} — inspect the active photo or the given original",always,inspect),
+        cmd!(query "photo.pairInfo","Check Paired Original",["Photo","RAW and JPEG"],None,"{id?} → {original,partner?,conflict} — inspect the active photo or the given original",always,inspect),
         CommandSpec {
             explicit_targets: true,
             ..cmd!(
                 "photo.pairOriginals",
                 "Pair Selected Originals",
-                ["Photo"],
+                ["Photo", "RAW and JPEG"],
                 None,
                 "{ids?:[id,id],preview?,confirmMismatch?} → {raw,jpeg,conflict,changed} — keep edits independent",
                 has_selection,
@@ -79,7 +79,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ..cmd!(
                 "photo.unpairOriginals",
                 "Unpair Selected Originals",
-                ["Photo"],
+                ["Photo", "RAW and JPEG"],
                 None,
                 "{ids?:[id,id]} — remove only this exact association",
                 has_selection,

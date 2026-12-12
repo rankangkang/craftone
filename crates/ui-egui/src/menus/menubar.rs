@@ -261,6 +261,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "version.create",
             "photo.virtualCopy",
             "photo.duplicate",
+            "@RAW and JPEG",
             "@Stack",
             "@Photo Merge",
             "photo.convertToDng",
@@ -348,6 +349,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
 /// entries with that submenu path, `---`, `@Nested` submenus), plus `*` for the parameterized
 /// items [`expanded`] builds. A submenu without a row here lists those first, then its entries.
 const SUBMENUS: &[(&str, &str, &[&str])] = &[
+    ("Photo", "RAW and JPEG", &["photo.pairInfo", "photo.autoPair", "---", "photo.pairOriginals", "photo.unpairOriginals"]),
     ("View", "Sort", &["*", "---", "library.refresh", "library.holdView"]),
     ("View", "Loupe Overlay", &["view.infoOverlay", "view.viewOptions", "view.focusPoint", "view.zoomToFocus", "view.faceBoxes", "---", "*"]),
     (
@@ -951,6 +953,20 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
     })
 }
 
+/// A paired photo can only be detached from its actual partner.
+fn can_change_pair(app: &LightcraftApp, unlink: bool) -> bool {
+    let [a, b] = app.session.selection.ids.as_slice() else { return false };
+    let catalog = &app.session.catalog;
+    if unlink {
+        return catalog.paired_original(*a) == Some(*b);
+    }
+    if catalog.paired_original(*a).is_some() || catalog.paired_original(*b).is_some() {
+        return false;
+    }
+    let kind = |id| catalog.photo(id).filter(|p| !p.deleted).and_then(|p| p.original_kind());
+    matches!((kind(*a),kind(*b)),(Some(x),Some(y)) if x!=y)
+}
+
 /// Resolve a live menu row, including contextual keys and borrowed grid-cycle hints.
 fn node(app: &LightcraftApp, e: &MenuEntry) -> MenuNode {
     // Shift+P picks and advances in Library; don't advertise it on Presets in those views.
@@ -963,7 +979,13 @@ fn node(app: &LightcraftApp, e: &MenuEntry) -> MenuNode {
         "photo.delete" if matches!(app.session.source, lightcraft_engine::LibrarySource::Album(_)) => None,
         _ => shortcut,
     };
-    item(&e.id, Value::Null, live_label(app, &e.id, &e.label), shortcut, e.enabled, checked(app, &e.id))
+    let enabled = e.enabled
+        && match e.id.as_str() {
+            "photo.pairInfo" => app.session.active().is_some(),
+            "photo.pairOriginals" | "photo.unpairOriginals" => can_change_pair(app, e.id == "photo.unpairOriginals"),
+            _ => true,
+        };
+    item(&e.id, Value::Null, live_label(app, &e.id, &e.label), shortcut, enabled, checked(app, &e.id))
 }
 
 /// Drop leading, trailing and doubled separators (also inside submenus) and empty submenus.
@@ -1081,6 +1103,23 @@ pub fn menu_bar(app: &LightcraftApp) -> Vec<(String, Vec<MenuNode>)> {
     bar
 }
 
+// The native menu discards command return values. Make successful lookups
+// and no-match results visible even when the Info panel is closed.
+fn pair_feedback(id: &str, result: &Value) -> Option<String> {
+    use crate::i18n::{tr, tr_format};
+    Some(match id {
+        "photo.pairInfo" => match result["partner"]["name"].as_str() {
+            Some(name) => tr_format!("Paired original · {name}", name = name),
+            None => tr("No paired original").to_owned(),
+        },
+        "photo.autoPair" if result["changed"] == 0 => tr("No unambiguous match found").to_owned(),
+        "photo.autoPair" => tr_format!("Original pairs created · {count}", count = result["changed"]),
+        "photo.pairOriginals" if result["changed"] == true => tr("Originals paired").to_owned(),
+        "photo.unpairOriginals" if result["changed"] == true => tr("Originals unpaired").to_owned(),
+        _ => return None,
+    })
+}
+
 /// Run a menu item. Rating, flag and label items behave like their keys (the active photo only in
 /// Compare/Survey; Auto Advance moves on).
 pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Value, String> {
@@ -1106,6 +1145,12 @@ pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Valu
     }
     let was = app.session.active();
     let r = app.run(id, params);
+    if let Ok(result) = &r
+        && let Some(msg) = pair_feedback(id, result)
+    {
+        let ctx = app.tasks.repaint.clone().unwrap_or_default();
+        app.toast(&ctx, msg);
+    }
     if culling_cmd && r.is_ok() && app.ui.auto_advance {
         crate::panels::compare::advance(app, was);
     }
@@ -1152,7 +1197,12 @@ pub fn run_native_command(app: &mut LightcraftApp, id: &str, params: Value) -> N
     let policy = native_command_policy(app, id);
     match policy {
         NativeCommand::Run => {
-            let _ = run_item(app, id, params);
+            if let Err(e) = run_item(app, id, params)
+                && matches!(id, "photo.autoPair" | "photo.pairOriginals" | "photo.unpairOriginals" | "photo.pairInfo")
+            {
+                let ctx = app.tasks.repaint.clone().unwrap_or_default();
+                app.toast_error(&ctx, e);
+            }
         }
         NativeCommand::Blocked => log::debug!("native menu: {id} is blocked while another window owns input"),
         NativeCommand::Quit => {}

@@ -1,4 +1,7 @@
 {
+  "Original pairs created · {count}": "已配对 {count} 组原片",
+  "Paired original · {name}": "配对原片 · {name}",
+  "Selected original · {name}": "所选原片 · {name}",
   "Estimated coverage {percent}%": "预计覆盖 {percent}%",
   "The lens database is not installed (about {size} MB).": "尚未安装镜头数据库（约 {size} MB）。",
   "Faces are found by {detector} ({size}, included).": "使用内置的 {detector} 查找人脸（{size}）。",

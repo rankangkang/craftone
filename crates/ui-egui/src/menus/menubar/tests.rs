@@ -1028,3 +1028,19 @@ fn edit_menu_has_no_language_submenu_because_settings_has_the_choice() {
     run_item(&mut a, "app.language.german", Value::Null).expect("the command still switches language");
     assert_eq!(a.ui.language, crate::i18n::Locale::De);
 }
+
+#[test]
+fn checking_an_unpaired_original_reports_the_result_without_editing_it() {
+    let mut app = app();
+    let id = app.session.active().unwrap();
+    let before = app.session.commits();
+    let photo_menu = menu_bar(&app).into_iter().find(|(name, _)| name == "Photo").unwrap().1;
+    for action in ["photo.pairOriginals", "photo.unpairOriginals"] {
+        assert!(matches!(find(&photo_menu, action), Some(MenuNode::Item { enabled: false, .. })));
+    }
+    let result = run_item(&mut app, "photo.pairInfo", Value::Null).unwrap();
+    assert_eq!(result["original"]["id"], json!(id));
+    assert!(result["partner"].is_null());
+    assert!(app.ui.toast.is_some());
+    assert_eq!(app.session.commits(), before);
+}
