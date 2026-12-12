@@ -97,7 +97,11 @@ impl PointTarget {
             },
             "defringe" => Stage::Defringe,
             "hue" | "sat" | "lum" => {
-                if d.treatment == Treatment::Bw || d.profile.id == "lc.mono" || d.profile.id.starts_with("lc.bw.") {
+                if d.treatment == Treatment::Bw
+                    || d.profile.id == "lc.mono"
+                    || d.profile.id.starts_with("lc.bw.")
+                    || crate::pipeline::profiles::camera::monochrome(d)
+                {
                     Stage::Bw
                 } else {
                     Stage::Mixer

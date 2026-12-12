@@ -2,6 +2,16 @@
 //! sensor calibration. Switching it never bakes a contrast curve into the user's sliders.
 use lightcraft_develop::{DevelopSettings, Wheel};
 
+mod family_f;
+
+#[derive(Clone, Copy)]
+enum Filter {
+    Clear,
+    Yellow,
+    Red,
+    Green,
+}
+
 pub struct Style {
     pub id: &'static str,
     pub name: &'static str,
@@ -15,6 +25,7 @@ pub struct Style {
     palette: [f64; 4],
     /// Highlight and shadow hue, saturation pairs.
     tint: [f64; 4],
+    mono: Option<Filter>,
 }
 
 impl Style {
@@ -27,12 +38,21 @@ impl Style {
         color: [f64; 3],
         palette: [f64; 4],
     ) -> Self {
-        Self { id, name, make, group, tone, color, palette, tint: [0.; 4] }
+        Self { id, name, make, group, tone, color, palette, tint: [0.; 4], mono: None }
     }
 
     const fn tint(mut self, values: [f64; 4]) -> Self {
         self.tint = values;
         self
+    }
+
+    const fn mono(mut self, filter: Filter) -> Self {
+        self.mono = Some(filter);
+        self
+    }
+
+    pub fn is_monochrome(&self) -> bool {
+        self.mono.is_some()
     }
 
     pub(super) fn apply(&self, src: &DevelopSettings, amount: f64) -> DevelopSettings {
@@ -56,6 +76,21 @@ impl Style {
         add(&mut s.mixer.green.hue, foliage);
         add(&mut s.mixer.blue.sat, blue);
         add(&mut s.mixer.blue.lum, sky);
+        if let Some(filter) = self.mono {
+            s.treatment = lightcraft_develop::Treatment::Bw;
+            let [red, orange, yellow, green, aqua, blue] = match filter {
+                Filter::Clear => [0.; 6],
+                Filter::Yellow => [7., 10., 18., 4., -11., -19.],
+                Filter::Red => [32., 23., 8., -13., -27., -43.],
+                Filter::Green => [-18., -7., 6., 29., 8., -9.],
+            };
+            add(&mut s.bw_mix.red, red);
+            add(&mut s.bw_mix.orange, orange);
+            add(&mut s.bw_mix.yellow, yellow);
+            add(&mut s.bw_mix.green, green);
+            add(&mut s.bw_mix.aqua, aqua);
+            add(&mut s.bw_mix.blue, blue);
+        }
         let [warmth, warm, coolness, cool] = self.tint;
         tint(&mut s.grading.highlights, warmth, amount * warm);
         tint(&mut s.grading.shadows, coolness, amount * cool);
@@ -83,7 +118,7 @@ const COMMON: &[Style] = &[
 ];
 
 pub fn styles() -> impl Iterator<Item = &'static Style> {
-    COMMON.iter()
+    COMMON.iter().chain(family_f::STYLES)
 }
 
 pub fn find(id: &str) -> Option<&'static Style> {
@@ -91,6 +126,10 @@ pub fn find(id: &str) -> Option<&'static Style> {
         return None;
     }
     styles().find(|s| s.id == id)
+}
+
+pub fn monochrome(s: &DevelopSettings) -> bool {
+    s.profile.amount > 0. && find(&s.profile.id).is_some_and(Style::is_monochrome)
 }
 
 #[cfg(test)]

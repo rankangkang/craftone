@@ -945,3 +945,30 @@ fn camera_style_changes_render_but_not_the_users_sliders_and_survives_reopen() {
     drop(s);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn camera_style_renders(make: &str) {
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let original = s.render_now(id, 128, 128).unwrap().image;
+    let list = s.execute("cameraStyles.list", &json!({"make":make})).unwrap();
+    let mut outputs = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    let styles = list["styles"].as_array().unwrap();
+    assert!(!styles.is_empty());
+    for entry in styles {
+        let profile = entry["id"].as_str().unwrap();
+        assert!(names.insert(profile));
+        assert!(entry["make"].as_str().unwrap().eq_ignore_ascii_case(make));
+        s.execute("develop.profile", &json!({"id":profile,"amount":100})).unwrap();
+        let image = s.render_now(id, 128, 128).unwrap().image;
+        assert_ne!(original.as_bytes(), image.as_bytes(), "{profile}");
+        assert!(outputs.insert(image.as_bytes()), "duplicate rendering for {profile}");
+    }
+    s.execute("develop.profile", &json!({"id":"lc.color"})).unwrap();
+    assert_eq!(original.as_bytes(), s.render_now(id, 128, 128).unwrap().image.as_bytes());
+}
+
+#[test]
+fn camera_style_f_family_renders_distinct_color_and_filter_choices() {
+    camera_style_renders("fujifilm");
+}
