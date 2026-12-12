@@ -275,38 +275,34 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                     }
                 });
             });
-            if starred {
-                Arc::make_mut(&mut groups).retain(|g| g.favorites);
-            }
             let needle = query.trim().to_lowercase();
             filtered = (starred, !needle.is_empty());
-            ui.data_mut(|data| data.insert_temp(key, query));
-            if !needle.is_empty() {
-                let visible = Arc::make_mut(&mut groups);
-                for group in visible.iter_mut() {
-                    if !crate::i18n::builtin_label(&group.name, group.builtin).to_lowercase().contains(&needle) {
-                        group.items.retain(|&i| {
-                            app.session
-                                .presets
-                                .get(i)
-                                .is_some_and(|p| crate::i18n::builtin_label(&p.name, p.builtin).to_lowercase().contains(&needle))
-                        });
-                    }
-                }
-                visible.retain(|g| !g.items.is_empty());
-            }
-            if groups.is_empty() {
-                egui::Frame::NONE.inner_margin(10).show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(crate::i18n::tr(if starred && needle.is_empty() {
-                            "Click a star to save a preset here"
-                        } else {
-                            "No results"
-                        }))
-                        .color(t.text_dim),
-                    );
+            if starred || !needle.is_empty() {
+                groups = search_groups(ui.ctx(), &app.session.presets, &needle, starred);
+                let total: usize = groups.iter().map(|g| g.items.len()).sum();
+                let summary = if total == 0 {
+                    crate::i18n::tr("No results").to_owned()
+                } else {
+                    crate::i18n::tr_format!("Matching presets · {count}", count = total)
+                };
+                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(9, 3)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - crate::widgets::text_button_size(ui, crate::i18n::tr("Show All")) - 10.).max(1.);
+                        let line = ui
+                            .add_sized(vec2(w, 24.), egui::Label::new(egui::RichText::new(&summary).font(t.font(11.5)).color(t.text_dim)).truncate());
+                        ui.ctx().accesskit_node_builder(line.id, |n| n.set_live(egui::accesskit::Live::Polite));
+                        if crate::widgets::text_button(ui, "presetShowAll", "Show All", false).clicked() {
+                            query.clear();
+                            ui.data_mut(|d| d.insert_temp(filter, false));
+                            ui.memory_mut(|m| m.request_focus(crate::text_field::id("field:filterPresets")));
+                        }
+                    });
                 });
+                if starred && needle.is_empty() && total == 0 {
+                    ui.label(egui::RichText::new(crate::i18n::tr("Click a star to save a preset here")).color(t.text_dim));
+                }
             }
+            ui.data_mut(|data| data.insert_temp(key, query));
         }
         let scroll = egui::ScrollArea::vertical().id_salt(("presets-scroll", filtered)).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -517,6 +513,32 @@ fn grouped(ctx: &egui::Context, presets: &PresetList) -> Arc<Vec<Group>> {
     let groups = Arc::new(favorites.into_iter().chain(by_name.into_values()).collect::<Vec<_>>());
     ctx.data_mut(|d| d.insert_temp(id, (presets.generation(), groups.clone())));
     groups
+}
+
+/// Keep just the most recent query. Favorite rows also exist under their own
+/// group, so search the original groups once unless the star filter is on.
+fn search_groups(ctx: &egui::Context, presets: &PresetList, needle: &str, starred: bool) -> Arc<Vec<Group>> {
+    let cache = egui::Id::unique("preset-search-results");
+    let key = egui::Id::unique((presets.generation(), crate::i18n::language().code(), needle, starred));
+    if let Some((_, results)) = ctx.data(|d| d.get_temp::<(egui::Id, Arc<Vec<Group>>)>(cache)).filter(|(k, _)| *k == key) {
+        return results;
+    }
+    let matches = |label: &str, builtin: bool| {
+        label.to_lowercase().contains(needle) || (builtin && crate::i18n::builtin_label(label, true).to_lowercase().contains(needle))
+    };
+    let mut results = Vec::new();
+    for group in grouped(ctx, presets).iter().filter(|g| g.favorites == starred) {
+        let mut found = group.clone();
+        if !matches(&group.name, group.builtin) {
+            found.items.retain(|&i| presets.get(i).is_some_and(|p| matches(&p.name, p.builtin) || (starred && matches(&p.group, p.builtin))));
+        }
+        if !found.items.is_empty() {
+            results.push(found);
+        }
+    }
+    let results = Arc::new(results);
+    ctx.data_mut(|d| d.insert_temp(cache, (key, results.clone())));
+    results
 }
 
 /// The presets as the rows of a picker (a combo box's list), in list order with a header row

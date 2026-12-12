@@ -813,3 +813,30 @@ fn the_filter_bank_moves_real_focus_without_navigating_or_changing_criteria() {
     request(&mut h, "ui.key", json!({"key":"Tab"}));
     assert!(!h.view.ctx.memory(|m| m.has_focus(id("workspace.filterOff"))));
 }
+
+#[test]
+fn preset_search_does_not_duplicate_favorites_and_can_recover_from_no_results() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    let original = app.session.develop_of(app.session.active().unwrap()).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    h.step();
+    h.step();
+    let p = h.app.session.presets.iter().find(|p| h.app.widgets.iter().any(|(key, _)| key == &format!("preset:{}", p.id))).unwrap().clone();
+    h.app.run("preset.favorite", json!({"id":p.id,"favorite":true})).unwrap();
+    request(&mut h, "ui.clickWidget", json!({"id":"field:filterPresets"}));
+    request(&mut h, "ui.text", json!({"text":p.name}));
+    let has = |h: &Headless, id: &str| h.app.widgets.iter().any(|(key, _)| key == id);
+    h.step();
+    assert!(has(&h, &format!("preset:{}", p.id)));
+    assert!(!has(&h, &format!("presetFavorite:{}", p.id)));
+    request(&mut h, "ui.text", json!({"text":"-no-such-preset"}));
+    request(&mut h, "ui.clickWidget", json!({"id":"presets:starred"}));
+    h.step();
+    assert!(!has(&h, &format!("preset:{}", p.id)));
+    request(&mut h, "ui.clickWidget", json!({"id":"button:presetShowAll"}));
+    h.step();
+    assert!(has(&h, &format!("presetFavorite:{}", p.id)));
+    assert!(!has(&h, "button:presetShowAll"));
+    assert_eq!(original, h.app.session.develop_of(h.app.session.active().unwrap()).unwrap());
+}

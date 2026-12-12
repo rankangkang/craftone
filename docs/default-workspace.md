@@ -21,7 +21,7 @@ The title shows the active file and camera. The left shelf stacks Navigator, sea
 
 - In the histogram, toggle the left eye for clipped shadows and the right eye for clipped highlights. Press **J** to clear active warnings or show both when off.
 - Click a detail in **Navigator** to zoom to that point. Drag the outlined area to pan. Click the scale to switch between Fit and 100%. If the shelf or Navigator is closed, the overview appears on the photo when zoomed in.
-- In **Presets**, click the star on a row to save or remove a favorite without applying the preset. Click the star beside the search field to show only favorites. Search matches preset and group names. Clearing the search restores the groups you had open.
+- In **Presets**, click the star on a row to save or remove a favorite without applying the preset. Click the star beside the search field to show only favorites. Search matches preset and group names, including the original English names of built-in presets. Results show each match once. Show All clears the query and favorites filter, restoring the groups you had open.
 - Open the browser beside **Profile** to compare two columns of previews. Hover to try a profile, click to apply it and keep using the global controls on the right. **Done** closes the browser.
 - Use the side panel icon beside Curve, Color Mixer or Color Grading to keep it open while adjusting other settings. Click the title for inline editing.
 - In Remove, **Review spots** lists location previews. Select a row or step between spots at 100%. Close the list to restore your original framing.
