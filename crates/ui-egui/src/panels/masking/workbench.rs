@@ -636,7 +636,7 @@ pub(super) fn adjustments(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) 
         ("Light", &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"][..]),
         ("Color", &["temp", "tint", "hue", "saturation"]),
         ("Effects", &["texture", "clarity", "dehaze"]),
-        ("Detail", &["sharpness", "noise", "moire", "defringe"]),
+        ("Detail", &["sharpness", "nr_luminance", "nr_color", "noise", "moire", "defringe"]),
     ] {
         let key = format!("mask-{title}");
         let id = ui.make_persistent_id(&key);

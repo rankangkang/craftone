@@ -705,7 +705,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Mask Adjustments",
             [],
             None,
-            "{id?, values: {curves: {luma?, red?, green?, blue?} (each [[x,y], ...] in 0..1, [] resets channel, null for whole group), zone_blacks, zone_shadows, zone_midtones, zone_highlights, zone_whites (-2..2 EV), exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, moire, defringe, lens_blur, lens_blur_off, lens_blur_outside, lens_blur_boost, lens_blur_transition, color_hue, color_sat, amount}}",
+            "{id?, values: {curves: {luma?, red?, green?, blue?} (each [[x,y], ...] in 0..1, [] resets channel, null for whole group), zone_blacks, zone_shadows, zone_midtones, zone_highlights, zone_whites (-2..2 EV), exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, nr_luminance, nr_color (0..100), moire, defringe, lens_blur, lens_blur_off, lens_blur_outside, lens_blur_boost, lens_blur_transition, color_hue, color_sat, amount}}",
             has_active,
             |s, p| {
                 let vals = p.get("values").cloned().ok_or_else(|| bad("mask.adjust", "missing values"))?;
@@ -720,7 +720,13 @@ pub fn specs() -> Vec<CommandSpec> {
                             && !lightcraft_develop::ZONE_FIELDS.contains(&field.as_str())
                             && !matches!(
                                 field.as_str(),
-                                "lens_blur" | "lens_blur_off" | "lens_blur_outside" | "lens_blur_boost" | "lens_blur_transition"
+                                "nr_luminance"
+                                    | "nr_color"
+                                    | "lens_blur"
+                                    | "lens_blur_off"
+                                    | "lens_blur_outside"
+                                    | "lens_blur_boost"
+                                    | "lens_blur_transition"
                             )
                         {
                             return Err(bad("mask.adjust", format!("unknown adjustment {field}")));
@@ -1243,7 +1249,7 @@ fn pick_source(s: &mut Session, id: crate::PhotoId, d: &lightcraft_develop::Deve
 
 pub(crate) fn clamp_local(mut a: LocalAdjustments) -> LocalAdjustments {
     let c = |v: &mut f64, lo: f64, hi: f64| *v = if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
-    a.normalize_mask_light();
+    a.normalize_mask_controls();
     c(&mut a.exposure, -4.0, 4.0);
     for v in [
         &mut a.temp,

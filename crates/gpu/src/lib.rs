@@ -648,6 +648,11 @@ fn run(
             return Err(Fallback::NotTried);
         }
         let s = &*lightcraft_pipeline::settings_for(s, req);
+        // Local detail reads a neighbourhood after global NR. Use the CPU for the
+        // entire frame, including display textures, until the kernel supports it.
+        if s.masks.iter().any(|m| m.visible && !m.components.is_empty() && m.adjust.needs_local_detail()) {
+            return Err(Fallback::NotTried);
+        }
         // content-aware Fill spots (`spots::fill_box`) have no GPU kernel: the CPU renders the photo
         if s.spots.iter().any(|sp| sp.mode == lightcraft_develop::SpotMode::Fill) {
             return Err(Fallback::NotTried);

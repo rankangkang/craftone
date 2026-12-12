@@ -1,6 +1,7 @@
 //! The per-pixel stage: everything after the spatial planes are ready, in one parallel pass.
 
 pub mod advanced;
+mod detail;
 use lightcraft_color::luminance_2020;
 use lightcraft_color::spline::{Lut1, MonotoneCurve};
 use lightcraft_color::transfer::linear_to_srgb;
@@ -175,6 +176,7 @@ pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
 /// (`lightcraft-gpu`) both read their parameters from here, so the two cannot drift apart.
 pub struct FinishParams {
     pub advanced: advanced::AdvancedLight,
+    detail: detail::LocalDetail,
     /// A LUT profile and its amount (0..2), applied to the display-encoded colour.
     pub lut: Option<(std::sync::Arc<crate::lut::Lut3d>, f32)>,
     pub tone: ToneMap,
@@ -268,6 +270,7 @@ impl FinishParams {
         let peak = s.hdr.peak();
         FinishParams {
             advanced: advanced::AdvancedLight::new(s),
+            detail: detail::LocalDetail::new(s, px_per_long, info.native_long.unwrap_or(0).max(frame.ow.max(frame.oh) as usize)),
             peak,
             calib: if calibration { crate::colorops::calibration_matrix(&s.calibration) } else { None },
             shadow_tint: if calibration { (s.calibration.shadows_tint / 100.0) as f32 } else { 0.0 },
@@ -800,6 +803,9 @@ fn pixel_local_terms(p: &Prepared, terms: &[[f32; MASK_TERMS]], index: usize) ->
 }
 
 fn adjust_scene_pixel(p: &Prepared, fp: &FinishParams, index: usize, raw: [f32; 3], local: &PixelLocalTerms) -> ([f32; 3], f32) {
+    let filtered = fp.detail.filter(p, index, raw);
+    let changed = filtered != raw;
+    let raw = filtered;
     let [l_exp, l_temp, l_tint, _, _, _, _, _, _, _, l_dehaze, _, _, _, l_noise, l_moire, l_defringe] = local.values;
     let mut color = if fp.gain == 1.0 { raw } else { raw.map(|value| value * fp.gain) };
 
@@ -852,7 +858,7 @@ fn adjust_scene_pixel(p: &Prepared, fp: &FinishParams, index: usize, raw: [f32; 
     }
 
     let l0 = p.log_l.data[index] + fp.ev;
-    let log_luminance = if dehaze != 0.0 || l_exp != 0.0 { log_lum(color) } else { l0 };
+    let log_luminance = if dehaze != 0.0 || l_exp != 0.0 || changed { log_lum(color) } else { l0 };
     (color, log_luminance)
 }
 

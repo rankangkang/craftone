@@ -47,7 +47,7 @@ macro_rules! effect_sliders {
 
 effect_sliders!(
     temp, tint, exposure, contrast, highlights, shadows, whites, blacks,
-    texture, clarity, dehaze, hue, saturation, sharpness, noise, moire,
+    texture, clarity, dehaze, hue, saturation, sharpness, noise, nr_luminance, nr_color, moire,
     defringe, lens_blur, color_hue, color_sat,
     zone_blacks, zone_shadows, zone_midtones, zone_highlights, zone_whites;
     amount, lens_blur_boost, lens_blur_transition

@@ -973,8 +973,16 @@ impl Light {
     }
 }
 impl LocalAdjustments {
+    /// Extra spatial passes that need the original scene planes in the CPU renderer.
+    pub fn needs_local_detail(&self) -> bool {
+        self.nr_luminance > 0. || self.nr_color > 0.
+    }
+
     /// Canonical values for command edits, preset imports and full settings merges.
-    pub fn normalize_mask_light(&mut self) {
+    pub fn normalize_mask_controls(&mut self) {
+        for v in [&mut self.nr_luminance, &mut self.nr_color] {
+            *v = if v.is_finite() { v.clamp(0., 100.) } else { 0. };
+        }
         if self.curves.as_deref().is_some_and(|c| *c == LocalCurves::default()) {
             self.curves = None;
         }
@@ -1019,7 +1027,12 @@ pub struct LocalAdjustments {
     pub hue: f64,
     pub saturation: f64,
     pub sharpness: f64,
+    /// Legacy combined noise adjustment, retained for saved recipes.
     pub noise: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub nr_luminance: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub nr_color: f64,
     pub moire: f64,
     pub defringe: f64,
     /// Lens Blur inside the mask, 0..100 (`lightcraft_pipeline::lens_blur`): disc (bokeh) blur
@@ -1073,6 +1086,8 @@ impl Default for LocalAdjustments {
             saturation: 0.0,
             sharpness: 0.0,
             noise: 0.0,
+            nr_luminance: 0.0,
+            nr_color: 0.0,
             moire: 0.0,
             defringe: 0.0,
             lens_blur: 0.0,

@@ -100,7 +100,7 @@ impl DevelopSettings {
             }
         }
         for mask in &mut self.masks {
-            mask.adjust.normalize_mask_light();
+            mask.adjust.normalize_mask_controls();
         }
         let c = &mut self.curve;
         for p in [&mut c.master, &mut c.red, &mut c.green, &mut c.blue].into_iter().flatten() {

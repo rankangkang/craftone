@@ -163,3 +163,27 @@ fn mask_curves_and_exposure_zones_keep_coverage_and_use_amount_once() {
         assert_eq!(together.data[right.clone()], before.data[right]);
     }
 }
+
+#[test]
+fn local_noise_channels_are_independent_and_preserve_edges_and_unselected_pixels() {
+    let src = Rgb32f::from_fn(W, H, |x, y| {
+        let v = 0.18 * (1. + 0.1 * noise(x, y, 3));
+        let c = 0.018 * noise(x, y, 4);
+        if (75..100).contains(&x) { [1.2; 3] } else { [v + c, v - c * 0.3, v - c] }
+    });
+    let run = |nr_luminance, nr_color, amount| shot(&src, &left_mask(LocalAdjustments { nr_luminance, nr_color, amount, ..Default::default() }));
+    let base = run(0., 0., 100.);
+    let light = run(100., 0., 100.);
+    let color = run(0., 100., 100.);
+    assert!(spread(&light, 5, 70, luma) < spread(&color, 5, 70, luma) * 0.7);
+    assert!(spread(&color, 5, 70, chroma) < spread(&light, 5, 70, chroma) * 0.7);
+    assert!(spread(&color, 5, 70, luma) > spread(&base, 5, 70, luma) * 0.85);
+    assert!(spread(&light, 5, 70, chroma) > spread(&base, 5, 70, chroma) * 0.85);
+    let both = run(45., 30., 200.);
+    assert_eq!(both.data, run(90., 60., 100.).data);
+    assert_eq!(base.data, run(100., 100., 0.).data);
+    for y in 0..H {
+        assert_eq!(both.get(75, y), base.get(75, y));
+        assert_eq!(both.data[y * W + 120..(y + 1) * W], base.data[y * W + 120..(y + 1) * W]);
+    }
+}

@@ -350,3 +350,23 @@ fn exposure_zones_clear_on_full_light_paste_but_not_on_auto_or_an_exposure_edit(
     assert_eq!(d.light.zones(), zones);
     assert_eq!(d.merged(&extract_groups(&blank, &[SettingsGroup::Light])).unwrap().light.zones(), blank.light.zones());
 }
+
+#[test]
+fn noise_preset_can_copy_one_channel_and_undo_without_touching_legacy_noise() {
+    let mut s = Session::with_demo();
+    s.execute("mask.add", &json!({"kind":"radial"})).unwrap();
+    let id = s.active_mask.unwrap();
+    let original = mask_adjust(&s, id);
+    assert!(serde_json::to_value(&original).unwrap().get("nr_color").is_none());
+    s.execute("mask.adjust", &json!({"values":{"nr_color":85, "nr_luminance":60}})).unwrap();
+    let saved = mask_adjust(&s, id);
+    s.execute("mask.saveEffect", &json!({"name":"Chroma","fields":["nr_color"]})).unwrap();
+    s.execute("mask.adjust", &json!({"values":{"noise":-23, "nr_luminance":250, "nr_color":-5}})).unwrap();
+    let before = mask_adjust(&s, id);
+    assert!(before.nr_luminance > saved.nr_luminance && before.nr_luminance <= 100.);
+    assert_eq!(before.nr_color, original.nr_color);
+    s.execute("mask.applyEffect", &json!({"name":"Chroma"})).unwrap();
+    assert_eq!(mask_adjust(&s, id), lightcraft_develop::LocalAdjustments { nr_color: saved.nr_color, ..before.clone() });
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(mask_adjust(&s, id), before);
+}
