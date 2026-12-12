@@ -256,3 +256,19 @@ fn library_sort_extensions_ignore_case_and_use_the_last_suffix() {
     let names = ids.iter().map(|id| c.photo(*id).unwrap().file_name.as_str()).collect::<Vec<_>>();
     assert_eq!(names, ["x", "y.DnG", "b.edit.JPG", "z.jpg", "a.RAW"]);
 }
+
+#[test]
+fn library_sort_modification_dates_exclude_catalog_edits_and_keep_unknown_dates_last() {
+    let mut c = library();
+    let a = PhotoId(1);
+    let b = PhotoId(2);
+    for (id, when) in [(a, "2026-01-02T12:00:00"), (b, "2025-10-01T12:00:00")] {
+        c.apply(Op::SetFileModified { id, modified: Some(when.into()) }).unwrap();
+    }
+    let mut sort = Sort { key: SortKey::FileModified, ascending: true, ..Default::default() };
+    let run = |sort: &Sort| c.query(&Filter::default(), sort);
+    assert_eq!(&run(&sort)[..2], &[b, a]);
+    sort.ascending = false;
+    assert_eq!(&run(&sort)[..2], &[a, b]);
+    assert_ne!(c.date_group(a, sort.key, GroupBy::Month), c.date_group(b, sort.key, GroupBy::Month));
+}

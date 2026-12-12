@@ -70,6 +70,7 @@
 //! | 14 | bursts arranged by hand in Assisted Culling | `Analysis.rank` |
 //! | 15 | paired originals, local detail and frozen selections | `Op::PairOriginals`, `Catalog.original_pairs`, mask controls and saved grids |
 //! | 16 | detected camera style | `Meta.camera_style` |
+//! | 17 | original modification time | `Photo.file_modified`, `Op::SetFileModified` |
 //!
 //! Rules:
 //! - **Bump [`VERSION`]** (and add a row above) in the change that adds an [`Op`] variant or a
@@ -114,7 +115,7 @@ pub const LOG: &str = "catalog.log";
 const FORMAT: &str = "lightcraft-catalog";
 /// The catalog format this build writes (and the newest it reads). See the module docs →
 /// *Format versions*; bump it whenever an [`Op`] variant or a serialized field is added.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 
 /// When [`Journal::wants_snapshot`] says it's time to compact the log.
 #[derive(Clone, Copy, Debug)]

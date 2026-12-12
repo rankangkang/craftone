@@ -331,9 +331,17 @@ pub(crate) fn reload_ops(
     let Some(ph) = cat.photo(id) else { return };
     // camera fields the catalog lacks (e.g. a raw imported before its format was read) are filled in;
     // nothing already set is overwritten
+    let modified = |p: &lightcraft_catalog::Photo| {
+        (info.file_modified != p.file_modified).then(|| Op::SetFileModified { id: p.id, modified: info.file_modified.clone() })
+    };
     let meta_ops = fill_missing_meta(id, ph, info);
-    let mut mine: Vec<Op> =
-        content_op(id, ph, info.clone()).into_iter().chain(meta_ops).chain(lens_ops(id, ph, info)).chain(as_shot_wb_op(id, ph, info)).collect();
+    let mut mine: Vec<Op> = content_op(id, ph, info.clone())
+        .into_iter()
+        .chain(modified(ph))
+        .chain(meta_ops)
+        .chain(lens_ops(id, ph, info))
+        .chain(as_shot_wb_op(id, ph, info))
+        .collect();
     if !mine.is_empty() {
         ops.append(&mut mine);
         changed.push(id);
@@ -346,6 +354,7 @@ pub(crate) fn reload_ops(
         let shutter_op = repair_legacy_shutter(&mut meta, &info.meta).then(|| Op::SetMeta { id: c.id, meta: Box::new(meta) });
         let theirs: Vec<Op> = content_op(c.id, c, info.clone())
             .into_iter()
+            .chain(modified(c))
             .chain(shutter_op)
             .chain(lens_ops(c.id, c, info))
             .chain(as_shot_wb_op(c.id, c, info))

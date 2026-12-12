@@ -9,3 +9,5 @@ Both the View menu and the bottom toolbar send the same keys to `library.sort`. 
 `colorLabel` follows the palette from red through purple, with unlabeled photos first in ascending order. Renaming a label leaves the order unchanged.
 
 `extension` compares the last filename extension without regard to case. Files without extensions come first in ascending order. The format reported by a decoder does not affect this key.
+
+`fileModified` orders the last modification times observed on disk during import or Reload. Photos with unknown times stay last in either direction. Reload files imported before format 17 to populate this field. It is independent of `editDate`, which tracks catalog edits. Stored times follow the library’s local ISO date convention.

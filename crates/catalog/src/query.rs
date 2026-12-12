@@ -93,6 +93,7 @@ pub enum SortKey {
     Flag,
     ColorLabel,
     Extension,
+    FileModified,
     FileSize,
     /// A shuffle fixed by [`Sort::seed`]: the same seed always gives the same order, and photos
     /// added or edited later never reshuffle the others. Pick a new seed to reshuffle.
@@ -113,6 +114,9 @@ pub struct Sort {
 impl Sort {
     /// Which of two photos comes first in this order (never `Equal` for two photos: the id decides last).
     pub fn order(&self, a: &Photo, b: &Photo) -> std::cmp::Ordering {
+        if self.key == SortKey::FileModified && a.file_modified.is_none() != b.file_modified.is_none() {
+            return a.file_modified.is_none().cmp(&b.file_modified.is_none());
+        }
         let o = match self.key {
             SortKey::CaptureDate => a.captured.cmp(&b.captured).then_with(|| a.imported.cmp(&b.imported)),
             SortKey::ImportDate => a.imported.cmp(&b.imported),
@@ -130,6 +134,7 @@ impl Sort {
             }
             SortKey::ColorLabel => a.label.cmp(&b.label),
             SortKey::Extension => cmp_extension(&a.file_name, &b.file_name),
+            SortKey::FileModified => a.file_modified.cmp(&b.file_modified),
             SortKey::FileSize => a.file_size.cmp(&b.file_size),
             SortKey::Random => shuffle_rank(self.seed, a.id).cmp(&shuffle_rank(self.seed, b.id)),
         }

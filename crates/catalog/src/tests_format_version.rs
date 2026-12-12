@@ -264,14 +264,17 @@ fn op_variants_are_versioned() {
             Op::SetAsShotWb { .. } => 7,
             Op::SetHistoryCursor { .. } => 8,
             Op::PairOriginals { .. } => 15,
+            Op::SetFileModified { .. } => 17,
         }
     }
+    /// v17: `Photo.file_modified`.
     /// v16: `Meta.camera_style`.
     /// v15: original pairs and mask settings.
     /// v14: `Analysis.rank` (v13: Lens Blur in develop settings and mask adjustments; v12: `Catalog.grids` and `SegMask.grid`;
     /// v11: `EmbeddedLens.source`; v10: `Mask.on_photo`; v9: `Photo.preview_checked` and `Op::SetContent.preview_checked`).
-    const NEWEST_FIELDS: u32 = 16;
+    const NEWEST_FIELDS: u32 = 17;
     let newest = since(&Op::PairOriginals { raw: PhotoId(1), jpeg: PhotoId(2), linked: true })
+        .max(since(&Op::SetFileModified { id: PhotoId(1), modified: None }))
         .max(since(&Op::SetHistoryCursor { id: PhotoId(1), cursor: None }));
     assert_eq!(newest.max(NEWEST_FIELDS), VERSION, "the newest op's or fields' version must be the current format version");
 }

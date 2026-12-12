@@ -228,6 +228,11 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<String>,
     },
+    /// Modification time reported by the host's file probe.
+    SetFileModified {
+        id: PhotoId,
+        modified: Option<String>,
+    },
     /// What a photo's file is now (after it changed on disk: Reload).
     SetContent {
         id: PhotoId,
@@ -960,7 +965,7 @@ impl Catalog {
             Op::SetLabel { .. } => self.changes.now = Aspects::LABEL,
             Op::SetMeta { .. } => self.changes.now = Aspects::META,
             Op::SetCaptured { .. } => self.changes.now = Aspects::CAPTURED,
-            Op::SetFile { .. } | Op::Relink { .. } => self.changes.now = Aspects::FILE,
+            Op::SetFileModified { .. } | Op::SetFile { .. } | Op::Relink { .. } => self.changes.now = Aspects::FILE,
             Op::SetAnalysis { .. } => self.changes.now = Aspects::ANALYSIS,
             Op::SetDevelop { .. } | Op::SetVersions { .. } | Op::SetHistory { .. } | Op::PushHistory { .. } | Op::SetHistoryCursor { .. } => {
                 self.changes.now = Aspects::DEVELOP
@@ -1218,6 +1223,10 @@ impl Catalog {
             Op::SetAnalysis { id, analysis } => {
                 let p = self.photo_mut(id)?;
                 Op::SetAnalysis { id, analysis: std::mem::replace(&mut p.analysis, analysis) }
+            }
+            Op::SetFileModified { id, modified } => {
+                let p = self.photo_mut(id)?;
+                Op::SetFileModified { id, modified: std::mem::replace(&mut p.file_modified, modified) }
             }
             Op::SetCaptured { id, captured } => {
                 if let Some(c) = &captured
@@ -1580,6 +1589,7 @@ fn changes_what_albums_test(op: &Op) -> bool {
         | Op::SetLabel { .. }
         | Op::SetMeta { .. }
         | Op::SetCaptured { .. }
+        | Op::SetFileModified { .. }
         | Op::SetFile { .. }
         | Op::Relink { .. }
         | Op::SetAnalysis { .. }

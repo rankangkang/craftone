@@ -348,6 +348,9 @@ pub struct Photo {
     pub height: u32,
     #[serde(default)]
     pub file_size: u64,
+    /// Observed on import or reloading the original, independent of catalog edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_modified: Option<String>,
     /// ISO 8601 local capture time.
     #[serde(default)]
     pub captured: Option<String>,
@@ -513,6 +516,7 @@ impl Photo {
             width,
             height,
             file_size: 0,
+            file_modified: None,
             captured: None,
             imported: imported.to_string(),
             meta: Meta::default(),

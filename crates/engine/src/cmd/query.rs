@@ -18,6 +18,7 @@ pub fn photo_summary(p: &Photo) -> Value {
         "width": p.width,
         "height": p.height,
         "captured": p.captured,
+        "fileModified":p.file_modified,
         "rating": p.rating,
         "flag": p.flag,
         "label": p.label,
