@@ -45,9 +45,6 @@ pub(super) fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let state = ui.make_persistent_id("person-selection");
     let Some(list) = app.session.people_candidates() else {
         ui.data_mut(|d| d.remove::<Choices>(state));
-        if app.ui.workflow.is_some() && crate::button::Button::new("Find People").small().widget("button:findPeople").show(ui).clicked() {
-            start(app, ui);
-        }
         return;
     };
     if list.pending {
@@ -65,7 +62,7 @@ pub(super) fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 picture.on_hover_ui(|ui| {
                     ui.image((texture.id(), vec2(148., 148.)));
                 });
-                let r = ui.checkbox(selected, format!("{} {}", tr("Person"), i + 1));
+                let r = crate::widgets::option_check(ui, selected, &format!("{} {}", tr("Person"), i + 1));
                 register(ui, format!("maskPerson:{}", i + 1), r.rect);
             });
         }
@@ -76,7 +73,8 @@ pub(super) fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if let Some(selection) = crate::widgets::labeled_dropdown(ui, "personPart", "Part", "", &parts, choices.part) {
         choices.part = selection;
     }
-    ui.checkbox(&mut choices.separate, tr("Separate masks"));
+    let separate = crate::widgets::option_check(ui, &mut choices.separate, tr("Separate masks"));
+    crate::widgets::register_response("maskPerson:separate", separate.rect, &separate);
     let cancel = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     ui.horizontal_wrapped(|ui| {
         if ui.add_enabled(!chosen.is_empty() && !app.session.segmenter.busy(), egui::Button::new(tr("Create"))).clicked()

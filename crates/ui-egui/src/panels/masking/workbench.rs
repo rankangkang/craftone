@@ -19,6 +19,10 @@ fn run(app: &mut LightcraftApp, ui: &egui::Ui, cmd: &str, p: serde_json::Value) 
 
 fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui, count: usize) {
     let t = Tokens::get(ui.ctx());
+    if app.session.people_candidates().is_some() {
+        super::creation_status(app, ui);
+        return;
+    }
     if super::reviewing_highlights(ui.ctx()) {
         super::highlights::show(app, ui);
         return;
@@ -47,14 +51,19 @@ fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui, count: usize) {
         ui.add_space(6.);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.;
-            let w = ui.available_width() / 5.;
-            for (i, (kind, name, icon)) in TILES[5..].iter().enumerate() {
+            let shortcuts = TILES[5..].iter().copied().chain(std::iter::once(("findPeople", "Find People", Icon::Subject)));
+            let slots = TILES[5..].len() + 1;
+            let w = ui.available_width() / slots as f32;
+            for (i, (kind, name, icon)) in shortcuts.enumerate() {
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 27.), Sense::click());
-                let center = material::bank_key(ui, &t, &resp, Join::at(i, 5), false);
-                paint(ui.painter(), Rect::from_center_size(center, vec2(16., 16.)), *icon, t.text_label);
+                let center = material::bank_key(ui, &t, &resp, Join::at(i, slots), false);
+                paint(ui.painter(), Rect::from_center_size(center, vec2(16., 16.)), icon, t.text_label);
                 let label = format!("{} · {}", tr("Create New Mask"), tr(name));
                 crate::widgets::announce(&resp, &label);
                 register_response(format!("maskNew:{kind}"), r, &resp);
+                if kind == "findPeople" {
+                    register_response("button:findPeople", r, &resp);
+                }
                 if resp.on_hover_text(label).clicked() {
                     create(app, ui, kind);
                 }
@@ -88,12 +97,15 @@ pub(super) fn component_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &
 
 fn choices(ui: &mut egui::Ui, prefix: &str, height: f32, restore_highlights: bool) -> Option<&'static str> {
     let t = Tokens::get(ui.ctx());
-    // The empty state has room for names. Keep the five semantic pairs aligned
+    // The empty state has room for names. Keep the creation tools aligned
     // even with wider translations (the compact shortcuts never move the stack).
     let cols = if ui.available_width() >= 250. { 2 } else { 1 };
     let width = ((ui.available_width() - 5. * (cols - 1) as f32) / cols as f32).floor();
     let mut picked = None;
-    let order = if cols == 2 { [5, 2, 6, 3, 7, 4, 8, 0, 9, 1, 10, 11] } else { [5, 6, 7, 8, 9, 10, 2, 3, 4, 11, 0, 1] };
+    // Choosing individuals creates new masks. Component menus offer only the group.
+    let order = if cols == 2 { [5, 2, 6, 3, 7, 4, 8, 0, 9, 1, 10, 11, 12] } else { [5, 6, 7, 8, 9, 10, 2, 3, 4, 0, 1, 11, 12] };
+    let order = if prefix == "maskNew" { &order[..] } else { &order[..order.len() - 1] };
+    let height = if cols == 1 { height.min(30.) } else { height };
     for (row, pair) in order.chunks(cols).enumerate() {
         if cols == 1 && row == 6 {
             ui.add_space(4.);
@@ -105,7 +117,8 @@ fn choices(ui: &mut egui::Ui, prefix: &str, height: f32, restore_highlights: boo
             for &index in pair {
                 let (kind, label, icon) = match index {
                     10 => ("highlights", "Select Highlights", Icon::Sun),
-                    11 => ("people", "People", Icon::Subject),
+                    11 => ("people", "All people", Icon::Subject),
+                    12 => ("findPeople", "Find People", Icon::Target),
                     _ => TILES[index],
                 };
                 let width = if pair.len() == 1 { ui.available_width() } else { width };
@@ -119,6 +132,9 @@ fn choices(ui: &mut egui::Ui, prefix: &str, height: f32, restore_highlights: boo
                 });
                 crate::widgets::announce(&resp, name);
                 register_response(format!("{prefix}:{kind}"), r, &resp);
+                if kind == "findPeople" {
+                    register_response("button:findPeople", r, &resp);
+                }
                 if restore_highlights && kind == "highlights" {
                     resp.request_focus();
                     resp.scroll_to_me(None);

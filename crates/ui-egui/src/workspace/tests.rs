@@ -1006,3 +1006,23 @@ fn highlight_review_stays_visible_and_escape_discards_only_the_preview() {
     assert_eq!(h.app.ui.right, RightPanel::Masking);
     assert_eq!(h.app.session.develop_of(photo).unwrap(), original);
 }
+
+#[test]
+fn individual_people_are_reachable_before_and_after_the_first_mask() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("panel.masking", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1000., 640.], 1.);
+    h.step();
+    h.step();
+    let rail = workspace_rect(&h, "panel:mask_browser");
+    let group = workspace_rect(&h, "maskNew:people");
+    let find = workspace_rect(&h, "button:findPeople");
+    assert!(rail.contains_rect(find) && group.bottom() <= find.top());
+    request(&mut h, "ui.clickWidget", json!({"id":"maskNew:radial"}));
+    h.step();
+    h.step();
+    let find = workspace_rect(&h, "button:findPeople");
+    let brush = workspace_rect(&h, "maskNew:brush");
+    assert!(rail.contains_rect(find) && find.left() >= brush.right() && brush.y_range().contains(find.center().y));
+    assert!(find.bottom() <= workspace_rect(&h, "mask:1").top());
+}
