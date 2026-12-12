@@ -29,7 +29,7 @@ fn nearest(changes: &[f32], w: usize, i: usize, radius: usize) -> Option<usize> 
     best
 }
 
-pub(super) fn bridge(out: &mut Rgb32f, prev: &Rgb32f, now: &Rgb32f, gap: u8, retention: f32) {
+pub(super) fn bridge(out: &mut Rgb32f, prev: &Rgb32f, now: &Rgb32f, gap: u8, retention: f32, marks: &[usize]) {
     let w = out.width;
     let radius = usize::from(gap) + 1;
     let changes: Vec<f32> = prev
@@ -48,14 +48,14 @@ pub(super) fn bridge(out: &mut Rgb32f, prev: &Rgb32f, now: &Rgb32f, gap: u8, ret
         })
         .collect();
     for (i, &old) in changes.iter().enumerate() {
-        if old <= 0.0 {
+        if old <= 0.0 || marks.get(i).is_some_and(|&v| v != 0) {
             continue;
         }
         let Some(j) = nearest(&changes, w, i, radius) else { continue };
         let (x, y) = (i % w, i / w);
         let (u, v) = (j % w, j / w);
         let n = x.abs_diff(u).max(y.abs_diff(v));
-        if n < 2 || nearest(&changes, w, j, radius) != Some(i) {
+        if n < 2 || marks.get(j).is_some_and(|&v| v != 0) || nearest(&changes, w, j, radius) != Some(i) {
             continue;
         }
         let (a, b) = (prev.data[i], now.data[j]);
@@ -68,6 +68,9 @@ pub(super) fn bridge(out: &mut Rgb32f, prev: &Rgb32f, now: &Rgb32f, gap: u8, ret
             let xx = (x * (n - k) + u * k + n / 2) / n;
             let yy = (y * (n - k) + v * k + n / 2) / n;
             let p = std::array::from_fn(|c| a[c] * retention * (1.0 - t) + b[c] * t);
+            if marks.get(yy * w + xx).is_some_and(|&v| v != 0) {
+                continue;
+            }
             let dest = &mut out.data[yy * w + xx];
             if luma(p) > luma(*dest) {
                 *dest = p;

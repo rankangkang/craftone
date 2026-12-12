@@ -61,3 +61,15 @@ Set `gapPixels` or `--gap-pixels` to 1–8. Zero disables interpolation. The met
 Select **Save PNG sequence**, send `sequence: true` with `merge.stack` or add `--sequence` for star trails. The full run writes one full-size sRGB PNG per light exposure, from the first through the final accumulation. Frames use fixed default develop settings even if Auto Settings is enabled on the final master. Check available space before starting. A preview writes no sequence. This option resets when opening a new job.
 
 The result includes `sequencePath` and `sequenceFrames`. A fresh folder named after the first light source contains `Trail-0001.png`, `Trail-0002.png` and so on. Completed files remain if interrupted. A later run takes a different folder. The integration test uses original generated squares moving across a dark field, decodes each PNG and checks the earlier and later positions independently.
+
+## Source brush
+
+Enable **Source brush** in Image Stack. Choose an original, **Keep** or **Exclude**, and a radius. Drag on the preview, or enter a horizontal and vertical position and choose **Place dab**. Undo the most recent stroke to revise it. Turn off the brush to zoom and pan. Each stroke changes which aligned samples contribute before blending. The last Keep stroke selects one source. Exclusions always remove that source where they apply. If the requested sample falls outside its aligned image or all sources are excluded, revise the strokes before merging.
+
+The `strokes` field of `merge.stack` takes a list. Positions are normalized on the upright reference and the radius is a fraction of its shorter side. The source number starts at one. For example, this keeps the second frame along a short line.
+
+```json
+{"ids":[10,11,12],"mode":"focus","strokes":[{"source":2,"action":"keep","radius":0.05,"points":[[0.3,0.4],[0.5,0.4]]}]}
+```
+
+Use `exclude` to remove a contribution. The total limit is 65,536 points. The test paints on a rotated reference in all nine modes and also checks conflicting strokes. A desktop input test paints directly on the preview.

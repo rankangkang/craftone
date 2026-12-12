@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
+mod source_brush;
 
 /// The dialog's options (also the parameters of the `merge.*` commands).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +31,7 @@ pub struct MergeDialog {
     pub gap_pixels: u8,
     pub trail_decay: u8,
     pub sequence: bool,
+    pub strokes: Vec<lightcraft_engine::merge::stacking::brush::Stroke>,
     pub align: bool,
     /// none | low | medium | high
     pub deghost: String,
@@ -54,6 +56,7 @@ impl Default for MergeDialog {
             gap_pixels: 0,
             trail_decay: 0,
             sequence: false,
+            strokes: vec![],
             align: true,
             deghost: "none".into(),
             show_overlay: false,
@@ -109,6 +112,7 @@ pub struct MergeTask {
 /// Merge state of the app.
 #[derive(Default)]
 pub struct MergeState {
+    brush: source_brush::Brush,
     pub preview_task: Option<MergeTask>,
     pub final_task: Option<MergeTask>,
     /// The latest preview (texture, size, its options, stats) and the latest error.
@@ -168,7 +172,7 @@ fn spawn(app: &LightcraftApp, options: &MergeDialog, ids: &[PhotoId], preview: b
 /// defaults; options that don't parse at all fall back to the defaults.
 pub fn last_options(app: &LightcraftApp, command: &str) -> MergeDialog {
     let saved = app.session.last_merge.get(command).and_then(|v| serde_json::from_value::<MergeDialog>(v.clone()).ok());
-    MergeDialog { command: command.into(), dark_frame: None, sequence: false, ..saved.unwrap_or_default() }
+    MergeDialog { command: command.into(), dark_frame: None, sequence: false, strokes: vec![], ..saved.unwrap_or_default() }
 }
 
 /// Open the merge dialog for the selection, with the options of the last merge of this kind.
@@ -188,6 +192,7 @@ pub fn open(app: &mut LightcraftApp, command: &str) -> Result<Value, String> {
     app.merge.preview = None;
     app.merge.preview_pixels = None;
     app.merge.zoom = None;
+    app.merge.brush = Default::default();
     if let Some(t) = app.merge.preview_task.take() {
         t.cancel.store(true, Ordering::Relaxed);
     }
@@ -210,7 +215,11 @@ pub fn start_final(app: &mut LightcraftApp, opts: &MergeDialog) -> Result<Value,
     guard.progress(0, 1000);
     task.guard = Some(guard);
     app.merge.final_task = Some(task);
-    app.session.last_merge.insert(opts.command.clone(), opts.params());
+    let mut defaults = opts.clone();
+    defaults.strokes.clear();
+    defaults.dark_frame = None;
+    defaults.sequence = false;
+    app.session.last_merge.insert(opts.command.clone(), defaults.params());
     if let Err(e) = app.session.save_prefs() {
         log::warn!("merge: {e}");
     }
@@ -462,7 +471,12 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                 let (r, zoom) = preview_rect(rect, size, ui.ctx().pixels_per_point(), app.merge.zoom);
                 app.merge.zoom = zoom;
                 ui.painter_at(rect).image(tex, r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                preview_input(app, ui, &resp, r);
+                if opts.command == "merge.stack" && app.merge.brush.enabled {
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::i18n::tr("Source brush · paint on preview")));
+                    app.merge.brush.paint(opts, ui, &resp, r);
+                } else {
+                    preview_input(app, ui, &resp, r);
+                }
             }
             if let Some(task) = &app.merge.preview_task {
                 let (f, stage) = task.progress.lock().map(|g| g.clone()).unwrap_or_default();
@@ -504,121 +518,129 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
         ui.add_space(12.0);
         // options
         ui.vertical(|ui| {
-            ui.set_width(220.0);
-            if opts.is_pano() {
-                ui.label(egui::RichText::new(crate::i18n::tr("Projection")).color(t.text_label));
-                for (v, l) in [("auto", "Auto Select"), ("spherical", "Spherical"), ("cylindrical", "Cylindrical"), ("perspective", "Perspective")] {
-                    if ui.radio(opts.projection == v, crate::i18n::tr(l)).clicked() {
-                        opts.projection = v.to_string();
+            ui.set_width(236.0);
+            egui::ScrollArea::vertical().max_height(402.0).id_salt("merge-options").auto_shrink([false, true]).show(ui, |ui| {
+                ui.set_width(220.0);
+                if opts.is_pano() {
+                    ui.label(egui::RichText::new(crate::i18n::tr("Projection")).color(t.text_label));
+                    for (v, l) in
+                        [("auto", "Auto Select"), ("spherical", "Spherical"), ("cylindrical", "Cylindrical"), ("perspective", "Perspective")]
+                    {
+                        if ui.radio(opts.projection == v, crate::i18n::tr(l)).clicked() {
+                            opts.projection = v.to_string();
+                        }
                     }
+                    ui.add_space(4.0);
+                    let mut bw = opts.boundary_warp;
+                    if num(ui, &BOUNDARY_WARP, &mut bw) {
+                        opts.boundary_warp = bw.round();
+                    }
+                    ui.checkbox(&mut opts.fill_edges, crate::i18n::tr("Fill Edges"));
+                    ui.checkbox(&mut opts.auto_crop, crate::i18n::tr("Auto Crop"));
+                    ui.add_space(4.0);
                 }
-                ui.add_space(4.0);
-                let mut bw = opts.boundary_warp;
-                if num(ui, &BOUNDARY_WARP, &mut bw) {
-                    opts.boundary_warp = bw.round();
-                }
-                ui.checkbox(&mut opts.fill_edges, crate::i18n::tr("Fill Edges"));
-                ui.checkbox(&mut opts.auto_crop, crate::i18n::tr("Auto Crop"));
-                ui.add_space(4.0);
-            }
-            if opts.command == "merge.stack" {
-                use lightcraft_engine::merge::stacking::Mode;
-                let methods = [
-                    (Mode::Focus, "Focus stacking"),
-                    (Mode::Mean, "Mean"),
-                    (Mode::RobustMean, "Robust mean"),
-                    (Mode::Median, "Median"),
-                    (Mode::Add, "Add"),
-                    (Mode::Lighten, "Lighten"),
-                    (Mode::Darken, "Darken"),
-                    (Mode::Screen, "Screen"),
-                    (Mode::StarTrails, "Star trails"),
-                ];
-                let label = methods.iter().find(|(mode, _)| *mode == opts.mode).map_or("Method", |(_, label)| *label);
-                let caption = ui.label(crate::i18n::tr("Method"));
-                crate::widgets::combo_box("stackMethod")
-                    .selected_text(crate::i18n::tr(label))
-                    .show_ui(ui, |ui| {
-                        for (mode, label) in methods {
-                            ui.selectable_value(&mut opts.mode, mode, crate::i18n::tr(label));
-                        }
-                    })
-                    .response
-                    .labelled_by(caption.id);
-                let name = |i: usize| {
-                    app.merge
-                        .ids
-                        .get(i.saturating_sub(1))
-                        .and_then(|id| app.session.catalog.photo(*id))
-                        .map(|p| format!("{i} · {}", p.file_name))
-                        .unwrap_or_else(|| crate::i18n::tr("Missing source").to_string())
-                };
-                let caption = ui.label(crate::i18n::tr("Dark frame"));
-                crate::widgets::combo_box("darkFrame")
-                    .width(190.0)
-                    .selected_text(opts.dark_frame.map(name).unwrap_or_else(|| crate::i18n::tr("None").to_string()))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut opts.dark_frame, None, crate::i18n::tr("None"));
-                        for i in 1..=app.merge.ids.len() {
-                            ui.selectable_value(&mut opts.dark_frame, Some(i), name(i));
-                        }
-                    })
-                    .response
-                    .labelled_by(caption.id);
-                if opts.dark_frame.is_some() {
-                    ui.label(crate::i18n::tr(
-                        "Use the same camera, exposure time, ISO and sensor temperature. Serial numbers are checked when present.",
-                    ));
-                }
-                if opts.mode == Mode::StarTrails {
-                    opts.align = false;
-                    ui.checkbox(&mut opts.sequence, crate::i18n::tr("Save PNG sequence"));
-                    if opts.sequence {
+                if opts.command == "merge.stack" {
+                    use lightcraft_engine::merge::stacking::Mode;
+                    let methods = [
+                        (Mode::Focus, "Focus stacking"),
+                        (Mode::Mean, "Mean"),
+                        (Mode::RobustMean, "Robust mean"),
+                        (Mode::Median, "Median"),
+                        (Mode::Add, "Add"),
+                        (Mode::Lighten, "Lighten"),
+                        (Mode::Darken, "Darken"),
+                        (Mode::Screen, "Screen"),
+                        (Mode::StarTrails, "Star trails"),
+                    ];
+                    let label = methods.iter().find(|(mode, _)| *mode == opts.mode).map_or("Method", |(_, label)| *label);
+                    let caption = ui.label(crate::i18n::tr("Method"));
+                    let combo = crate::widgets::combo_box("stackMethod")
+                        .selected_text(crate::i18n::tr(label))
+                        .show_ui(ui, |ui| {
+                            for (mode, label) in methods {
+                                ui.selectable_value(&mut opts.mode, mode, crate::i18n::tr(label));
+                            }
+                        })
+                        .response
+                        .labelled_by(caption.id);
+                    crate::widgets::name_combo(&combo, crate::i18n::tr("Method"));
+                    let name = |i: usize| {
+                        app.merge
+                            .ids
+                            .get(i.saturating_sub(1))
+                            .and_then(|id| app.session.catalog.photo(*id))
+                            .map(|p| format!("{i} · {}", p.file_name))
+                            .unwrap_or_else(|| crate::i18n::tr("Missing source").to_string())
+                    };
+                    app.merge.brush.controls(ui, opts, app.merge.ids.len(), name);
+                    let caption = ui.label(crate::i18n::tr("Dark frame"));
+                    let combo = crate::widgets::combo_box("darkFrame")
+                        .width(190.0)
+                        .selected_text(opts.dark_frame.map(name).unwrap_or_else(|| crate::i18n::tr("None").to_string()))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut opts.dark_frame, None, crate::i18n::tr("None"));
+                            for i in 1..=app.merge.ids.len() {
+                                ui.selectable_value(&mut opts.dark_frame, Some(i), name(i));
+                            }
+                        })
+                        .response
+                        .labelled_by(caption.id);
+                    crate::widgets::name_combo(&combo, crate::i18n::tr("Dark frame"));
+                    if opts.dark_frame.is_some() {
                         ui.label(crate::i18n::tr(
-                            "One full-size PNG per step in a new folder beside the first source. Completed frames remain if cancelled.",
+                            "Use the same camera, exposure time, ISO and sensor temperature. Serial numbers are checked when present.",
                         ));
                     }
-                    let mut fade = f64::from(opts.trail_decay);
-                    if num(ui, &DECAY, &mut fade) {
-                        opts.trail_decay = fade.round() as u8;
+                    if opts.mode == Mode::StarTrails {
+                        opts.align = false;
+                        ui.checkbox(&mut opts.sequence, crate::i18n::tr("Save PNG sequence"));
+                        if opts.sequence {
+                            ui.label(crate::i18n::tr(
+                                "One full-size PNG per step in a new folder beside the first source. Completed frames remain if cancelled.",
+                            ));
+                        }
+                        let mut fade = f64::from(opts.trail_decay);
+                        if num(ui, &DECAY, &mut fade) {
+                            opts.trail_decay = fade.round() as u8;
+                        }
+                        let mut gap = f64::from(opts.gap_pixels);
+                        if num(ui, &GAP, &mut gap) {
+                            opts.gap_pixels = gap.round() as u8;
+                        }
+                        ui.label(crate::i18n::tr("Fixed camera · up to 2048 frames in grid order"));
+                    } else {
+                        opts.sequence = false;
+                        opts.trail_decay = 0;
+                        opts.gap_pixels = 0;
+                        ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));
                     }
-                    let mut gap = f64::from(opts.gap_pixels);
-                    if num(ui, &GAP, &mut gap) {
-                        opts.gap_pixels = gap.round() as u8;
-                    }
-                    ui.label(crate::i18n::tr("Fixed camera · up to 2048 frames in grid order"));
-                } else {
-                    opts.sequence = false;
-                    opts.trail_decay = 0;
-                    opts.gap_pixels = 0;
-                    ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));
                 }
-            }
-            if opts.is_hdr() {
-                ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));
-                ui.label(egui::RichText::new(crate::i18n::tr("Deghost Amount")).color(t.text_label));
-                ui.horizontal(|ui| {
-                    for (i, (v, l)) in [("none", "None"), ("low", "Low"), ("medium", "Med"), ("high", "High")].iter().enumerate() {
-                        if crate::widgets::text_button(ui, &format!("mergeDeghost-{i}"), l, opts.deghost == *v).clicked() {
-                            opts.deghost = v.to_string();
+                if opts.is_hdr() {
+                    ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));
+                    ui.label(egui::RichText::new(crate::i18n::tr("Deghost Amount")).color(t.text_label));
+                    ui.horizontal(|ui| {
+                        for (i, (v, l)) in [("none", "None"), ("low", "Low"), ("medium", "Med"), ("high", "High")].iter().enumerate() {
+                            if crate::widgets::text_button(ui, &format!("mergeDeghost-{i}"), l, opts.deghost == *v).clicked() {
+                                opts.deghost = v.to_string();
+                            }
+                        }
+                    });
+                    if opts.command == "merge.hdr" {
+                        ui.add_enabled_ui(opts.deghost != "none", |ui| ui.checkbox(&mut opts.show_overlay, crate::i18n::tr("Show Deghost Overlay")));
+                    }
+                    if opts.command == "merge.hdrPanorama" {
+                        let mut b = opts.bracket as f64;
+                        if num(ui, &BRACKET, &mut b) {
+                            opts.bracket = b.round() as u32;
                         }
                     }
-                });
-                if opts.command == "merge.hdr" {
-                    ui.add_enabled_ui(opts.deghost != "none", |ui| ui.checkbox(&mut opts.show_overlay, crate::i18n::tr("Show Deghost Overlay")));
+                    ui.add_space(4.0);
                 }
-                if opts.command == "merge.hdrPanorama" {
-                    let mut b = opts.bracket as f64;
-                    if num(ui, &BRACKET, &mut b) {
-                        opts.bracket = b.round() as u32;
-                    }
-                }
-                ui.add_space(4.0);
-            }
-            ui.checkbox(&mut opts.auto_settings, crate::i18n::tr("Auto Settings"));
-            ui.checkbox(&mut opts.stack, crate::i18n::tr("Create Stack"));
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(crate::i18n::tr_format!("{} photos", app.merge.ids.len())).color(t.text_dim));
+                ui.checkbox(&mut opts.auto_settings, crate::i18n::tr("Auto Settings"));
+                ui.checkbox(&mut opts.stack, crate::i18n::tr("Create Stack"));
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(crate::i18n::tr_format!("{} photos", app.merge.ids.len())).color(t.text_dim));
+            });
         });
     });
 }

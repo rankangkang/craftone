@@ -21,6 +21,7 @@ pub enum Mode {
 }
 
 pub const MAX_TRAIL_FRAMES: usize = 2048;
+pub mod brush;
 mod trails;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -32,6 +33,7 @@ pub struct Options {
     pub dark_frame: Option<usize>,
     pub gap_pixels: u8,
     pub trail_decay: u8,
+    pub strokes: Vec<brush::Stroke>,
 }
 
 pub struct Stack {
@@ -131,7 +133,7 @@ fn robust_mean(values: &mut [f32], scratch: &mut Vec<f32>) -> f32 {
     if n == 0 { center } else { (sum / n as f64) as f32 }
 }
 
-fn reduce(mode: Mode, image: &mut Rgb32f, frames: &[(Rgb32f, Vec<bool>)], progress: &Progress) -> Result<()> {
+fn reduce(mode: Mode, image: &mut Rgb32f, reference_valid: &[bool], frames: &[(Rgb32f, Vec<bool>)], progress: &Progress) -> Result<()> {
     let n = image.data.len();
     // Keep the source order statistic buffers on each worker and check
     // cancellation between bands. Do not allocate scratch for each pixel.
@@ -144,7 +146,9 @@ fn reduce(mode: Mode, image: &mut Rgb32f, frames: &[(Rgb32f, Vec<bool>)], progre
                 let i = k * band + j;
                 for (c, out) in p.iter_mut().enumerate() {
                     v.clear();
-                    v.push(*out);
+                    if reference_valid[i] {
+                        v.push(*out);
+                    }
                     v.extend(frames.iter().filter(|(_, valid)| valid[i]).map(|(img, _)| img.data[i][c]));
                     *out = if mode == Mode::Median { median(v) } else { robust_mean(v, scratch) };
                 }
@@ -203,7 +207,9 @@ impl Options {
         if count < minimum {
             return Err(MergeError::TooFew(count, minimum));
         }
-        Ok((0..total).filter(|i| self.dark_frame != Some(i + 1)).collect())
+        let indices: Vec<_> = (0..total).filter(|i| self.dark_frame != Some(i + 1)).collect();
+        brush::validate(&self.strokes, &indices)?;
+        Ok(indices)
     }
 }
 
@@ -238,11 +244,22 @@ pub fn combine_with(
         Ok(f)
     };
     let mut frame = read(used[0])?;
+    let reference = options.align.then(|| describe(&frame.image).0);
+    let masks = brush::Masks::new(&frame, &options.strokes);
+    let mut reference_valid = vec![true; frame.image.data.len()];
+    masks.apply(used[0], &mut reference_valid);
+    let mut covered = reference_valid.clone();
+    if !masks.marks.is_empty() {
+        for (p, ok) in frame.image.data.iter_mut().zip(&reference_valid) {
+            if !*ok {
+                *p = [0.0; 3];
+            }
+        }
+    }
     if options.mode == Mode::StarTrails {
         observe(&frame)?;
     }
     let mut previous = (options.gap_pixels > 0).then(|| frame.image.clone());
-    let reference = options.align.then(|| describe(&frame.image).0);
     let mut alignments = vec![align::Alignment::identity()];
     let sample = options.mode.needs_samples();
     let mut frames = Vec::new();
@@ -251,7 +268,7 @@ pub fn combine_with(
     let mut weights = if sample || blend || options.mode == Mode::StarTrails {
         Plane::new(0, 0)
     } else {
-        contribution(options.mode, &frame.image, &vec![true; frame.image.data.len()])
+        contribution(options.mode, &frame.image, &reference_valid)
     };
     for (i, &index) in used.iter().enumerate().skip(1) {
         check(progress, span * i as f32 / count as f32, "Reading stack")?;
@@ -265,23 +282,41 @@ pub fn combine_with(
         } else {
             align::Alignment::identity()
         };
-        let (img, valid) = if a.model == "identity" { (next.image, vec![true; frame.image.data.len()]) } else { align::warp(&next.image, &a.h) };
+        let (mut img, mut valid) =
+            if a.model == "identity" { (next.image, vec![true; frame.image.data.len()]) } else { align::warp(&next.image, &a.h) };
         alignments.push(a);
         check(progress, span * (i as f32 + 0.5) / count as f32, "Combining stack")?;
+        if !masks.marks.is_empty() {
+            masks.apply(index, &mut valid);
+            for (j, ok) in valid.iter_mut().enumerate() {
+                if !*ok {
+                    img.data[j] = [0.0; 3];
+                } else if !covered[j] {
+                    if blend && options.mode != Mode::Add {
+                        frame.image.data[j] = img.data[j];
+                        *ok = false;
+                    }
+                    covered[j] = true;
+                }
+            }
+        }
         if sample {
             frames.push((img, valid));
             continue;
         }
         if options.mode == Mode::StarTrails {
             let retention = 1.0 - f32::from(options.trail_decay) * 0.01;
-            frame.image.data.par_iter_mut().zip(&img.data).for_each(|(out, p)| {
+            frame.image.data.par_iter_mut().zip(&img.data).enumerate().for_each(|(j, (out, p))| {
+                if !valid[j] {
+                    return;
+                }
                 *out = out.map(|c| c * retention);
-                if align::luma(*p) > align::luma(*out) {
+                if masks.marks.get(j) == Some(&(index + 1)) || align::luma(*p) > align::luma(*out) {
                     *out = *p;
                 }
             });
             if let Some(prev) = previous.as_mut() {
-                trails::bridge(&mut frame.image, prev, &img, options.gap_pixels, retention);
+                trails::bridge(&mut frame.image, prev, &img, options.gap_pixels, retention, &masks.marks);
                 *prev = img;
             }
             observe(&frame)?;
@@ -305,6 +340,9 @@ pub fn combine_with(
         let scores = contribution(options.mode, &img, &valid);
         frame.image.data.par_iter_mut().zip(&mut weights.data).enumerate().for_each(|(j, (p, total))| {
             let score = scores.data[j];
+            if score == 0.0 {
+                return;
+            }
             *total += score;
             let mix = score / *total;
             for (a, b) in p.iter_mut().zip(img.data[j]) {
@@ -312,8 +350,11 @@ pub fn combine_with(
             }
         });
     }
+    if covered.contains(&false) {
+        return Err(MergeError::Mismatch("The source brush left pixels without a usable source. Revise the strokes or alignment.".into()));
+    }
     if sample {
-        reduce(options.mode, &mut frame.image, &frames, progress)?;
+        reduce(options.mode, &mut frame.image, &reference_valid, &frames, progress)?;
     }
     validate(&frame)?;
     if let Some(wb) = frame.wb_multipliers {
@@ -338,6 +379,35 @@ mod tests {
         .frame
         .image
         .get(1, 1)
+    }
+
+    #[test]
+    fn source_brush_applies_before_reduction_in_upright_coordinates() {
+        use brush::{Action, Stroke};
+        let keep = Stroke { source: 2, action: Action::Keep, radius: 0.05, points: vec![[0.25, 0.2], [0.25, 0.8]] };
+        let exclude = Stroke { source: 1, action: Action::Exclude, radius: 0.08, points: vec![[0.75, 0.5]] };
+        let frame = |i: usize| {
+            let mut f = Frame::from_linear_rec2020(Rgb32f::from_fn(80, 40, |_, _| [[0.8, 0.1, 0.35][i]; 3]), None);
+            f.orientation = lightcraft_geom::Orientation::Rotate90;
+            Ok(f)
+        };
+        for mode in [Mode::Mean, Mode::RobustMean, Mode::Median, Mode::Focus, Mode::Add, Mode::Lighten, Mode::Darken, Mode::Screen, Mode::StarTrails]
+        {
+            let opts = Options { mode, strokes: vec![keep.clone(), exclude.clone()], ..Default::default() };
+            let image = combine(3, &opts, frame, &crate::no_progress).unwrap().frame.image;
+            assert!((image.get(40, 30)[0] - 0.1).abs() < 1e-6, "{mode:?}");
+            let other = combine(
+                2,
+                &Options { mode: if mode == Mode::RobustMean { Mode::Mean } else { mode }, ..Default::default() },
+                |i| frame(i + 1),
+                &crate::no_progress,
+            )
+            .unwrap();
+            let at = image.get(40, 10)[0];
+            assert!((at - other.frame.image.get(40, 10)[0]).abs() < 1e-5, "{mode:?} {at}");
+        }
+        let conflict = Stroke { action: Action::Exclude, ..keep.clone() };
+        assert!(combine(3, &Options { strokes: vec![keep, conflict], ..Default::default() }, frame, &crate::no_progress).is_err());
     }
 
     #[test]

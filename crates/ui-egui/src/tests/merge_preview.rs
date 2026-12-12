@@ -72,3 +72,35 @@ fn a_click_on_the_merge_preview_zooms_in_and_a_drag_pans() {
     assert_eq!(h.app.merge.zoom, None, "a second click fits the preview again");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn brush_click_recomputes_the_preview_without_zooming_or_reusing_a_previous_selection() {
+    let dir = std::env::temp_dir().join(format!("lc-merge-brush-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(320, 240, &[-1.0, 0.0, 1.0]).unwrap().into_iter().enumerate() {
+        let path = dir.join(format!("frame-{i}.dng"));
+        std::fs::write(&path, bytes).unwrap();
+        paths.push(path);
+    }
+    let mut session = lightcraft_engine::Session::new().with_fs();
+    let r = session.execute("library.import", &json!({"paths":paths})).unwrap();
+    session.execute("library.select", &json!({"ids":r["imported"]})).unwrap();
+    let mut h = Headless::new(LightcraftApp::new(session, Services { png: None, ..Default::default() }), [1200.0, 800.0], 1.0);
+    h.settle(T);
+    crate::merge::open(&mut h.app, "merge.stack").unwrap();
+    assert!(h.step_until(T, |h| h.app.merge.preview.is_some() && h.app.merge.preview_task.is_none()));
+    h.settle(T);
+    let on = rect(&h, "merge.sourceBrush").center();
+    click_at(&mut h, on);
+    let pos = rect(&h, "merge.preview").center();
+    click_at(&mut h, pos);
+    let Some(crate::state::Dialog::Merge { opts }) = &h.app.ui.dialog else { panic!("missing stack dialog") };
+    assert_eq!(opts.strokes.len(), 1);
+    assert_eq!(h.app.merge.zoom, None);
+    assert!(h.step_until(T, |h| h.app.merge.preview.as_ref().is_some_and(|p| p.3["strokes"] == 1)));
+    crate::merge::open(&mut h.app, "merge.stack").unwrap();
+    let Some(crate::state::Dialog::Merge { opts }) = &h.app.ui.dialog else { panic!("missing stack dialog") };
+    assert!(opts.strokes.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
