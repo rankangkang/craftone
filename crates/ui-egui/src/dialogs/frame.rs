@@ -288,6 +288,7 @@ pub(super) fn only_shows(dlg: &Dialog) -> bool {
         Dialog::About
             | Dialog::Shortcuts
             | Dialog::Settings { .. }
+            | Dialog::CameraReport { .. }
             | Dialog::SystemInfo { .. }
             | Dialog::AllMetadata { .. }
             | Dialog::WhatsNew

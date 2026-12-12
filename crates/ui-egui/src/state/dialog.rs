@@ -208,6 +208,9 @@ pub enum Dialog {
         info: serde_json::Value,
         accepted: bool,
     },
+    CameraReport {
+        report: lightcraft_engine::camera_check::Report,
+    },
     SystemInfo {
         rows: Vec<(String, String)>,
     },

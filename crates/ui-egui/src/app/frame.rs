@@ -92,6 +92,11 @@ impl LightcraftApp {
         lightroom_import::tick(self, ctx);
         recheck::tick(self);
         tasks::poll(self, ctx);
+        if self.ui.dialog.is_none()
+            && let Some(report) = self.ui.camera_report.take()
+        {
+            self.ui.dialog = Some(crate::state::Dialog::CameraReport { report });
+        }
         // after the poll: a lookup that just finished is cleared, so photos queued meanwhile are looked up now
         crate::lens_db::tick(self);
         updates_ui::tick(self, ctx);

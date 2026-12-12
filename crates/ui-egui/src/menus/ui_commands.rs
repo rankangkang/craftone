@@ -226,6 +226,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("view.appearance", "Next Appearance Mode", None, ""),
     // {theme: charcoal | midnight | silver | paper}: pick a theme and fix the mode to its family.
     ("view.theme", "Theme", None, ""),
+    ("dialog.cameraCheck", "Check RAW Compatibility…", None, "Photo>Metadata"),
     ("dialog.allMetadata", "All Metadata…", None, "Photo>Metadata"),
     ("dialog.faceModel", "Add Face Model…", None, ""),
     ("dialog.newSmartAlbum", "New Smart Album from Filter…", Some("Cmd+Alt+N"), "File"),

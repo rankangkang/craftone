@@ -319,7 +319,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, blocked: bool) {
         .default_width(match dlg {
             Dialog::Import { .. } => crate::import::DIALOG_SIZE[0],
             Dialog::SmartRules { .. } => 680.0,
-            Dialog::AllMetadata { .. } => 620.0,
+            Dialog::CameraReport { .. } | Dialog::AllMetadata { .. } => 620.0,
             Dialog::Print => 1100.0,
             Dialog::FaceModel { .. } => 460.0,
             Dialog::LightroomCatalog { .. } => 440.0,
@@ -477,6 +477,7 @@ fn dialog_title(app: &LightcraftApp, dlg: &Dialog) -> String {
         Dialog::MergeKeywords { .. } => "Merge Keywords",
         Dialog::NewSmartAlbum { .. } => "Create Smart Album",
         Dialog::AllMetadata { .. } => "All Metadata",
+        Dialog::CameraReport { .. } => "RAW Compatibility",
         Dialog::SystemInfo { .. } => "System Info",
         Dialog::DenoiseModel { .. } => "AI Denoise Model",
         Dialog::FaceModel { info, .. } if info["download"].is_string() => "Download Face Model",
@@ -639,6 +640,7 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
         Dialog::About
         | Dialog::Shortcuts
         | Dialog::Settings { .. }
+        | Dialog::CameraReport { .. }
         | Dialog::SystemInfo { .. }
         | Dialog::AllMetadata { .. }
         | Dialog::WhatsNew
@@ -1011,6 +1013,45 @@ fn lightroom_result_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
     for detail in details.iter() {
         ui.add(egui::Label::new(detail).wrap().selectable(true));
     }
+}
+
+fn camera_body(ui: &mut egui::Ui, report: &lightcraft_engine::camera_check::Report) {
+    use crate::i18n::{tr, tr_format};
+    use lightcraft_engine::camera_check::Outcome;
+    if report.cancelled {
+        ui.label(tr("Cancelled. This is a partial report."));
+    }
+    ui.label(tr_format!(
+        "Checked {done} of {total} · Decoded {ok} · Preview only {preview} · Failed {failed}",
+        done = report.rows.len(),
+        total = report.total,
+        ok = report.decoded,
+        preview = report.preview_only,
+        failed = report.failed
+    ));
+    ui.label(tr("Rows follow the selection order. Copies sharing one file are checked once."));
+    if ui.button(tr("Copy redacted JSON")).clicked()
+        && let Ok(text) = serde_json::to_string_pretty(report)
+    {
+        ui.ctx().copy_text(text);
+    }
+    let height = ui.text_style_height(&egui::TextStyle::Body);
+    egui::ScrollArea::vertical().max_height(ui.available_height()).show_rows(ui, height, report.rows.len(), |ui, range| {
+        for row in &report.rows[range] {
+            let verdict = tr(match row.outcome {
+                Outcome::Decoded => "Decoded",
+                Outcome::PreviewOnly => "Preview only",
+                Outcome::Unreadable => "Cannot read file",
+                Outcome::Unrecognized => "Unrecognized RAW format",
+                Outcome::DecodeFailed => "Decode failed",
+                Outcome::InvalidSamples => "Invalid sensor samples",
+                Outcome::Inconsistent => "Header mismatch",
+            });
+            let dimensions = row.dimensions.map(|[w, h]| format!("{w} × {h}")).unwrap_or_default();
+            let line = format!("{} · {}  {}  {}", row.position, verdict, row.format.as_deref().unwrap_or_default(), dimensions);
+            ui.add(egui::Label::new(&line).truncate()).on_hover_text(line);
+        }
+    });
 }
 
 /// The body of the SystemInfo dialog.
@@ -2400,6 +2441,7 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
         Dialog::DenoiseModel { info, accepted } => crate::panels::denoise::model_dialog(app, ui, t, info, accepted),
         Dialog::FaceModel { info, accepted, .. } => crate::panels::faces::model_dialog(app, ui, t, info, accepted),
         Dialog::LightroomResult { .. } => lightroom_result_body(ui, dlg),
+        Dialog::CameraReport { report } => camera_body(ui, report),
         Dialog::SystemInfo { .. } => system_info_body(ui, t, dlg),
         Dialog::AllMetadata { .. } => all_metadata_body(ui, t, dlg),
         Dialog::SmartRules { .. } => smart_rules_body(app, ui, t, dlg),

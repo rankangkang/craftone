@@ -374,6 +374,7 @@ const SUBMENUS: &[(&str, &str, &[&str])] = &[
         "Metadata",
         &[
             "dialog.allMetadata",
+            "dialog.cameraCheck",
             "photo.copyMetadata",
             "photo.pasteMetadata",
             "@Metadata Preset",

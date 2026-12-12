@@ -83,6 +83,9 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         "dialog.saveMaskEffect" => app.session.active().is_some() && app.session.active_mask.is_some(),
         "file.exportCurvePresets" => !app.session.curve_presets.is_empty(),
         "view.compare" => app.session.catalog.len() > 1,
+        "dialog.cameraCheck" => {
+            !app.session.selected().is_empty() && app.ui.camera_report.is_none() && !app.session.activity.any_of(&["cameraCheck"])
+        }
         "view.fullScreenPreview" | "view.infoOverlay" | "view.navigator" => app.session.active().is_some() || app.ui.fullscreen,
         "app.openLibrary" | "app.newLibrary" => app.services.pick_folder.is_some() && crate::panels::settings::can_switch_library(app).is_ok(),
         "file.addFolder" => app.services.pick_folder.is_some() && !crate::lightroom_import::is_running(app),

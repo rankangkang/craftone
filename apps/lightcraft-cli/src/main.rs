@@ -118,6 +118,8 @@ USAGE:
       rating, and importing N files in place (default 2000) and copying M (default 200). Libraries
       are made in a new folder under DIR (default: the temp folder); nothing is written next to the
       photos. --files K reads only the first K files by name (a sample of a slow network folder).
+  lightcraft-cli camera-check FILE...
+      Inspect RAW originals directly, even ones that fail import. Print a redacted JSON report.
   lightcraft-cli archive LIBRARY DESTINATION_FOLDER
       Create and verify an independent library with originals, XMP files and imported profiles.
       Print a JSON report with the new library path. The source library must be closed.
@@ -202,6 +204,7 @@ fn main() -> ExitCode {
     }
     let r = match args.first().map(String::as_str) {
         Some(mode @ ("archive" | "backup" | "restore")) => archive_library(mode, &args[1..]),
+        Some("camera-check") => camera_check(&args[1..]),
         Some("run") => run(&args[1..]),
         Some("mcp") => mcp(&args[1..]),
         Some("render") => render(&args[1..]),
@@ -574,6 +577,17 @@ fn parse_steps(tokens: &[String]) -> Result<Vec<Step>, String> {
 fn run_step(b: &mut dyn Backend, s: &Step) -> Result<Value, String> {
     let direct = s.id.starts_with("ui.") || s.id.starts_with("engine.") || s.id == "app.quit";
     if direct { b.call(&s.id, s.params.clone()) } else { b.call("engine.execute", json!({"command": s.id, "params": s.params})) }
+}
+
+fn camera_check(files: &[String]) -> Result<(), String> {
+    if files.is_empty() {
+        return Err("Specify one or more RAW file paths".into());
+    }
+    let activity = lightcraft_engine::activity::Activity::default();
+    let guard = activity.start("cameraCheck", "Checking RAW compatibility", lightcraft_engine::activity::Cancel::No);
+    let report = lightcraft_engine::camera_check::Check::new(files.to_vec()).run(&guard.handle());
+    println!("{}", serde_json::to_string(&report).map_err(|e| e.to_string())?);
+    Ok(())
 }
 
 fn archive_library(mode: &str, args: &[String]) -> Result<(), String> {

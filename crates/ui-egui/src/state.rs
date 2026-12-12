@@ -421,6 +421,9 @@ pub struct UiState {
     /// The outcome (success or error) of the last Find Missing Photos task.
     #[serde(skip)]
     pub last_find_missing_result: Option<Result<serde_json::Value, String>>,
+    /// Wait until the current dialog closes before presenting background diagnostics.
+    #[serde(skip)]
+    pub camera_report: Option<lightcraft_engine::camera_check::Report>,
     /// Injected delay for Find Missing Photos worker (test-only, for timeout testing).
     #[cfg(test)]
     #[serde(skip)]
@@ -716,6 +719,7 @@ impl Default for UiState {
             toast: None,
             last_find_missing: None,
             last_find_missing_result: None,
+            camera_report: None,
             #[cfg(test)]
             find_missing_test_delay: None,
             rechecked_library: None,

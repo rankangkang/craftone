@@ -1372,6 +1372,7 @@ fn ui_commands_8(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             app.ui.dialog = Some(Dialog::AutoStack { gap: p.get("gap").and_then(Value::as_f64).unwrap_or(60.0) as f32 });
             Ok(Value::Null)
         }
+        "dialog.cameraCheck" => camera_check(app, p),
         "dialog.allMetadata" => {
             let r = match app.session.execute("photo.allMetadata", p) {
                 Ok(r) => r,
@@ -1938,6 +1939,30 @@ fn dialog_smart_album_command(app: &mut LightcraftApp, _id: &str, p: &Value) -> 
         ),
     });
     Ok(Value::Null)
+}
+
+fn camera_check(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
+    if app.session.activity.any_of(&["cameraCheck"]) || app.ui.camera_report.is_some() {
+        return Err("A camera check is already pending".into());
+    }
+    let ids = app.session.targets(p).map_err(|e| e.to_string())?;
+    let plan = lightcraft_engine::camera_check::Check::selected(&app.session, &ids)?;
+    let library = app.session.library_generation();
+    crate::tasks::spawn_tracked(
+        app,
+        "Checking RAW compatibility",
+        "cameraCheck",
+        Default::default(),
+        move |task| plan.run(&task),
+        move |app, ctx, report| {
+            if app.session.library_generation() == library {
+                app.ui.camera_report = Some(report);
+            } else {
+                app.toast(ctx, crate::i18n::tr("Library changed. Camera report discarded."));
+            }
+        },
+    )?;
+    Ok(json!({"started":true}))
 }
 
 /// The `app.systemInfo` command.

@@ -220,6 +220,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 s.lut_profiles.iter().map(|p| json!({"id": p.id, "name": p.name, "group": p.group, "favorite": favorite(&p.id), "imported": true}));
             Ok(Value::Array(builtin.chain(imported).collect()))
         }),
+        cmd!(query "camera.check","Check RAW Compatibility",[],None,"{ids?} → redacted decoder report for selected originals in first-seen order",always,|s,p|{
+            let job=crate::camera_check::Check::selected(s,&s.targets(p)?).map_err(|e|bad("camera.check",e))?;
+            let guard=s.activity.start("cameraCheck","Checking RAW compatibility",crate::activity::Cancel::Yes);
+            Ok(json!(job.run(&guard.handle())))
+        }),
         cmd!(query "cameraStyles.list", "List Camera Styles", [], None, "{make?} — creative approximations grouped by camera make. Apply with develop.profile", always, |s,p|{
             let make=match p.get("make") {
                 Some(Value::String(m))=>Some(m.trim()),
