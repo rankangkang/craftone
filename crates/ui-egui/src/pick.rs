@@ -151,6 +151,13 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
     app.pending_picks = waiting;
     for (p, paths) in answered {
+        #[cfg(not(target_arch = "wasm32"))]
+        if p.command == "file.archiveLibrary" {
+            if let Err(e) = crate::menus::archive::chosen(app, &p.params, &paths) {
+                app.toast_error(ctx, e);
+            }
+            continue;
+        }
         let params = with_answer(&p.params, p.key, p.kind, &paths);
         match app.run(&p.command, params) {
             Ok(r) => {

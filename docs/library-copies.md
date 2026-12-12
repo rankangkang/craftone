@@ -1,0 +1,11 @@
+# Desktop library copies
+
+## Archive with originals
+
+Choose **File → Archive Library with Originals…** and select the destination volume or folder. The operation creates a new timestamped folder there. Open its **Library** subfolder to work with the copy. The active library stays open and its paths are unchanged. The CLI equivalent for a closed library is `lightcraft-cli archive LIBRARY DESTINATION_FOLDER`. It prints a JSON report with the new path, file counts and bytes. It replays the source journal in memory, so a format upgrade on the copy does not rewrite the source.
+
+The archive includes the catalog at the time the job starts, independent edits and history, albums, original pairs, presets, preferences, imported DCP and cube profiles, and referenced originals including those in Recently Deleted. Virtual copies share one physical file. Each source folder gets a numbered folder under `Originals`. This keeps same-named files apart while keeping stem and full-name XMP files beside the originals. Browsing a Local folder does not opt its files into the archive. The report counts Local records whose external files stay in place. Thumbnails and smart previews can be regenerated.
+
+The worker checks for cancellation while streaming, reads the new files back, checks imported content hashes when available, then reopens the copied catalog before publishing it. A missing or changed original, a symbolic link in place of a file, unreadable library settings or a verification failure stops the job. The activity stack shows progress and offers cancellation. If the machine loses power, a folder marked `.incomplete` may remain. Only the final **Library** folder is ready to open. Leave it at the chosen destination because its catalog contains absolute paths. The manifest records sizes and 128-bit checksums at creation time. These detect accidental damage and do not authenticate an untrusted source. Editing the copy naturally changes those checksums.
+
+Tests use procedurally generated PNGs and synthetic sidecar text created in temporary directories. They cover disconnecting the original folders, opening and editing the copy, virtual copies, filename collisions, missing and changed originals, and cancellation.

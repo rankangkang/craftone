@@ -118,6 +118,9 @@ USAGE:
       rating, and importing N files in place (default 2000) and copying M (default 200). Libraries
       are made in a new folder under DIR (default: the temp folder); nothing is written next to the
       photos. --files K reads only the first K files by name (a sample of a slow network folder).
+  lightcraft-cli archive LIBRARY DESTINATION_FOLDER
+      Create and verify an independent library with originals, XMP files and imported profiles.
+      Print a JSON report with the new library path. The source library must be closed.
   lightcraft-cli --version | --help
 ";
 
@@ -194,6 +197,7 @@ fn main() -> ExitCode {
         }
     }
     let r = match args.first().map(String::as_str) {
+        Some("archive") => archive_library(&args[1..]),
         Some("run") => run(&args[1..]),
         Some("mcp") => mcp(&args[1..]),
         Some("render") => render(&args[1..]),
@@ -566,6 +570,20 @@ fn parse_steps(tokens: &[String]) -> Result<Vec<Step>, String> {
 fn run_step(b: &mut dyn Backend, s: &Step) -> Result<Value, String> {
     let direct = s.id.starts_with("ui.") || s.id.starts_with("engine.") || s.id == "app.quit";
     if direct { b.call(&s.id, s.params.clone()) } else { b.call("engine.execute", json!({"command": s.id, "params": s.params})) }
+}
+
+fn archive_library(args: &[String]) -> Result<(), String> {
+    use lightcraft_engine::{
+        activity::{Activity, Cancel},
+        library::archive::Archive,
+    };
+    let [source, folder] = args else { return Err("Usage: lightcraft-cli archive LIBRARY DESTINATION_FOLDER".into()) };
+    let plan = Archive::from_disk(std::path::Path::new(source)).map_err(|e| e.to_string())?;
+    let activity = Activity::default();
+    let guard = activity.start("archive", "Archiving library", Cancel::No);
+    let report = plan.run(std::path::Path::new(folder), &guard.handle()).map_err(|e| e.to_string())?;
+    println!("{}", serde_json::to_string(&report).map_err(|e| e.to_string())?);
+    Ok(())
 }
 
 fn run(args: &[String]) -> Result<(), String> {

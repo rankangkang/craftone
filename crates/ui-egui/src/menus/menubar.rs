@@ -135,6 +135,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "app.newLibrary",
             "app.openLibrary",
             "@Open Recent Library",
+            "file.archiveLibrary",
             "file.backupLibrary",
             "file.restoreLibrary",
             "file.findMissing",
@@ -431,6 +432,7 @@ fn host_supports(app: &LightcraftApp, id: &str) -> bool {
     match id {
         // Nightly is updated by the ArtCraft Launcher: the Help item would query the stable feed.
         "app.checkForUpdates" => !crate::channel::is_nightly(),
+        "file.archiveLibrary" => super::desktop_library(app),
         "file.backupLibrary" => app.services.backup_library.is_some(),
         "file.restoreLibrary" => app.services.restore_library.is_some(),
         "photo.restore" | "photo.deletePermanently" => selection_deleted(app),

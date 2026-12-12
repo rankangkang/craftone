@@ -8,7 +8,15 @@ use crate::LightcraftApp;
 use crate::pick::{PickRequest, Picked};
 use crate::state::{BeforeAfter, Dialog, RightPanel, ViewMode, Zoom};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod archive;
 mod files;
+fn desktop_library(app: &LightcraftApp) -> bool {
+    cfg!(not(target_arch = "wasm32"))
+        && (app.services.picker.is_some() || app.services.pick_folder.is_some())
+        && app.session.library.as_ref().is_some_and(|l| l.on_disk)
+}
+
 mod run;
 mod ui_commands;
 
@@ -76,6 +84,7 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         "view.fullScreenPreview" | "view.infoOverlay" | "view.navigator" => app.session.active().is_some() || app.ui.fullscreen,
         "app.openLibrary" | "app.newLibrary" => app.services.pick_folder.is_some() && crate::panels::settings::can_switch_library(app).is_ok(),
         "file.addFolder" => app.services.pick_folder.is_some() && !crate::lightroom_import::is_running(app),
+        "file.archiveLibrary" => desktop_library(app) && !app.session.activity.any_of(&["archive"]),
         "file.backupLibrary" => app.services.backup_library.is_some(),
         "app.openLogFolder" => app.services.reveal.is_some() && app.services.log_file.is_some(),
         "file.restoreLibrary" => app.services.restore_library.is_some(),

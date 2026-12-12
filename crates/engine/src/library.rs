@@ -25,6 +25,9 @@
 //! grows (see [`lightcraft_catalog::SnapshotPolicy`]; written by a worker thread on native, see
 //! [`lightcraft_catalog::journal`]) and on [`Session::close_library`].
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod archive;
+
 use std::path::{Path, PathBuf};
 
 use lightcraft_catalog::{FsStore, Journal, LibraryLock, LoadReport, OpenedFolder, Store};
@@ -1055,9 +1058,8 @@ impl Session {
         }
     }
 
-    /// Save the library preferences (no-op for in-memory sessions).
-    pub fn save_prefs(&mut self) -> Result<()> {
-        let v = serde_json::to_vec_pretty(&PrefsFile {
+    fn prefs_file(&self) -> PrefsFile {
+        PrefsFile {
             xmp: self.xmp,
             last_export: self.last_export.clone(),
             last_merge: self.last_merge.clone(),
@@ -1085,8 +1087,12 @@ impl Session {
             slide_overlays: self.slide_overlays.clone(),
             slide_titles: self.slide_titles.clone(),
             hold_view: self.hold_view,
-        })
-        .unwrap_or_default();
+        }
+    }
+
+    /// Save the library preferences (no-op for in-memory sessions).
+    pub fn save_prefs(&mut self) -> Result<()> {
+        let v = serde_json::to_vec_pretty(&self.prefs_file()).map_err(|e| EngineError::Other(e.to_string()))?;
         let Some(lib) = self.library.as_mut() else { return Ok(()) };
         if lib.blocked.contains(&"prefs.json") {
             return Err(EngineError::Other(
