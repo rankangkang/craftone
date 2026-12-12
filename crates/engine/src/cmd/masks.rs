@@ -705,7 +705,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Mask Adjustments",
             [],
             None,
-            "{id?, values: {curves: {luma?, red?, green?, blue?} (each [[x,y], ...] in 0..1, [] resets channel, null for whole group), zone_blacks, zone_shadows, zone_midtones, zone_highlights, zone_whites (-2..2 EV), exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, nr_luminance, nr_color (0..100), moire, defringe, lens_blur, lens_blur_off, lens_blur_outside, lens_blur_boost, lens_blur_transition, color_hue, color_sat, amount}}",
+            "{id?, values: {curves: {luma?, red?, green?, blue?} (each [[x,y], ...] in 0..1, [] resets channel, null for whole group), zone_blacks, zone_shadows, zone_midtones, zone_highlights, zone_whites (-2..2 EV), exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, sharpen_radius (0 follows global, 0.1..3 px), sharpen_masking (0..100), noise, nr_luminance, nr_color (0..100), moire, defringe, lens_blur, lens_blur_off, lens_blur_outside, lens_blur_boost, lens_blur_transition, color_hue, color_sat, amount}}",
             has_active,
             |s, p| {
                 let vals = p.get("values").cloned().ok_or_else(|| bad("mask.adjust", "missing values"))?;
@@ -720,7 +720,9 @@ pub fn specs() -> Vec<CommandSpec> {
                             && !lightcraft_develop::ZONE_FIELDS.contains(&field.as_str())
                             && !matches!(
                                 field.as_str(),
-                                "nr_luminance"
+                                "sharpen_radius"
+                                    | "sharpen_masking"
+                                    | "nr_luminance"
                                     | "nr_color"
                                     | "lens_blur"
                                     | "lens_blur_off"

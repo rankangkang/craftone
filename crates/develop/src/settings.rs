@@ -975,12 +975,18 @@ impl Light {
 impl LocalAdjustments {
     /// Extra spatial passes that need the original scene planes in the CPU renderer.
     pub fn needs_local_detail(&self) -> bool {
-        self.nr_luminance > 0. || self.nr_color > 0.
+        self.nr_luminance > 0. || self.nr_color > 0. || self.custom_sharpen()
+    }
+
+    pub fn custom_sharpen(&self) -> bool {
+        self.sharpness != 0. && (self.sharpen_radius > 0. || self.sharpen_masking > 0. || self.nr_luminance > 0.)
     }
 
     /// Canonical values for command edits, preset imports and full settings merges.
     pub fn normalize_mask_controls(&mut self) {
-        for v in [&mut self.nr_luminance, &mut self.nr_color] {
+        let r = self.sharpen_radius;
+        self.sharpen_radius = if r.is_finite() { r.clamp(0., 3.) } else { 0. };
+        for v in [&mut self.nr_luminance, &mut self.nr_color, &mut self.sharpen_masking] {
             *v = if v.is_finite() { v.clamp(0., 100.) } else { 0. };
         }
         if self.curves.as_deref().is_some_and(|c| *c == LocalCurves::default()) {
@@ -1027,6 +1033,11 @@ pub struct LocalAdjustments {
     pub hue: f64,
     pub saturation: f64,
     pub sharpness: f64,
+    /// Radius in original pixels. Zero follows the global radius.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sharpen_radius: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sharpen_masking: f64,
     /// Legacy combined noise adjustment, retained for saved recipes.
     pub noise: f64,
     #[serde(skip_serializing_if = "is_zero")]
@@ -1085,6 +1096,8 @@ impl Default for LocalAdjustments {
             hue: 0.0,
             saturation: 0.0,
             sharpness: 0.0,
+            sharpen_radius: 0.0,
+            sharpen_masking: 0.0,
             noise: 0.0,
             nr_luminance: 0.0,
             nr_color: 0.0,

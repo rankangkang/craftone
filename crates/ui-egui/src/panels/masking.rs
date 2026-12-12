@@ -32,6 +32,8 @@ pub const LOCAL: &[ControlSpec] = &[
     spec("hue", "Hue", -100.0, 100.0, 1.0, 0, Track::Rainbow),
     spec("saturation", "Saturation", -100.0, 100.0, 1.0, 0, Track::Gradient { from: "#7a7a7a", to: "#e04a3a" }),
     spec("sharpness", "Sharpness", -100.0, 100.0, 1.0, 0, Track::Centered),
+    spec("sharpen_radius", "Radius (0 = global)", 0.0, 3.0, 0.1, 1, Track::Plain),
+    spec("sharpen_masking", "Edge Masking", 0.0, 100.0, 1.0, 0, Track::Plain),
     spec("nr_luminance", "Luminance NR", 0.0, 100.0, 1.0, 0, Track::Plain),
     spec("nr_color", "Color NR", 0.0, 100.0, 1.0, 0, Track::Plain),
     spec("noise", "Noise (combined)", -100.0, 100.0, 1.0, 0, Track::Centered),

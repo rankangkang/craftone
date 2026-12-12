@@ -316,7 +316,7 @@ pub fn to_craft_settings(s: &lc::DevelopSettings) -> DevelopSettings {
                     dehaze: m.adjust.dehaze,
                     hue: m.adjust.hue,
                     saturation: m.adjust.saturation,
-                    sharpness: m.adjust.sharpness,
+                    sharpness: if m.adjust.custom_sharpen() { 0. } else { m.adjust.sharpness },
                     noise: m.adjust.noise,
                     moire: m.adjust.moire,
                     defringe: m.adjust.defringe,

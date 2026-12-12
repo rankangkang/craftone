@@ -370,3 +370,23 @@ fn noise_preset_can_copy_one_channel_and_undo_without_touching_legacy_noise() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(mask_adjust(&s, id), before);
 }
+
+#[test]
+fn local_sharpening_survives_partial_preset_and_recipe_roundtrip() {
+    let mut s = Session::with_demo();
+    s.execute("mask.add", &json!({"kind":"linear"})).unwrap();
+    let id = s.active_mask.unwrap();
+    s.execute("mask.adjust", &json!({"values":{"sharpness":60, "sharpen_radius":1.7, "sharpen_masking":45}})).unwrap();
+    let saved = mask_adjust(&s, id);
+    assert!(saved.custom_sharpen());
+    s.execute("mask.saveEffect", &json!({"name":"Edges", "fields":"changed"})).unwrap();
+    s.execute("mask.adjust", &json!({"values":{"sharpness":0, "sharpen_radius":0, "sharpen_masking":0, "contrast":32}})).unwrap();
+    let reset = mask_adjust(&s, id);
+    assert!(!reset.custom_sharpen());
+    s.execute("mask.applyEffect", &json!({"name":"Edges"})).unwrap();
+    let d = s.develop_of(s.active().unwrap()).unwrap();
+    let restored = lightcraft_develop::DevelopSettings::from_json(&d.to_json()).unwrap();
+    assert_eq!(restored.masks[0].adjust, lightcraft_develop::LocalAdjustments { contrast: reset.contrast, ..saved });
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(mask_adjust(&s, id), reset);
+}

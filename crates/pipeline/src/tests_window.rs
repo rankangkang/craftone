@@ -643,3 +643,27 @@ fn diagnostic_overlays_in_a_window_match_the_full_render() {
     hdr.light.exposure = 1.5;
     check_overlay("hdr range", &hdr, Overlay::HdrRange, MID, 1, 0.1);
 }
+
+#[test]
+fn local_detail_bands_share_the_full_frames_scale_and_keep_window_seams_clean() {
+    use lightcraft_develop::{LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape};
+    use lightcraft_geom::Point;
+    let mut s = DevelopSettings::default();
+    for (id, radius) in [(1, 0.6), (2, 2.8), (3, 2.8)] {
+        let shape = MaskShape::Linear { start: Point::new(0.4, 0.5), end: Point::new(0.7, 0.5) };
+        s.masks.push(Mask {
+            id,
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }],
+            adjust: LocalAdjustments {
+                sharpness: 45.,
+                sharpen_radius: radius,
+                sharpen_masking: 12.,
+                nr_luminance: 15.,
+                nr_color: 5.,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
+    check_noisy("local detail", &s, MID, 2, 0.1);
+}

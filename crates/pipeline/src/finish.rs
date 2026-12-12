@@ -161,7 +161,7 @@ pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
         (j.dehaze / 100.0) as f32,
         (j.saturation / 100.0) as f32,
         (j.hue / 100.0) as f32 * 0.6,
-        (j.sharpness / 100.0) as f32,
+        if j.custom_sharpen() { 0. } else { (j.sharpness / 100.0) as f32 },
         (j.noise / 100.0) as f32,
         (j.moire / 100.0) as f32,
         (j.defringe / 100.0) as f32,
@@ -550,6 +550,7 @@ fn finish_pixels<T: Copy + Default + Send, const PICK: bool>(
     let hdr = peak > 1.0;
     let (x0, y0, width, height) = if let Some(((x, y), _)) = pick { (x, y, 1, 1) } else { (0, 0, w, h) };
     let stage = pick.map(|(_, stage)| stage);
+    let sharpening = fp.detail.sharpen(p);
     let mut out = vec![T::default(); width * height];
     for_rows(&mut out, width, |y, row| {
         let y = y + y0;
@@ -562,7 +563,8 @@ fn finish_pixels<T: Copy + Default + Send, const PICK: bool>(
             let local = pixel_local_terms(p, &terms, i);
             let l_sat = local.values[11];
             let l_hue = local.values[12];
-            let mut d = tone_mapped_pixel(p, fp, i, raw, &local);
+            let sharp = sharpening.as_ref().map_or(0., |plane| plane.data[i].clamp(-2., 2.));
+            let mut d = tone_mapped_pixel(p, fp, i, raw, &local, sharp);
 
             // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
             d = apply_light(d, light.as_ref(), preview_light.as_ref(), exact, srgb);
@@ -723,7 +725,7 @@ fn finish_pixels<T: Copy + Default + Send, const PICK: bool>(
 }
 
 #[inline]
-fn tone_mapped_pixel(p: &Prepared, fp: &FinishParams, i: usize, raw: [f32; 3], local: &PixelLocalTerms) -> [f32; 3] {
+fn tone_mapped_pixel(p: &Prepared, fp: &FinishParams, i: usize, raw: [f32; 3], local: &PixelLocalTerms, sharp: f32) -> [f32; 3] {
     let peak = fp.peak;
     let l_pre = p.log_l.data[i];
     let l0 = l_pre + fp.ev;
@@ -732,7 +734,7 @@ fn tone_mapped_pixel(p: &Prepared, fp: &FinishParams, i: usize, raw: [f32; 3], l
     // --- local tone in log luminance
     let shift = l1 - l0;
     let base = p.base.data[i] + fp.ev + shift;
-    let delta = local_tone_delta(p, fp, i, base, l1, local);
+    let delta = local_tone_delta(p, fp, i, base, l1, local) + sharp;
     if delta != 0.0 {
         let g = delta.exp2();
         c = c.map(|v| v * g);

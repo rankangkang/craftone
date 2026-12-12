@@ -187,3 +187,26 @@ fn local_noise_channels_are_independent_and_preserve_edges_and_unselected_pixels
         assert_eq!(both.data[y * W + 120..(y + 1) * W], base.data[y * W + 120..(y + 1) * W]);
     }
 }
+
+#[test]
+fn local_sharpen_radius_and_masking_separate_edges_from_noise() {
+    let src = Rgb32f::from_fn(W, H, |x, y| {
+        let step = if x % (W / 2) < 60 { 0.12 } else { 0.28 };
+        [step * (1. + 0.014 * noise(x, y, 8)); 3]
+    });
+    let run = |sharpness, sharpen_radius, sharpen_masking| {
+        shot(&src, &left_mask(LocalAdjustments { sharpness, sharpen_radius, sharpen_masking, ..Default::default() }))
+    };
+    let base = run(0., 0., 0.);
+    assert_eq!(base.data, run(0., 2.5, 60.).data);
+    let narrow = run(75., 0.5, 0.);
+    let wide = run(75., 2.5, 0.);
+    let edges = run(75., 2.5, 75.);
+    let edge = |img: &Rgba8, x| luma(img.get(x, H / 2)) - luma(base.get(x, H / 2));
+    assert!(edge(&wide, 62) > edge(&narrow, 62));
+    assert!(edge(&edges, 60) > 0.);
+    assert!(spread(&edges, 8, 48, luma) < spread(&wide, 8, 48, luma));
+    for y in 0..H {
+        assert_eq!(edges.data[y * W + 120..(y + 1) * W], base.data[y * W + 120..(y + 1) * W]);
+    }
+}
