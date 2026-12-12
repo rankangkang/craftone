@@ -35,7 +35,7 @@ fn prepare(app: &mut LightcraftApp, params: &Value) -> Result<Prepared, String> 
         let photo = app.session.catalog.photo(id).ok_or("Auto Settings: no such photo")?.clone();
         let settings = app.session.develop_of(id).ok_or("Auto Settings: no develop settings")?;
         let info = app.session.source_info(id);
-        let source = app.session.media.source_ref(&photo, SourceLevel::Thumb);
+        let source = app.session.media.source_ref(&photo, SourceLevel::for_analysis(&photo, &settings));
         inputs.push(Input { id, settings, source, info });
     }
     Ok(Prepared { library: app.session.library_generation(), commits: app.session.commits(), inputs })

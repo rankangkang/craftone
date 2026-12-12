@@ -648,6 +648,17 @@ impl crate::Session {
         self.media.source_facts(id, header, profile.as_deref())
     }
 
+    pub(crate) fn analysis_level(&self, id: PhotoId) -> SourceLevel {
+        self.catalog.photo(id).map_or(SourceLevel::Thumb, |p| SourceLevel::for_analysis(p, &p.develop))
+    }
+
+    /// Return the decoder metadata alongside the pixels even when loading the
+    /// full image evicts a previously cached preview or thumbnail.
+    pub(crate) fn analysis_source(&mut self, id: PhotoId) -> Result<(Arc<Rgb32f>, SourceInfo), String> {
+        let level = self.analysis_level(id);
+        self.sources_now(&[id], level).pop().ok_or("no analysis photo")?.1
+    }
+
     /// The source proxy for pixel-statistics commands (auto tone/WB), loading synchronously.
     pub fn source_now(&mut self, id: PhotoId, level: SourceLevel) -> Result<Arc<Rgb32f>, String> {
         let p = self.catalog.photo(id).ok_or("no such photo")?.clone();

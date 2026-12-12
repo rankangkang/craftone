@@ -113,21 +113,34 @@ impl Session {
             return own;
         }
         let others: Vec<PhotoId> = self.selection.ids.iter().copied().filter(|x| *x != id).collect();
-        // decoded in parallel, a core's worth at a time: a big selection never holds more
-        // decoded thumbnails at once than that, whatever the cache keeps
-        let batch = rayon::current_num_threads().clamp(1, 16);
-        for chunk in others.chunks(batch) {
-            for (x, src) in self.sources_now(chunk, crate::media::SourceLevel::Thumb) {
-                match src {
-                    // with the facts its own decoder gave
-                    Ok((src, info)) => {
-                        if let Some(settings) = self.develop_of(x)
-                            && let Some(wb) = lightcraft_pipeline::auto::auto_wb_for(&src, &info, &settings)
-                        {
-                            own.insert(x, wb);
+        // Keep full decodes sequential. Only small proxies share a batch.
+        use crate::media::SourceLevel;
+        let mut levels = [Vec::new(), Vec::new(), Vec::new()];
+        for x in others {
+            let slot = match self.analysis_level(x) {
+                SourceLevel::Thumb => 0,
+                SourceLevel::Preview => 1,
+                SourceLevel::Full => 2,
+            };
+            levels[slot].push(x);
+        }
+        for (photos, (level, batch)) in levels.into_iter().zip([
+            (SourceLevel::Thumb, rayon::current_num_threads().clamp(1, 16)),
+            (SourceLevel::Preview, 2),
+            (SourceLevel::Full, 1),
+        ]) {
+            for chunk in photos.chunks(batch) {
+                for (x, src) in self.sources_now(chunk, level) {
+                    match src {
+                        Ok((src, info)) => {
+                            if let Some(settings) = self.develop_of(x)
+                                && let Some(wb) = lightcraft_pipeline::auto::auto_wb_for(&src, &info, &settings)
+                            {
+                                own.insert(x, wb);
+                            }
                         }
+                        Err(e) => log::warn!("Auto Sync: Auto white balance on photo {}: {e}", x.0),
                     }
-                    Err(e) => log::warn!("Auto Sync: Auto white balance on photo {}: {e}", x.0),
                 }
             }
         }

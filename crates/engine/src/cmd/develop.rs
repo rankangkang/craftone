@@ -675,7 +675,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut skipped = Vec::new();
             let mut failure = None;
             for id in ids {
-                let src = match s.source_now(id, SourceLevel::Thumb) {
+                let (src, info) = match s.analysis_source(id) {
                     Ok(src) => src,
                     Err(e) => {
                         failure.get_or_insert(e);
@@ -684,7 +684,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                 };
                 let d = s.develop_of(id).unwrap_or_default();
-                let Some(a) = lightcraft_pipeline::auto::estimate_tone(&src, &s.source_info(id), &d) else {
+                let Some(a) = lightcraft_pipeline::auto::estimate_tone(&src, &info, &d) else {
                     failure.get_or_insert_with(|| "No measurable light in this crop. Settings unchanged.".into());
                     skipped.push(json!({"photo":id,"reason":"noLight"}));
                     continue;
@@ -728,8 +728,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 let (mut t, mut tint) = match mode {
                     WbMode::AsShot => (info.as_shot_temp, info.as_shot_tint),
                     WbMode::Auto => {
-                        let src = s.source_now(id, SourceLevel::Thumb).map_err(|e| bad("develop.wb", e))?;
-                        info = s.source_info(id);
+                        let (src, decoded) = s.analysis_source(id).map_err(|e| bad("develop.wb", e))?;
+                        info = decoded;
                         let d = s.develop_of(id).unwrap_or_default();
                         lightcraft_pipeline::auto::auto_wb_for(&src, &info, &d)
                             .ok_or_else(|| crate::EngineError::Other("No consistent neutral colours in this crop. White balance unchanged.".into()))?

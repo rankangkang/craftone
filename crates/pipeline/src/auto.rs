@@ -21,6 +21,10 @@ pub fn scene_log_mean(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> O
 fn crop(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> Rgb32f {
     let side = src.width.max(src.height).clamp(1, 512);
     let mut frame = crate::plan(src, info, s, &crate::RenderRequest::fit(side, side)).frame;
+    // Upsampling a few original pixels cannot supply independent white
+    // balance votes or justify a high-confidence histogram.
+    let (cw, ch) = frame.native_size();
+    let side = side.min(cw.max(ch).round().max(1.) as usize);
     let (w, h) = frame.fit(side, side);
     let mut image = frame.sample(src, w, h);
     frame.masks_on_photo = true;

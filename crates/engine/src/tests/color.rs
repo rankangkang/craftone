@@ -703,3 +703,28 @@ fn auto_skips_black_frames_and_repeating_an_estimate_preserves_history() {
     assert_eq!(s.develop_of(id).unwrap(), before);
     assert_eq!(s.develop_of(other).unwrap(), applied);
 }
+
+#[test]
+fn tight_crop_auto_and_white_balance_ignore_a_misleading_thumbnail() {
+    use crate::media::SourceLevel;
+    use lightcraft_raster::Rgb32f;
+    use std::sync::Arc;
+    let mut s = crate::Session::with_demo();
+    let id = s.active().unwrap();
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    d.crop.geometry.rect = lightcraft_geom::Rect::new(0.48, 0.48, 0.52, 0.52);
+    s.set_develop(id, d, "Crop").unwrap();
+    let thumb = Arc::new(Rgb32f::filled(128, 96, [0.8, 0.03, 0.02]));
+    let full =
+        Arc::new(Rgb32f::from_fn(1024, 768, |x, y| if x.abs_diff(512) < 24 && y.abs_diff(384) < 20 { [0.1, 0.09, 0.08] } else { [0.8, 0.03, 0.02] }));
+    s.media.insert(id, SourceLevel::Thumb, thumb);
+    s.media.insert(id, SourceLevel::Full, full.clone());
+    let d = s.develop_of(id).unwrap();
+    let info = s.source_info(id);
+    let expected = lightcraft_pipeline::auto::estimate_tone(&full, &info, &d).unwrap();
+    let r = s.execute("develop.auto", &serde_json::json!({})).unwrap();
+    assert_eq!(r["exposure"], expected.exposure);
+    assert!(expected.exposure > 0.);
+    s.execute("develop.wb", &serde_json::json!({"mode":"auto"})).unwrap();
+    assert_eq!(s.develop_of(id).unwrap().wb.mode, lightcraft_develop::WbMode::Auto);
+}

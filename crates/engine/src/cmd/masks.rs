@@ -30,9 +30,9 @@ fn requested_shape(s: &mut Session, kind: &str, p: &Value, c: &str) -> Result<Ma
         return shape_from(kind, p, c);
     }
     let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
-    let src = s.source_now(id, crate::media::SourceLevel::Thumb).map_err(|e| bad(c, e))?;
+    let (src, info) = s.analysis_source(id).map_err(|e| bad(c, e))?;
     let settings = s.develop_of(id).unwrap_or_default();
-    lightcraft_pipeline::auto::highlights(&src, &s.source_info(id), &settings)
+    lightcraft_pipeline::auto::highlights(&src, &info, &settings)
         .ok_or_else(|| crate::EngineError::Other("No distinct highlights in this crop. Try a manual luminance range.".into()))
 }
 
