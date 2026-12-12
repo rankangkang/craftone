@@ -319,9 +319,11 @@ fn component(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, wid
         MaskOp::Intersect => "Intersect",
     };
     let mut name = label.clone();
+    let mut caption = if m.components.len() == 1 || c.name.is_some() { label.clone() } else { compact_kind(&c.shape).to_owned() };
     if c.name.is_none() && m.components.iter().filter(|item| kind_label(&item.shape).0 == kind).count() > 1 {
         let ordinal = m.components[..=i].iter().filter(|item| kind_label(&item.shape).0 == kind).count();
         name = format!("{label} {ordinal}");
+        caption = format!("{caption} {ordinal}");
     }
     if i > 0 {
         name = format!("{name} · {}", tr(op));
@@ -329,7 +331,8 @@ fn component(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, wid
     let name = if c.invert { format!("{name}{}", tr(" (inverted)")) } else { name };
     let (r, resp) = ui.allocate_exact_size(vec2(width, 27.), Sense::click());
     register_response(format!("component:{i}"), r, &resp);
-    announce_selected(&resp, &name, selected);
+    let spoken = if name.starts_with(&caption) { name.clone() } else { format!("{caption} · {name}") };
+    announce_selected(&resp, &spoken, selected);
     let center = material::bank_key(ui, &t, &resp, Join::at(0, 1), selected);
     let ink = if selected { t.text } else { t.text_label };
     if i != 0 {
@@ -345,14 +348,13 @@ fn component(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, wid
     let mut icon_at = Some(center + vec2(if i == 0 { 0. } else { 5. }, 0.));
     if width >= 62. {
         let x = r.left() + if i == 0 { 14. } else { 23. };
-        let caption = c.name.as_deref().unwrap_or_else(|| if m.components.len() == 1 { &label } else { compact_kind(&c.shape) });
         let mut left = x + 11.;
-        let mut g = one_line(ui.painter(), caption, t.font(12.), ink, r.right() - left - 6.);
-        if g.elided && m.components.len() == 2 {
+        let mut g = one_line(ui.painter(), &caption, t.font(12.), ink, r.right() - left - 7.);
+        if g.elided && m.components.len() > 1 {
             // Keep the operation and readable text in languages with longer tool names.
             icon_at = None;
             left = r.left() + if i == 0 { 7. } else { 16. };
-            g = one_line(ui.painter(), caption, t.font(12.), ink, r.right() - left - 6.);
+            g = one_line(ui.painter(), &caption, t.font(12.), ink, r.right() - left - 7.);
         } else {
             icon_at = Some(pos2(x, center.y));
         }
@@ -403,31 +405,55 @@ fn component_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
     }
     let active = focused(app)
         .or_else(|| if app.ui.tool == "brush" { m.components.iter().rposition(|c| matches!(c.shape, MaskShape::Brush { .. })) } else { None });
-    ui.horizontal_wrapped(|ui| {
+    let n = m.components.len();
+    let wide = n > 2 || (n == 2 && ui.available_width() < 204.);
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(3., 3.);
-        if m.components.len() > 1 && text_button(ui, "maskWhole", tr("All"), active.is_none()).clicked() {
+        ui.spacing_mut().interact_size.y = 27.;
+        if n > 1 && text_button(ui, "maskWhole", tr("All"), active.is_none()).clicked() {
             app.ui.mask_focus = None;
             app.ui.tool.clear();
         }
-        // Reserve the menu slot even for the whole mask so selecting a shape never moves it.
-        let remaining = ui.available_size_before_wrap().x - 30.;
-        let width = match m.components.len() {
-            1 => remaining.max(39.),
-            2 if remaining >= 127. => ((remaining - 3.) / 2.).floor(),
-            _ => 39.,
-        };
-        for i in 0..m.components.len() {
-            ui.push_id((m.id, i), |ui| component(app, ui, m, i, width));
+        // Keep a stable menu position even when no component is selected.
+        if wide {
+            let t = Tokens::get(ui.ctx());
+            let room = (ui.available_width() - 32.).max(1.);
+            let name = active.and_then(|i| m.components.get(i)).map_or_else(
+                || crate::i18n::tr_format!("{n} components", n = n),
+                |c| c.name.clone().unwrap_or_else(|| menu_label(kind_label(&c.shape).0).to_string()),
+            );
+            ui.add_sized(vec2(room, 27.), egui::Label::new(egui::RichText::new(&name).font(t.font(11.5)).color(t.text_label)).truncate())
+                .on_hover_text(name);
+        } else {
+            let remaining = ui.available_width() - 30.;
+            let width = if n == 2 { ((remaining - 3.) / 2.).floor() } else { remaining.max(39.) };
+            for i in 0..n {
+                ui.push_id((m.id, i), |ui| component(app, ui, m, i, width));
+            }
         }
-        if let Some(i) = active.or_else(|| (m.components.len() == 1).then_some(0))
+        if let Some(i) = active.or_else(|| (n == 1).then_some(0))
             && let Some(c) = m.components.get(i)
         {
             let label = c.name.as_deref().unwrap_or_else(|| tr(kind_label(&c.shape).0));
             let more = icon_button(ui, "componentOpts", Icon::More, vec2(26., 24.), false, true, "Component options");
             register_response(format!("button:componentMenu{i}"), more.rect, &more);
-            egui::Popup::menu(&more).show(|ui| component_row_menu(app, ui, m.id, i, label, m.components.len()));
+            egui::Popup::menu(&more).show(|ui| component_row_menu(app, ui, m.id, i, label, n));
         }
     });
+    if wide {
+        // Keep shape names and the order of repeated operations legible without a nested tree.
+        let columns = if ui.available_width() < 162. { 1 } else { 2 };
+        let width = ((ui.available_width() + 3.) / columns as f32).floor() - 3.;
+        for start in (0..n).step_by(columns) {
+            ui.add_space(3.);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.;
+                for i in start..(start + columns).min(n) {
+                    ui.push_id((m.id, i), |ui| component(app, ui, m, i, width));
+                }
+            });
+        }
+    }
 }
 
 fn actions(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {

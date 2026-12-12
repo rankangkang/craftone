@@ -755,3 +755,33 @@ fn compare_strip_and_range_clicks_never_widen_a_scoped_group() {
     assert!(!shows(&h, ids[1]));
     assert_eq!(h.app.session.selection.ids, group);
 }
+
+#[test]
+fn repeated_gradients_are_distinguishable_and_keep_their_places_on_selection() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.run("panel.masking", Value::Null).unwrap();
+    app.run("mask.add", json!({"kind":"radial"})).unwrap();
+    for _ in 0..3 {
+        app.run("mask.addComponent", json!({"kind":"linear","op":"subtract"})).unwrap();
+    }
+    let mut h = Headless::new(app, [1000., 640.], 1.);
+    h.step();
+    h.step();
+    let rects = |h: &Headless| (0..4).map(|i| workspace_rect(h, &format!("component:{i}"))).collect::<Vec<_>>();
+    let positions = rects(&h);
+    let browser = workspace_rect(&h, "panel:mask_browser");
+    assert!(positions.iter().all(|r| browser.contains_rect(*r)));
+    assert!(positions[1].right() < browser.right() && positions[1].bottom() < positions[2].top());
+    let mut labels = std::collections::HashSet::new();
+    for i in 1..4 {
+        let key = json!({"id":format!("component:{i}")});
+        request(&mut h, "ui.hoverWidget", key.clone());
+        h.step();
+        assert!(labels.insert(h.app.ui.component_preview.as_ref().unwrap().3.clone()));
+        request(&mut h, "ui.clickWidget", key);
+        h.step();
+        assert_eq!(rects(&h), positions);
+        assert!(browser.contains_rect(workspace_rect(&h, &format!("button:componentMenu{i}"))));
+    }
+}
