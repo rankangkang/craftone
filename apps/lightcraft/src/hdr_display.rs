@@ -1,14 +1,6 @@
-//! HDR display output (LR-VIEW-HDR-DISPLAY): whether the window can show the range above SDR
-//! white, and with which surface format. Pure decisions, unit-tested here; the window always
-//! falls back to SDR when any condition is missing, so an HDR edit is never shown wrong.
-//!
-//! HDR needs three things: a platform path (macOS EDR via an extended-range float Metal layer,
-//! Windows HDR via scRGB float or HDR10 swap chains, Wayland via the colour-management protocol),
-//! a surface format that carries values above 1.0 (`Rgba16Float`) or a 10-bit PQ signal
-//! (`Rgb10a2Unorm`), and a renderer that actually configured that format. eframe 0.36 picks the
-//! surface format itself (8-bit only, `egui_wgpu::preferred_framebuffer_format`), so today the
-//! choice reports SDR with the reason; the moment the renderer's target is an HDR format the same
-//! decision turns HDR on.
+//! Capabilities of the ordinary window surface. The macOS desktop can
+//! also use a separate Metal photo layer, managed by `metal_photo`.
+//! The common UI remains SDR, including tools and overlays.
 
 use eframe::wgpu::TextureFormat;
 
@@ -116,13 +108,17 @@ pub fn choose(target: Option<TextureFormat>, platform: Platform, display_headroo
     }
 }
 
-/// The decision for this start, logged once (the window renderer's `target` format).
+pub fn disabled() -> bool {
+    std::env::var("LIGHTCRAFT_HDR_DISPLAY").ok().is_some_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+}
+
+/// The ordinary UI surface. macOS can present a separate photo layer.
 pub fn report(target: Option<TextureFormat>) -> DisplayOutput {
-    let disabled = std::env::var("LIGHTCRAFT_HDR_DISPLAY").ok().is_some_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
+    let disabled = disabled();
     // no OS headroom query is wired yet: unknown, so SDR unless everything else is HDR-ready
     let out = choose(target, Platform::current(), None, disabled);
     match out {
-        DisplayOutput::Sdr { reason } => log::info!("display: SDR ({reason})"),
+        DisplayOutput::Sdr { reason } => log::info!("window UI: SDR ({reason})"),
         DisplayOutput::Hdr { format, encoding } => log::info!("display: HDR {encoding:?} ({format:?})"),
     }
     out

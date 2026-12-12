@@ -127,6 +127,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("view.clipping", "Clipping", Some("J"), "View"),
     ("view.visualizeHdr", "Visualize HDR", None, "View"),
     // in grids S expands/collapses stacks (the engine command it shadows)
+    ("view.hdrDisplay", "HDR Photo Display", None, "View"),
+    ("view.displayStatus", "Photo Display Status", None, ""),
     ("view.softProof", "Soft Proofing", Some("S"), "View"),
     ("view.histogram", "Histogram", Some("Cmd+Shift+H"), "Window"),
     ("view.maskOverlay", "Mask Overlay", Some("O"), "View>Mask Overlay"),

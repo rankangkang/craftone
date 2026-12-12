@@ -465,3 +465,11 @@ Original src/avx2/fdct.rs opening notice
  * Based on the x86 SIMD extension for IJG JPEG library
  * Copyright (C) 1999-2006, MIYASAKA Masaru.
  */
+
+Native photo display
+--------------------
+The macOS display adapter uses the following unmodified Rust packages already in Cargo.lock.
+The objc2 runtime is used under MIT. The objc2 AppKit, Core Foundation, Core Graphics,
+Quartz Core and Metal bindings (objc2 contributors), raw-window-handle (Rust Windowing
+contributors) and half (half-rs contributors) are used under Apache-2.0.
+See LICENSE-MIT and LICENSE-APACHE for the license texts.

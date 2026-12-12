@@ -39,6 +39,8 @@ mod editors;
 mod hdr_display;
 mod logging;
 #[cfg(target_os = "macos")]
+mod metal_photo;
+#[cfg(target_os = "macos")]
 mod native_menu;
 #[cfg(any(target_os = "linux", windows))]
 mod profile_file;
@@ -97,7 +99,14 @@ fn app_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
 
-struct App(LightcraftApp, PrefsWriter, Option<WindowTextures>, NightlyExit, #[cfg(target_os = "macos")] Option<native_menu::NativeMenu>);
+struct App(
+    LightcraftApp,
+    PrefsWriter,
+    Option<WindowTextures>,
+    NightlyExit,
+    #[cfg(target_os = "macos")] Option<native_menu::NativeMenu>,
+    #[cfg(target_os = "macos")] metal_photo::Presenter,
+);
 
 /// What the exit path must finish: the Nightly session record (if this window owns it) and whether
 /// the window ever showed its owner the interruption notice.
@@ -217,7 +226,10 @@ impl eframe::App for App {
         {
             self.0.renderer.set_screen_textures(Box::new(t));
         }
+        self.0.precision.target = None;
         self.0.ui(ui);
+        #[cfg(target_os = "macos")]
+        self.5.update(&mut self.0, frame, ui.ctx());
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // (a size the window was just given is remembered too)
@@ -598,6 +610,10 @@ fn main() -> eframe::Result {
                 // HDR display: SDR unless the surface, platform and display all allow HDR
                 hdr_display::report(cc.wgpu_render_state.as_ref().map(|r| r.target_format));
                 let mut app = LightcraftApp::new_workspace(session, services(cc, app_log_file.as_deref()));
+                #[cfg(target_os = "macos")]
+                {
+                    app.precision.available = !hdr_display::disabled();
+                }
                 // Nightly is updated by the Launcher, never by the app's own release feed.
                 if !nightly {
                     app.set_startup_update_check(true);
@@ -697,6 +713,8 @@ fn main() -> eframe::Result {
                     NightlyExit { session: session_state_in_callback, notice_shown: notice_shown_in_callback },
                     #[cfg(target_os = "macos")]
                     menu,
+                    #[cfg(target_os = "macos")]
+                    Default::default(),
                 )))
             }),
         )

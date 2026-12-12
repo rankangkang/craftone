@@ -41,6 +41,7 @@ mod missing_sweep;
 pub mod motion;
 pub mod panels;
 pub mod pick;
+pub mod precision;
 pub mod recheck;
 pub mod region;
 pub mod reload;
@@ -305,6 +306,7 @@ pub struct LightcraftApp {
     pub brush_live: Option<brush_live::LiveStroke>,
     /// What the loupe drew last frame: photo and source ("render", "cached", "embedded", "small",
     /// "thumb", "none").
+    pub precision: precision::Canvas,
     pub loupe_shown: Option<(lightcraft_catalog::PhotoId, &'static str)>,
     /// When each photo stepped to in the loupe first showed (`ui.inspect` → `perf.loupeSteps`).
     pub loupe_timing: loupe_timing::LoupeTiming,

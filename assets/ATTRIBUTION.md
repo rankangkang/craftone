@@ -59,3 +59,7 @@ Notes
   [storytold/craft-fonts](https://github.com/storytold/craft-fonts), with their licences and attribution in its
   `ATTRIBUTION.md`, and are embedded only in builds made with the optional `CRAFT_FONTS_DIR` build input (all official
   releases). Never commit font files here; add new fonts to craft-fonts.
+
+## Native photo display dependencies
+
+The macOS window adapter uses the unmodified [objc2](https://github.com/madsmtm/objc2) runtime and its AppKit, Core Foundation, Core Graphics, Quartz Core and Metal bindings, [raw-window-handle](https://github.com/rust-windowing/raw-window-handle) and [half](https://github.com/VoidStarKat/half-rs). These are Rust dependencies under the project-compatible MIT or Apache-2.0 terms listed in NOTICE. No media assets are bundled for this feature.

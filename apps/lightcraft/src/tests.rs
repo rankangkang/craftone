@@ -9,6 +9,8 @@ fn desktop_clear_color_stays_opaque_with_a_modal_open() {
         NightlyExit::none(),
         #[cfg(target_os = "macos")]
         None,
+        #[cfg(target_os = "macos")]
+        Default::default(),
     );
     app.0.run("app.settings", serde_json::json!({})).unwrap();
     assert!(app.0.ui.dialog.is_some());
@@ -759,6 +761,8 @@ fn on_exit_ends_the_process_on_macos() {
             NightlyExit::none(),
             #[cfg(target_os = "macos")]
             None,
+            #[cfg(target_os = "macos")]
+            Default::default(),
         );
         println!("calling on_exit");
         eframe::App::on_exit(&mut app, None);
@@ -793,6 +797,8 @@ fn on_exit_removes_the_lock_owner_note() {
             NightlyExit::none(),
             #[cfg(target_os = "macos")]
             None,
+            #[cfg(target_os = "macos")]
+            Default::default(),
         );
         eframe::App::on_exit(&mut app, None);
         return;

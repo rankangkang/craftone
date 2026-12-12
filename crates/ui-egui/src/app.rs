@@ -97,6 +97,7 @@ impl LightcraftApp {
             gesture: None,
             space_hand: None,
             brush_live: None,
+            precision: Default::default(),
             loupe_shown: None,
             loupe_timing: Default::default(),
             prep_synced: false,

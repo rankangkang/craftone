@@ -384,7 +384,38 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if !fullscreen {
         photo.preview_only.as_deref().inspect(|why| preview_only_pill(ui, canvas, why));
     }
+    let unobstructed = single
+        && !navigating
+        && !right.is_tool()
+        && matches!(overlay, lightcraft_pipeline::Overlay::None)
+        && nav.is_none()
+        && badge_top_inset <= 0.0
+        && !rendering
+        && failed.is_none();
+    photo_layer(app, ui, &over, unobstructed);
     loupe_context_menu(app, &resp, id);
+}
+
+// Keep labels, tools, dialogs and proof colors visible on the ordinary canvas.
+fn photo_layer(app: &mut LightcraftApp, ui: &egui::Ui, o: &OverPhoto, unobstructed: bool) {
+    if app.precision.requested == crate::precision::Mode::Standard || !unobstructed {
+        return;
+    }
+    let u = &app.ui;
+    if u.soft_proof
+        || u.hdr_visualize
+        || u.show_clipping
+        || u.settings.focus_point
+        || u.layout_image.show
+        || u.dialog.is_some()
+        || o.photo.preview_only.is_some()
+        || u.toast.is_some()
+        || u.name_edit.is_some()
+        || (u.face_boxes && !o.photo.meta.regions.is_empty())
+    {
+        return;
+    }
+    app.precision.place(o.photo.id, ui.ctx(), o.img_rect, o.canvas);
 }
 
 /// Names the loupe for screen readers as the grid names the same photo (file, rating, flag, label), not

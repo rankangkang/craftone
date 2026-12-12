@@ -1,0 +1,13 @@
+# High-precision photo display
+
+## HDR on macOS
+
+Enable HDR editing for the current photo, open Detail View and choose **View → HDR Photo Display**. The option applies to the current session. The regular interface and preview remain available throughout. On other platforms this option reports that the native layer is unavailable. Set `LIGHTCRAFT_HDR_DISPLAY=0` to disable HDR presentation.
+
+The desktop asks the same develop pipeline used for HDR output for a linear Display P3 rendition. A dedicated Metal layer receives RGBA16Float pixels with extended linear P3 color management. The screen's current headroom sets the limit. When a highlight exceeds that limit, all three channels scale together to keep its hue. The implementation follows Apple's [EDR presentation guidance](https://developer.apple.com/documentation/metal/performing-your-own-tone-mapping) and [supported surface formats](https://developer.apple.com/documentation/quartzcore/cametallayer/pixelformat).
+
+Only a settled, unobstructed single image is eligible. During edits, comparisons, tool overlays, popups, soft proofing and unsupported views the ordinary preview is visible. When zooming, hide the on-image navigator for a high-depth region. The system handles display conversion on the native layer. The regular display profile and proof preview still use their existing path. Screenshots captured inside the app use the ordinary canvas.
+
+Send the desktop command `view.hdrDisplay` with `enabled` set to true or false. Query `view.displayStatus` after rendering. The result distinguishes `requested` from `presented` and reports `headroom` and a fallback `reason`. An available native host alone says nothing about the screen's current brightness range.
+
+Tests use the library's own generated scene and procedural pixel rows. They check linear values above display white, the hue of highlights, invalid buffers and an upload to an actual Metal drawable. The desktop test on a screen without available HDR headroom exercised the SDR fallback. Luminance and color reproduction on an HDR display still require physical verification.
