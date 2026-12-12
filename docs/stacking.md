@@ -51,3 +51,7 @@ Tests use original synthetic linear frames with an injected hot pixel. Mismatche
 ### Short gaps
 
 Set `gapPixels` or `--gap-pixels` to 1–8. Zero disables interpolation. The method matches disappearing and arriving samples across two consecutive exposures. Endpoints must agree in brightness and color and select each other as the unique nearest match. Only the intervening pixels are filled. Fixed lights are ignored. A crowded field, aircraft or changes in cloud cover may still cause false links. The limit is measured at the resolution being processed, so check the full-size output. The generated test includes a moving point, a jump beyond the limit and stationary lights.
+
+### Fading tails
+
+`trailDecay` or `--trail-decay` gives the percentage of the previous linear signal lost at each step. Zero keeps all peaks. At 10 percent a point retains 90 percent after one frame and 81 percent after two. The latest exposure replenishes stationary lights and the sky. Interpolated gaps follow the fade. Test points move across an even background to check that the head stays bright and the tail decays in order.

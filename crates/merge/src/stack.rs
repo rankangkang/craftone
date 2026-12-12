@@ -31,6 +31,7 @@ pub struct Options {
     /// One-based source position. The dark frame never votes.
     pub dark_frame: Option<usize>,
     pub gap_pixels: u8,
+    pub trail_decay: u8,
 }
 
 pub struct Stack {
@@ -180,6 +181,9 @@ fn calibrate(image: &mut Frame, dark: &Frame) -> Result<()> {
 
 impl Options {
     pub fn light_indices(&self, total: usize) -> Result<Vec<usize>> {
+        if self.trail_decay > 100 || (self.trail_decay > 0 && self.mode != Mode::StarTrails) {
+            return Err(MergeError::Mismatch("Trail decay requires star trails and a percentage from 0 to 100".into()));
+        }
         if self.gap_pixels > 8 || (self.gap_pixels > 0 && self.mode != Mode::StarTrails) {
             return Err(MergeError::Mismatch("Gap filling requires star trails and a gap of 0 to 8 pixels".into()));
         }
@@ -255,13 +259,15 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
             continue;
         }
         if options.mode == Mode::StarTrails {
+            let retention = 1.0 - f32::from(options.trail_decay) * 0.01;
             frame.image.data.par_iter_mut().zip(&img.data).for_each(|(out, p)| {
+                *out = out.map(|c| c * retention);
                 if align::luma(*p) > align::luma(*out) {
                     *out = *p;
                 }
             });
             if let Some(prev) = previous.as_mut() {
-                trails::bridge(&mut frame.image, prev, &img, options.gap_pixels);
+                trails::bridge(&mut frame.image, prev, &img, options.gap_pixels, retention);
                 *prev = img;
             }
             continue;
@@ -317,6 +323,32 @@ mod tests {
         .frame
         .image
         .get(1, 1)
+    }
+
+    #[test]
+    fn comet_decay_dims_older_samples_while_stationary_background_is_replenished() {
+        let stack = |trail_decay| {
+            combine(
+                3,
+                &Options { mode: Mode::StarTrails, trail_decay, gap_pixels: 1, ..Default::default() },
+                |i| {
+                    Ok(Frame::from_linear_rec2020(
+                        Rgb32f::from_fn(12, 8, |x, y| if x == 2 + i * 2 && y == 3 { [1.0, 0.7, 0.3] } else { [0.01; 3] }),
+                        None,
+                    ))
+                },
+                &crate::no_progress,
+            )
+            .unwrap()
+            .frame
+            .image
+        };
+        let normal = stack(0);
+        let faded = stack(30);
+        assert_eq!(normal.get(2, 3), normal.get(6, 3));
+        assert_eq!(normal.get(6, 3), faded.get(6, 3));
+        assert!((2..6).all(|x| faded.get(x, 3)[0] < faded.get(x + 1, 3)[0]));
+        assert_eq!(normal.get(5, 2), faded.get(5, 2));
     }
 
     #[test]

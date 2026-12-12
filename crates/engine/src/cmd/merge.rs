@@ -67,7 +67,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Image Stack",
             [],
             None,
-            "{ids?, mode=focus|mean|robustMean|median|add|lighten|darken|screen|starTrails, align=true (off for starTrails), darkFrame? (1-based), gapPixels=0..8, autoSettings=true, stack=false, preview=false, previewPath?}",
+            "{ids?, mode=focus|mean|robustMean|median|add|lighten|darken|screen|starTrails, align=true (off for starTrails), darkFrame? (1-based), gapPixels=0..8, trailDecay=0..100, autoSettings=true, stack=false, preview=false, previewPath?}",
             can_merge,
             |s, p| run(s, "merge.stack", p)
         ),
