@@ -21,6 +21,8 @@ pub use view::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
+    #[serde(default, deserialize_with = "crate::workspace::read_workflow", skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<crate::workspace::Workflow>,
     /// How large the app's window was and whether it was zoomed, to open it like that again (the
     /// desktop app; absent until a window has rested at a size). Read leniently: a window that
     /// is not one reads as none, and never costs the other settings.
@@ -123,6 +125,10 @@ pub struct UiState {
     /// Not the mask's own row: there its effect is judged.
     #[serde(skip)]
     pub mask_hover: Option<(lightcraft_engine::catalog::PhotoId, u32)>,
+    #[serde(skip)]
+    pub component_preview: Option<(lightcraft_engine::catalog::PhotoId, u32, usize, String)>,
+    #[serde(skip)]
+    pub mask_focus: Option<(lightcraft_engine::catalog::PhotoId, u32, usize)>,
     #[serde(skip)]
     pub mask_hover_prev: Option<(lightcraft_engine::catalog::PhotoId, u32)>,
     /// The masks (of their photos) whose automatic overlay O hid, each until O shows it again.
@@ -542,6 +548,7 @@ impl Default for UiState {
     /// Initialize the library and import review sizes as independent app preferences.
     fn default() -> Self {
         UiState {
+            workflow: None,
             window: None,
             docking: None,
             docking_version: crate::docking::DOCKING_VERSION,
@@ -582,6 +589,8 @@ impl Default for UiState {
             proof_paper_ink: false,
             mask_overlay: false,
             mask_hover: None,
+            component_preview: None,
+            mask_focus: None,
             mask_hover_prev: None,
             mask_overlay_hidden: Vec::new(),
             mask_overlay_mode: "color".into(),

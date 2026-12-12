@@ -372,18 +372,29 @@ impl<'a> Button<'a> {
         } else {
             State::Idle
         };
-        let lk = look(&t, self.kind, state);
+        let mut lk = look(&t, self.kind, state);
+        if crate::workspace::in_workspace(ui.ctx()) && matches!(self.kind, Kind::Primary) && enabled {
+            lk.content = crate::workspace::material::primary_ink();
+            lk.fill = Some(crate::workspace::material::primary_face());
+        }
         // (its own rectangle and its focus ring: a long text never runs over its neighbours)
         let p = &ui.painter_at(rect.expand(5.0));
-        let radius = self.size.radius();
+        let instrument = crate::workspace::in_workspace(ui.ctx());
+        let radius = if instrument { 3.0 } else { self.size.radius() };
         if let Some(fill) = lk.fill {
-            p.rect_filled(rect, radius, fill);
+            if instrument {
+                p.add(crate::workspace::material::key_face(rect, fill, t.divider, resp.is_pointer_button_down_on()));
+            } else {
+                p.rect_filled(rect, radius, fill);
+            }
         }
         if let Some(border) = lk.border {
             p.rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
         }
         // where the keyboard is: an accent ring around it
-        if resp.has_focus() {
+        if instrument && lk.fill.is_some() {
+            crate::workspace::material::key_edges(ui, &t, &resp, enabled && resp.is_pointer_button_down_on());
+        } else if resp.has_focus() {
             p.rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(2.0, t.accent), StrokeKind::Outside);
         }
         let galley = self.galley(ui);

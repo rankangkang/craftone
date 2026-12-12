@@ -104,7 +104,9 @@ pub fn toast(app: &mut LightcraftApp, ctx: &egui::Context) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("toast")));
     // long messages (a save warning, the web build's notices) wrap within the canvas
     let wrap = (canvas.width() - 80.0).clamp(200.0, 720.0);
-    let (background, foreground) = label.map(crate::theme::label_toast_colors).unwrap_or((egui::Color32::from_black_alpha(200), t.text));
+    // The overlay stays dark on the photo even when the surrounding panels are light.
+    let (background, foreground) =
+        label.map(crate::theme::label_toast_colors).unwrap_or((egui::Color32::from_black_alpha(200), egui::Color32::from_gray(242)));
     let foreground = foreground.gamma_multiply(fade);
     let galley = painter.layout(text, t.font(14.0), foreground, wrap);
     let size = vec2(galley.size().x + 40.0, (galley.size().y + 22.0).max(40.0));
@@ -172,8 +174,25 @@ pub fn empty_state(ui: &mut egui::Ui, rect: Rect, title: &str, body: &str, actio
     let gap_above_buttons = if actions.is_empty() { 0.0 } else { 20.0 };
     let hint_h = hint.as_ref().map_or(0.0, |g| 12.0 + g.size().y);
     let block = title.size().y + 6.0 + body.size().y + gap_above_buttons + buttons_h + hint_h;
-    let top = rect.center().y - block / 2.0;
+    let workspace = crate::workspace::in_workspace(ui.ctx());
+    let welcome = workspace && !actions.is_empty() && rect.height() > block + 128. && rect.width() > 250.;
+    let top = rect.center().y - block / 2.0 + if welcome { 38. } else { 0. };
     let p = ui.painter().clone();
+    if welcome {
+        let frame = Rect::from_center_size(pos2(rect.center().x, top - 47.), vec2(82., 56.));
+        let line = egui::Stroke::new(1.5, t.text_dim);
+        for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+            let corner = frame.center() + vec2(x * 41., y * 28.);
+            p.line_segment([corner, corner - vec2(x * 12., 0.)], line);
+            p.line_segment([corner, corner - vec2(0., y * 12.)], line);
+        }
+        crate::icons::paint(&p, Rect::from_center_size(frame.center(), vec2(38., 38.)), crate::icons::Icon::Photos, t.text_label);
+    }
+    if workspace {
+        let region = Rect::from_center_size(pos2(rect.center().x, top + block / 2.), vec2(wrap, block));
+        let message = ui.interact(region, ui.scope_id().with("empty-message"), egui::Sense::hover());
+        message.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{} {}", title.text(), body.text())));
+    }
     let body_top = top + title.size().y + 6.0;
     let buttons_top = body_top + body.size().y + gap_above_buttons;
     p.galley(pos2(rect.center().x, top), title, t.text_label);
@@ -189,6 +208,14 @@ pub fn empty_state(ui: &mut egui::Ui, rect: Rect, title: &str, body: &str, actio
             let w = widths.iter().copied().fold(0.0, f32::max).min(wrap);
             Rect::from_min_size(pos2(rect.center().x - w / 2.0, buttons_top + i as f32 * (BUTTON_H + GAP)), vec2(w, BUTTON_H))
         };
+        if workspace {
+            let button = crate::button::Button::new(a.label).widget(a.widget);
+            let button = if i == 0 { button.primary() } else { button };
+            if button.show_at(ui, r).clicked() {
+                clicked = Some(a.command);
+            }
+            continue;
+        }
         let label = egui::RichText::new(crate::i18n::tr(a.label)).font(t.semibold(13.0));
         let button =
             if i == 0 { egui::Button::new(label.color(egui::Color32::WHITE)).fill(t.accent) } else { egui::Button::new(label.color(t.text)) };

@@ -720,6 +720,24 @@ fn a_slider_drag_leaves_the_edited_photos_thumbnail_until_it_ends() {
 }
 
 #[test]
+fn the_active_grid_photo_is_dispatched_before_other_visible_cells() {
+    let mut app = crate::LightcraftApp::new_workspace(Session::with_demo(), crate::Services::default());
+    let active = app.session.visible_cloned()[0];
+    app.run("library.select", serde_json::json!({"ids": [active]})).unwrap();
+    app.run("view.squareGrid", serde_json::Value::Null).unwrap();
+    app.renderer.set_offload(Box::new(Blocked));
+    let mut h = crate::headless::Headless::new(app, [1440., 900.], 1.);
+    // The font setup pass precedes the first frame that lays out the grid.
+    assert!(h.step_until(std::time::Duration::from_secs(4), |h| h.app.renderer.queue.len() > 1));
+    let work = std::rc::Rc::new(std::cell::RefCell::new(Work::default()));
+    h.app.renderer.set_offload(Box::new(Manual(work.clone())));
+    h.app.renderer.dispatch();
+    let jobs = &work.borrow().jobs;
+    assert!(jobs.len() > 1);
+    assert_eq!(jobs[0].0, Slot::Thumb(active));
+}
+
+#[test]
 fn unchanged_queued_frames_build_no_jobs() {
     let (mut app, _, _) = fixture();
     app.renderer.set_offload(Box::new(Blocked));

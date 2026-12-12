@@ -74,6 +74,22 @@ pub(crate) fn was_editing(ctx: &egui::Context, widget: &str) -> bool {
     ctx.data(|d| d.get_temp::<Memo>(id(widget).with("memo")).is_some_and(|memo| memo.before.is_some() && memo.pass.checked_add(1) == Some(pass)))
 }
 
+fn field_edges(ui: &Ui, response: &egui::Response, frame: bool) {
+    if frame && crate::workspace::in_workspace(ui.ctx()) {
+        let t = crate::theme::Tokens::get(ui.ctx());
+        let r = response.rect;
+        let stroke = if response.has_focus() {
+            t.accent
+        } else if response.hovered() {
+            t.text_dim
+        } else {
+            t.button_border
+        };
+        ui.painter().rect_stroke(r, 3., egui::Stroke::new(1., stroke), egui::StrokeKind::Inside);
+        ui.painter().hline(r.left() + 3.0..=r.right() - 3.0, r.top() + 1.5, egui::Stroke::new(1., t.divider));
+    }
+}
+
 impl<'a> TextField<'a> {
     /// A one-line field (Return ends the edit) registered as `widget`.
     pub fn singleline(widget: &'a str, text: &'a mut String) -> Self {
@@ -249,6 +265,7 @@ impl<'a> TextField<'a> {
         let right = ui.input(|i| i.pointer.button_down(egui::PointerButton::Secondary) || i.pointer.button_released(egui::PointerButton::Secondary));
         let selection = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range());
         let mut response = ui.add(edit);
+        field_edges(ui, &response, self.frame);
         // screen readers: the field by its caption, even once it holds text (egui names it by
         // nothing but its contents)
         if let Some(name) = name.filter(|n| !n.trim().is_empty()) {

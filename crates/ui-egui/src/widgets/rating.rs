@@ -128,7 +128,8 @@ impl Rating {
     /// Draw the row. Returns the new rating when a click or an arrow key changed it.
     pub fn show(self, ui: &mut Ui) -> Option<u8> {
         let t = Tokens::get(ui.ctx());
-        let cell = RatingSize::Large.cell();
+        let bank = self.id == "filter" && crate::workspace::in_workspace(ui.ctx());
+        let cell = if bank { 23. } else { RatingSize::Large.cell() };
         let mut out = None;
         let mut hover_n = None;
         let mut focused_at = None;
@@ -141,6 +142,15 @@ impl Rating {
             let (r, _) = ui.allocate_exact_size(vec2(cell, cell), Sense::hover());
             let sense = if i == stop || ui.memory(|m| m.has_focus(id)) { Sense::click() } else { Sense::CLICK };
             let resp = ui.interact(r, id, sense);
+            if bank {
+                crate::workspace::material::bank_key(
+                    ui,
+                    &t,
+                    &resp,
+                    crate::workspace::material::Join::at(usize::from(i + 1), usize::from(STARS) + 1),
+                    i < self.rating,
+                );
+            }
             announce_selected(&resp, format!("{} ★", i + 1), i < self.rating);
             register(ui, self.widget_id(i + 1), r);
             if resp.hovered() {
@@ -182,7 +192,7 @@ impl Rating {
         // the preview looks the same) still shows feedback.
         let side = RatingSize::Large.icon();
         for (i, r) in (0..STARS).zip(cells) {
-            if hover_n == Some(i + 1) {
+            if !bank && hover_n == Some(i + 1) {
                 ui.painter().rect_filled(r, 4.0, t.hover.gamma_multiply(0.7));
             }
             let filled = star_lit(i, self.rating, hover_n);

@@ -1,11 +1,31 @@
 use super::{Icon, LightcraftApp, PhotoId, Sense, Tokens, divider, header, json, padded, register, text_button, vec2};
 
+fn mark(app: &mut LightcraftApp, ui: &egui::Ui, cmd: &str, mut params: serde_json::Value) {
+    let result = if app.ui.workflow.is_some() {
+        crate::workspace::mark(app, cmd, params, false)
+    } else {
+        crate::panels::compare::target_active(app, &mut params);
+        app.run(cmd, params).map(|_| ())
+    };
+    if let Err(e) = result {
+        app.toast_error(ui.ctx(), e);
+    }
+}
+
 pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let Some(p) = app.session.catalog.photo(id).cloned() else { return };
-    header(ui, "Info");
+    let (rating, _, label, _) = crate::workspace::review::marks(app).unwrap_or((p.rating, p.flag, p.label, false));
+    if app.ui.workflow.is_none() {
+        header(ui, "Info");
+    }
     let t = Tokens::get(ui.ctx());
     padded(ui, |ui| {
-        camera_card(ui, &p);
+        if app.ui.workflow.is_some() {
+            let txt = egui::RichText::new(&p.file_name).font(t.semibold(13.)).color(t.text);
+            ui.add(egui::Label::new(txt).truncate()).on_hover_text(&p.file_name);
+            ui.add_space(5.);
+        }
+        camera_card(ui, &p, app.ui.histogram);
         ui.add_space(6.0);
         if let Some(why) = &p.preview_only {
             if crate::widgets::preview_only_notice(ui, "info", why) {
@@ -21,39 +41,61 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 .unwrap_or_else(|| crate::i18n::tr("a removed photo").into());
             ui.label(egui::RichText::new(crate::i18n::tr_format!("Virtual copy “{name}” of {of}", name = name, of = of)).color(t.text_label));
         }
-        ui.add_space(8.0);
-        if let Some(r) = ui.horizontal(|ui| crate::rating::Rating::new("info", p.rating).show(ui)).inner {
-            let mut params = json!({"rating": r});
-            crate::panels::compare::target_active(app, &mut params);
-            let _ = app.run("photo.rate", params);
+        let compact = app.ui.workflow.is_some() && ui.available_width() >= 230.;
+        if !compact {
+            ui.add_space(8.);
+            if let Some(r) = ui.horizontal(|ui| crate::rating::Rating::new("info", rating).show(ui)).inner {
+                mark(app, ui, "photo.rate", json!({"rating":r}));
+            }
+            ui.add_space(6.);
         }
-        ui.add_space(6.0);
         // colour label: one swatch per label (hover shows its name); clicking the current one clears it
         ui.horizontal(|ui| {
+            if compact {
+                ui.spacing_mut().item_spacing.x = 1.;
+                if let Some(r) = crate::rating::Rating::new("info", rating).show(ui) {
+                    mark(app, ui, "photo.rate", json!({"rating":r}));
+                }
+                ui.add_space((ui.available_width() - 115.).max(0.));
+            }
             for l in lightcraft_catalog::ColorLabel::ALL {
                 let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                crate::widgets::announce(&resp, crate::i18n::tr(&format!("{l:?}")));
+                crate::widgets::announce_selected(&resp, crate::i18n::color_label(&app.session.catalog, l), label == Some(l));
                 let key = format!("{l:?}").to_lowercase();
                 register(ui, format!("label:{key}"), r);
-                let on = p.label == Some(l);
-                ui.painter().circle_filled(r.center(), if on || resp.hovered() { 8.0 } else { 6.5 }, crate::panels::grid::label_color(l));
-                if on {
-                    ui.painter().circle_stroke(r.center(), 10.0, egui::Stroke::new(1.5, t.text));
+                let on = label == Some(l);
+                if app.ui.workflow.is_some() {
+                    ui.painter().rect_filled(r.shrink(3.), 2., crate::panels::grid::label_color(l));
+                    ui.painter().rect_stroke(
+                        r.shrink(3.),
+                        2.,
+                        egui::Stroke::new(1., if resp.hovered() || on { t.text } else { t.divider }),
+                        egui::StrokeKind::Outside,
+                    );
+                    if on {
+                        crate::icons::paint(ui.painter(), r.shrink(4.), Icon::Check, egui::Color32::BLACK);
+                    }
+                } else {
+                    ui.painter().circle_filled(r.center(), if on || resp.hovered() { 8.0 } else { 6.5 }, crate::panels::grid::label_color(l));
+                    if on {
+                        ui.painter().circle_stroke(r.center(), 10.0, egui::Stroke::new(1.5, t.text));
+                    }
                 }
                 let resp = resp.on_hover_text(crate::i18n::color_label(&app.session.catalog, l));
                 if resp.clicked() {
                     // in Compare / Survey only the active photo, as the rating keys and the bottom pill do
-                    let mut params = json!({"label": if on { "none".to_string() } else { key }});
-                    crate::panels::compare::target_active(app, &mut params);
-                    let _ = app.run("photo.label", params);
+                    mark(app, ui, "photo.label", json!({"label": if on { "none".to_string() } else {key}}));
                 }
             }
-            if let Some(l) = p.label {
+            if !compact && let Some(l) = label {
                 ui.label(egui::RichText::new(app.session.catalog.label_name(l)).color(t.text_label));
             }
         });
     });
     divider(ui);
+    if app.session.active() != Some(id) {
+        return;
+    }
     // with several photos selected: Target Photo shows this photo's values, Selected Photos what
     // the selection shares (a field where they differ is empty and says Mixed)
     let selected = app.session.selected();
@@ -226,54 +268,59 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 
 /// The camera card at the top of Info: camera, lens, size · file size and format, then the
 /// capture settings.
-fn camera_card(ui: &mut egui::Ui, p: &lightcraft_catalog::Photo) {
+fn camera_card(ui: &mut egui::Ui, p: &lightcraft_catalog::Photo, histogram: bool) {
     let t = Tokens::get(ui.ctx());
     let m = &p.meta;
-    egui::Frame::NONE.fill(t.canvas).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let dim = |s: &str| egui::RichText::new(s.to_string()).size(12.0).color(t.text_label);
-        if !m.camera.is_empty() {
-            ui.label(dim(&m.camera));
-        }
-        if !m.lens.is_empty() {
-            ui.add(egui::Label::new(dim(&m.lens)).truncate());
-        }
-        ui.horizontal(|ui| {
-            ui.label(dim(&format!("{} × {}  ·  {}", p.width, p.height, human_size(p.file_size))));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::Frame::NONE.fill(t.chrome).corner_radius(3.0).inner_margin(egui::Margin::symmetric(5, 1)).show(ui, |ui| {
-                    ui.label(egui::RichText::new(p.format.to_uppercase()).size(10.5).color(t.text_label));
+    let workspace = crate::workspace::in_workspace(ui.ctx());
+    egui::Frame::NONE
+        .fill(if workspace { t.inset } else { t.canvas })
+        .corner_radius(if workspace { 2. } else { 6. })
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let dim = |s: &str| egui::RichText::new(s.to_string()).size(12.0).color(t.text_label);
+            if !m.camera.is_empty() {
+                ui.label(dim(&m.camera));
+            }
+            if !m.lens.is_empty() {
+                ui.add(egui::Label::new(dim(&m.lens)).truncate());
+            }
+            ui.horizontal(|ui| {
+                ui.label(dim(&format!("{} × {}  ·  {}", p.width, p.height, human_size(p.file_size))));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Frame::NONE.fill(t.chrome).corner_radius(3.0).inner_margin(egui::Margin::symmetric(5, 1)).show(ui, |ui| {
+                        ui.label(egui::RichText::new(p.format.to_uppercase()).size(10.5).color(t.text_label));
+                    });
                 });
             });
+            let rows = [
+                ("Focal length", m.focal_mm.map(|f| format!("{f:.1} mm").replace(".0 mm", " mm"))),
+                ("Shutter speed", (!m.shutter.is_empty()).then(|| crate::i18n::tr_format!("{} sec", m.shutter))),
+                ("Aperture", m.aperture.map(|f| format!("f / {f:.1}").replace(".0", ""))),
+                ("ISO", m.iso.map(|i| i.to_string())),
+            ];
+            if (!workspace || !histogram) && rows.iter().any(|r| r.1.is_some()) {
+                ui.add_space(6.0);
+                egui::Grid::new("info-capture").num_columns(2).spacing([24.0, 3.0]).show(ui, |ui| {
+                    for (k, v) in rows {
+                        ui.label(dim(crate::i18n::tr(k)));
+                        ui.label(dim(&v.unwrap_or_else(|| "—".into())));
+                        ui.end_row();
+                    }
+                });
+            }
+            // where the camera focused, and how (View ▸ Loupe Overlay ▸ Focus Point draws it): only when known; the
+            // whole card's width, so "AF-C · Expanded Flexible Spot · Face tracking" fits
+            if let Some(text) = focus_text(m.focus.as_ref()) {
+                ui.add_space(3.0);
+                let r = ui.horizontal_wrapped(|ui| {
+                    ui.label(dim(crate::i18n::tr("Focus")));
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new(text).size(12.0).color(t.text));
+                });
+                register(ui, "info:focus", r.response.rect);
+            }
         });
-        let rows = [
-            ("Focal length", m.focal_mm.map(|f| format!("{f:.1} mm").replace(".0 mm", " mm"))),
-            ("Shutter speed", (!m.shutter.is_empty()).then(|| crate::i18n::tr_format!("{} sec", m.shutter))),
-            ("Aperture", m.aperture.map(|f| format!("f / {f:.1}").replace(".0", ""))),
-            ("ISO", m.iso.map(|i| i.to_string())),
-        ];
-        if rows.iter().any(|r| r.1.is_some()) {
-            ui.add_space(6.0);
-            egui::Grid::new("info-capture").num_columns(2).spacing([24.0, 3.0]).show(ui, |ui| {
-                for (k, v) in rows {
-                    ui.label(dim(crate::i18n::tr(k)));
-                    ui.label(dim(&v.unwrap_or_else(|| "—".into())));
-                    ui.end_row();
-                }
-            });
-        }
-        // where the camera focused, and how (View ▸ Loupe Overlay ▸ Focus Point draws it): only when known; the
-        // whole card's width, so "AF-C · Expanded Flexible Spot · Face tracking" fits
-        if let Some(text) = focus_text(m.focus.as_ref()) {
-            ui.add_space(3.0);
-            let r = ui.horizontal_wrapped(|ui| {
-                ui.label(dim(crate::i18n::tr("Focus")));
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(text).size(12.0).color(t.text));
-            });
-            register(ui, "info:focus", r.response.rect);
-        }
-    });
 }
 
 /// The camera's focus mode, AF area and tracking in the interface language ("AF-C · Wide · Animal Eye
@@ -402,6 +449,27 @@ pub(crate) fn mixed_meta(catalog: &lightcraft_catalog::Catalog, ids: &[PhotoId],
 fn metadata_for(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     ui.label(egui::RichText::new(crate::i18n::tr("Show Metadata For")).size(11.5).color(t.text_dim));
+    if app.ui.workflow.is_some() {
+        ui.add_space(4.);
+        let on = app.ui.settings.info_selected_photos;
+        ui.horizontal(|ui| {
+            let width = ui.available_width() / 2.;
+            ui.spacing_mut().item_spacing.x = 0.;
+            for (i, (id, label)) in [("infoFor-target", "Target Photo"), ("infoFor-selected", "Selected Photos")].into_iter().enumerate() {
+                let (r, resp) = ui.allocate_exact_size(vec2(width, 26.), Sense::click());
+                let text = crate::i18n::tr(label);
+                let selected = i == 1;
+                crate::widgets::announce_selected(&resp, text, selected == on);
+                crate::widgets::register_response(format!("button:{id}"), r, &resp);
+                crate::workspace::material::segment(ui, &t, &resp, text, on == selected, crate::workspace::material::Join::at(i, 2));
+                if resp.clicked() && on != selected {
+                    let _ = app.run("view.infoSelectedPhotos", json!({"on":selected}));
+                }
+            }
+        });
+        ui.add_space(10.);
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         let on = app.ui.settings.info_selected_photos;
         for (id, label, selected) in [("infoFor-target", "Target Photo", false), ("infoFor-selected", "Selected Photos", true)] {

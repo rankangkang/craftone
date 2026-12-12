@@ -193,11 +193,17 @@ fn shift_insert_pastes_plainly() {
     let mut h = demo();
     h.events.push(egui::Event::Copy);
     h.settle(SETTLE);
+    // Make Paste change a value: pasting identical settings leaves no undo step.
+    let photo = h.app.session.active().unwrap();
+    let exposure = h.app.session.develop_of(photo).unwrap().light.exposure;
+    h.app.run("develop.set", json!({"control":"light.exposure","value":exposure + 1.0})).unwrap();
+    assert_ne!(h.app.session.develop_of(photo).unwrap().light.exposure, exposure);
     let undo = h.app.session.undo.len();
     h.events.extend([egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::Paste("text".into())]);
     h.settle(SETTLE);
     assert_eq!(h.app.ui.dialog, None, "no Paste Selected Settings");
     assert_eq!(h.app.session.undo.len(), undo + 1, "the settings were pasted");
+    assert_eq!(h.app.session.develop_of(photo).unwrap().light.exposure, exposure);
 }
 
 /// ⌘⌥⇧C / ⌘⌥⇧V (Ctrl+Alt+Shift+C / V) copy and paste metadata, as in Lightroom Classic's Library,

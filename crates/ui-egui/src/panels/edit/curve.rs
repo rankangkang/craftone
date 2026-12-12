@@ -175,7 +175,7 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
                 ("blue", hex("#3377ee")),
             ] {
                 let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                crate::widgets::announce(&resp, format!("{} {ch}", crate::i18n::tr("Curve channel")));
+                crate::widgets::announce(&resp, format!("{} {}", crate::i18n::tr("Curve channel"), crate::i18n::tr(ch)));
                 register(ui, format!("curveChannel:{ch}"), r);
                 let sel = app.ui.curve_channel == ch;
                 if ch == "parametric" {

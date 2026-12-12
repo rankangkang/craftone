@@ -209,11 +209,18 @@ fn section_header(app: &mut LightcraftApp, ui: &mut egui::Ui, section: SidebarSe
         let bar = Rect::from_min_max(r.min + vec2(8.0, 2.0), pos2((edge - 8.0).max(r.left() + 8.0), r.bottom() - 2.0));
         ui.painter().rect_filled(bar, 4.0, t.hover.gamma_multiply(0.6));
     }
-    let c = pos2(r.left() + 10.0, r.center().y);
+    let offset = if app.ui.workflow.is_some() { 8. } else { 0. };
+    let c = pos2(r.left() + 10.0 + offset, r.center().y);
     register(ui, format!("{widget}Chevron:{id}"), Rect::from_center_size(c, vec2(16.0, 16.0)));
     let col = if hovered { t.text } else { t.text_dim };
     paint(ui.painter(), Rect::from_center_size(c, vec2(16.0, 16.0)), if open { Icon::ChevronDown } else { Icon::ChevronRight }, col);
-    ui.painter().text(pos2(r.left() + 18.0, r.center().y), Align2::LEFT_CENTER, title, t.semibold(13.5), t.text_label);
+    ui.painter().text(
+        pos2(r.left() + 18.0 + offset * 1.75, r.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        t.semibold(if app.ui.workflow.is_some() { 12. } else { 13.5 }),
+        t.text_label,
+    );
     let button = header_button(section);
     // (an album being dragged puts "Top Level" in the Albums header)
     let room = !(section == SidebarSection::Albums && app.ui.dragging_album.is_some());

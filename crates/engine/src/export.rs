@@ -39,7 +39,9 @@ pub use params::{
 };
 #[cfg(test)]
 use place::Placer;
-pub use place::{clean_album_name, clean_subfolder, expand_subfolder, write_file, write_file_durable, write_file_new};
+pub use place::{
+    CheckedFile, DestinationCheck, Placement, clean_album_name, clean_subfolder, expand_subfolder, write_file, write_file_durable, write_file_new,
+};
 pub use prepare::{
     AfterExport, Destination, DngCompression, Exported, PreparedExport, export_batch, export_photo, output_size, prepare_batch, prepare_export,
 };

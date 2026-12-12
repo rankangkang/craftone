@@ -80,7 +80,7 @@ fn grading_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings
     let zone = r.expand(10.0);
     let hovering = ui.rect_contains_pointer(zone);
     let resp = ui.interact(r, egui::Id::unique(("wheel", key)), Sense::click_and_drag());
-    crate::widgets::announce(&resp, format!("{} {key}", crate::i18n::tr("Color wheel")));
+    crate::widgets::announce(&resp, format!("{} {}", crate::i18n::tr("Color wheel"), crate::i18n::tr(key)));
     let resp = resp.on_hover_text(crate::i18n::tr(
         "Drag to set hue and saturation. Hold Shift to keep the hue, Cmd/Ctrl to keep the saturation, Alt/Option to fine-adjust. Double-click to reset.",
     ));

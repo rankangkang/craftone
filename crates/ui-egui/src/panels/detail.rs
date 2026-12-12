@@ -37,8 +37,8 @@ use crop::{flipped_corners, outside_crop_mesh, rotate_cursor_turn};
 use filmstrip::film_label;
 #[cfg(test)]
 pub(crate) use filmstrip::film_spoken;
-pub(crate) use filmstrip::filmstrip;
 use filmstrip::navigator;
+pub(crate) use filmstrip::{film_thumb_edge, filmstrip};
 pub use geometry::CanvasMap;
 #[cfg(test)]
 pub(crate) use geometry::focus_box;
@@ -148,15 +148,8 @@ pub enum Gesture {
 /// otherwise.
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
-    let full = ui.max_rect();
     let fullscreen = app.ui.fullscreen;
-    let show_film = app.ui.filmstrip && !fullscreen;
-    let film_h = if show_film { t.film_h } else { 0.0 };
-    let canvas = Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - film_h));
-    app.canvas_rect = Some(canvas);
-    if show_film {
-        filmstrip(app, ui, Rect::from_min_max(pos2(full.left(), canvas.bottom()), full.max));
-    }
+    let canvas = crate::workspace::pinned(app, ui, app.ui.filmstrip && !fullscreen);
     let Some(id) = app.session.active() else {
         show_no_photo(app, ui, canvas);
         return;
@@ -200,6 +193,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let before_img = in_pane(areas[0], img_rect);
     let before_target = in_pane(areas[0], target_rect);
     app.image_rect = Some(img_rect);
+    if crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop) {
+        crate::workspace::remember_view(ui.ctx(), id, main_area, img_rect);
+    }
     // request renders: the loupe at display resolution (drafts during drags)
     let interacting = app.session.interaction.is_some();
     let overlay = view_overlay(app, &d);
@@ -996,6 +992,43 @@ thread_local! {
 /// Hovering a preset or profile: the photo with that look, shown instead of the loupe render once
 /// it is ready (nothing is committed). The key of its render and the label to show.
 fn request_hover(app: &mut LightcraftApp, a: &LoupeAsk, [sw, sh]: [usize; 2]) -> Option<(u64, String)> {
+    // Isolate the component in a display-only job. Keep the combined mask in
+    // the recipe so its colour adjustments still apply to exactly the same pixels.
+    if let Some((photo, mid, index, label)) = app.ui.component_preview.as_ref()
+        && *photo == a.id
+        && app.ui.right == RightPanel::Masking
+        && !a.interacting
+        && !mask_gesture(app)
+        && let Some(settings) = app.session.develop_of(a.id)
+        && let Some(mask) = settings.masks.iter().find(|m| m.id == *mid)
+        && let Some(mut part) = mask.components.get(*index).cloned()
+        && !ai_computing(app, mask)
+        && let Some(temp) = (1..=u16::MAX).rev().find(|id| settings.masks.iter().all(|m| m.id != u32::from(*id)))
+    {
+        part.op = lightcraft_develop::MaskOp::Add;
+        let mut settings = (*settings).clone();
+        settings.masks.push(lightcraft_develop::Mask {
+            id: temp.into(),
+            on_photo: mask.on_photo,
+            visible: false,
+            components: vec![part],
+            ..Default::default()
+        });
+        let overlay = lightcraft_pipeline::Overlay::Mask {
+            id: temp,
+            view: lightcraft_pipeline::MaskView::parse(&app.ui.mask_overlay_mode).unwrap_or_default(),
+            color: app.ui.mask_overlay_color,
+            opacity: app.ui.mask_overlay_opacity.clamp(0., 100.).round() as u8,
+        };
+        let job = app
+            .session
+            .preview_job(a.id, sw.max(8), sh.max(8), a.with_crop, &settings)?
+            .with_overlay(overlay)
+            .with_display_fit(a.fit_px[0], a.fit_px[1]);
+        let key = job.key;
+        app.renderer.request(Slot::Hover, job, 105);
+        return Some((key, label.clone()));
+    }
     match app.hover_preview.clone() {
         Some(h) if !a.interacting => app.session.preview_job(a.id, sw.max(8), sh.max(8), a.with_crop, &h.settings).map(|job| {
             // (the same display fit as the After view, drawn texel for texel like it)
@@ -1096,7 +1129,7 @@ fn photo_overlays(app: &mut LightcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
     super::layout_overlay::draw(app, p, img_rect);
     register(ui, "canvas:image", img_rect);
     info_overlay(app, p, canvas, o.photo);
-    if !o.fullscreen {
+    if !o.fullscreen && app.ui.workflow.is_none() {
         filter_pill(app, ui, canvas);
     }
     if app.ui.face_boxes {

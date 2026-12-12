@@ -46,6 +46,35 @@ fn live_hdr_histogram(live: Option<&(PhotoId, u64, Histogram)>, id: PhotoId, dra
     live.filter(|l| dragging && l.0 == id).map(|l| l.2.clone())
 }
 
+fn histogram_surface(ui: &egui::Ui, t: &Tokens, r: Rect, legend: f32, workspace: bool) -> Rect {
+    let p = ui.painter();
+
+    if workspace {
+        p.rect_filled(r.expand(2.), 4., t.divider);
+        p.rect_filled(r.expand(1.).translate(vec2(0., 0.7)), 3., t.button);
+        p.rect_filled(r, 3., t.divider);
+        p.rect_filled(r.shrink(1.), 2., t.field);
+        let mut inner = r.shrink(1.);
+        inner.max.y = inner.min.y + 4.;
+        p.add(crate::workspace::material::ramp(inner, Color32::from_black_alpha(64), Color32::TRANSPARENT));
+        p.hline(r.x_range(), r.bottom() - 26., Stroke::new(1., t.divider));
+    } else {
+        p.rect_filled(r, 0., t.button);
+    }
+    let inset = if workspace { 4. } else { 0. };
+    let plot = Rect::from_min_max(r.min + vec2(inset, 6.0), pos2(r.right() - inset, r.bottom() - 26.0 - legend));
+    if workspace {
+        let line = egui::Stroke::new(0.7, t.text_dim.gamma_multiply(0.18));
+        for f in [0.1, 0.3, 0.7, 0.9] {
+            p.vline(egui::lerp(plot.x_range(), f), plot.y_range(), line);
+        }
+        for f in [1. / 3., 2. / 3.] {
+            p.hline(plot.x_range(), egui::lerp(plot.y_range(), f), line);
+        }
+    }
+    plot
+}
+
 /// The histogram, its clipping buttons and the EXIF strip, drawn above the Edit panel's scrolling sliders
 /// ([`crate::panels::right::show`]).
 pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
@@ -74,12 +103,30 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
     // row under the plot
     let hdr = flow.hdr_bins();
     let legend = 26.0 * flow.morph;
-    let (r, resp) = ui.allocate_exact_size(vec2(w, 118.0 + legend), Sense::click_and_drag());
+    let (r, resp) = ui.allocate_exact_size(
+        vec2(
+            w,
+            if app.ui.workflow.is_some() {
+                if app.ui.right.is_edit_tool() && app.ui.right != RightPanel::Edit && ui.ctx().content_rect().height() < 800. {
+                    68.
+                } else if ui.available_height() < 600. {
+                    82.
+                } else if ui.ctx().content_rect().height() >= 900. {
+                    132.
+                } else {
+                    112.
+                }
+            } else {
+                118.
+            } + legend,
+        ),
+        Sense::click_and_drag(),
+    );
     crate::widgets::announce(&resp, crate::i18n::tr("Histogram"));
     register(ui, "histogram", r);
     let p = ui.painter();
-    p.rect_filled(r, 0.0, t.button);
-    let plot = Rect::from_min_max(r.min + vec2(0.0, 6.0), pos2(r.right(), r.bottom() - 26.0 - legend));
+    let workspace = app.ui.workflow.is_some();
+    let plot = histogram_surface(ui, &t, r, legend, workspace);
     // Lightroom Classic's tonal zones (Blacks / Shadows / Exposure / Highlights / Whites across the
     // plot): a drag over one moves its control (the band and the readout show which and how far), a
     // double-click puts it back to its default, and Shift drags a tenth as far
@@ -135,7 +182,7 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
                 p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, Color32::from_rgb(230, 150, 60)));
             }
         }
-        flow.paint_curve(p, plot, &h);
+        flow.paint_curve(p, plot, &h, workspace.then_some(ui.visuals().dark_mode));
     }
     let mut clicked = resp.clicked();
     // both buttons keep clear of the panel's right edge, where its floating scroll bar widens when
@@ -153,11 +200,18 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
         // Keep the hit target comfortable, with a smaller box and clear space to the plot edges.
         let box_rect = rect.shrink2(vec2(2.0, 2.0));
         let (tile, mark) = clip_button_colors(&t, active, response.hovered(), clipped == Some(true));
-        p.rect_filled(box_rect, 3.0, tile);
+        if workspace {
+            p.add(crate::workspace::material::key_face(box_rect.expand2(vec2(3., 0.)), tile, t.divider, active));
+            let left = name == "shadows";
+            let x = if left { rect.left() - 8. } else { rect.right() + 8. };
+            crate::workspace::material::lamp(ui, &t, pos2(x, rect.center().y), clipped == Some(true));
+        } else {
+            p.rect_filled(box_rect, 3.0, tile);
+        }
         if active {
             p.rect_stroke(box_rect, 3.0, Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
         }
-        paint(p, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), Icon::ChevronDown, mark);
+        paint(p, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), if workspace { Icon::Eye } else { Icon::ChevronDown }, mark);
         let status = match clipped {
             Some(true) => "Clipping detected in this preview.",
             Some(false) => "No clipping detected in this preview.",
@@ -194,10 +248,11 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
         .collect();
 
         if !parts.is_empty() {
-            let text = parts.join(" · ");
+            let text = parts.join(if workspace && w > 270. { "     " } else { " · " });
             let y = r.bottom() - 13.0;
             let x = r.left() + r.width() / 2.0;
-            p.text(pos2(x, y), Align2::CENTER_CENTER, text, t.font(12.5), t.text_label);
+            let galley = crate::widgets::one_line(p, &text, t.font(if workspace { 11.5 } else { 12.5 }), t.text_label, w - 8.);
+            p.galley(pos2(x, y) - galley.size() / 2., galley, t.text_label);
         }
     }
 }

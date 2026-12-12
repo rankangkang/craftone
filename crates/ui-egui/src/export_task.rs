@@ -249,7 +249,9 @@ fn export_summary(files: &[Value], photos: Option<&Value>, total: usize, cancell
         m += &crate::i18n::tr_format!(" · {skipped} skipped (file exists)", skipped = skipped);
     }
     if let Some(first) = failed.first() {
-        m += &crate::i18n::tr_format!(" · {} failed: {}", failed.len(), first["error"].as_str().unwrap_or("error"));
+        let reason = first["error"].as_str().unwrap_or("error");
+        let details = first["file"].as_str().map_or_else(|| reason.to_string(), |file| format!("{file} — {reason}"));
+        m += &crate::i18n::tr_format!(" · {} failed: {}", failed.len(), details);
     }
     if cancelled {
         m += " · cancelled";
@@ -277,7 +279,10 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
                     app.last_export_result = Some(json!({"files": files, "cancelled": cancelled, "applePhotos": photos}));
                     m
                 }
-                Err(e) => e,
+                Err(e) => {
+                    app.last_export_result = Some(json!({"error": e}));
+                    e
+                }
             };
             if photos_failed {
                 app.toast_for(ctx, msg, 15.0);

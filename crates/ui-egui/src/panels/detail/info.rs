@@ -178,7 +178,7 @@ pub(super) const FILTER_PILL_HEIGHT: f32 = 20.0;
 
 /// Whether [`filter_pill`] has something to show (a filter is active).
 pub(super) fn filter_pill_shown(app: &LightcraftApp) -> bool {
-    !lightcraft_engine::filter_chips(&app.session.filter, &app.session.catalog).is_empty()
+    app.ui.workflow.is_none() && !lightcraft_engine::filter_chips(&app.session.filter, &app.session.catalog).is_empty()
 }
 
 /// A small pill at the loupe's top left naming the active filters: the filmstrip and Next / Previous

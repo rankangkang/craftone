@@ -474,6 +474,30 @@ fn failure_mark(app: &LightcraftApp, ui: &mut egui::Ui, th: &Thumb, t: &Tokens, 
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.replace('\n', ": ")));
 }
 
+/// Space reserved on the contact sheet caption line, including the bar's own padding.
+pub(crate) fn decision_width(th: &Thumb) -> f32 {
+    let m = th.surface.metrics();
+    let marks = if th.marks {
+        visible_marks(th, false)
+    } else if !th.surround {
+        visible_marks(th, true)
+    } else {
+        Marks::default()
+    };
+    bar_layout(th.rect.width(), marks, &m, !th.surround).width(&m)
+}
+
+fn visible_marks(th: &Thumb, only_label: bool) -> Marks {
+    let photo = th.photo;
+    if only_label {
+        Marks { label: photo.label.is_some(), ..Marks::default() }
+    } else if th.extras {
+        Marks::of(photo)
+    } else {
+        Marks { rating: 0, edited: false, ..Marks::of(photo) }
+    }
+}
+
 /// Draws the marks row; returns the strip it covers, if it drew anything.
 fn marks_row(ctx: &egui::Context, p: &Painter, t: &Tokens, m: &Metrics, th: &Thumb, only_label: bool) -> Option<Rect> {
     let (photo, rect) = (th.photo, th.rect);
@@ -483,16 +507,12 @@ fn marks_row(ctx: &egui::Context, p: &Painter, t: &Tokens, m: &Metrics, th: &Thu
         // painted only, nothing here takes a click: geometry, not a widget
         crate::widgets::register_geometry(ctx, format!("{prefix}:{name}:{}", photo.id.0), at);
     };
-    let marks = if only_label {
-        Marks { label: true, ..Marks::default() }
-    } else if th.extras {
-        Marks::of(photo)
-    } else {
-        Marks { rating: 0, edited: false, ..Marks::of(photo) }
-    };
+    let marks = visible_marks(th, only_label);
     let layout = bar_layout(rect.width(), marks, m, !th.surround);
-    let bar = marks_extent(rect, marks, th.hot, only_label, !th.surround, m)?;
-    if !only_label && (th.hot || m.band) {
+    let mut bar = marks_extent(rect, marks, th.hot, only_label, !th.surround, m)?;
+    if crate::workspace::in_workspace(ctx) {
+        bar.max.x = bar.left() + layout.width(m);
+    } else if !only_label && (th.hot || m.band) {
         p.rect_filled(bar, 0.0, Color32::from_black_alpha(120));
     }
     let y = bar.center().y;

@@ -1729,3 +1729,26 @@ fn a_graphic_past_the_pixel_cap_is_refused_before_it_is_decoded() {
     assert!(e.contains("too large") || e.contains("10000"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn destination_check_predicts_conflicts_without_writing() {
+    let dir = std::env::temp_dir().join(format!("lc-file-check-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut session = crate::Session::with_demo();
+    let ids = session.visible_cloned();
+    session.execute("library.select", &json!({"ids":[ids[0],ids[1]]})).unwrap();
+    let opts = ExportOptions::default();
+    let path = dir.join(opts.file_name_for(session.catalog.photo(ids[0]).unwrap(), 1));
+    std::fs::write(&path, b"existing").unwrap();
+    for (conflict, want) in [(Conflict::Unique, Placement::Renumber), (Conflict::Overwrite, Placement::Replace), (Conflict::Skip, Placement::Skip)] {
+        let check = DestinationCheck::new(&mut session, ExportOptions { conflict, ..opts.clone() }, dir.to_str().unwrap().into());
+        let results = check.check();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].action, want);
+        assert_eq!(results[1].action, Placement::Write);
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}

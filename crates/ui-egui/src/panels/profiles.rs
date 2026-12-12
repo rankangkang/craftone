@@ -43,6 +43,33 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         ui.add_space(6.0);
     }
     divider(ui);
+    groups(app, ui, id, &d, false);
+}
+
+pub(crate) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    let t = Tokens::get(ui.ctx());
+    ui.spacing_mut().item_spacing.y = 0.;
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(crate::i18n::tr("Profiles")).font(t.semibold(13.)).color(t.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let done = crate::widgets::text_button(ui, "profilesDone", crate::i18n::tr("Done"), false);
+                crate::widgets::register_response("icon:profilesBack", done.rect, &done);
+                if done.clicked() {
+                    let _ = app.run("panel.profiles", json!({}));
+                }
+            });
+        });
+    });
+    divider(ui);
+    let d = app.session.develop_of(id).unwrap_or_default();
+    egui::ScrollArea::vertical().id_salt("profiles").auto_shrink([false, false]).show(ui, |ui| {
+        groups(app, ui, id, &d, true);
+    });
+}
+
+fn groups(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings, side: bool) {
+    let t = Tokens::get(ui.ctx());
     // (title, cell tag, imported LUT folder, profiles)
     let mut sections: Vec<(&str, &str, bool, Vec<(String, String, String)>)> = Vec::new();
     let favs: Vec<(String, String, String)> = app
@@ -79,7 +106,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         let open_id = egui::Id::unique(("profile-group", imported, title));
         let open: bool = ui.data(|m| m.get_temp(open_id)).unwrap_or(true);
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-        crate::widgets::announce(&resp, title.to_string());
+        crate::widgets::announce_disclosure(&resp, true, open, crate::i18n::builtin_label(title, !imported));
         register(ui, if imported { format!("profileGroup:lut:{title}") } else { format!("profileGroup:{title}") }, r);
         paint(
             ui.painter(),
@@ -102,13 +129,14 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             continue;
         }
         let gap = 8.0;
-        let cw = ((ui.available_width() - 44.0 - gap * (COLUMNS as f32 - 1.0)) / COLUMNS as f32).max(40.0);
+        let margin = if side { 10. } else { 22. };
+        let cw = ((ui.available_width() - margin * 2. - gap * (COLUMNS as f32 - 1.0)) / COLUMNS as f32).max(40.0);
         let th = (cw * 0.75).round();
         for row in list.chunks(COLUMNS) {
             let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), th + 30.0), Sense::hover());
             for (i, p) in row.iter().enumerate() {
-                let cell = Rect::from_min_size(pos2(rr.left() + 22.0 + i as f32 * (cw + gap), rr.top()), vec2(cw, th + 24.0));
-                cell_ui(app, ui, &d, id, tag, p, cell, th);
+                let cell = Rect::from_min_size(pos2(rr.left() + margin + i as f32 * (cw + gap), rr.top()), vec2(cw, th + 24.0));
+                cell_ui(app, ui, d, id, tag, p, cell, th);
             }
         }
         ui.add_space(6.0);
@@ -122,7 +150,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             && saved_id == id
             && let Some((p_name, _)) = app.session.profile_info(&saved_profile_id)
         {
-            let s = with_profile_id(&d, &saved_profile_id);
+            let s = with_profile_id(d, &saved_profile_id);
             app.hover_preview = Some(HoverPreview {
                 label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(&saved_profile_id, p_name)),
                 settings: s,
@@ -158,7 +186,8 @@ fn cell_ui(
     let t = Tokens::get(ui.ctx());
     let key = if tag.is_empty() { format!("profileCell:{p_id}") } else { format!("profileCell:{tag}:{p_id}") };
     let resp = ui.interact(cell, egui::Id::unique(&key), Sense::click());
-    crate::widgets::announce(&resp, p_name.to_string());
+    let applied = d.profile.id == p_id;
+    crate::widgets::announce_selected(&resp, crate::i18n::profile_label(p_id, p_name), applied);
     register(ui, key, cell);
     let thumb = Rect::from_min_size(cell.min, vec2(cell.width(), th));
     let s = with_profile_id(d, p_id);
@@ -167,18 +196,30 @@ fn cell_ui(
     if let Some(job) = app.session.variant_job(id, &s, THUMB_EDGE)
         && let Some(tex) = app.renderer.variant(job)
     {
-        painter.image(tex.id(), thumb, cover_uv(thumb, tex.size), Color32::WHITE);
+        if app.ui.workflow.is_some() {
+            let size = vec2(tex.size[0].max(1) as f32, tex.size[1].max(1) as f32);
+            let fit = Rect::from_center_size(thumb.center(), size * (thumb.width() / size.x).min(thumb.height() / size.y));
+            painter.image(tex.id(), fit, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+        } else {
+            painter.image(tex.id(), thumb, cover_uv(thumb, tex.size), Color32::WHITE);
+        }
     }
-    let applied = d.profile.id == p_id;
     if applied {
-        painter.rect_stroke(thumb.expand(1.0), 4.0, Stroke::new(2.0, t.pick), egui::StrokeKind::Outside);
+        painter.rect_stroke(thumb.expand(1.0), 2.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Outside);
     } else if resp.hovered() {
         painter.rect_stroke(thumb, 3.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Outside);
     }
+    if resp.has_focus() {
+        crate::widgets::focus_ring(painter, cell, &t);
+    }
+    let mark = if applied { 15. } else { 0. };
+    if applied {
+        paint(painter, Rect::from_center_size(pos2(cell.left() + 7., thumb.bottom() + 12.), vec2(13., 13.)), Icon::Check, t.text);
+    }
     let name_color = if applied { t.text } else { t.text_label };
     // cut short (with …) to the cell, so it never runs into its neighbour; the full name on hover
-    let g = one_line(painter, crate::i18n::profile_label(p_id, p_name), t.font(12.0), name_color, cell.width() - 2.0);
-    painter.galley(pos2(cell.left() + 2.0, thumb.bottom() + 12.0 - g.size().y / 2.0), g, name_color);
+    let g = one_line(painter, crate::i18n::profile_label(p_id, p_name), t.font(12.0), name_color, cell.width() - 2.0 - mark);
+    painter.galley(pos2(cell.left() + 2.0 + mark, thumb.bottom() + 12.0 - g.size().y / 2.0), g, name_color);
     // favourite star (always shown when set, on hover otherwise)
     let fav = app.session.profile_favorites.iter().any(|f| f == p_id);
     let star = Rect::from_center_size(pos2(thumb.right() - 13.0, thumb.top() + 13.0), vec2(20.0, 20.0));

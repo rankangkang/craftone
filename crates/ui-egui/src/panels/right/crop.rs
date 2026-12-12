@@ -296,7 +296,15 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             app.ui.tool = tool.into();
         }
         ui.add_space(8.0);
-        ui.label(crate::i18n::tr_format!("{} spot(s) on this photo", d.spots.len()));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(crate::i18n::tr_format!("{} spot(s) on this photo", d.spots.len()));
+            if !d.spots.is_empty() && crate::workspace::auxiliary::available(app, ui.ctx()) {
+                let open = app.ui.workflow.as_ref().is_some_and(|w| w.auxiliary == Some("spots"));
+                if text_button(ui, "reviewSpots", crate::i18n::tr("Review spots"), open).clicked() {
+                    crate::workspace::auxiliary::toggle(app, "spots");
+                }
+            }
+        });
         ui.add_space(4.0);
         if text_button(ui, "findDust", crate::i18n::tr("Find Dust Spots"), false)
             .on_hover_text(crate::i18n::tr("Heal the small, soft dark spots sensor dust leaves on smooth areas"))

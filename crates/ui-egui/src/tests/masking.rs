@@ -2776,3 +2776,84 @@ fn a_masks_lens_blur_block_picks_the_side_and_switches_off() {
     assert!(!h.app.ui.section_folded("maskLensBlur"));
     h.settle(SETTLE);
 }
+
+#[test]
+fn workspace_returns_to_an_earlier_brush_without_painting_the_subtraction() {
+    let app = LightcraftApp::new_workspace(lightcraft_engine::Session::with_demo(), Services::default());
+    let mut h = Headless::new(app, [1440., 900.], 1.);
+    exec(&mut h, "panel.masking", json!({}));
+    h.settle(SETTLE);
+    click(&mut h, "maskNew:brush");
+    brush_at(&mut h, 0.3, 0.35);
+    exec(&mut h, "tool.brush", json!({"op":"subtract"}));
+    brush_at(&mut h, 0.4, 0.45);
+    h.settle(SETTLE);
+    click(&mut h, "component:0");
+    brush_at(&mut h, 0.5, 0.55);
+    click(&mut h, "button:brushErase");
+    brush_at(&mut h, 0.5, 0.55);
+    let d = develop(&h);
+    let m = &d.masks[0];
+    let MaskShape::Brush { strokes: added } = &m.components[0].shape else { panic!("add") };
+    let MaskShape::Brush { strokes: removed } = &m.components[1].shape else { panic!("subtract") };
+    assert_eq!(added.len(), 3);
+    assert!(added[2].erase);
+    assert_eq!(removed.len(), 1);
+    assert!(!removed[0].erase);
+    exec(&mut h, "mask.add", json!({"kind":"radial"}));
+    assert_ne!(h.app.ui.tool, "brush");
+    assert!(h.app.run("mask.brushStroke", json!({"points":[[0.5,0.5]],"component":0})).is_err());
+    assert_eq!(develop(&h).masks[1].components.len(), 1);
+    h.settle(SETTLE);
+}
+
+#[test]
+fn workspace_isolates_one_gradients_handles_and_restores_the_stack() {
+    let app = LightcraftApp::new_workspace(lightcraft_engine::Session::with_demo(), Services::default());
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    exec(&mut h, "panel.masking", json!({}));
+    exec(&mut h, "mask.add", json!({"kind":"radial"}));
+    exec(&mut h, "mask.addComponent", json!({"kind":"linear","op":"subtract"}));
+    h.settle(SETTLE);
+    let handles = |h: &Headless, i| h.app.widgets.iter().any(|(name, _)| name.starts_with(&format!("maskHandle:1:{i}:")));
+    assert!(handles(&h, 0) && handles(&h, 1));
+    click(&mut h, "component:1");
+    h.settle(SETTLE);
+    assert!(!handles(&h, 0) && handles(&h, 1));
+    click(&mut h, "mask:1");
+    h.settle(SETTLE);
+    assert!(handles(&h, 0) && handles(&h, 1));
+}
+
+#[test]
+fn workspace_can_place_then_move_a_new_gradient_and_undo_each_drag() {
+    let app = LightcraftApp::new_workspace(lightcraft_engine::Session::with_demo(), Services::default());
+    let mut h = Headless::new(app, [1440., 900.], 1.);
+    // Equal normalized distances cover more pixels horizontally on a landscape
+    // photo. The library's current sort can otherwise open on a portrait.
+    let landscape =
+        h.app.session.visible_cloned().into_iter().find(|id| h.app.session.catalog.photo(*id).is_some_and(|p| p.width > p.height)).unwrap();
+    exec(&mut h, "library.select", json!({"ids":[landscape]}));
+    exec(&mut h, "panel.masking", json!({}));
+    h.settle(SETTLE);
+    click(&mut h, "maskNew:radial");
+    let before = develop(&h);
+    pointer(
+        &mut h,
+        json!([{"kind":"down","x":0.22,"y":0.24},{"kind":"drag","x":0.32,"y":0.34},{"kind":"drag","x":0.35,"y":0.37},{"kind":"up","x":0.35,"y":0.37}]),
+    );
+    let placed = develop(&h);
+    let MaskShape::Radial { center, rx, ry, .. } = &placed.masks[0].components[0].shape else { panic!("radial") };
+    assert!((center.x - 0.22).abs() < 0.005 && (center.y - 0.24).abs() < 0.005, "{center:?}");
+    assert!(rx > ry);
+    pointer(&mut h, json!([{"kind":"down","x":0.25,"y":0.26},{"kind":"drag","x":0.35,"y":0.36},{"kind":"up","x":0.35,"y":0.36}]));
+    let moved = develop(&h);
+    let MaskShape::Radial { center: next, rx: w, ry: hgt, .. } = &moved.masks[0].components[0].shape else { panic!("radial") };
+    assert!(next.x > center.x && next.y > center.y);
+    assert_eq!((rx, ry), (w, hgt));
+    exec(&mut h, "edit.undo", json!({}));
+    assert_eq!(develop(&h), placed);
+    exec(&mut h, "edit.undo", json!({}));
+    assert_eq!(develop(&h), before);
+    h.settle(SETTLE);
+}

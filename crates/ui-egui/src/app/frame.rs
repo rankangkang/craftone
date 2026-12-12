@@ -444,6 +444,7 @@ impl LightcraftApp {
         self.ui.note_right();
         // panels set it again this frame while the pointer rests on a preset or profile
         self.hover_preview = None;
+        self.ui.component_preview = None;
         // (and the mask pin or component row under the pointer: the overlay shows that mask)
         self.ui.mask_hover_prev = self.ui.mask_hover.take();
         self.end_drags(&ctx);
@@ -477,9 +478,15 @@ impl LightcraftApp {
         }
         // Order matters: earlier panels take the full edge (top bar spans the window; the tool strip,
         // right panels and left panel run to the bottom; the bottom bar sits between them).
+        crate::workspace::prepare_frame(self, &ctx);
         panels::topbar::show(self, ui);
         panels::library_problem::banner(self, ui);
-        panels::strip::show(self, ui);
+        if self.ui.workflow.is_some() && !self.ui.fullscreen {
+            crate::workspace::status(self, ui);
+        }
+        if self.ui.workflow.is_none() {
+            panels::strip::show(self, ui);
+        }
         // filled: the gaps the dock leaves between its panes show chrome, not the dark clear colour
         let chrome = theme::Tokens::get(&ctx).chrome;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(chrome)).show(ui, |ui| docking::show(self, ui));
@@ -497,7 +504,9 @@ impl LightcraftApp {
         panels::library_problem::show(self, &ctx, notice_blocks);
         export_task::poll(self, &ctx);
         slideshow_export::poll(self, &ctx);
-        panels::activity::show(self, &ctx);
+        if self.ui.workflow.is_none() || self.ui.fullscreen {
+            panels::activity::show(self, &ctx);
+        }
         export_task::poll_photos(self, &ctx);
         pick::poll(self, &ctx);
         // (each ends its drag when the button is up, which an offscreen frame's pointer never is)

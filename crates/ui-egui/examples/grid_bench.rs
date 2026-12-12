@@ -109,7 +109,7 @@ fn scenario(n: usize, view: ViewMode, local: bool, frames: usize) {
     let t0 = Instant::now();
     let session = library(n, local);
     let services = Services { png: None, ..Default::default() };
-    let app = LightcraftApp::new(session, services);
+    let app = LightcraftApp::new_workspace(session, services);
     let mut h = Headless::new(app, [1400.0, 900.0], 1.0);
     h.app.ui.view = view;
     h.app.ui.thumb_size = 160.0;

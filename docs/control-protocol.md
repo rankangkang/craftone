@@ -104,6 +104,7 @@ filmstrip is visible.
 | `ui.resize` | `{width, height}` | Resize the window |
 | `ui.dropFiles` | `{paths: [..], hover?}` | Files dragged from the file manager. `hover: true` makes every following frame report `paths` as hovered over the window (the drop card appears, `ui.widgets` lists `dropOverlay`) until another `ui.dropFiles` replaces them; `{paths: [], hover: true}` ends the hover. Without `hover` the files are dropped: the hover ends and the next frame receives them as dropped files, exactly as an OS drop arrives (photos and folders open the import review, or import at once with Settings ▸ Import ▸ Import dropped files without review). An empty path stands for a file whose path the platform doesn't tell |
 | `ui.zoomFactor` | `{factor}` | Set the interface scale (0.5–3; egui's zoom keys are off, Cmd+= / Cmd+- zoom the photo) |
+| `ui.accessibility` | `{}` | Headless host only. Enables AccessKit and advances one frame. Returns `{focus, nodes}` with string node IDs, roles, labels, values, bounds, disabled and selected state, toggle state (`toggled` is `"True"`, `"False"`, `"Mixed"` or null), expansion state (`expanded` is a boolean or null) and child IDs. Request after settling and before the matching screenshot. The native app exposes the OS accessibility tree instead. |
 | `ui.screenshot` | `{path?, headless?}` | `{path, width, height}` once the frame (with finished renders) is captured. A `path` that did not exist when the request was admitted is written with create-new semantics and is never replaced if a file (including a newly imported original) appears there while the capture is queued; an existing ordinary file may be refreshed. `headless: true` draws the UI on the CPU (no compositor needed); a windowed capture that gets no frame within 2 s falls back to headless automatically. While the loupe still waits for a render, `ui.widgets {filter: "loupe:rendering"}` lists its "Rendering…" pill; `loupe:renderFailed` is the pill saying a render failed behind a stand-in; Compare and Reference panes have their own (`compare:rendering:<pane>`, `compare:renderFailed:<pane>`) |
 | `engine.execute {command: "app.export", params}` | export params (see `docs/mcp.md`), plus `preset`, `dir` / `path`, `ids`, `background`; `destinationMode: "sameAsOriginal"` writes each photo into its original's folder (+ `subfolder`) instead of `dir` | Writes the files and returns `{files}` (one `{path, width, height, bytes, sidecars}` per file, plus `gpuFallback` — why that render fell back from the GPU to the CPU — when it did; see `docs/gpu-pipeline.md`); with `background: true` (what the Export dialog and menus use) it returns `{background: true, total}` at once and the batch runs on a worker thread — poll `ui.inspect` → `export` |
 | `engine.execute {command: "activity.list"}` | — | The long-running tasks in flight (imports, exports, preview builds, downloads, the face scan…), oldest first: `{tasks: [{id, kind, label, done, total, unit, detail, cancellable, cancelling, ageMs, waiting, place, lane}]}`, then the tasks waiting in line for one of their lane (`waiting: true`, `place` 1 = next in its lane, `lane: "previews"`, `done` and `total` 0; `queue: true` on `library.buildPreviews` / `library.smartPreviews` puts a build there instead of refusing it); `total` 0 = not known yet; `unit` is `count`, `bytes` or `percent`; `label` is English (the app shows it translated) |
@@ -173,10 +174,16 @@ Both reply `{mode, darkTheme, lightTheme}`; the same values are `settings.appear
 `settings.darkTheme` and `settings.lightTheme` in `ui.set`. Auto follows the system (on Linux the
 XDG desktop portal, watched for changes rather than polled) and is dark when the system says nothing.
 Mask brushing uses the UI command `tool.brush` through `engine.execute`. With `{}` it activates
-painting on the current mask. `{"new": true}` creates a separate brush mask; `{"op": "add"}` or
-`{"op": "subtract"}` appends a brush component to the selected mask. Creating either starts in
-paint mode with the overlay visible. Brush Erase (or Alt while painting) removes strokes' coverage
-within that brush component; it is distinct from subtracting the component from the whole mask.
+painting on the current mask. `{"new": true}` creates a separate brush mask. Use
+`{"op": "add"}`, `{"op": "subtract"}` or `{"op": "intersect"}` to append a brush component to
+the selected mask. Each starts in paint mode. The current overlay settings determine whether
+the overlay is visible. Erase (or Alt while painting) removes coverage within that brush.
+
+`mask.brushStroke` accepts an optional zero-based `component` index alongside `points`.
+For example, `{"component":0,"points":[[0.3,0.5],[0.4,0.6]]}` paints into the first component
+of the active mask. An explicit target must exist and be a brush. Omitting the index keeps
+the previous behaviour of painting into the last brush or creating one when necessary.
+Pass the same component for each update of a live stroke, including the final update.
 
 ### When the library can't be saved
 
@@ -422,3 +429,22 @@ A center `move` can include `before` (panel ID or null to append) for tab order.
 The equivalent `{"action": ...}` form accepts a serialized shared docking action;
 this is also the form emitted by the renderer. Protected-canvas and app-specific panel
 rules apply equally to both forms.
+
+## Default photo workspace
+
+Use `engine.execute` for the following registered UI commands. Inspect `ui.workflow.mode` in `ui.inspect` to distinguish Library Loupe from Develop. Both use the same detail canvas and engine selection.
+
+| Command | Effect |
+| --- | --- |
+| `workspace.library` | Return to the previous Library view and its panel arrangement. |
+| `workspace.loupe` | Open Library on a single photo. |
+| `workspace.develop`, `workspace.editActive` | Open Develop on the current photo. Fails without an active photo. |
+| `workspace.previous`, `workspace.next` | Navigate a view, replace the candidate in Compare or move within Survey. |
+| `workspace.filmstrip` | Toggle temporary filmstrip access in Develop. Use `view.filmstrip` to reserve canvas space. |
+| `workspace.filterText`, `workspace.filterProperties`, `workspace.filterMetadata` | Open a filter row in a Library grid and restore a suspended filter. Text focuses search when opened. By default the command selects a single row. Pass `{"toggle":true}` for click behavior or `{"toggle":true,"extend":true}` for Shift-click to add or remove one row. Closing the last row suspends the filter. |
+| `workspace.filterOff` | Show the full source without losing the current criteria. Unlike `view.filterBar`, this changes which photos are visible. |
+| `section.wb` | Expand or collapse white balance in the workspace inspector. |
+| `workspace.arrange` | Toggle full dock controls. `ui.dock` remains available for scripted layout changes. |
+| `workspace.syncSelection` | Review a multi-photo synchronization. Confirmation checks the source, targets and library again. |
+
+Headless screenshots and accessibility snapshots may contain filenames and metadata. Keep verification captures local when using private libraries.

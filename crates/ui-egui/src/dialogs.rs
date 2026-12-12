@@ -157,6 +157,12 @@ fn welcome_body(app: &LightcraftApp, ui: &mut egui::Ui, t: &Tokens, page: &mut u
     let last = pages.len() - 1;
     *page = (*page).min(last);
     let (title, text, opening) = pages[*page];
+    let workspace_page = *page == 2 && app.ui.workflow.is_some();
+    let text = if workspace_page {
+        "Choose Develop to adjust the active photo. Choose Library to return to your grid or comparison. Auto Sync applies adjustments to the selected photos."
+    } else {
+        text
+    };
     ui.add_space(2.0);
     ui.label(egui::RichText::new(crate::i18n::tr(title)).font(t.semibold(16.0)).color(t.text));
     ui.label(egui::RichText::new(crate::i18n::tr(text)).color(t.text_label));
@@ -165,10 +171,15 @@ fn welcome_body(app: &LightcraftApp, ui: &mut egui::Ui, t: &Tokens, page: &mut u
     // paint theirs (`menubar::shortcut_text`: `⌘⇧I` on macOS, `Ctrl+Shift+I` elsewhere) — never
     // a hard-coded key. A command whose binding was removed shows the menu path alone.
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
-    let keys = welcome_page_command(*page)
-        .and_then(|id| crate::shortcuts::shortcut_of(&app.ui.settings.keymap, id))
-        .map(|sc| crate::menus::menubar::shortcut_text(sc, mac));
-    let opening = welcome_opening(*page, opening, keys.as_deref(), cfg!(target_arch = "wasm32"));
+    let command = if workspace_page { Some("workspace.develop") } else { welcome_page_command(*page) };
+    let keys =
+        command.and_then(|id| crate::shortcuts::shortcut_of(&app.ui.settings.keymap, id)).map(|sc| crate::menus::menubar::shortcut_text(sc, mac));
+    let opening = if workspace_page {
+        let path = crate::i18n::tr("Window › Workspace › Develop");
+        keys.map_or_else(|| path.to_owned(), |keys| format!("{path} ({keys})"))
+    } else {
+        welcome_opening(*page, opening, keys.as_deref(), cfg!(target_arch = "wasm32"))
+    };
     ui.label(egui::RichText::new(opening).color(t.text_dim));
     ui.add_space(8.0);
     // progress dots, centred: the active page's is the accent
@@ -274,6 +285,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, blocked: bool) {
     // own so the size it is given doesn't carry over to the other dialogs. Its content scrolls
     // rather than growing the window when the options below the grid get taller (e.g. Copy).
     let import = matches!(dlg, Dialog::Import { .. });
+    let workspace_import = import && app.ui.workflow.is_some();
     // The Print dialog sizes itself to the window and scrolls its settings column on its own.
     let print = matches!(dlg, Dialog::Print);
     let window_id = window_id(&dlg);
@@ -299,7 +311,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, blocked: bool) {
         .id(window_id)
         .collapsible(false)
         .resizable(import)
-        .vscroll(import)
+        .vscroll(import && !workspace_import)
         .resize(|r| if import { r.default_height(crate::import::DIALOG_SIZE[1]) } else { r })
         .frame(frame)
         .anchor(if settings { egui::Align2::CENTER_TOP } else { egui::Align2::CENTER_CENTER }, [0.0, if settings { top } else { 0.0 }])
@@ -326,7 +338,8 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, blocked: bool) {
                 ui.disable();
             }
             ui.spacing_mut().item_spacing.y = 8.0;
-            body_h = dialog_body(ui, (!import && !print).then_some(title.as_str()), body_max, |ui| {
+            let available = if workspace_import { (ui.available_height() - 48.0).clamp(DIALOG_MIN_BODY, body_max) } else { body_max };
+            body_h = dialog_body(ui, ((!import || workspace_import) && !print).then_some(title.as_str()), available, |ui| {
                 dialog_content(app, ui, &t, body_max, &mut confirm, &mut close, &mut dlg)
             });
             ui.add_space(4.0);
@@ -475,6 +488,7 @@ fn dialog_title(app: &LightcraftApp, dlg: &Dialog) -> String {
         Dialog::SmartRules { .. } => "Edit Smart Album",
         Dialog::AutoStack { .. } => "Auto-Stack by Capture Time",
         Dialog::CreatePreset { .. } => "Create Preset",
+        Dialog::SyncSelection { .. } => "Synchronize",
         Dialog::CopySettings { .. } => "Choose Edit Settings to Copy",
         Dialog::PasteSettings { .. } => "Paste Selected Settings",
         Dialog::Export { .. } => "Export",
@@ -602,6 +616,7 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
         Dialog::AutoStack { .. } => "Create Stacks",
         Dialog::CaptureTime { .. } => "Change Time",
         Dialog::Cull { .. } => "Cull",
+        Dialog::SyncSelection { .. } => "Synchronize",
         Dialog::CopySettings { .. } => "Copy",
         Dialog::PasteSettings { .. } => "Paste",
         Dialog::TextPrompt { command, .. } => prompt_verb(command),
@@ -692,6 +707,24 @@ fn button_row(app: &LightcraftApp, ui: &mut egui::Ui, dlg: &Dialog, close: &mut 
     }
     if !ok.is_empty() {
         buttons_w += ok_button.desired_size(ui).x;
+    }
+    let room = ui.available_width() - buttons_w - gap;
+    if room > 116.
+        && app.ui.workflow.is_some()
+        && !cfg!(target_arch = "wasm32")
+        && let Dialog::Export { opts, dir, .. } = dlg
+    {
+        let destination = if opts.destination_mode == lightcraft_engine::export::DestinationMode::SameAsOriginal {
+            crate::i18n::tr("Same folder as original photo")
+        } else if dir.trim().is_empty() {
+            crate::i18n::tr("Choose a folder")
+        } else {
+            dir.trim()
+        };
+        let t = Tokens::get(ui.ctx());
+        ui.allocate_ui(egui::vec2(room, 26.), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(destination).font(t.font(12.)).color(t.text_label)).truncate()).on_hover_text(destination);
+        });
     }
     ui.add_space((ui.available_width() - buttons_w).max(0.0));
     if !informational && cancel_button.show(ui).clicked() {
@@ -1408,12 +1441,17 @@ const EXPORT_BODY_W: f32 = 581.0;
 
 /// The body of the Export dialog.
 fn export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+    if app.ui.workflow.is_some() {
+        workspace_export(app, ui, t, dlg);
+        return;
+    }
     let Dialog::Export { opts, full_size, resize, preset_name, limit_kb, dir } = dlg else { return };
     // as wide as when Format was a row of buttons: its dropdowns would leave the sliders, the
     // watermark preview and the folder path narrow
     ui.set_min_width(EXPORT_BODY_W);
     let n = app.session.selection.ids.len().max(1);
     ui.label(egui::RichText::new(crate::i18n::tr_format!("{n} photo{}", if n == 1 { "" } else { "s" }, n = n)).color(t.text_dim));
+    crate::workspace::last_batch(app, ui);
     export_preset_row(app, ui, opts, full_size, resize, limit_kb);
     ui.add_space(4.0);
     export_format_rows(ui, t, opts);
@@ -1427,6 +1465,65 @@ fn export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut
     export_naming_rows(ui, opts);
     export_destination_rows(app, ui, t, opts, dir);
     export_save_preset_row(app, ui, opts, *full_size, resize, *limit_kb, preset_name);
+}
+
+fn workspace_export(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+    let Dialog::Export { opts, full_size, resize, .. } = dlg else { return };
+    let width = (ui.ctx().content_rect().width() - 74.).clamp(220., 800.);
+    ui.set_min_width(width);
+    let n = app.session.selection.ids.len().max(1);
+    let summary = crate::i18n::tr_format!("{n} photo{}", if n == 1 { "" } else { "s" }, n = n);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(summary).font(t.semibold(15.)));
+        ui.separator();
+        ui.label(opts.format.extension().to_uppercase());
+        if opts.format.is_rendered()
+            && let Some(p) = app.session.active().and_then(|id| app.session.catalog.photo(id))
+        {
+            let mut effective = opts.clone();
+            effective.resize = (!*full_size).then_some(*resize);
+            let (w, h) = lightcraft_engine::export::output_size(p, &effective);
+            ui.separator();
+            ui.label(format!("{w} × {h}"));
+        }
+        if let Some(photo) = app.session.active().and_then(|id| app.session.catalog.photo(id)) {
+            ui.separator();
+            ui.add(egui::Label::new(&photo.file_name).truncate()).on_hover_text(&photo.file_name);
+        }
+    });
+    ui.separator();
+    let previews = app.session.selection.ids.iter().filter_map(|id| app.session.catalog.photo(*id)).filter(|p| p.preview_only.is_some()).count();
+    if previews > 0 {
+        ui.colored_label(t.caution, crate::i18n::tr_format!("Preview only · {n} selected photos use an embedded preview for export.", n = previews));
+    }
+    crate::workspace::export_pages(ui, |ui, page| workspace_export_page(app, ui, t, dlg, page));
+    crate::workspace::last_batch(app, ui);
+}
+
+fn workspace_export_page(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog, page: usize) {
+    let Dialog::Export { opts, full_size, resize, preset_name, limit_kb, dir } = dlg else { return };
+    match page {
+        0 => export_destination_rows(app, ui, t, opts, dir),
+        1 => {
+            export_format_rows(ui, t, opts);
+            export_color_rows(ui, t, opts);
+            export_quality_rows(ui, opts, limit_kb);
+        }
+        2 if opts.format.is_rendered() => {
+            export_size(ui, full_size, resize, &mut opts.ppi);
+            export_output_rows(app, ui, opts, *full_size, *resize);
+        }
+        2 => {
+            ui.label(crate::i18n::tr("Original Size"));
+        }
+        3 => export_naming_rows(ui, opts),
+        #[cfg(not(target_arch = "wasm32"))]
+        5 => crate::workspace::preflight(app, ui, opts, dir),
+        _ => {
+            export_preset_row(app, ui, opts, full_size, resize, limit_kb);
+            export_save_preset_row(app, ui, opts, *full_size, resize, *limit_kb, preset_name);
+        }
+    }
 }
 
 /// Export dialog: load a built-in or saved set of options.
@@ -1776,15 +1873,23 @@ fn export_destination_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Token
     // like Lightroom Classic's Export To: one folder, or each photo's own folder (not on
     // the web, where originals live in the browser's storage, not in folders)
     use lightcraft_engine::export::DestinationMode as D;
-    if !cfg!(target_arch = "wasm32") || opts.destination_mode != D::SpecificFolder {
-        choices(
-            ui,
-            "Export to",
-            "exportDestinationMode",
-            &[(D::SpecificFolder, "Specific folder"), (D::SameAsOriginal, "Same folder as original photo")],
-            &mut opts.destination_mode,
-        );
+    if cfg!(target_arch = "wasm32") {
+        opts.destination_mode = D::SpecificFolder;
+        opts.subfolder.clear();
+        opts.add_to_photos = false;
+        if dir.trim().is_empty() {
+            *dir = crate::control::default_export_dir();
+        }
+        ui.label(crate::i18n::tr("Your browser saves the exported files as downloads."));
+        return;
     }
+    choices(
+        ui,
+        "Export to",
+        "exportDestinationMode",
+        &[(D::SpecificFolder, "Specific folder"), (D::SameAsOriginal, "Same folder as original photo")],
+        &mut opts.destination_mode,
+    );
     if opts.destination_mode == D::SpecificFolder {
         field(ui, "Folder", |ui| {
             trailing_button_row(ui, |ui| {
@@ -1795,7 +1900,10 @@ fn export_destination_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Token
                 {
                     *dir = d;
                 }
-                crate::widgets::named(ui.add(egui::TextEdit::singleline(dir).desired_width(ui.available_width())), crate::i18n::tr("Folder"));
+                crate::text_field::TextField::singleline("field:exportFolder", dir)
+                    .label(crate::i18n::tr("Folder"))
+                    .width(ui.available_width())
+                    .show(ui);
             });
         });
     }
@@ -2182,6 +2290,22 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
             );
             ui.label(egui::RichText::new(crate::i18n::tr("Settings to include")).color(t.text_dim));
             group_checklist(ui, "presetInclude", groups);
+        }
+        Dialog::SyncSelection { groups, source, selection, .. } => {
+            if let Some(photo) = app.session.catalog.photo(*source) {
+                let n = selection.len().saturating_sub(1);
+                let count = crate::i18n::tr_format!("{n} photo{}", crate::i18n::plural_s(n), n = n);
+                egui::Frame::NONE.fill(t.inset).inner_margin(8).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(crate::i18n::tr("Source")).color(t.text_dim));
+                        let name = crate::widgets::one_line(ui.painter(), &photo.file_name, t.semibold(12.), t.text, 158.);
+                        ui.label(name).on_hover_text(&photo.file_name);
+                        ui.label("→");
+                        ui.label(count);
+                    });
+                });
+            }
+            group_checklist(ui, "syncGroup", groups);
         }
         Dialog::CopySettings { groups } => group_checklist(ui, "copyGroup", groups),
         Dialog::PasteSettings { .. } => paste_settings_body(app, ui, t, dlg),

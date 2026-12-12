@@ -76,11 +76,40 @@ impl LayoutFlow {
     /// The curve, one through both layouts: the SDR section's heights morph from the SDR histogram's
     /// to the HDR histogram's SDR bins as it narrows to SDR white, and the HDR bins fill the rest.
     /// `shown` decides greyscale, whose three channels coincide: one neutral line is drawn.
-    pub fn paint_curve(&self, p: &egui::Painter, plot: Rect, shown: &Histogram) {
+    pub fn paint_curve(&self, p: &egui::Painter, plot: Rect, shown: &Histogram, workspace_dark: Option<bool>) {
         let sdr = self.sdr.as_ref().map(histogram_heights);
         let hdr = self.hdr.as_ref().filter(|_| self.bins.is_some()).map(histogram_heights);
         let pts = morph_curve(sdr.as_ref(), hdr.as_ref(), self.from(), self.morph);
         let to = |x: f32, v: f32| pos2(plot.left() + plot.width() * x, plot.bottom() - plot.height() * v);
+        if let Some(dark) = workspace_dark {
+            // Overlapping channel areas read as neutral where the channels agree.
+            // Use the same bin heights and SDR/HDR transition as the line plot.
+            let colors = if dark { [[174, 103, 101], [92, 154, 108], [98, 108, 173]] } else { [[200, 49, 28], [16, 134, 71], [29, 80, 201]] };
+            let grey = is_greyscale(shown);
+            for (channel, [r, g, b]) in colors.into_iter().enumerate() {
+                if grey && channel != 0 {
+                    break;
+                }
+                let c = if grey { if dark { Color32::LIGHT_GRAY } else { Color32::DARK_GRAY } } else { Color32::from_rgb(r, g, b) };
+                let mut mesh = Mesh::default();
+                let mut path = Vec::with_capacity(pts.len());
+                for (i, (x, hs)) in pts.iter().enumerate() {
+                    let top = to(*x, hs[channel + 1]);
+                    path.push(top);
+                    let fill = |a| if dark { c.additive().gamma_multiply(a) } else { c.gamma_multiply(a * 0.72) };
+                    mesh.colored_vertex(top, fill(0.57));
+                    mesh.colored_vertex(pos2(top.x, plot.bottom()), fill(0.5));
+                    if i > 0 {
+                        let k = i as u32 * 2;
+                        mesh.add_triangle(k - 2, k - 1, k);
+                        mesh.add_triangle(k - 1, k + 1, k);
+                    }
+                }
+                p.add(mesh);
+                p.add(egui::Shape::line(path, Stroke::new(0.85, c.gamma_multiply(0.55))));
+            }
+            return;
+        }
         // luminance fill
         let mut mesh = Mesh::default();
         for (i, (x, hs)) in pts.iter().enumerate() {

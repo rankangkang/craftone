@@ -36,6 +36,9 @@ impl LightcraftApp {
         if theme::current(ctx) != Some(wanted) {
             theme::apply_kind(ctx, wanted);
         }
+        if self.ui.workflow.is_some() {
+            crate::workspace::material::sync_style(ctx, wanted);
+        }
     }
 
     /// Back from an external editor: pick up the files it saved. Reads `i.focused`, which

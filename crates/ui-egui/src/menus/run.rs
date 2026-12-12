@@ -5,6 +5,13 @@ use super::{BeforeAfter, Dialog, LightcraftApp, PickRequest, Picked, RightPanel,
 fn panel(app: &mut LightcraftApp, ctx: &egui::Context, p: RightPanel, name: &str) {
     // toggled off: back to exactly what the right column showed before (in the same frame: no flash, no jump),
     // closed when it was closed (note 21)
+    if p.is_edit_tool()
+        && crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Library)
+        && crate::workspace::switch(app, crate::workspace::Mode::Develop).is_ok()
+        && app.ui.right == p
+    {
+        app.ui.right = RightPanel::None;
+    }
     let exposed = crate::docking::exposed(app, crate::docking::Panel::Tools);
     let tool_before = app.ui.tool.clone();
     let on = app.ui.toggle_panel(p, exposed);
@@ -231,6 +238,9 @@ fn theme_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
 
 /// Handle UI commands; `None` means "not a UI command — send it to the engine".
 pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if let Some(result) = crate::workspace::command(app, id, p) {
+        return Some(result);
+    }
     if matches!(id, "ui.dock" | "ui.dock.reset") {
         return Some(crate::docking::command(app, id == "ui.dock.reset", p));
     }
@@ -501,12 +511,20 @@ fn ui_commands_2(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
                     None => "select a photo to use as the reference".into(),
                 }));
             };
+            let pair = app.session.selected();
+            let candidate = if app.ui.workflow.is_some() && pair.len() == 2 && pair.iter().any(|id| id.0 == r) {
+                pair.iter().find(|id| id.0 != r && live(id.0) && vis.contains(id))
+            } else {
+                None
+            };
             app.ui.reference = Some(r);
             if app.session.active().is_none_or(|a| a.0 == r)
-                && let Some(i) = vis.iter().position(|x| x.0 == r)
-                && let Some(next) = vis.get(i + 1).or(i.checked_sub(1).and_then(|j| vis.get(j)))
+                && let Some(next) = candidate.or_else(|| {
+                    let i = vis.iter().position(|x| x.0 == r)?;
+                    vis.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| vis.get(j)))
+                })
             {
-                let _ = app.session.execute("library.select", &json!({"ids": [next.0]}));
+                let _ = app.run("library.select", json!({"ids": [next.0]}));
             }
             app.ui.view = ViewMode::Reference;
             Ok(json!({"reference": r, "active": app.session.active().map(|a| a.0)}))
@@ -788,10 +806,16 @@ fn ui_commands_4(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             Ok(Value::Null)
         }
         "view.zoomFit" => {
+            if let Some(w) = &mut app.ui.workflow {
+                w.review.zoom = [None, None];
+            }
             app.ui.zoom = Zoom::Fit;
             Ok(Value::Null)
         }
         "view.zoom100" => {
+            if let Some(w) = &mut app.ui.workflow {
+                w.review.zoom = [None, None];
+            }
             app.ui.zoom = Zoom::Percent(100.0);
             Ok(Value::Null)
         }
@@ -1095,8 +1119,12 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             Ok(Value::Null)
         }
         "panel.profiles" => {
+            let entering = crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Library);
+            if entering && let Err(e) = crate::workspace::switch(app, crate::workspace::Mode::Develop) {
+                return Some(Err(e));
+            }
             // toggles between the profile browser and the Edit panel it belongs to
-            app.ui.right = if app.ui.right == RightPanel::Profiles && crate::docking::exposed(app, crate::docking::Panel::Tools) {
+            app.ui.right = if !entering && app.ui.right == RightPanel::Profiles && crate::docking::exposed(app, crate::docking::Panel::Tools) {
                 RightPanel::Edit
             } else {
                 RightPanel::Profiles
@@ -1164,6 +1192,7 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             panel(app, ctx, RightPanel::Bursts, "Bursts");
             Ok(Value::Null)
         }
+        "panel.presets" if crate::workspace::inline_presets(app) => crate::workspace::toggle_presets(app),
         "panel.presets" => {
             app.ui.presets = !app.ui.presets || !crate::docking::exposed(app, crate::docking::Panel::Presets);
             if app.ui.presets && app.ui.view != ViewMode::Detail {
@@ -1174,6 +1203,9 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         "tool.done" => {
             // Return commits a tool panel (crop, remove, red eye, masking): back to the panel before it
             use RightPanel::*;
+            if app.ui.dialog.is_none() && app.ui.workflow.is_some() && app.ui.right == Profiles {
+                return Some(app.run("panel.profiles", json!({})));
+            }
             if app.ui.dialog.is_none() && matches!(app.ui.right, Crop | Remove | RedEye | Masking) {
                 if app.ui.right == Crop {
                     app.apply_crop_preview();
@@ -1264,6 +1296,7 @@ fn ui_commands_8(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
                     }
                     app.ui.right = RightPanel::Masking;
                     app.ui.view = ViewMode::Detail;
+                    app.ui.mask_focus = None;
                     app.ui.tool = "brush".into();
                 }
                 "linear" | "radial" => {
@@ -1363,7 +1396,12 @@ fn ui_commands_9(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             Ok(Value::Null)
         }
         "view.focusSearch" => {
-            // the search field lives in the top bar of the library and detail views alike
+            if crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop) {
+                return Some(crate::workspace::switch(app, crate::workspace::Mode::Library).map(|_| {
+                    app.ui.focus_search = true;
+                    Value::Null
+                }));
+            }
             app.ui.focus_search = true;
             Ok(Value::Null)
         }
@@ -1696,6 +1734,10 @@ fn view_back_command(app: &mut LightcraftApp, ctx: &egui::Context) -> Result<Val
         // Through `slideshow::end`: it also releases the held slide textures. Clearing the
         // two fields directly left every rendered slide in the renderer.
         crate::panels::slideshow::end(app);
+    } else if app.ui.workflow.as_ref().is_some_and(|w| w.auxiliary.is_some()) {
+        crate::workspace::auxiliary::close(app);
+    } else if app.ui.workflow.is_some() && app.ui.view == ViewMode::Detail && matches!(app.ui.right, RightPanel::Masking | RightPanel::Profiles) {
+        return app.run("tool.done", json!({}));
     } else if !app.ui.tool.is_empty() {
         app.ui.tool.clear();
     } else if app.ui.right == RightPanel::Crop && app.ui.view == ViewMode::Detail {

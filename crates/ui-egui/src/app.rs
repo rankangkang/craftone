@@ -233,6 +233,9 @@ impl LightcraftApp {
         // UI passes still counts as changed)
         self.selection_changes();
         let r = self.run_command(id, params);
+        if r.is_ok() && self.ui.workflow.is_some() && matches!(id, "library.filter" | "library.clearFilter" | "library.toggleFilters") {
+            crate::workspace::follow_results(self).map_err(CommandError::from)?;
+        }
         // the panel a command left on show is noted now, not at the next frame, success or not: the next command
         // of the same frame (a script, queued shortcuts) sees it (Close Panel, B, Done = the column stays hidden)
         self.ui.note_right();
@@ -249,6 +252,27 @@ impl LightcraftApp {
             self.selection_seen = (key, self.selection_seen.1.wrapping_add(1));
         }
         self.selection_seen.1
+    }
+
+    // Component indices are local to a mask. Never carry a brush or a colour
+    // sampler into a different photo, or reuse an index after a structural edit.
+    fn sync_mask_target(&mut self, previous: (Option<lightcraft_catalog::PhotoId>, Option<u32>), id: &str, params: &Value) {
+        let now = (self.session.active(), self.session.active_mask);
+        let reindexed = id == "mask.component" && (params["action"] == "delete" || params["action"] == "duplicate");
+        let restored = matches!(id, "edit.undo" | "edit.redo" | "develop.reset" | "history.restore");
+        if previous != now || reindexed || restored || matches!(id, "mask.delete" | "mask.add" | "mask.addComponent") {
+            self.ui.mask_focus = None;
+            if matches!(self.ui.tool.as_str(), "brush" | "colorRange" | "object" | "linear" | "radial")
+                && id != "mask.brushStroke"
+                && (previous != now || reindexed || restored || matches!(id, "mask.delete" | "mask.addComponent"))
+            {
+                self.ui.tool.clear();
+            }
+            if previous != now || reindexed {
+                self.ui.renaming_component = None;
+                self.ui.renaming_mask = None;
+            }
+        }
     }
 
     fn run_command(&mut self, id: &str, params: Value) -> Result<Value, CommandError> {
@@ -270,7 +294,11 @@ impl LightcraftApp {
         } else {
             params
         };
+        let previous = (self.session.active(), self.session.active_mask);
         let r = self.session.execute(id, &params).map_err(CommandError::from);
+        if r.is_ok() && self.ui.workflow.is_some() {
+            self.sync_mask_target(previous, id, &params);
+        }
         if r.is_ok() && matches!(id, "crop.aspect" | "crop.rotateAspect") {
             self.ui.crop_default_aspect = if id == "crop.aspect" && params.get("aspect").and_then(Value::as_str) == Some("original") {
                 Some(serde_json::json!("original"))

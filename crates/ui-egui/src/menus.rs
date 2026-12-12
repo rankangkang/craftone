@@ -30,6 +30,9 @@ fn thumb_size_view(app: &LightcraftApp) -> bool {
 
 pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
     match id {
+        "workspace.syncSelection" => app.session.selection.ids.len() > 1,
+        "workspace.filmstrip" => crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop),
+        "workspace.develop" | "workspace.editActive" | "workspace.loupe" => app.session.active().is_some(),
         "library.selectOnlyActive" => app.session.active().is_some(),
         "view.thumbSizeUp" | "view.thumbSizeDown" => thumb_size_view(app),
         "dialog.contactSheet" | "app.contactSheet" | "dialog.print" | "app.print" => {

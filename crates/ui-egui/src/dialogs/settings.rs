@@ -116,12 +116,43 @@ const PINNED_PAGE_MIN_HEIGHT: f32 = 100.0;
 /// On Slideshow the slide preview is pinned between the tab bar and the page (where the room
 /// allows), and comes off that page's room.
 pub fn window(app: &mut LightcraftApp, ui: &mut egui::Ui, tab: &mut String, max_height: f32) {
+    let rail = app.ui.workflow.is_some() && ui.ctx().content_rect().width() >= 900.;
+    if rail {
+        let old = tab.clone();
+        ui.horizontal_top(|ui| {
+            let t = Tokens::get(ui.ctx());
+            egui::Frame::NONE.fill(t.inset).inner_margin(8).show(ui, |ui| {
+                ui.set_width(148.);
+                let height = (max_height - 16.).clamp(60., PAGE_SIZE.y + 24.);
+                ui.set_min_height(height);
+                ui.vertical(|ui| {
+                    egui::ScrollArea::vertical().id_salt("settings-categories").max_height(height).show(ui, |ui| {
+                        for (id, label) in TABS {
+                            let response = crate::workspace::material::page_row(ui, label, tab == id);
+                            crate::widgets::register_response(format!("button:settingsTab-{id}"), response.rect, &response);
+                            if response.clicked() {
+                                *tab = id.to_string();
+                                ui.data_mut(|d| d.remove::<Filter>(egui::Id::unique("settings-filter")));
+                            }
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.);
+            ui.vertical(|ui| settings_content(app, ui, tab, max_height, old, true));
+        });
+    } else {
+        let shown = tab.clone();
+        settings_content(app, ui, tab, max_height, shown, false);
+    }
+}
+
+fn settings_content(app: &mut LightcraftApp, ui: &mut egui::Ui, tab: &mut String, max_height: f32, shown: String, rail: bool) {
     ui.set_width((ui.ctx().content_rect().width() - 64.0).clamp(240.0, PAGE_SIZE.x));
     let top = ui.cursor().top();
     // The page drawn is the one that was open when the frame began: a tab clicked now opens on
     // the next frame, so a text box on the page being left is drawn once more and saves what was
     // typed in it (the click took the focus from it).
-    let shown = tab.clone();
     // The filter, above the tabs it looks through. What is typed is kept from one frame of the
     // window to the next only: Settings opened again starts with it empty.
     let filter_id = egui::Id::unique("settings-filter");
@@ -157,17 +188,19 @@ pub fn window(app: &mut LightcraftApp, ui: &mut egui::Ui, tab: &mut String, max_
     let open_first = typed.ending == Some(crate::text_field::Ending::Return);
     // (with something typed the page is what was found, of any tab: no tab is the open one)
     let filtering = !filter.text.trim().is_empty();
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        for (id, label) in TABS {
-            if crate::widgets::text_button(ui, &format!("settingsTab-{id}"), label, shown == *id && !filtering).clicked() {
-                *tab = id.to_string();
-                ui.ctx().request_repaint();
-                // (a tab opened is its page asked for: the filter gives way)
-                filter.text.clear();
+    if !rail {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            for (id, label) in TABS {
+                if crate::widgets::text_button(ui, &format!("settingsTab-{id}"), label, shown == *id && !filtering).clicked() {
+                    *tab = id.to_string();
+                    ui.ctx().request_repaint();
+                    // (a tab opened is its page asked for: the filter gives way)
+                    filter.text.clear();
+                }
             }
-        }
-    });
+        });
+    }
     ui.separator();
     // With something typed, the page gives way to the sections found, of whatever tab.
     let words = filter.text.trim().to_lowercase();

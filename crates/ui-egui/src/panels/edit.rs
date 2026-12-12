@@ -55,6 +55,70 @@ fn camera_line(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, t: &Tokens) 
     });
 }
 
+fn white_balance(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, raw: bool) {
+    let t = Tokens::get(ui.ctx());
+    // White balance row
+    let inset = if app.ui.workflow.is_some() { 14 } else { 24 };
+    egui::Frame::NONE.inner_margin(egui::Margin { left: inset, right: inset - 2, top: 2, bottom: 2 }).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            if app.ui.workflow.is_none() {
+                ui.label(egui::RichText::new(crate::i18n::tr("White Balance")).font(t.font(13.0)).color(t.text_dim));
+            } else {
+                ui.label(egui::RichText::new(crate::i18n::tr("Mode")).font(t.font(12.5)).color(t.text_label));
+                ui.add_space((ui.available_width() * 0.25 - 37.).max(0.));
+            }
+            let r = crate::widgets::dropdown(
+                ui,
+                "wbMode",
+                crate::i18n::tr(d.wb.mode.label()),
+                t.font(if app.ui.workflow.is_some() { 12.5 } else { 14. }),
+                t.text_label,
+            );
+            egui::Popup::menu(&r).show(|ui| {
+                for m in WbMode::ALL {
+                    if m == WbMode::Custom {
+                        continue;
+                    }
+                    if ui.selectable_label(d.wb.mode == m, crate::i18n::tr(m.label())).clicked() {
+                        let mode = serde_json::to_value(m).unwrap_or_default();
+                        let _ = app.run("develop.wb", json!({"mode": mode}));
+                    }
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let active = app.ui.tool == "wbPicker";
+                if crate::widgets::icon_button(
+                    ui,
+                    "wbPicker",
+                    Icon::Picker,
+                    vec2(28.0, 28.0),
+                    active,
+                    true,
+                    crate::i18n::tr("White Balance Selector (W)"),
+                )
+                .clicked()
+                {
+                    if active {
+                        app.ui.tool.clear();
+                    } else if let Err(e) = app.run("tool.wbPicker", json!({})) {
+                        // the same as W: from Compare, Survey or the grid it opens the photo in Detail
+                        app.toast(ui.ctx(), e);
+                    }
+                }
+            });
+        });
+    });
+    if raw {
+        control(app, ui, d, "wb.temp", true);
+        control(app, ui, d, "wb.tint", true);
+    } else {
+        let out = slider(ui, &REL_TEMP, k_to_rel(d.wb.temp), true, None);
+        apply_slider_out(app, &REL_TEMP, out, |app, v| app.run("develop.set", json!({"control": "wb.temp", "value": rel_to_k(v)})));
+        let out = slider(ui, &REL_TINT, d.wb.tint.clamp(-100.0, 100.0), true, None);
+        apply_slider_out(app, &REL_TINT, out, |app, v| app.run("develop.set", json!({"control": "wb.tint", "value": v})));
+    }
+}
+
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let t = Tokens::get(ui.ctx());
     let d = app.session.develop_of(id).unwrap_or_default();
@@ -80,13 +144,44 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     if app.ui.soft_proof {
         soft_proofing(app, ui, id);
     }
-    camera_line(app, ui, id, &t);
+    if app.ui.workflow.is_none() {
+        camera_line(app, ui, id, &t);
+    }
     // header: Edit + Auto / B&W / HDR
     let mut reset_clicked = false;
-    let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-    ui.painter().text(pos2(hr.left() + 24.0, hr.bottom() - 10.0), Align2::LEFT_CENTER, crate::i18n::tr("Edit"), t.semibold(15.0), t.text);
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 8, bottom: 14 }).show(ui, |ui| {
+    if app.ui.workflow.is_none() {
+        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+        ui.painter().text(pos2(hr.left() + 24.0, hr.bottom() - 10.0), Align2::LEFT_CENTER, crate::i18n::tr("Edit"), t.semibold(15.0), t.text);
+    }
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 14, right: 14, top: 6, bottom: 6 }).show(ui, |ui| {
         let tip = reset_tip(&app.ui.settings.keymap, ui.ctx().os() == egui::os::OperatingSystem::Mac);
+        if app.ui.workflow.is_some() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.;
+                let right = crate::widgets::text_button_size(ui, "Auto") + crate::widgets::text_button_size(ui, "HDR") + 11.;
+                let remaining = (ui.available_width() - right).max(75.);
+                ui.allocate_ui_with_layout(vec2(remaining, 28.), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let bw = crate::is_bw(&d);
+                    if let Some(idx) = crate::widgets::segmented(ui, "treatment", &[("Color", "color"), ("B&W", "bw")], Some(usize::from(bw)), 2)
+                        && idx != usize::from(bw)
+                        && let Err(e) = app.run("develop.treatment", json!({}))
+                    {
+                        app.toast_error(ui.ctx(), e);
+                    }
+                });
+                if text_button(ui, "auto", "Auto", false).clicked()
+                    && let Err(e) = app.run("develop.auto", json!({}))
+                {
+                    app.toast_error(ui.ctx(), e);
+                }
+                if text_button(ui, "hdr", "HDR", d.hdr.enabled).clicked()
+                    && let Err(e) = app.run("develop.hdr", json!({"enabled":!d.hdr.enabled}))
+                {
+                    app.toast_error(ui.ctx(), e);
+                }
+            });
+            return;
+        }
         let clicks = header_buttons(ui, crate::is_bw(&d), d.hdr.enabled, &tip);
         if clicks.auto {
             let _ = app.run("develop.auto", json!({}));
@@ -127,14 +222,21 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     }
     divider(ui);
     // profile row
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 14, bottom: 14 }).show(ui, |ui| {
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 14, right: 14, top: 3, bottom: 3 }).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(crate::i18n::tr("Profile")).font(t.font(13.0)).color(t.text_dim));
             let name = app.session.profile_info(&d.profile.id).map(|(name, _)| name).unwrap_or("Color");
             // a long name is cut short before Browse Profiles: a wider row would widen the whole panel's
             // content, and the sliders below would run past its edge
             let max = ui.available_width() - 28.0 - ui.spacing().item_spacing.x;
-            let r = crate::widgets::dropdown_within(ui, "profile", crate::i18n::profile_label(&d.profile.id, name), t.font(15.0), t.text_label, max);
+            let r = crate::widgets::dropdown_within(
+                ui,
+                "profile",
+                crate::i18n::profile_label(&d.profile.id, name),
+                t.font(if app.ui.workflow.is_some() { 12.5 } else { 15. }),
+                t.text_label,
+                max,
+            );
             let below = r.rect.bottom();
             egui::Popup::menu(&r).show(|ui| profile_menu(app, ui, &d, below));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -143,7 +245,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                     "profileBrowser",
                     Icon::ProfileGrid,
                     vec2(28.0, 28.0),
-                    false,
+                    app.ui.right == crate::state::RightPanel::Profiles,
                     true,
                     crate::i18n::tr("Browse Profiles"),
                 )
@@ -172,6 +274,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     }
     divider(ui);
 
+    if app.ui.workflow.is_some() {
+        section(app, ui, &d, "wb", "White Balance", |app, ui, d| white_balance(app, ui, d, raw));
+    }
     section(app, ui, &d, "light", "Light", |app, ui, d| {
         hdr_row(app, ui, d, id);
         for c in ["light.exposure", "light.contrast", "light.highlights", "light.shadows", "light.whites", "light.blacks"] {
@@ -190,81 +295,18 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 ui.add_space(6.0);
             }
         }
-        let open = app.ui.flyout_open("curve");
-        if flyout_row(ui, "curve", crate::i18n::tr("Curve"), Icon::Curve, open).clicked() {
-            app.ui.toggle_flyout("curve");
-        }
-        if open {
-            curve_editor(app, ui, id, d);
-        }
+        editor_row(app, ui, id, d, "curve", Icon::Curve);
         ui.add_space(8.0);
     });
     section(app, ui, &d, "color", "Color", |app, ui, d| {
-        // White balance row
-        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 2 }).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(crate::i18n::tr("White Balance")).font(t.font(13.0)).color(t.text_dim));
-                let r = crate::widgets::dropdown(ui, "wbMode", crate::i18n::tr(d.wb.mode.label()), t.font(14.0), t.text_label);
-                egui::Popup::menu(&r).show(|ui| {
-                    for m in WbMode::ALL {
-                        if m == WbMode::Custom {
-                            continue;
-                        }
-                        if ui.selectable_label(d.wb.mode == m, crate::i18n::tr(m.label())).clicked() {
-                            let mode = serde_json::to_value(m).unwrap_or_default();
-                            let _ = app.run("develop.wb", json!({"mode": mode}));
-                        }
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let active = app.ui.tool == "wbPicker";
-                    if crate::widgets::icon_button(
-                        ui,
-                        "wbPicker",
-                        Icon::Picker,
-                        vec2(28.0, 28.0),
-                        active,
-                        true,
-                        crate::i18n::tr("White Balance Selector (W)"),
-                    )
-                    .clicked()
-                    {
-                        if active {
-                            app.ui.tool.clear();
-                        } else if let Err(e) = app.run("tool.wbPicker", json!({})) {
-                            // the same as W: from Compare, Survey or the grid it opens the photo in Detail
-                            app.toast(ui.ctx(), e);
-                        }
-                    }
-                });
-            });
-        });
-        if raw {
-            control(app, ui, d, "wb.temp", true);
-            control(app, ui, d, "wb.tint", true);
-        } else {
-            let out = slider(ui, &REL_TEMP, k_to_rel(d.wb.temp), true, None);
-            apply_slider_out(app, &REL_TEMP, out, |app, v| app.run("develop.set", json!({"control": "wb.temp", "value": rel_to_k(v)})));
-            let out = slider(ui, &REL_TINT, d.wb.tint.clamp(-100.0, 100.0), true, None);
-            apply_slider_out(app, &REL_TINT, out, |app, v| app.run("develop.set", json!({"control": "wb.tint", "value": v})));
+        if app.ui.workflow.is_none() {
+            white_balance(app, ui, d, raw);
         }
         control(app, ui, d, "color.vibrance", true);
         control(app, ui, d, "color.saturation", true);
         ui.add_space(6.0);
-        let open = app.ui.flyout_open("mixer");
-        if flyout_row(ui, "mixer", if crate::is_bw(d) { "B&W Mixer" } else { "Color Mixer" }, Icon::Radial, open).clicked() {
-            app.ui.toggle_flyout("mixer");
-        }
-        if open {
-            mixer(app, ui, d);
-        }
-        let open = app.ui.flyout_open("grading");
-        if flyout_row(ui, "grading", crate::i18n::tr("Color Grading"), Icon::Presets, open).clicked() {
-            app.ui.toggle_flyout("grading");
-        }
-        if open {
-            grading(app, ui, d, id);
-        }
+        editor_row(app, ui, id, d, "mixer", Icon::Radial);
+        editor_row(app, ui, id, d, "grading", Icon::Presets);
         ui.add_space(8.0);
     });
     section(app, ui, &d, "effects", "Effects", |app, ui, d| {
@@ -406,5 +448,53 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     // A pending numeric edit commits on blur before the explicit Reset takes precedence.
     if reset_clicked {
         let _ = app.run("develop.reset", json!({}));
+    }
+}
+
+pub(crate) fn editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings, key: &str) {
+    match key {
+        "curve" => curve_editor(app, ui, id, d),
+        "mixer" => mixer(app, ui, d),
+        "grading" => grading(app, ui, d, id),
+        _ => {}
+    }
+}
+
+fn editor_row(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings, key: &'static str, icon: Icon) {
+    use crate::workspace::auxiliary;
+    let open = app.ui.flyout_open(key);
+    let side = app.ui.workflow.as_ref().is_some_and(|w| w.auxiliary == Some(key));
+    let title = if key == "mixer" && crate::is_bw(d) { "B&W Mixer" } else { auxiliary::title(key) };
+    let row = if auxiliary::available(app, ui.ctx()) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            let width = ui.available_width() - 32.;
+            let r = ui
+                .allocate_ui_with_layout(vec2(width, 29.), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    flyout_row(ui, key, title, icon, open && !side)
+                })
+                .inner;
+            if crate::widgets::icon_button(ui, &format!("dock-{key}"), Icon::Sidebar, vec2(32., 29.), side, true, "Open in side panel").clicked() {
+                auxiliary::toggle(app, key);
+            }
+            r
+        })
+        .inner
+    } else {
+        flyout_row(ui, key, title, icon, open)
+    };
+    if row.clicked() {
+        if side {
+            auxiliary::close(app);
+        }
+        app.ui.toggle_flyout(key);
+        if !open || side {
+            let mut target = row.rect;
+            target.max.y += ui.clip_rect().height().min(430.) - target.height();
+            ui.scroll_to_rect(target, Some(egui::Align::Min));
+        }
+    }
+    if open && !side {
+        editor(app, ui, id, d, key);
     }
 }

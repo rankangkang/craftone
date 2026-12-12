@@ -181,7 +181,12 @@ fn draw_row(app: &mut LightcraftApp, ui: &mut egui::Ui, row: Row) -> egui::Respo
     let edge = r.right().min(visible_right);
     let inner = Rect::from_min_max(r.min + vec2(8.0, 0.0), pos2((r.right() - 8.0).min(edge - 8.0).max(r.left() + 8.0), r.bottom()));
     if selected {
-        ui.painter().rect_filled(inner, 4.0, t.canvas);
+        if app.ui.workflow.is_some() {
+            ui.painter().rect_filled(inner, 1., t.tool_active);
+            ui.painter().rect_filled(Rect::from_min_size(inner.min, vec2(2., inner.height())), 0., t.accent);
+        } else {
+            ui.painter().rect_filled(inner, 4.0, t.canvas);
+        }
         register(ui, format!("highlight:{id}"), inner);
     } else if resp.hovered() {
         ui.painter().rect_filled(inner, 4.0, t.hover.gamma_multiply(0.6));
@@ -192,7 +197,10 @@ fn draw_row(app: &mut LightcraftApp, ui: &mut egui::Ui, row: Row) -> egui::Respo
         icon,
         if selected { t.text } else { t.icon },
     );
-    let font = t.font(13.5);
+    if resp.has_focus() && app.ui.workflow.is_some() {
+        ui.painter().rect_stroke(inner, 1., egui::Stroke::new(1., t.text), egui::StrokeKind::Inside);
+    }
+    let font = if app.ui.workflow.is_some() { t.font(12.5) } else { t.font(13.5) };
     let color = if selected { t.text } else { t.text_label };
     // a count of nothing is there, but fainter: the rows that hold photos stand out
     let count_color = |n: usize| if n == 0 { t.text_dim.gamma_multiply(0.55) } else { t.text_dim };
@@ -247,7 +255,14 @@ pub(super) fn out_of_sight(app: &LightcraftApp, ui: &mut egui::Ui, id: &str, lab
     let t = Tokens::get(ui.ctx());
     let painter = ui.painter();
     // measured as the row paints it: on one line
-    let name_w = painter.layout_no_wrap(lightcraft_catalog::keywords::one_line(label).into_owned(), t.font(13.5), t.text_label).size().x;
+    let name_w = painter
+        .layout_no_wrap(
+            lightcraft_catalog::keywords::one_line(label).into_owned(),
+            if app.ui.workflow.is_some() { t.font(12.5) } else { t.font(13.5) },
+            t.text_label,
+        )
+        .size()
+        .x;
     let count_w = count.filter(|_| app.ui.show_counts).map(|n| painter.layout_no_wrap(n.to_string(), t.font(12.5), t.text_dim).size().x);
     let mark_w = if mark { MARK_W } else { 0.0 };
     let mut needed = row_need(indent, name_w, mark_w, count_w);

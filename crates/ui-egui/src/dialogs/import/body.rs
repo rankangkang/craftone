@@ -150,23 +150,46 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
         });
     }
     thumb_size_slider(app, ui);
+    if app.ui.workflow.is_some() && ui.available_width() >= 790.0 {
+        let height = (ui.ctx().content_rect().height() * 0.53).clamp(225.0, 490.0);
+        let side = (ui.available_width() * 0.40).clamp(325.0, 415.0);
+        let main = ui.available_width() - side - 14.0;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(main, height), egui::Layout::top_down(egui::Align::Min), |ui| candidate_grid(app, ui, d, Some(height)));
+            ui.separator();
+            ui.allocate_ui_with_layout(vec2(side, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                egui::ScrollArea::both()
+                    .id_salt("import-inspector")
+                    .auto_shrink([false, false])
+                    .max_width(side)
+                    .max_height(height)
+                    .show(ui, |ui| import_options(app, ui, d));
+            });
+        });
+    } else {
+        candidate_grid(app, ui, d, None);
+        import_options(app, ui, d);
+    }
+}
+
+fn candidate_grid(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog, height: Option<f32>) {
     // candidate grid
     let cell = thumb_size(app.ui.import_thumb_size).min(ui.available_width().max(1.0));
     let avail = ui.available_width();
     let cols = ((avail + 6.0) / (cell + 6.0)).floor().max(1.0) as usize;
-    let rows = n.div_ceil(cols);
+    let rows = d.candidates.len().div_ceil(cols);
     // as tall as the window leaves after the options and buttons below it (measured last frame),
     // so resizing the dialog resizes the grid
     let below = ui.ctx().data(|m| {
         let y = |key: &str| m.get_temp::<f32>(egui::Id::unique(key));
         y(CONTENT_BOTTOM).zip(y(GRID_BOTTOM)).map(|(content, grid)| content - grid)
     });
-    let grid_h = grid_height(ui.available_height(), below.unwrap_or(DEFAULT_BELOW_GRID), cell + 26.0);
+    let grid_h = height.unwrap_or_else(|| grid_height(ui.available_height(), below.unwrap_or(DEFAULT_BELOW_GRID), cell + 26.0));
     let mut visible = std::collections::HashSet::new();
     let grid =
         egui::ScrollArea::vertical().id_salt("import-grid").max_height(grid_h).auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
             let (area, _) = ui.allocate_exact_size(vec2(avail, rows as f32 * (cell + 26.0)), Sense::hover());
-            for i in 0..n {
+            for i in 0..d.candidates.len() {
                 let (c, r) = (i % cols, i / cols);
                 let local = Rect::from_min_size(pos2(c as f32 * (cell + 6.0), r as f32 * (cell + 26.0)), vec2(cell, cell + 20.0));
                 if !local.intersects(viewport.expand(cell)) {
@@ -183,6 +206,10 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
         ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(GRID_BOTTOM), grid.inner_rect.bottom()));
     }
     ui.add_space(4.0);
+}
+
+fn import_options(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
+    let t = Tokens::get(ui.ctx());
     // options
     if !d.sources.is_empty() {
         field(ui, "Source", |ui| {
@@ -559,10 +586,12 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
     let ok = d.importable(i);
     let img = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width()));
     let resp = ui.interact(img, egui::Id::unique(("import-cell", i)), Sense::click());
-    crate::widgets::announce(&resp, c.name.clone());
+    let on = d.checked.get(i).copied().unwrap_or(false) && ok;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ok, on, c.name.clone()));
     register(ui, format!("import:{i}"), img);
     let p = ui.painter();
-    p.rect_filled(img, 3.0, t.skeleton);
+    let workspace = app.ui.workflow.is_some();
+    p.rect_filled(img, if workspace { 0. } else { 3. }, if workspace && on { t.button } else { t.skeleton });
     // thumbnail (background job; the grid only asks for the cells in view)
     let slot = Slot::Import(slot_index);
     let edge = thumb_edge(img.width(), ui.ctx().pixels_per_point());
@@ -574,16 +603,34 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
         let tint = if ok { Color32::WHITE } else { Color32::from_gray(110) };
         p.image(tex.id(), fit, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
     }
-    let on = d.checked.get(i).copied().unwrap_or(false) && ok;
-    if on {
+    if workspace {
+        let outline = if resp.has_focus() {
+            t.accent
+        } else if resp.hovered() {
+            t.text
+        } else if on {
+            t.text_dim
+        } else {
+            t.divider
+        };
+        p.rect_stroke(img, 0., Stroke::new(if resp.has_focus() { 2. } else { 1. }, outline), StrokeKind::Inside);
+    } else if on {
         p.rect_stroke(img, 3.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
     }
     // checkbox
     let cb = Rect::from_min_size(img.min + vec2(6.0, 6.0), vec2(16.0, 16.0));
-    p.rect(cb, 3.0, if on { t.accent } else { Color32::from_black_alpha(150) }, Stroke::new(1.0, Color32::from_gray(200)), StrokeKind::Inside);
+    let mark = if workspace { crate::workspace::material::primary_ink() } else { Color32::WHITE };
+    let fill = if workspace { crate::workspace::material::primary_face() } else { t.accent };
+    p.rect(
+        cb,
+        2.0,
+        if on { fill } else { Color32::from_black_alpha(150) },
+        Stroke::new(1.0, if workspace && on { mark } else { Color32::from_gray(200) }),
+        StrokeKind::Inside,
+    );
     if on {
-        p.line_segment([cb.left_center() + vec2(3.5, 0.5), cb.center_bottom() + vec2(-1.0, -4.0)], Stroke::new(2.0, Color32::WHITE));
-        p.line_segment([cb.center_bottom() + vec2(-1.0, -4.0), cb.right_top() + vec2(-3.5, 4.0)], Stroke::new(2.0, Color32::WHITE));
+        p.line_segment([cb.left_center() + vec2(3.5, 0.5), cb.center_bottom() + vec2(-1.0, -4.0)], Stroke::new(2.0, mark));
+        p.line_segment([cb.center_bottom() + vec2(-1.0, -4.0), cb.right_top() + vec2(-3.5, 4.0)], Stroke::new(2.0, mark));
     }
     let in_trash = c.existing.is_some_and(|id| app.session.catalog.photo(lightcraft_catalog::PhotoId(id)).is_some_and(|p| p.deleted));
     let badge = match (&c.duplicate, &c.error) {

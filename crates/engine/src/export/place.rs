@@ -277,3 +277,120 @@ impl<'a> Placer<'a> {
         Ok(())
     }
 }
+
+/// Read-only batch destination check. Reuse the actual placement code, including
+/// reserved names, original protection, and XMP sidecars. Never encode or write.
+pub struct DestinationCheck {
+    opts: ExportOptions,
+    dest: Destination,
+    originals: crate::originals::OriginalGuard,
+    photos: Vec<(lightcraft_catalog::PhotoId, String, Option<String>)>,
+    subfolder: String,
+}
+
+#[derive(Debug)]
+pub struct CheckedFile {
+    pub source_name: String,
+    pub path: String,
+    pub action: Placement,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Placement {
+    Write,
+    Renumber,
+    Replace,
+    Skip,
+    Error(String),
+}
+
+impl DestinationCheck {
+    pub fn new(session: &mut crate::Session, opts: ExportOptions, dir: String) -> Self {
+        let album = match session.source {
+            crate::LibrarySource::Album(id) => session.catalog.album(id).map(|a| a.name.as_str()),
+            _ => None,
+        };
+        let subfolder = expand_subfolder(&opts.subfolder, album, local_now());
+        let photos = session
+            .selection
+            .ids
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                let photo = session.catalog.photo(*id)?;
+                let source = match &photo.source {
+                    lightcraft_catalog::Source::File { path } => Some(path.clone()),
+                    _ => None,
+                };
+                Some((*id, opts.file_name_for(photo, index + 1), source))
+            })
+            .collect();
+        Self { opts, dest: Destination { dir, exact: None }, originals: session.original_guard(), photos, subfolder }
+    }
+
+    pub fn check(self) -> Vec<CheckedFile> {
+        let mut discard = |_: &str, _: &[u8]| Ok(());
+        let exists = |p: &str| std::path::Path::new(p).exists();
+        let mut placer = Placer::new(&self.opts, &self.dest, &mut discard, &exists, false);
+        self.photos
+            .into_iter()
+            .map(|(photo, name, source)| {
+                let source_name = source
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).file_name())
+                    .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
+                let mut inspect = || -> Result<(String, Placement), String> {
+                    if let Some(file) = &source {
+                        if !std::fs::metadata(file).is_ok_and(|m| m.is_file()) {
+                            return Err("Original unavailable".into());
+                        }
+                        std::fs::File::open(file).map_err(|e| e.to_string())?;
+                    } else if !self.opts.format.is_rendered() {
+                        return Err("Original unavailable".into());
+                    }
+                    let folder = source.as_deref().and_then(|s| std::path::Path::new(s).parent()).and_then(|p| p.to_str());
+                    let dir = placer.folder_for(&name, folder, Some(&self.subfolder))?;
+                    if dir.trim().is_empty() {
+                        return Err("Choose a destination folder".into());
+                    }
+                    let path = join_path(&dir, &name);
+                    let sidecar = self.opts.format == super::ExportFormat::Original;
+                    let busy = |p: &str| exists(p) || placer.taken.contains(p);
+                    let occupied = busy(&path) || (sidecar && busy(&sidecar_path(&path, "xmp")));
+                    let file = Exported {
+                        file_name: name.clone(),
+                        bytes: vec![],
+                        width: 0,
+                        height: 0,
+                        sidecars: if sidecar { vec![("xmp", vec![])] } else { vec![] },
+                        gpu_fallback: None,
+                    };
+                    placer.place(photo, name.clone(), folder, Some(&self.subfolder), &self.originals, Ok(file))?;
+                    let entry = placer.out.pop().ok_or("Missing export result")?;
+                    if let Some(error) = entry["error"].as_str() {
+                        return Err(error.to_string());
+                    }
+                    if let Some(skip) = entry["skipped"].as_str() {
+                        return Ok((skip.to_string(), Placement::Skip));
+                    }
+                    let dest = entry["path"].as_str().ok_or("Missing export path")?;
+                    if std::path::Path::new(dest).is_dir() || std::path::Path::new(dest).ancestors().skip(1).any(|p| p.exists() && !p.is_dir()) {
+                        return Err("Invalid file destination".into());
+                    }
+                    Ok((
+                        dest.to_string(),
+                        if dest != path {
+                            Placement::Renumber
+                        } else if occupied {
+                            Placement::Replace
+                        } else {
+                            Placement::Write
+                        },
+                    ))
+                };
+                let (path, action) = inspect().unwrap_or_else(|e| (name, Placement::Error(e)));
+                CheckedFile { source_name, path, action }
+            })
+            .collect()
+    }
+}

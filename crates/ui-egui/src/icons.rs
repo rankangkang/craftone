@@ -291,8 +291,8 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
             }
         }
         Eye => {
-            pen.arc(10.0, 16.0, 9.0, 212.0, 328.0);
-            pen.arc(10.0, 4.0, 9.0, 32.0, 148.0);
+            pen.arc(10.0, 14.0, 9.0, 206.4, 333.6);
+            pen.arc(10.0, 6.0, 9.0, 26.4, 153.6);
             pen.circle(10.0, 10.0, 2.5);
         }
         GradeAll => {
@@ -322,8 +322,8 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
             }
         }
         EyeOff => {
-            pen.arc(10.0, 16.0, 9.0, 212.0, 328.0);
-            pen.arc(10.0, 4.0, 9.0, 32.0, 148.0);
+            pen.arc(10.0, 14.0, 9.0, 206.4, 333.6);
+            pen.arc(10.0, 6.0, 9.0, 26.4, 153.6);
             pen.circle(10.0, 10.0, 2.5);
             pen.line(&[(3.5, 3.5), (16.5, 16.5)]);
         }
@@ -377,12 +377,14 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
             pen.rect_fill(9.0, 10.5, 17.0, 16.0, 0.5);
         }
         GridSquare => {
-            pen.rect_fill(3.5, 4.0, 9.5, 9.5, 0.5);
-            pen.rect_fill(10.5, 4.0, 16.5, 9.5, 0.5);
-            pen.rect_fill(3.5, 10.5, 9.5, 16.0, 0.5);
-            pen.rect_fill(10.5, 10.5, 16.5, 16.0, 0.5);
+            // Preserve the gutters after snapping to the pixel grid at small sizes.
+            for x in [2.5, 11.5] {
+                for y in [2.5, 11.5] {
+                    pen.rect_fill(x, y, x + 6., y + 6., 0.5);
+                }
+            }
         }
-        Single => pen.rect_fill(3.0, 5.0, 17.0, 15.0, 0.5),
+        Single => pen.rect(2.5, 4.0, 17.5, 16.0, 0.8),
         Survey => {
             pen.rect(2.5, 3.5, 9.0, 9.0, 1.0);
             pen.rect(11.0, 3.5, 17.5, 9.0, 1.0);

@@ -238,6 +238,12 @@ pub enum Dialog {
         #[serde(default = "default_preset_groups")]
         groups: Vec<String>,
     },
+    SyncSelection {
+        groups: Vec<String>,
+        source: lightcraft_catalog::PhotoId,
+        selection: Vec<lightcraft_catalog::PhotoId>,
+        generation: u64,
+    },
     CopySettings {
         groups: Vec<String>,
     },

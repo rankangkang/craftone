@@ -81,6 +81,8 @@ fn bounded_viewport(size: egui::Vec2, scale: f32) -> (egui::Vec2, f32) {
 pub struct HeadlessView {
     pub ctx: egui::Context,
     pub textures: TextureStore,
+    /// The most recent platform tree when the host requested accessibility.
+    pub accessibility: Option<egui::accesskit::TreeUpdate>,
     pub(crate) shapes: Vec<egui::epaint::ClippedShape>,
     pixels_per_point: f32,
     size: [usize; 2],
@@ -105,6 +107,7 @@ impl HeadlessView {
         HeadlessView {
             ctx,
             textures: TextureStore::default(),
+            accessibility: None,
             shapes: vec![],
             pixels_per_point: 1.0,
             size: [1600, 1000],
@@ -154,6 +157,7 @@ impl HeadlessView {
         raw.events.splice(0..0, std::mem::take(&mut self.owed));
         let mut out = self.ctx.run_ui(raw, run_ui);
         self.frames += 1;
+        self.accessibility = out.platform_output.accesskit_update.take();
         self.textures.apply(std::mem::take(&mut out.textures_delta));
         self.shapes = std::mem::take(&mut out.shapes);
         self.pixels_per_point = out.pixels_per_point;
@@ -479,6 +483,27 @@ impl Headless {
     /// Send a control-protocol request (see [`crate::control`]) and run frames until it is
     /// answered, then until its input has been consumed. Returns `{"ok": …, "result"|"error": …}`.
     pub fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Value {
+        if method == "ui.accessibility" {
+            self.view.ctx.enable_accesskit();
+            self.step();
+            let Some(tree) = &self.view.accessibility else {
+                return json!({"ok":false, "error":"No accessibility update"});
+            };
+            let nodes: Vec<_> = tree
+                .nodes
+                .iter()
+                .map(|(id, n)| {
+                    json!({
+                        "id":id.0.to_string(), "role":format!("{:?}", n.role()), "label":n.label(), "value":n.value(),
+                        "numericValue":n.numeric_value(), "disabled":n.is_disabled(), "selected":n.is_selected(),
+                        "toggled":n.toggled().map(|v|format!("{v:?}")), "expanded":n.is_expanded(),
+                        "children":n.children().iter().map(|c| c.0.to_string()).collect::<Vec<_>>(),
+                        "bounds":n.bounds().map(|b| [b.x0,b.y0,b.x1,b.y1])
+                    })
+                })
+                .collect();
+            return json!({"ok":true,"result":{"nodes":nodes,"focus":tree.focus.0.to_string()}});
+        }
         let rx = match self.send(method, params) {
             Ok(rx) => rx,
             Err(e) => return e,

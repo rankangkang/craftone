@@ -137,13 +137,37 @@ pub(super) fn trailing_button_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui:
 /// A labelled row of mutually exclusive choice buttons (ids `button:{id}-{index}`).
 pub(super) fn choices<V: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, id: &str, options: &[(V, &str)], value: &mut V) {
     field(ui, label, |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (i, (v, l)) in options.iter().enumerate() {
-            if crate::widgets::text_button(ui, &format!("{id}-{i}"), l, *value == *v).clicked() {
-                *value = *v;
-            }
-        }
+        choice_bank(ui, id, options, value);
     });
+}
+
+/// A bank only joins when all its keys fit on the same line. Long translations
+/// and compact windows can still wrap the individual buttons.
+pub(super) fn choice_bank<V: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, options: &[(V, &str)], value: &mut V) -> bool {
+    let widths = options.iter().map(|(_, label)| crate::widgets::text_button_size(ui, label) + 10.).collect::<Vec<_>>();
+    let join = crate::workspace::in_workspace(ui.ctx()) && widths.iter().sum::<f32>() <= ui.available_width();
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let spacing = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = if join { 0. } else { 4. };
+    let before = *value;
+    for (i, ((v, l), width)) in options.iter().zip(widths).enumerate() {
+        let key = format!("{id}-{i}");
+        let r = if join {
+            let (_, r) = ui.allocate_exact_size(egui::vec2(width, 24.), egui::Sense::click());
+            let label = crate::i18n::tr(l);
+            crate::widgets::announce_selected(&r, label, before == *v);
+            crate::workspace::material::segment(ui, &t, &r, label, before == *v, crate::workspace::material::Join::at(i, options.len()));
+            crate::widgets::register_response(format!("button:{key}"), r.rect, &r);
+            r
+        } else {
+            crate::widgets::text_button(ui, &key, l, before == *v)
+        };
+        if r.clicked() {
+            *value = *v;
+        }
+    }
+    ui.spacing_mut().item_spacing.x = spacing;
+    *value != before
 }
 
 /// A labelled row with a borderless dropdown ([`crate::widgets::menu_dropdown`]) for one of

@@ -61,6 +61,23 @@ pub fn language_from_command(id: &str) -> Option<crate::i18n::Locale> {
 pub const UI_COMMANDS: &[UiCommand] = &[
     ("ui.dock", "Arrange Panel", None, ""),
     ("ui.dock.reset", "Reset Panel Layout", None, "Window"),
+    ("workspace.filterText", "Text", None, ""),
+    ("workspace.filterProperties", "Properties", None, ""),
+    ("workspace.filterMetadata", "Metadata", None, ""),
+    ("workspace.filterOff", "None", None, ""),
+    ("workspace.previous", "Previous Photo", None, ""),
+    ("workspace.next", "Next Photo", None, ""),
+    ("workspace.focusReview", "Focus review", None, ""),
+    ("workspace.compareScope", "Selected only", None, ""),
+    ("workspace.compareLink", "Link views", None, ""),
+    ("workspace.removeCandidate", "Remove from survey", None, ""),
+    ("workspace.arrange", "Arrange Panels", None, "Window>Workspace"),
+    ("workspace.syncSelection", "Synchronize Selected Photos…", None, "Edit"),
+    ("workspace.editActive", "Develop Active Photo", None, ""),
+    ("workspace.loupe", "Library Loupe", None, "Window>Workspace"),
+    ("workspace.filmstrip", "Show Filmstrip", None, "Window>Workspace"),
+    ("workspace.library", "Library", Some("Alt+L"), "Window>Workspace"),
+    ("workspace.develop", "Develop", Some("Alt+D"), "Window>Workspace"),
     ("view.photoGrid", "Photo Grid", None, "View"),
     ("view.squareGrid", "Square Grid", None, "View"),
     // G: Photo Grid ↔ Square Grid (from other views: the photo grid)
@@ -164,6 +181,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     // band?: red…magenta}: opens it in the Edit panel (the sliders are the mixer.* controls)
     ("view.colorMixer", "Color Mixer Layout", None, ""),
     // {solo?}: true opens just that section (⌥-click on its header); otherwise opens or closes it
+    ("section.wb", "White Balance", None, ""),
     ("section.light", "Light", Some("Cmd+1"), "Window>Edit Sections"),
     ("section.color", "Color", Some("Cmd+2"), "Window>Edit Sections"),
     ("section.effects", "Effects", Some("Cmd+3"), "Window>Edit Sections"),

@@ -79,7 +79,8 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
     let mut cancel = None;
     let mut toggle = false;
     let frame = egui::Frame::NONE.fill(t.chrome).stroke(Stroke::new(1.0, t.field_border)).corner_radius(6).inner_margin(Margin::same(MARGIN));
-    let area_resp = egui::Area::new(egui::Id::unique("activity-stack"))
+    let stack_id = "activity-stack";
+    let area_resp = egui::Area::new(egui::Id::unique(stack_id))
         .order(egui::Order::Middle)
         .default_pos(pos2(8.0, t.top_bar_h + 8.0))
         .movable(true)
@@ -157,7 +158,7 @@ pub(crate) fn cancel(app: &mut LightcraftApp, id: u64) {
 }
 
 /// One task: name and ✕, the bar, the detail line. Returns `(cancel_clicked, cross_hovered)`.
-fn row(ui: &mut egui::Ui, t: &Tokens, task: &TaskInfo, width: f32) -> (bool, bool) {
+pub(crate) fn row(ui: &mut egui::Ui, t: &Tokens, task: &TaskInfo, width: f32) -> (bool, bool) {
     let mut clicked = false;
     let mut cross_hovered = false;
     let r = ui.vertical(|ui| {

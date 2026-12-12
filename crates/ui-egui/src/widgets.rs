@@ -314,7 +314,13 @@ fn track_stops(track: &Track) -> Option<Vec<Color32>> {
 fn paint_track(ui: &Ui, rect: Rect, track: &Track, t: &Tokens, thumb_x: f32, ring: f32) {
     let p = ui.painter();
     let y = rect.center().y;
-    let h = 1.0;
+    let workspace = crate::workspace::in_workspace(ui.ctx());
+    if workspace {
+        let bed = Rect::from_center_size(rect.center(), vec2(rect.width() + 2., 4.));
+        p.rect_filled(bed.translate(vec2(0., 1.)), 2., t.button);
+        p.rect_filled(bed, 2., t.divider);
+    }
+    let h = if workspace { 0.65 } else { 1. };
     if let Some(stops) = track_stops(track) {
         // gradient: segments between stops
         let n = stops.len().max(2) - 1;
@@ -332,7 +338,15 @@ fn paint_track(ui: &Ui, rect: Rect, track: &Track, t: &Tokens, thumb_x: f32, rin
         p.rect_filled(Rect::from_min_max(pos2(rect.left(), y - h), pos2(rect.right(), y + h)), 1.0, t.track);
     }
     // gap around the hollow thumb
-    p.rect_filled(Rect::from_center_size(pos2(thumb_x, y), vec2(ring * 2.0 + 4.0, 6.0)), 0.0, t.chrome);
+    if crate::workspace::in_workspace(ui.ctx()) {
+        for index in 0..=4 {
+            let x = rect.left() + rect.width() * index as f32 / 4.;
+            let len = if index == 2 { 4. } else { 3. };
+            p.vline(x, y + 2.0..=y + 2.0 + len, Stroke::new(0.9, t.text_dim.lerp_to_gamma(t.chrome, 0.20)));
+        }
+    } else {
+        p.rect_filled(Rect::from_center_size(pos2(thumb_x, y), vec2(ring * 2.0 + 4.0, 6.0)), 0.0, t.chrome);
+    }
 }
 
 /// Result of a slider interaction this frame.
@@ -384,8 +398,8 @@ fn update_wheel_arming(ui: &mut Ui, id: egui::Id, resp: &egui::Response, row: Re
             })
         });
     // Tab reaching the slider selects it for arrow keys, not vertical wheel edits.
-    if enabled && resp.gained_focus() {
-        ui.data_mut(|d| d.insert_temp(focused_slider_key(), id));
+    if enabled && resp.has_focus() {
+        ui.data_mut(|d| d.insert_temp(focused_slider_key(), resp.id));
     }
     let selected = enabled && (resp.clicked() || resp.drag_started());
     if selected {
@@ -426,14 +440,8 @@ pub fn slider(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label_
 /// Color Mixer's All view draws "Red" three times, once per group, and says "Red (Hue)", "Red (Saturation)"…
 pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label_override: Option<&str>, spoken: Option<&str>) -> SliderOut {
     let t = Tokens::get(ui.ctx());
-    let w = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(vec2(w, t.slider_row_h), Sense::hover());
-    let pad_l = 24.0;
-    let pad_r = 22.0;
-    let label_rect = Rect::from_min_size(pos2(row.left() + pad_l, row.top() + 4.0), vec2(w - pad_l - pad_r, 18.0));
-    let track_rect = Rect::from_min_max(pos2(row.left() + pad_l, row.top() + 22.0), pos2(row.right() - pad_r, row.top() + 40.0));
-    let value_rect = Rect::from_min_max(pos2(label_rect.right() - 64.0, label_rect.top()), label_rect.max);
-    let id = ui.scope_id().with(spec.id);
+    let label = crate::i18n::tr(label_override.unwrap_or(spec.label));
+    let (row, label_rect, track_rect, value_rect, id) = crate::workspace::parameter_row(ui, &t, label, spec.id);
     let g = SliderLayout { spec, value, enabled, id, track_rect, value_rect };
     let resp = ui.interact(track_rect.expand2(vec2(8.0, 2.0)), id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
     let (wheel_armed, pointer_in_row) = update_wheel_arming(ui, id, &resp, row, enabled);
@@ -483,17 +491,27 @@ pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, 
     } else {
         pointer_edit(ui, &g, &resp, &mut out);
         nudge_edit(ui, &g, &resp, pointer_in_row, &mut out);
-        side_scroll_edit(ui, &g, pointer_in_row, &mut out);
-        wheel_edit(ui, &g, wheel_armed, pointer_in_row, &mut out);
+        if !crate::workspace::in_workspace(ui.ctx()) {
+            side_scroll_edit(ui, &g, pointer_in_row, &mut out);
+            wheel_edit(ui, &g, wheel_armed, pointer_in_row, &mut out);
+        }
     }
     let v = out.value.unwrap_or(value);
     // paint
     let hovered = resp.hovered() || resp.dragged();
     let text_c = if enabled { t.text_label } else { t.text_disabled };
     let p = ui.painter();
-    p.text(label_rect.left_center(), Align2::LEFT_CENTER, crate::i18n::tr(label_override.unwrap_or(spec.label)), t.font(12.5), text_c);
+    let workspace = crate::workspace::in_workspace(ui.ctx());
+    if workspace && pointer_in_row && enabled && typing.is_none() {
+        p.rect_filled(row, 0., t.text.gamma_multiply(0.035));
+    }
+    let label_p = if workspace { p.with_clip_rect(label_rect) } else { p.clone() };
+    let label_bounds = label_p.text(label_rect.left_center(), Align2::LEFT_CENTER, label, t.font(12.5), text_c);
+    if workspace && enabled && g.differs(spec.default) && label_bounds.right() + 9. < track_rect.left() {
+        p.circle_filled(label_bounds.right_center() + vec2(6., 0.), 1.8, t.accent);
+    }
     if typing.is_none() {
-        p.text(label_rect.right_center(), Align2::RIGHT_CENTER, shown_value(spec, v), t.font(12.5), text_c);
+        slider_readout(ui, &t, &g, &value_resp, row, v);
         // the scrub pointer, as over Lightroom's values: a drag here changes the value
         if enabled && (value_resp.hovered() || scrub.is_some()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -510,8 +528,12 @@ pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, 
     } else {
         t.thumb
     };
-    p.circle_filled(pos2(tx, track_rect.center().y), ring, t.chrome);
-    p.circle_stroke(pos2(tx, track_rect.center().y), ring, Stroke::new(2.0, ring_c));
+    if crate::workspace::in_workspace(ui.ctx()) {
+        crate::workspace::material::fader(ui, pos2(tx, track_rect.center().y), &t, resp.has_focus() || hovered, g.differs(spec.default), enabled);
+    } else {
+        p.circle_filled(pos2(tx, track_rect.center().y), ring, t.chrome);
+        p.circle_stroke(pos2(tx, track_rect.center().y), ring, Stroke::new(2.0, ring_c));
+    }
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
@@ -589,6 +611,36 @@ impl SliderLayout<'_> {
             self.set_whole(out, nv);
         }
     }
+}
+
+fn slider_readout(ui: &Ui, t: &Tokens, g: &SliderLayout, value_resp: &Response, row: Rect, v: f64) {
+    let spec = g.spec;
+    let value_rect = g.value_rect;
+    let enabled = g.enabled;
+    let workspace = crate::workspace::in_workspace(ui.ctx());
+    let text_c = if enabled { t.text_label } else { t.text_disabled };
+    let p = ui.painter();
+    let pad = if workspace {
+        let active = value_resp.has_focus() || value_resp.hovered();
+        if active {
+            p.rect_filled(value_rect, 2., t.field);
+            p.rect_stroke(value_rect, 2., Stroke::new(1., t.text_dim), egui::StrokeKind::Inside);
+        }
+        if value_rect.right() < row.right() - 22. {
+            let unit = match spec.id {
+                "light.exposure" => "EV",
+                "wb.temp" if spec.max > 1000. => "K",
+                _ => "",
+            };
+            p.text(value_rect.right_center(), Align2::LEFT_CENTER, unit, t.font(10.5), t.text_dim);
+        }
+        5.
+    } else {
+        0.
+    };
+    let color = if workspace && enabled && g.differs(spec.default) { t.accent } else { text_c };
+    let font = if workspace { t.semibold(12.) } else { t.font(12.5) };
+    p.text(value_rect.right_center() - vec2(pad, 0.), Align2::RIGHT_CENTER, shown_value(spec, v), font, color);
 }
 
 /// Tell screen readers the slider's range, step and the value as shown ("+0.50", "5600").
@@ -681,6 +733,7 @@ fn edit_value(ui: &mut Ui, t: &Tokens, g: &SliderLayout, draft: Draft, out: &mut
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(g.value_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
     // the old value is selected when the field takes the focus, so typing replaces it
     let field = crate::text_field::TextField::singleline(&format!("sliderField:{}", g.spec.id), &mut text)
+        .label(crate::i18n::tr_format!("{name} value", name = crate::i18n::tr(g.spec.label)))
         .font(t.font(12.5))
         .horizontal_align(egui::Align::RIGHT)
         .width(g.value_rect.width())
@@ -697,6 +750,11 @@ fn edit_value(ui: &mut Ui, t: &Tokens, g: &SliderLayout, draft: Draft, out: &mut
     if field.ending.is_some() || !field.editing || !g.enabled {
         // Esc (or the slider turning off) keeps the old value; Return or clicking away applies
         let cancelled = !g.enabled || field.cancelled();
+        if crate::workspace::in_workspace(ui.ctx())
+            && matches!(field.ending, Some(crate::text_field::Ending::Return | crate::text_field::Ending::Escape))
+        {
+            ui.memory_mut(|m| m.request_focus(g.id));
+        }
         if field.cancelled() {
             take_escape(ui.ctx());
         }
@@ -719,7 +777,25 @@ fn pointer_edit(ui: &mut Ui, g: &SliderLayout, resp: &Response, out: &mut Slider
     if (resp.dragged() || resp.drag_started())
         && let Some(p) = resp.interact_pointer_pos()
     {
-        let raw = if ui.input(|i| i.modifiers.shift) { fine_drag_value(ui, g) } else { g.value_at_x(p.x) };
+        let raw = if crate::workspace::in_workspace(ui.ctx()) {
+            let anchor = g.id.with("drag-origin");
+            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+            let shift = ui.input(|i| i.modifiers.shift);
+            let (x, pos) = if resp.drag_started() {
+                let pos = if g.on_thumb(origin) || shift { g.spec.position(g.value) } else { g.spec.position(g.value_at_x(origin.x)) };
+                (origin.x, pos)
+            } else {
+                ui.data(|d| d.get_temp::<(f32, f64)>(anchor)).unwrap_or((origin.x, g.spec.position(g.value)))
+            };
+            let factor = if shift { 0.1 } else { 1.0 };
+            let next = (pos + factor * f64::from((p.x - x) / g.track_rect.width().max(1.))).clamp(0., 1.);
+            ui.data_mut(|d| d.insert_temp(anchor, (p.x, next)));
+            g.spec.value_at(next)
+        } else if ui.input(|i| i.modifiers.shift) {
+            fine_drag_value(ui, g)
+        } else {
+            g.value_at_x(p.x)
+        };
         let nv = g.snap(raw);
         if g.differs(nv) {
             out.value = Some(nv);
@@ -859,29 +935,58 @@ pub fn section_header(ui: &mut Ui, id: &str, title: &str, open: bool, enabled: O
     let title = crate::i18n::tr(title);
     let t = Tokens::get(ui.ctx());
     let w = ui.available_width();
-    let (r, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
+    let workspace = crate::workspace::in_workspace(ui.ctx());
+    let (r, resp) = ui.allocate_exact_size(vec2(w, if workspace { t.section_h + 4. } else { 52. }), Sense::click());
     announce_disclosure(&resp, true, open, title);
     register(ui, format!("section:{id}"), r);
     let p = ui.painter();
-    if ui.rect_contains_pointer(r) {
+    if workspace {
+        p.rect_filled(r, 0., if resp.hovered() { t.hover } else { t.chrome });
+        crate::workspace::material::key_edges(ui, &t, &resp, false);
+    } else if ui.rect_contains_pointer(r) {
         p.rect_filled(r, 0.0, t.chrome.gamma_multiply(1.06));
     }
-    let chev = Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), vec2(16.0, 16.0));
+    let chev = Rect::from_center_size(pos2(r.left() + if workspace { 18. } else { 30. }, r.center().y), vec2(16.0, 16.0));
     paint(p, chev, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_label);
-    p.text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, title, t.semibold(14.0), t.text);
+    let title_rect = p.text(
+        pos2(chev.center().x + 12.0, r.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        t.semibold(if workspace { 12.5 } else { 14. }),
+        if workspace { t.text_dim } else { t.text },
+    );
+    if workspace {
+        crate::workspace::material::rule(ui, &t, title_rect.right() + 8., r.right() - if enabled.is_some() { 45. } else { 15. }, r.center().y);
+    }
     let mut toggled = None;
     // shown while the pointer is anywhere on the header: `resp.hovered()` turns false as soon as the
     // pointer is over the eye itself (the eye is on top), which hid the eye before it could be
     // clicked (issue #316)
     if let Some(on) = enabled
-        && (ui.rect_contains_pointer(r) || !on)
+        && (workspace || ui.rect_contains_pointer(r) || !on)
     {
-        let eye = Rect::from_center_size(pos2(r.right() - 34.0, r.center().y), vec2(18.0, 18.0));
+        let eye = if workspace {
+            Rect::from_center_size(pos2(r.right() - 23., r.center().y), vec2(24., 24.))
+        } else {
+            Rect::from_center_size(pos2(r.right() - 34.0, r.center().y), vec2(18.0, 18.0))
+        };
         let er = ui.interact(eye, ui.scope_id().with(("eye", id)), Sense::click());
         crate::widgets::announce_selected(&er, crate::i18n::tr("Show / hide"), on);
         register(ui, format!("sectionEye:{id}"), eye);
-        paint(ui.painter(), eye, Icon::Eye, if on { t.icon } else { t.text_disabled });
-        if !on {
+        if workspace {
+            let mut face = er.clone();
+            face.rect = eye.expand2(vec2(2., -1.));
+            let center = crate::workspace::material::bank_key(ui, &t, &face, crate::workspace::material::Join::at(0, 1), !on);
+            paint(
+                ui.painter(),
+                Rect::from_center_size(center, vec2(17., 17.)),
+                if on { Icon::Eye } else { Icon::EyeOff },
+                if on { t.text_label } else { t.accent },
+            );
+        } else {
+            paint(ui.painter(), eye, Icon::Eye, if on { t.icon } else { t.text_disabled });
+        }
+        if !workspace && !on {
             ui.painter().line_segment([eye.left_bottom(), eye.right_top()], Stroke::new(1.5, t.text_disabled));
         }
         if er.clicked() {
@@ -904,6 +1009,21 @@ pub fn flyout_row(ui: &mut Ui, id: &str, title: &str, icon: Icon, open: bool) ->
     let title = crate::i18n::tr(title);
     let t = Tokens::get(ui.ctx());
     let w = ui.available_width();
+    if crate::workspace::in_workspace(ui.ctx()) {
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 29.), Sense::click());
+        announce_disclosure(&resp, true, open, title);
+        register(ui, format!("flyout:{id}"), r);
+        let p = ui.painter();
+        if resp.hovered() || open {
+            p.rect_filled(r, 0., t.inset);
+        }
+        let at = |x| Rect::from_center_size(pos2(x, r.center().y), vec2(16., 16.));
+        paint(p, at(r.left() + 21.), icon, t.text_dim);
+        p.text(pos2(r.left() + 36., r.center().y), Align2::LEFT_CENTER, title, t.font(12.), t.text_label);
+        paint(p, at(r.right() - 23.), if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
+        crate::workspace::material::key_edges(ui, &t, &resp, false);
+        return resp;
+    }
     let (outer, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
     let r = Rect::from_min_max(pos2(outer.left() + 16.0, outer.top() + 4.0), pos2(outer.right() - 16.0, outer.bottom() - 4.0));
     let resp = ui.interact(r, ui.scope_id().with(("flyout", id)), Sense::click());
@@ -942,7 +1062,12 @@ pub fn text_button(ui: &mut Ui, id: &str, label: &str, active: bool) -> Response
         t.button
     };
     let p = ui.painter();
-    p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, t.button_border), StrokeKind::Inside);
+    if crate::workspace::in_workspace(ui.ctx()) {
+        p.add(crate::workspace::material::key_face(r, fill, t.divider, active || resp.is_pointer_button_down_on()));
+        crate::workspace::material::key_edges(ui, &t, &resp, active);
+    } else {
+        p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, t.button_border), StrokeKind::Inside);
+    }
     p.galley(r.center() - galley.size() / 2.0, galley, t.text);
     resp
 }
@@ -964,7 +1089,8 @@ pub fn text_button_size(ui: &Ui, label: &str) -> f32 {
 pub fn segmented(ui: &mut Ui, id: &str, items: &[(&str, &str)], active: Option<usize>, per_row: usize) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let per_row = per_row.max(1);
-    let gap = 4.0;
+    let instrument = crate::workspace::in_workspace(ui.ctx());
+    let gap = if instrument { 0. } else { 4. };
     let w = ui.available_width();
     let seg_w = ((w - gap * (per_row as f32 - 1.0)) / per_row as f32).max(24.0);
     let mut clicked = None;
@@ -974,7 +1100,7 @@ pub fn segmented(ui: &mut Ui, id: &str, items: &[(&str, &str)], active: Option<u
             for (j, (label, key)) in row.iter().enumerate() {
                 let label = crate::i18n::tr(label);
                 let i = row_i * per_row + j;
-                let (r, resp) = ui.allocate_exact_size(vec2(seg_w, 24.0), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(seg_w, if instrument { 28. } else { 24. }), Sense::click());
                 crate::widgets::announce_selected(&resp, label.to_string(), active == Some(i));
                 register(ui, format!("button:{id}-{key}"), r);
                 let fill = if active == Some(i) {
@@ -985,8 +1111,12 @@ pub fn segmented(ui: &mut Ui, id: &str, items: &[(&str, &str)], active: Option<u
                     t.button
                 };
                 let p = ui.painter();
-                p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, t.button_border), StrokeKind::Inside);
-                p.text(r.center(), Align2::CENTER_CENTER, label, t.semibold(11.5), t.text);
+                if instrument {
+                    crate::workspace::material::segment(ui, &t, &resp, label, active == Some(i), crate::workspace::material::Join::at(j, row.len()));
+                } else {
+                    p.rect(r, CornerRadius::same(4), fill, Stroke::new(1.0, t.button_border), StrokeKind::Inside);
+                    p.text(r.center(), Align2::CENTER_CENTER, label, t.semibold(11.5), t.text);
+                }
                 if resp.clicked() {
                     clicked = Some(i);
                 }
@@ -1022,6 +1152,14 @@ pub(crate) fn accessible_label<'a>(resp: &egui::Response, tip: &'a str) -> &'a s
 
 /// An icon-only button. `active` draws the selected background (tool strip).
 pub fn icon_button(ui: &mut Ui, id: &str, icon: Icon, size: egui::Vec2, active: bool, enabled: bool, tooltip: &str) -> Response {
+    icon_surface::<false>(ui, id, icon, size, active, enabled, tooltip)
+}
+
+pub(crate) fn instrument_key(ui: &mut Ui, id: &str, icon: Icon, size: egui::Vec2, active: bool, enabled: bool, tooltip: &str) -> Response {
+    icon_surface::<true>(ui, id, icon, size, active, enabled, tooltip)
+}
+
+fn icon_surface<const RAISED: bool>(ui: &mut Ui, id: &str, icon: Icon, size: egui::Vec2, active: bool, enabled: bool, tooltip: &str) -> Response {
     let tooltip = crate::i18n::tr(tooltip);
     let t = Tokens::get(ui.ctx());
     let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
@@ -1030,7 +1168,17 @@ pub fn icon_button(ui: &mut Ui, id: &str, icon: Icon, size: egui::Vec2, active: 
     register(ui, format!("icon:{id}"), r);
     let p = ui.painter();
     let sq = Rect::from_center_size(r.center(), vec2(32.0f32.min(size.x), 32.0f32.min(size.y)));
-    if active {
+    if RAISED {
+        let down = active || resp.is_pointer_button_down_on();
+        let fill = if down {
+            t.tool_active
+        } else if resp.hovered() && enabled {
+            t.hover
+        } else {
+            t.button
+        };
+        p.add(crate::workspace::material::key_face(sq, fill, t.divider, down));
+    } else if active {
         p.rect_filled(sq, 4.0, t.tool_active);
     } else if resp.hovered() && enabled {
         p.rect_filled(sq, 4.0, t.hover.gamma_multiply(0.7));
@@ -1046,6 +1194,9 @@ pub fn icon_button(ui: &mut Ui, id: &str, icon: Icon, size: egui::Vec2, active: 
     };
     let glyph = (size.x.min(size.y) * 0.62).min(22.0);
     paint(p, Rect::from_center_size(r.center(), vec2(glyph, glyph)), icon, c);
+    if crate::workspace::in_workspace(ui.ctx()) {
+        crate::workspace::material::key_edges(ui, &t, &resp, active);
+    }
     if !tooltip.is_empty() { resp.on_hover_text(tooltip) } else { resp }
 }
 

@@ -48,26 +48,31 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let frame = egui::Frame::NONE.fill(t.chrome).stroke(egui::Stroke::new(1.0, t.divider));
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        // the title offers the sections' menu too: where hidden sections come back from
-        let (hr, title) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-        crate::widgets::announce(&title, crate::i18n::tr("My Photos"));
-        register(ui, "sidebarTitle", hr);
-        crate::widgets::context_menu(&title, |ui| sections_menu(app, ui, None));
-        // the open library's name under the title, so nobody edits in the wrong one (issue #902)
-        let library = crate::panels::settings::open_library_name(app);
-        let title_y = if library.is_some() { hr.center().y - 7.0 } else { hr.center().y };
-        ui.painter().text(pos2(hr.left() + 18.0, title_y), Align2::LEFT_CENTER, crate::i18n::tr("My Photos"), t.semibold(15.0), t.text);
-        if let Some(name) = library {
-            ui.painter().with_clip_rect(hr.shrink2(vec2(18.0, 0.0))).text(
-                pos2(hr.left() + 18.0, hr.center().y + 10.0),
-                Align2::LEFT_CENTER,
-                name,
-                t.font(11.0),
-                t.text_dim,
-            );
-            crate::widgets::register(ui, "label:libraryName", hr);
-            if let Some(l) = app.session.library.as_ref() {
-                title.on_hover_text(l.dir.display().to_string());
+        if app.ui.workflow.is_some() {
+            let r = crate::workspace::sources(app, ui);
+            crate::widgets::context_menu(&r, |ui| sections_menu(app, ui, None));
+        } else {
+            // the title offers the sections' menu too: where hidden sections come back from
+            let (hr, title) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+            crate::widgets::announce(&title, crate::i18n::tr("My Photos"));
+            register(ui, "sidebarTitle", hr);
+            crate::widgets::context_menu(&title, |ui| sections_menu(app, ui, None));
+            // the open library's name under the title, so nobody edits in the wrong one (issue #902)
+            let library = crate::panels::settings::open_library_name(app);
+            let title_y = if library.is_some() { hr.center().y - 7.0 } else { hr.center().y };
+            ui.painter().text(pos2(hr.left() + 18.0, title_y), Align2::LEFT_CENTER, crate::i18n::tr("My Photos"), t.semibold(15.0), t.text);
+            if let Some(name) = library {
+                ui.painter().with_clip_rect(hr.shrink2(vec2(18.0, 0.0))).text(
+                    pos2(hr.left() + 18.0, hr.center().y + 10.0),
+                    Align2::LEFT_CENTER,
+                    name,
+                    t.font(11.0),
+                    t.text_dim,
+                );
+                crate::widgets::register(ui, "label:libraryName", hr);
+                if let Some(l) = app.session.library.as_ref() {
+                    title.on_hover_text(l.dir.display().to_string());
+                }
             }
         }
         let counts = app.caches.counts(&app.session.catalog);
@@ -147,7 +152,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
             // Local keeps track of the folder being browsed whether or not it is drawn
             let local = local_now(app, ui);
-            let shown: Vec<SidebarSection> = app.ui.sidebar.shown().collect();
+            let shown: Vec<SidebarSection> = app.ui.sidebar.shown().filter(|s| crate::workspace::source_sections(app, *s)).collect();
             let mut placed: Vec<PlacedSection> = Vec::with_capacity(shown.len());
             for s in shown {
                 let at = match s {

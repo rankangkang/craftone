@@ -272,6 +272,12 @@ fn moved_shape(shape: &MaskShape, handle: u8, dn: Point, at: Point, map: &Canvas
     let mv = |p: Point| Point::new(p.x + dn.x, p.y + dn.y);
     match shape.clone() {
         MaskShape::Radial { center, rx, ry, angle, feather, invert } => match handle {
+            PLACE_GRADIENT => {
+                let l = frame_long_norm(map);
+                let rx = (dn.x / l.0).abs().max(0.01);
+                let ry = if alt { rx } else { (dn.y / l.1).abs().max(0.01) };
+                MaskShape::Radial { center: Point::new(at.x - dn.x, at.y - dn.y), rx, ry, angle: 0., feather, invert }
+            }
             1 | 3 => {
                 let l = frame_long_norm(map);
                 let dx = (at.x - center.x) / l.0;
@@ -312,6 +318,7 @@ fn moved_shape(shape: &MaskShape, handle: u8, dn: Point, at: Point, map: &Canvas
             _ => MaskShape::Radial { center: mv(center), rx, ry, angle, feather, invert },
         },
         MaskShape::Linear { start, end } => match handle {
+            PLACE_GRADIENT => MaskShape::Linear { start: Point::new(at.x - dn.x, at.y - dn.y), end: at },
             1 => MaskShape::Linear { start: at, end },
             2 => MaskShape::Linear { start, end: at },
             _ => MaskShape::Linear { start: mv(start), end: mv(end) },
@@ -351,10 +358,25 @@ pub(super) fn color_range_pick(app: &mut LightcraftApp, ui: &egui::Ui, resp: &eg
     {
         let n = map.norm(q);
         let add = ui.input(|i| i.modifiers.shift);
-        if let Err(e) = app.run("mask.sampleColor", json!({"x": n.x, "y": n.y, "add": add})) {
+        let mut params = json!({"x": n.x, "y": n.y, "add": add});
+        if let Some(i) = crate::panels::masking::focused(app) {
+            params["component"] = json!(i);
+        }
+        if let Err(e) = app.run("mask.sampleColor", params) {
             app.toast(ui.ctx(), e);
         }
     }
+}
+
+// A newly chosen gradient can be drawn anywhere. Existing pins, rotation and
+// resize handles always win hit testing. Later drags translate the placed shape.
+const PLACE_GRADIENT: u8 = 6;
+
+fn brush_stroke(app: &mut LightcraftApp, mut params: serde_json::Value) -> Result<serde_json::Value, String> {
+    if let Some(i) = crate::panels::masking::focused(app) {
+        params["component"] = json!(i);
+    }
+    app.run("mask.brushStroke", params)
 }
 
 /// The Masking tool on the photo: outlines and handles of the selected mask, a pin per mask
@@ -386,7 +408,12 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
         // mask so nothing else becomes draggable. The component check keeps this in step with the
         // painted region (`view_overlay` at detail.rs:1354 only covers masks with components).
         let show_outline = sel || (app.ui.mask_overlay_all && m.visible && !m.components.is_empty());
+        let preview = app.ui.component_preview.as_ref().filter(|(_, mid, _, _)| *mid == m.id).map(|(_, _, i, _)| *i);
+        let focus = preview.or_else(|| crate::panels::masking::focused(app)).filter(|i| sel && *i < m.components.len());
         for (ci, c) in m.components.iter().enumerate() {
+            if focus.is_some_and(|i| i != ci) {
+                continue;
+            }
             if show_outline {
                 component_outline(ui, p, map, (m.id, ci), &c.shape, sel, &mut grips);
             }
@@ -432,6 +459,12 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
     grip_gestures(app, ui, resp, map, d, &grips);
 }
 
+fn handle_dot(p: &egui::Painter, q: Pos2) {
+    p.circle_filled(q, 5., Color32::from_black_alpha(160));
+    p.circle_stroke(q, 5., Stroke::new(1., Color32::from_black_alpha(135)));
+    p.circle_stroke(q, 4., Stroke::new(1.25, Color32::WHITE));
+}
+
 /// The outline of one mask component, and (on the selected mask) its grips, registered and
 /// collected into `grips`.
 fn component_outline(
@@ -447,16 +480,17 @@ fn component_outline(
     let stroke_a: u8 = if sel { 230 } else { 170 };
     match shape {
         MaskShape::Radial { center, rx, ry, angle, .. } => {
-            let pts: Vec<Pos2> = (0..64)
+            let pts: Vec<Pos2> = (0..128)
                 .map(|i| {
-                    let a = i as f64 / 64.0 * std::f64::consts::TAU;
+                    let a = i as f64 / 128.0 * std::f64::consts::TAU;
                     let (s, co) = angle.to_radians().sin_cos();
                     let (x, y) = (rx * a.cos(), ry * a.sin());
                     let l = frame_long_norm(map);
                     map.screen(Point::new(center.x + (x * co - y * s) * l.0, center.y + (x * s + y * co) * l.1))
                 })
                 .collect();
-            p.add(egui::Shape::closed_line(pts, Stroke::new(1.5, Color32::from_white_alpha(stroke_a))));
+            p.add(egui::Shape::closed_line(pts.clone(), Stroke::new(2.5, Color32::from_black_alpha(stroke_a / 2))));
+            p.add(egui::Shape::closed_line(pts, Stroke::new(1.0, Color32::from_white_alpha(stroke_a))));
 
             if sel {
                 let l = frame_long_norm(map);
@@ -465,7 +499,7 @@ fn component_outline(
                     let (s, co) = angle.to_radians().sin_cos();
                     let (x, y) = (rx * a_local.cos(), ry * a_local.sin());
                     let q = map.screen(Point::new(center.x + (x * co - y * s) * l.0, center.y + (x * s + y * co) * l.1));
-                    p.circle_stroke(q, 5.0, Stroke::new(1.5, Color32::WHITE));
+                    handle_dot(p, q);
                     register(ui, format!("maskHandle:{}:{ci}:{}", mask, i + 1), Rect::from_center_size(q, vec2(14.0, 14.0)));
                     grips.push((mask, ci, i as u8 + 1, q));
                 }
@@ -475,7 +509,7 @@ fn component_outline(
                 let rot_q = map.screen(Point::new(center.x + (rot_r * co) * l.0, center.y + (rot_r * s) * l.1));
                 let h1_q = map.screen(Point::new(center.x + (rx * co) * l.0, center.y + (rx * s) * l.1));
                 p.line_segment([h1_q, rot_q], Stroke::new(1.0, Color32::from_white_alpha(200)));
-                p.circle_stroke(rot_q, 4.0, Stroke::new(1.5, Color32::WHITE));
+                handle_dot(p, rot_q);
                 register(ui, format!("maskHandle:{}:{ci}:5", mask), Rect::from_center_size(rot_q, vec2(14.0, 14.0)));
                 grips.push((mask, ci, 5, rot_q));
             }
@@ -485,12 +519,14 @@ fn component_outline(
             let (a1, a2): (u8, u8) = if sel { (230, 110) } else { (170, 80) };
             for (at, alpha) in [(*start, a1), (*end, a2)] {
                 for run in linear_guide(map, *start, *end, at) {
-                    p.add(egui::Shape::line(run, Stroke::new(1.0, Color32::from_white_alpha(alpha))));
+                    let guide = p.with_clip_rect(map.rect);
+                    guide.add(egui::Shape::line(run.clone(), Stroke::new(2.5, Color32::from_black_alpha(alpha / 2))));
+                    guide.add(egui::Shape::line(run, Stroke::new(1.0, Color32::from_white_alpha(alpha))));
                 }
             }
             if sel {
                 for (i, q) in [a, b].iter().enumerate() {
-                    p.circle_stroke(*q, 5.0, Stroke::new(1.5, Color32::WHITE));
+                    handle_dot(p, *q);
                     register(ui, format!("maskHandle:{}:{ci}:{i}", mask), Rect::from_center_size(*q, vec2(14.0, 14.0)));
                     grips.push((mask, ci, i as u8 + 1, *q));
                 }
@@ -600,7 +636,7 @@ fn object_marks(app: &LightcraftApp, p: &egui::Painter, map: &CanvasMap, d: &Dev
                     for q in pts {
                         let q = map.screen(*q);
                         p.circle_filled(q, 5.0, col);
-                        p.circle_stroke(q, 5.0, Stroke::new(1.5, Color32::WHITE));
+                        handle_dot(p, q);
                     }
                 }
             }
@@ -765,12 +801,14 @@ fn brush_tool(
         let erase = app.ui.brush_erase != alt;
         // a ⇧-click draws a straight line from where the last stroke ended, as in Lightroom
         let connect = shift && resp.clicked() && pts.len() == 1;
-        let _ = app.run(
-            "mask.brushStroke",
+        if let Err(e) = brush_stroke(
+            app,
             json!({"points": pts, "size": app.ui.brush_size, "feather": app.ui.brush_feather, "flow": app.ui.brush_flow,
                    "erase": erase, "autoMask": app.ui.brush_auto_mask, "pressure": pressure, "connect": connect && live.is_none(),
                    "continue": live.is_some()}),
-        );
+        ) {
+            app.toast_error(ui.ctx(), e);
+        }
         if live.is_some() {
             let _ = app.run("develop.endInteraction", json!({}));
         }
@@ -790,8 +828,8 @@ fn live_stroke(app: &mut LightcraftApp, ui: &egui::Ui) {
         let _ = app.run("develop.beginInteraction", json!({"label": "Brush"}));
     }
     let erase = app.ui.brush_erase != ui.input(|i| i.modifiers.alt);
-    let sent = app.run(
-        "mask.brushStroke",
+    let sent = brush_stroke(
+        app,
         json!({"points": pts, "size": app.ui.brush_size, "feather": app.ui.brush_feather, "flow": app.ui.brush_flow,
                "erase": erase, "autoMask": app.ui.brush_auto_mask, "pressure": pressure, "continue": !first}),
     );
@@ -829,6 +867,10 @@ fn grip_gestures(
     grips: &[(u32, usize, u8, Pos2)],
 ) {
     let active = app.session.active_mask;
+    let placing = app.ui.workflow.is_some() && matches!(app.ui.tool.as_str(), "radial" | "linear");
+    if placing && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
     // the grip under the pointer: the selected mask's first, then the nearest
     let hit = |q: Pos2| {
         grips
@@ -841,10 +883,14 @@ fn grip_gestures(
     };
     if resp.clicked()
         && let Some(q) = resp.interact_pointer_pos()
-        && let Some((mid, ..)) = hit(q)
-        && Some(mid) != active
+        && let Some((mid, ci, ..)) = hit(q)
     {
-        let _ = app.run("mask.select", json!({"id": mid}));
+        if Some(mid) != active {
+            let _ = app.run("mask.select", json!({"id":mid}));
+        }
+        if app.ui.workflow.is_some() && d.masks.iter().any(|m| m.id == mid && m.components.len() > 1) {
+            app.ui.mask_focus = app.session.active().map(|id| (id, mid, ci));
+        }
     }
     if resp.drag_started()
         && let Some(q) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
@@ -855,6 +901,18 @@ fn grip_gestures(
             // the press, including components after the first in compound masks.
             let map = &map.for_mask(m.on_photo);
             let at = map.norm(q);
+            if placing {
+                let ci = crate::panels::masking::focused(app).unwrap_or(0);
+                let shape = &m.components.get(ci)?.shape;
+                if matches!((app.ui.tool.as_str(), shape), ("linear", MaskShape::Linear { .. }) | ("radial", MaskShape::Radial { .. })) {
+                    return Some((m.id, ci, PLACE_GRADIENT));
+                }
+            }
+            if let Some(ci) = crate::panels::masking::focused(app)
+                && let Some(c) = m.components.get(ci)
+            {
+                return (radial_body_contains(&c.shape, at, map) || matches!(c.shape, MaskShape::Linear { .. })).then_some((m.id, ci, 0));
+            }
             if let Some(ci) = m.components.iter().position(|c| radial_body_contains(&c.shape, at, map)) {
                 return Some((m.id, ci, 0));
             }
@@ -864,6 +922,9 @@ fn grip_gestures(
         if let Some((mask, comp, handle)) = grip
             && d.masks.iter().find(|m| m.id == mask).and_then(|m| m.components.get(comp)).is_some()
         {
+            if placing {
+                app.ui.tool.clear();
+            }
             if Some(mask) != active {
                 let _ = app.run("mask.select", json!({"id": mask}));
             }
@@ -920,7 +981,8 @@ fn mask_keys(app: &mut LightcraftApp, ui: &mut egui::Ui, map: &CanvasMap, d: &De
         let Some(shape) = m.components.get(ci).map(|c| &c.shape) else { continue };
         let map = &map.for_mask(m.on_photo);
         let at = map.norm(q);
-        let mask_name = if m.name.trim().is_empty() { format!("{} {mid}", crate::i18n::tr("Mask")) } else { m.name.clone() };
+        let mask_name =
+            if m.name.trim().is_empty() || m.name == format!("Mask {mid}") { format!("{} {mid}", crate::i18n::tr("Mask")) } else { m.name.clone() };
         let name = mask_handle_name(&mask_name, shape, handle);
         let keys = crate::canvas_keys::handle(ui, &format!("mask:{mid}:{ci}:{handle}"), &name, crate::canvas_keys::position_text(at.x, at.y), q);
         if keys.activated && app.session.active_mask != Some(mid) {
@@ -978,7 +1040,8 @@ pub(super) fn pins_live(app: &LightcraftApp, resp: &egui::Response, map: &Canvas
 }
 
 pub(super) fn pin(p: &egui::Painter, c: Pos2, sel: bool) {
-    p.circle_filled(c, 6.0, if sel { Color32::from_rgb(1, 101, 221) } else { Color32::from_gray(200) });
+    p.circle_filled(c, 7.5, Color32::from_black_alpha(185));
+    p.circle_filled(c, 3., if sel { crate::theme::Tokens::get(p.ctx()).accent } else { Color32::WHITE });
     p.circle_stroke(c, 6.0, Stroke::new(1.5, Color32::WHITE));
 }
 

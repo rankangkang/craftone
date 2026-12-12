@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::icons::{Icon, paint};
 use crate::theme::Tokens;
 use crate::widgets::{divider, icon_button, register, slider};
+use crate::workspace::material::{self, Join};
 use crate::{HoverPreview, LightcraftApp};
 
 /// Long edge of preset thumbnails (px).
@@ -82,14 +83,91 @@ impl AppliedByPhoto {
     }
 }
 
+/// The row and its star use disjoint hit targets so the star never previews or applies a look.
+fn preset_row(ui: &mut egui::Ui, row: Rect, pr: &Preset, favorites: bool, compact: bool, is_last: bool, t: &Tokens) -> (Rect, egui::Response) {
+    let pid = &pr.id;
+    let name = crate::i18n::builtin_label(&pr.name, pr.builtin);
+    let mut r = row;
+    if compact {
+        r.max.x -= 32.;
+    }
+    let resp = ui.interact(r, ui.make_persistent_id(("apply-preset", favorites, pid)), Sense::click());
+    crate::widgets::announce(&resp, name.to_owned());
+    // a starred preset is listed twice: in Favorites and in its group
+    register(ui, if favorites { format!("presetFavorite:{pid}") } else { format!("preset:{pid}") }, r);
+
+    if compact {
+        material::bank_key(ui, t, &resp, Join::at(0, 2), is_last);
+        if is_last {
+            register(ui, "presetApplied", r);
+        }
+        let icon = if is_last { Icon::Check } else { Icon::Presets };
+        paint(
+            ui.painter(),
+            Rect::from_center_size(r.left_center() + vec2(18., 0.), vec2(16., 16.)),
+            icon,
+            if is_last { t.accent } else { t.text_dim },
+        );
+    } else if is_last {
+        register(ui, "presetApplied", r);
+        ui.painter().rect_filled(r, 0.0, t.tool_active);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(r, 0.0, t.hover.gamma_multiply(0.7));
+    }
+
+    (r, resp)
+}
+
+fn favorite_button(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect, row: Rect, pr: &Preset, favorites: bool) {
+    let t = Tokens::get(ui.ctx());
+    let pid = &pr.id;
+    let fav = pr.favorite;
+    let name = crate::i18n::builtin_label(&pr.name, pr.builtin);
+    let star = Rect::from_min_max(r.right_top(), row.max);
+    let button = ui.interact(star, ui.make_persistent_id(("star-preset", favorites, pid)), Sense::click());
+    let action = crate::i18n::tr(if fav { "Remove from Favorites" } else { "Add to Favorites" });
+    crate::widgets::announce_selected(&button, format!("{action} · {name}"), fav);
+    crate::widgets::register_response(format!("presetStar:{favorites}:{pid}"), star, &button);
+    let center = material::bank_key(ui, &t, &button, Join::at(1, 2), fav);
+    crate::rating::paint_star(ui.painter(), Rect::from_center_size(center, vec2(17., 17.)), fav, if fav { t.accent } else { t.text_label });
+    if button.on_hover_text(action).clicked()
+        && let Err(e) = app.run("preset.favorite", json!({"id":pid}))
+    {
+        app.toast_error(ui.ctx(), e);
+    }
+}
+
 /// The Presets panel: the Favorites section of starred presets on top (issue #1999), then the
 /// groups of built-in and user presets, each row applying its preset on click.
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     egui::Frame::NONE.fill(t.chrome).stroke(egui::Stroke::new(1.0, t.divider)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-        ui.painter().text(pos2(hr.left() + 24.0, hr.center().y + 2.0), Align2::LEFT_CENTER, crate::i18n::tr("Presets"), t.semibold(15.0), t.text);
+        let compact = app.ui.workflow.is_some();
+        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), if compact { 32. } else { 46. }), Sense::hover());
+        let inline = compact && crate::workspace::inline_presets(app);
+        if inline {
+            let mut button = hr;
+            button.max.x -= 78.;
+            let fold = ui.interact(button, ui.make_persistent_id("presets-fold"), Sense::click());
+            crate::widgets::announce_disclosure(&fold, true, true, crate::i18n::tr("Presets"));
+            crate::widgets::register_response("section:shelf-presets", button, &fold);
+            material::key_edges(ui, &t, &fold, false);
+            paint(ui.painter(), Rect::from_center_size(button.left_center() + vec2(18., 0.), vec2(16., 16.)), Icon::ChevronDown, t.text_dim);
+            if fold.clicked() {
+                let _ = app.run("panel.presets", json!({}));
+            }
+        }
+        let title = ui.painter().text(
+            pos2(hr.left() + if inline { 31. } else { 24. }, hr.center().y + if compact { 0. } else { 2. }),
+            Align2::LEFT_CENTER,
+            crate::i18n::tr("Presets"),
+            t.semibold(if compact { 12.5 } else { 15. }),
+            if compact { t.text_dim } else { t.text },
+        );
+        if compact {
+            material::rule(ui, &t, title.right() + 7., hr.right() - 73., hr.center().y);
+        }
         let mut hdr = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_max(pos2(hr.right() - 80.0, hr.top()), hr.right_bottom()))
@@ -159,9 +237,78 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         let active = app.session.active();
         let marked = AppliedByPhoto::of(ui.ctx(), &app.session, active);
         let thumbs = app.ui.preset_thumbs && active.is_some();
-        let row_h = if thumbs { 54.0 } else { 26.0 };
-        let groups = grouped(ui.ctx(), &app.session.presets);
-        let scroll = egui::ScrollArea::vertical().id_salt("presets-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        let row_h = if thumbs {
+            54.0
+        } else if compact {
+            32.
+        } else {
+            26.0
+        };
+        let mut groups = grouped(ui.ctx(), &app.session.presets);
+        let mut filtered = (false, false);
+        if compact {
+            let key = egui::Id::unique("shelf-preset-query");
+            let mut query = ui.data(|data| data.get_temp::<String>(key)).unwrap_or_default();
+            let filter = egui::Id::unique("shelf-starred-only");
+            let mut starred = ui.data(|d| d.get_temp::<bool>(filter)).unwrap_or(false);
+            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(9, 6)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.;
+                    let width = (ui.available_width() - 35.).max(32.);
+                    crate::text_field::TextField::singleline("field:filterPresets", &mut query)
+                        .hint(crate::i18n::tr("Search presets"))
+                        .width(width)
+                        .show(ui);
+                    let (r, resp) = ui.allocate_exact_size(vec2(30., 25.), Sense::click());
+                    crate::widgets::announce_selected(&resp, crate::i18n::tr("Favorites"), starred);
+                    crate::widgets::register_response("presets:starred", r, &resp);
+                    let center = material::bank_key(ui, &t, &resp, Join::at(0, 1), starred);
+                    crate::rating::paint_star(
+                        ui.painter(),
+                        Rect::from_center_size(center, vec2(16., 16.)),
+                        starred,
+                        if starred { t.accent } else { t.text_label },
+                    );
+                    if resp.on_hover_text(crate::i18n::tr("Favorites")).clicked() {
+                        starred = !starred;
+                        ui.data_mut(|d| d.insert_temp(filter, starred));
+                    }
+                });
+            });
+            if starred {
+                Arc::make_mut(&mut groups).retain(|g| g.favorites);
+            }
+            let needle = query.trim().to_lowercase();
+            filtered = (starred, !needle.is_empty());
+            ui.data_mut(|data| data.insert_temp(key, query));
+            if !needle.is_empty() {
+                let visible = Arc::make_mut(&mut groups);
+                for group in visible.iter_mut() {
+                    if !crate::i18n::builtin_label(&group.name, group.builtin).to_lowercase().contains(&needle) {
+                        group.items.retain(|&i| {
+                            app.session
+                                .presets
+                                .get(i)
+                                .is_some_and(|p| crate::i18n::builtin_label(&p.name, p.builtin).to_lowercase().contains(&needle))
+                        });
+                    }
+                }
+                visible.retain(|g| !g.items.is_empty());
+            }
+            if groups.is_empty() {
+                egui::Frame::NONE.inner_margin(10).show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(crate::i18n::tr(if starred && needle.is_empty() {
+                            "Click a star to save a preset here"
+                        } else {
+                            "No results"
+                        }))
+                        .color(t.text_dim),
+                    );
+                });
+            }
+        }
+        let scroll = egui::ScrollArea::vertical().id_salt(("presets-scroll", filtered)).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             // Only the rows in view are laid out, drawn and given thumbnails: a Lightroom collection
             // imported whole is 10 000+ presets, and building every row each frame took seconds.
@@ -169,10 +316,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             for grp in groups.iter() {
                 let (g, builtin, favorites) = (grp.name.clone(), grp.builtin, grp.favorites);
                 // the Favorites section opens and closes apart from a user group named "Favorites"
-                let open_id = egui::Id::unique(("preset-group", favorites, &g));
+                let open_id = egui::Id::unique(("preset-group", filtered, favorites, &g));
                 let open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(true);
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                crate::widgets::announce(&resp, g.to_string());
+                crate::widgets::announce_disclosure(&resp, true, open, crate::i18n::builtin_label(&g, builtin));
                 // outside the `presetGroup:` ids, which a user group of any name can take
                 register(ui, if favorites { "presetFavorites".to_string() } else { format!("presetGroup:{g}") }, r);
                 paint(
@@ -181,13 +328,12 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                     if open { Icon::ChevronDown } else { Icon::ChevronRight },
                     t.text_label,
                 );
-                ui.painter().text(
-                    pos2(r.left() + 36.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    crate::i18n::builtin_label(&g, builtin),
-                    t.semibold(13.0),
-                    t.text_label,
-                );
+                let title = crate::i18n::builtin_label(&g, builtin);
+                let galley = crate::widgets::one_line(ui.painter(), title, t.semibold(13.), t.text_label, (r.width() - 46.).max(1.));
+                if galley.elided {
+                    resp.clone().on_hover_text(title);
+                }
+                ui.painter().galley(pos2(r.left() + 36., r.center().y - galley.size().y / 2.), galley, t.text_label);
                 if resp.clicked() {
                     ui.data_mut(|d| d.insert_temp(open_id, !open));
                 }
@@ -208,20 +354,11 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 for &i in grp.items.get(first..end).unwrap_or_default() {
                     let Some(pr) = app.session.presets.get(i).cloned() else { continue };
                     let (pid, name, fav) = (pr.id.clone(), crate::i18n::builtin_label(&pr.name, pr.builtin).to_string(), pr.favorite);
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
-                    crate::widgets::announce(&resp, name.clone());
-                    // a starred preset is listed twice: in Favorites and in its group
-                    register(ui, if favorites { format!("presetFavorite:{pid}") } else { format!("preset:{pid}") }, r);
-                    let is_last = marked.as_deref() == Some(pid.as_str());
-                    if is_last {
-                        register(ui, "presetApplied", r);
-                        ui.painter().rect_filled(r, 0.0, t.tool_active);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(r, 0.0, t.hover.gamma_multiply(0.7));
-                    }
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+                    let (r, resp) = preset_row(ui, row, &pr, favorites, compact, marked.as_deref() == Some(pid.as_str()), &t);
                     // the preview is what a click commits: the same composition as `preset.apply` (`Session::preset_applied`)
                     let look = if thumbs || resp.hovered() { active.and_then(|id| app.session.preset_applied(id, &pr, 1.0)) } else { None };
-                    let mut text_x = r.left() + 40.0;
+                    let mut text_x = r.left() + if compact { 34. } else { 40. };
                     if thumbs && let (Some(id), Some(s)) = (active, look.as_ref()) {
                         let tr = Rect::from_min_size(pos2(r.left() + 36.0, r.top() + 5.0), vec2(66.0, row_h - 10.0));
                         ui.painter().rect_filled(tr, 2.0, t.canvas);
@@ -232,11 +369,23 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                         }
                         text_x = tr.right() + 10.0;
                     }
-                    ui.painter().text(pos2(text_x, r.center().y), Align2::LEFT_CENTER, &name, t.font(13.0), t.text_label);
-                    if fav {
+                    let g = crate::widgets::one_line(
+                        ui.painter(),
+                        &name,
+                        t.font(13.),
+                        t.text_label,
+                        (r.right() - text_x - if compact { 7. } else { 32. }).max(1.),
+                    );
+                    if g.elided {
+                        resp.clone().on_hover_text(&name);
+                    }
+                    ui.painter().galley(pos2(text_x, r.center().y - g.size().y / 2.), g, t.text_label);
+                    if compact {
+                        favorite_button(app, ui, r, row, &pr, favorites);
+                    } else if fav {
                         crate::rating::paint_star(
                             ui.painter(),
-                            Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(16.0, 16.0)),
+                            Rect::from_center_size(pos2(r.right() - 20., r.center().y), vec2(16., 16.)),
                             true,
                             t.star,
                         );
@@ -327,6 +476,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 }
 
 /// A preset group as the panel lists it: indices into the session's presets.
+#[derive(Clone)]
 struct Group {
     name: String,
     /// Holds a stock preset: a stock group (shown in the UI language), even when user presets

@@ -53,10 +53,21 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 let menus_right = full.left() + 140.0 + crate::menubar::bar_width(ui) + 24.0;
                 sw = sw.min(2.0 * (bar.center().x - menus_right)).max(190.0);
             }
-            let search_left = bar.center().x - sw / 2.0;
-            let sr = Rect::from_center_size(pos2(bar.center().x, full.center().y), vec2(sw, 28.0));
+            let sr = if app.ui.workflow.is_some() && bar.width() < 760.0 {
+                let start = full.left() + if app.native_menu { 106.0 } else { 162.0 };
+                let end = full.right() - if app.session.unsaved().is_some() { 160.0 } else { 120.0 };
+                Rect::from_min_max(pos2(start.min(end - 24.0), full.center().y - 14.0), pos2(end, full.center().y + 14.0))
+            } else {
+                Rect::from_center_size(pos2(bar.center().x, full.center().y), vec2(sw, 28.0))
+            };
+            let search_left = sr.left();
             if app.integrated_titlebar {
                 window_handle(ui, bar);
+            }
+            if let Some(mode) = crate::workspace::mode(&app.ui) {
+                crate::workspace::material::rail(ui, bar, &t);
+                crate::workspace::title(app, ui, mode);
+                return;
             }
             nav_buttons(app, ui, search_left);
             search_field(app, ui, &t, sr);
@@ -93,7 +104,7 @@ fn nav_buttons(app: &mut LightcraftApp, ui: &mut egui::Ui, search_left: f32) {
 }
 
 /// The centred search field with its placeholder and focus ring.
-fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, sr: Rect) {
+pub(crate) fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, sr: Rect) {
     // search field (centred on the window)
     let id = crate::text_field::id("field:search");
     if std::mem::take(&mut app.ui.focus_search) {
@@ -117,9 +128,15 @@ fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, sr: Rect
         ui.new_child(egui::UiBuilder::new().max_rect(sr.shrink2(vec2(10.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
     let empty = app.ui.search.is_empty();
     if empty && !focused {
-        let g = child.painter().layout_no_wrap(crate::i18n::tr("Search Photos").into(), t.font(13.5), t.text_dim);
+        let g = crate::widgets::one_line(
+            child.painter(),
+            crate::i18n::tr("Search Photos"),
+            t.font(if app.ui.workflow.is_some() { 12. } else { 13.5 }),
+            t.text_dim,
+            sr.width() - 40.,
+        );
         let w = g.size().x + 24.0;
-        let x0 = sr.center().x - w / 2.0;
+        let x0 = if app.ui.workflow.is_some() { sr.left() + 9. } else { sr.center().x - w / 2.0 };
         paint(child.painter(), Rect::from_min_size(pos2(x0, sr.center().y - 8.0), vec2(16.0, 16.0)), Icon::Search, t.text_dim);
         child.painter().galley(pos2(x0 + 24.0, sr.center().y - g.size().y / 2.0), g, t.text_dim);
     }
@@ -142,7 +159,7 @@ fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, sr: Rect
 }
 
 /// The filter icon beside the search field, with the active-filter badge.
-fn filter_button(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, sr: Rect) {
+pub(crate) fn filter_button(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, sr: Rect) {
     // filter icon right of the search field
     let fr = Rect::from_center_size(pos2(sr.right() + 22.0, sr.center().y), vec2(28.0, 28.0));
     let fresp = ui.interact(fr, egui::Id::unique("filter-btn"), Sense::click());
@@ -199,6 +216,11 @@ fn right_icons(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, full: Rec
         ("import", Icon::Plus, import_tip.as_str(), "file.addPhotos"),
         ("bell", Icon::Bell, "Activity", "panel.activity"),
     ] {
+        if app.ui.workflow.is_some()
+            && (matches!(id, "import" | "share") || ui.ctx().content_rect().width() < 760.0 && matches!(id, "discord" | "help"))
+        {
+            continue;
+        }
         let warn = id == "cloud" && unsaved.is_some();
         if id == "cloud" && !warn {
             continue;

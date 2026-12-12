@@ -395,6 +395,8 @@ LightCraft is young and moving fast: **alpha**. **Where we honestly stand** (det
 
 ## Quick start
 
+The default window has Library and Develop workspaces. See [the workspace guide](docs/default-workspace.md) for switching, culling and editing.
+
 Workspace builds, including the desktop, web and CLI applications, require Rust 1.95 or newer.
 
 ```sh

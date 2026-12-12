@@ -239,6 +239,20 @@ fn sync(workspace: &mut Workspace, app: &crate::LightcraftApp) -> Result<(), Str
     set_visible(workspace, Panel::Presets, app.ui.presets)
 }
 
+/// Only the stock columns may give up space automatically when comparing photos.
+pub(crate) fn standard_columns(app: &crate::LightcraftApp, workspace: &Workspace) -> bool {
+    if app.ui.presets || workspace.locked || !workspace.layout.floating.is_empty() {
+        return false;
+    }
+    let mut standard = from_ui(app);
+    // After switching modes the preference flags already describe the incoming
+    // window width, while the dock still describes its previous frame.
+    [Panel::Library, Panel::Tools, Panel::Presets]
+        .into_iter()
+        .all(|panel| set_visible(&mut standard, panel, workspace.layout.contains(&panel)).is_ok())
+        && standard.layout == workspace.layout
+}
+
 fn publish_visibility(app: &mut crate::LightcraftApp, workspace: &Workspace) {
     app.ui.left_panel = workspace.layout.contains(&Panel::Library);
     app.ui.presets = workspace.layout.contains(&Panel::Presets);
@@ -340,6 +354,39 @@ fn command_impl(app: &mut crate::LightcraftApp, reset: bool, params: &Value, ren
     Ok(json!({"docking": app.ui.docking}))
 }
 
+fn draw_panel(app: &mut crate::LightcraftApp, ui: &mut egui::Ui, panel: Panel, canvas: &mut Option<egui::Ui>, secondary: bool) {
+    match panel {
+        Panel::Canvas => {
+            let child = ui.new_child(egui::UiBuilder::new().id_salt("photo-view").max_rect(ui.max_rect()));
+            crate::widgets::announce_region(&child, egui::accesskit::Role::Main, crate::i18n::tr(Panel::Canvas.label()));
+            *canvas = Some(child);
+        }
+        Panel::Library => {
+            crate::widgets::announce_region(ui, egui::accesskit::Role::Navigation, crate::i18n::tr(Panel::Library.label()));
+            crate::widgets::register(ui, "panel:left_panel", ui.max_rect());
+            crate::workspace::footer(app, ui, true);
+            if crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop) {
+                crate::workspace::navigator(app, ui);
+            }
+            if crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop) {
+                crate::workspace::develop_shelf(app, ui);
+            } else {
+                crate::panels::left::show(app, ui);
+            }
+        }
+        Panel::Tools => {
+            crate::widgets::announce_region(ui, egui::accesskit::Role::Complementary, crate::i18n::tr(Panel::Tools.label()));
+            crate::widgets::register(ui, "panel:right_panel", ui.max_rect());
+            crate::workspace::footer(app, ui, false);
+            crate::panels::right::show(app, ui, secondary);
+        }
+        Panel::Presets => {
+            crate::widgets::announce_region(ui, egui::accesskit::Role::Complementary, crate::i18n::tr(Panel::Presets.label()));
+            crate::panels::presets::show(app, ui);
+        }
+    }
+}
+
 /// Draw the docked workspace: restore or fall back from an invalid layout, sync panel
 /// visibility, render the panels and the current view in the canvas, then apply the docking
 /// actions. If the layout changed during the pass, any in-flight dock drag is cancelled and the
@@ -394,39 +441,49 @@ pub fn show(app: &mut crate::LightcraftApp, ui: &mut egui::Ui) {
     style.font = t.font(12.0);
     // Tool and preset panels publish hover previews before the photo consumes them.
     let mut canvas = None;
-    let output = DockArea::new(egui::Id::unique("lightcraft-docking")).locked(workspace.locked).show_with_limits(
-        ui,
-        &workspace.layout,
-        &style,
-        |panel| crate::i18n::tr(panel.label()).into(),
-        permissions,
-        panel_limits,
-        |ui, panel| match panel {
-            Panel::Canvas => {
-                let child = ui.new_child(egui::UiBuilder::new().id_salt("photo-view").max_rect(ui.max_rect()));
-                crate::widgets::announce_region(&child, egui::accesskit::Role::Main, crate::i18n::tr(Panel::Canvas.label()));
-                canvas = Some(child);
-            }
-            Panel::Library => {
-                crate::widgets::announce_region(ui, egui::accesskit::Role::Navigation, crate::i18n::tr(Panel::Library.label()));
-                crate::widgets::register(ui, "panel:left_panel", ui.max_rect());
-                crate::panels::left::show(app, ui);
-            }
-            Panel::Tools => {
-                crate::widgets::announce_region(ui, egui::accesskit::Role::Complementary, crate::i18n::tr(Panel::Tools.label()));
-                crate::widgets::register(ui, "panel:right_panel", ui.max_rect());
-                crate::panels::right::show(app, ui);
-            }
-            Panel::Presets => {
-                crate::widgets::announce_region(ui, egui::accesskit::Role::Complementary, crate::i18n::tr(Panel::Presets.label()));
-                crate::panels::presets::show(app, ui);
-            }
-        },
-    );
+    // At large text sizes the native viewport may be only 500 egui points wide.
+    // Let the photo fit the remaining space before clipping the edit controls.
+    let canvas_min = if app.ui.workflow.is_some() && app.ui.right != crate::state::RightPanel::None {
+        (ui.available_width() - crate::state::RIGHT_WIDTH.min - 8.0).clamp(style.min_pane, crate::state::MIN_PHOTO_WIDTH)
+    } else {
+        crate::state::MIN_PHOTO_WIDTH
+    };
+    let plain = app.ui.workflow.is_some() && !crate::workspace::arranging(&app.ui) && standard_columns(app, &workspace);
+    let actions = if plain {
+        crate::workspace::standard_layout(app, ui, |app, ui, panel, secondary| draw_panel(app, ui, panel, &mut canvas, secondary));
+        Vec::new()
+    } else {
+        DockArea::new(egui::Id::unique("lightcraft-docking"))
+            .locked(workspace.locked)
+            .show_with_limits(
+                ui,
+                &workspace.layout,
+                &style,
+                |panel| crate::i18n::tr(panel.label()).into(),
+                permissions,
+                |panel| {
+                    let mut limits = panel_limits(panel);
+                    if *panel == Panel::Canvas {
+                        limits.min.x = canvas_min;
+                    }
+                    limits
+                },
+                |ui, panel| draw_panel(app, ui, *panel, &mut canvas, false),
+            )
+            .actions
+    };
     if let Some(mut canvas) = canvas {
         let ui = &mut canvas;
-        crate::panels::bottombar::show(app, ui);
-        let bg = if matches!(
+        if let Some(mode) = crate::workspace::mode(&app.ui) {
+            crate::workspace::console(app, ui, mode);
+        } else {
+            crate::panels::bottombar::show(app, ui);
+        }
+        let bg = if app.ui.workflow.is_some() && matches!(app.ui.view, crate::state::ViewMode::PhotoGrid | crate::state::ViewMode::SquareGrid) {
+            t.grid_bg
+        } else if app.ui.workflow.is_some() {
+            crate::workspace::material::surround(ui)
+        } else if matches!(
             app.ui.view,
             crate::state::ViewMode::Detail | crate::state::ViewMode::Compare | crate::state::ViewMode::Survey | crate::state::ViewMode::Reference
         ) {
@@ -435,13 +492,16 @@ pub fn show(app: &mut crate::LightcraftApp, ui: &mut egui::Ui) {
             t.grid_bg
         };
         crate::panels::compare::prepare(app);
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(bg)).show(ui, |ui| match app.ui.view {
-            crate::state::ViewMode::PhotoGrid | crate::state::ViewMode::SquareGrid => crate::panels::grid::show(app, ui),
-            crate::state::ViewMode::Detail => crate::panels::detail::show(app, ui),
-            crate::state::ViewMode::Compare => crate::panels::compare::show_compare(app, ui),
-            crate::state::ViewMode::Survey => crate::panels::compare::show_survey(app, ui),
-            crate::state::ViewMode::Reference => crate::panels::compare::show_reference(app, ui),
-            crate::state::ViewMode::People => crate::panels::people::show(app, ui),
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(bg)).show(ui, |ui| {
+            match app.ui.view {
+                crate::state::ViewMode::PhotoGrid | crate::state::ViewMode::SquareGrid => crate::panels::grid::show(app, ui),
+                crate::state::ViewMode::Detail => crate::panels::detail::show(app, ui),
+                crate::state::ViewMode::Compare => crate::panels::compare::show_compare(app, ui),
+                crate::state::ViewMode::Survey => crate::panels::compare::show_survey(app, ui),
+                crate::state::ViewMode::Reference => crate::panels::compare::show_reference(app, ui),
+                crate::state::ViewMode::People => crate::panels::people::show(app, ui),
+            }
+            crate::workspace::overlay(app, ui);
         });
     }
 
@@ -457,7 +517,7 @@ pub fn show(app: &mut crate::LightcraftApp, ui: &mut egui::Ui) {
     if stale {
         return;
     }
-    for action in output.actions {
+    for action in actions {
         if let Err(error) = serde_json::to_value(action)
             .map_err(|error| error.to_string())
             .and_then(|action| command_impl(app, false, &json!({"action": action}), true))

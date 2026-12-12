@@ -35,12 +35,15 @@ fn scroll_salt(panel: RightPanel) -> (&'static str, RightPanel) {
     ("right-scroll", panel)
 }
 
-pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, secondary: bool) {
     let t = Tokens::get(ui.ctx());
     let frame = egui::Frame::NONE.fill(t.chrome).stroke(egui::Stroke::new(1.0, t.divider));
     frame.show(ui, |ui| {
         // the bursts are the view's, not a photo's: they are there without a selection
         if app.ui.right == RightPanel::Bursts {
+            if app.ui.workflow.is_some() {
+                crate::workspace::inspector(app, ui);
+            }
             super::bursts::show(app, ui);
             return;
         }
@@ -72,12 +75,26 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             return;
         };
         // the Edit panel's histogram stays above its sliders as they scroll (#2679)
-        if app.ui.right == RightPanel::Edit && app.ui.histogram {
+        if (app.ui.right == RightPanel::Edit
+            || (app.ui.workflow.is_some() && app.ui.right == RightPanel::Info)
+            || crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop) && app.ui.right.is_edit_tool())
+            && app.ui.histogram
+        {
             ui.spacing_mut().item_spacing.y = 0.0;
-            super::edit::histogram(app, ui, id);
+            if app.ui.workflow.is_some() {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 0 })
+                    .show(ui, |ui| super::edit::histogram(app, ui, id));
+            } else {
+                super::edit::histogram(app, ui, id);
+            }
+        }
+        if app.ui.workflow.is_some() {
+            crate::workspace::inspector(app, ui);
         }
         // each panel keeps its own scroll position: Edit is where it was after Masking or Crop
-        let mut area = egui::ScrollArea::vertical().id_salt(scroll_salt(app.ui.right)).auto_shrink([false, false]);
+        let inspector = if secondary && app.ui.right == RightPanel::Profiles { RightPanel::Edit } else { app.ui.right };
+        let mut area = egui::ScrollArea::vertical().id_salt(scroll_salt(inspector)).auto_shrink([false, false]);
         if let Some(offset) = held {
             area = area.vertical_scroll_offset(offset);
         }
@@ -92,11 +109,12 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         });
         let scrolled = area.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            match app.ui.right {
+            match inspector {
                 RightPanel::Edit => super::edit::show(app, ui, id),
                 RightPanel::Profiles => super::profiles::show(app, ui, id),
                 RightPanel::Crop => crop(app, ui, id),
                 RightPanel::Remove => remove(app, ui, id),
+                RightPanel::Masking if secondary => super::masking::panel(app, ui, id, true),
                 RightPanel::Masking => super::masking::show(app, ui, id),
                 RightPanel::RedEye => red_eye(app, ui, id),
                 RightPanel::Info => info(app, ui, id),
@@ -172,7 +190,12 @@ pub fn label_row(ui: &mut egui::Ui, label: &str, value: &str) {
 }
 
 fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 6 }).show(ui, add);
+    let margin = if crate::workspace::in_workspace(ui.ctx()) {
+        egui::Margin::symmetric(13, 8)
+    } else {
+        egui::Margin { left: 24, right: 22, top: 6, bottom: 6 }
+    };
+    egui::Frame::NONE.inner_margin(margin).show(ui, add);
 }
 
 #[cfg(test)]

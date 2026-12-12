@@ -341,6 +341,9 @@ fn keyboard_owned(app: &LightcraftApp, ctx: &egui::Context) -> bool {
         return ctx.input(|input| input.key_pressed(Key::Escape))
             && app.widgets.iter().any(|(widget, _)| widget.starts_with("sliderField:") && crate::text_field::was_editing(ctx, widget));
     }
+    if crate::workspace::photo_has_focus(app, ctx) {
+        return ctx.input(|i| i.key_pressed(Key::Tab) || i.key_pressed(Key::Enter));
+    }
     // a selected slider keeps its arrow keys; everything else is a shortcut
     if crate::widgets::slider_has_focus(ctx) {
         return ctx.input(|input| [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown].iter().any(|key| input.key_pressed(*key)));
@@ -386,9 +389,28 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
     if app.recording_shortcut.is_none() && app.ui.name_edit.is_none() && crate::panels::person::handle_bulk_key(app, ctx) {
         return;
     }
+    if app.recording_shortcut.is_none() && app.ui.name_edit.is_none() && crate::workspace::escape(app, ctx) {
+        return;
+    }
     // don't steal keys from text fields or from the keymap editor recording a shortcut
     if keyboard_owned(app, ctx) || app.recording_shortcut.is_some() || app.ui.name_edit.is_some() {
         return;
+    }
+    if app.ui.workflow.is_some() && !egui::Popup::is_any_open(ctx) && !app.ui.fullscreen {
+        let action = match app.ui.view {
+            crate::state::ViewMode::Compare if !over_slider(app, ctx) => Some((Key::ArrowUp, "compare.makeSelect")),
+            crate::state::ViewMode::Survey if app.session.selection.ids.len() > 1 => Some((Key::Slash, "workspace.removeCandidate")),
+            _ => None,
+        };
+        if let Some((key, cmd)) = action
+            && !saved_keys(&app.ui.settings.keymap).any(|(_, k)| k == (Modifiers::NONE, key))
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key))
+        {
+            if let Err(e) = app.run(cmd, json!({})) {
+                app.toast_error(ctx, e);
+            }
+            return;
+        }
     }
     let (mut fire, aliased, h_press) = pressed_commands(app, ctx);
     // Shift+Tab is also egui's "focus the previous widget", decided when the pass began and without
@@ -529,6 +551,13 @@ fn fixed_photo_keys(i: &egui::InputState, native: &dyn Fn(&str) -> bool, taken: 
 /// Rating/flag/label keys: in Compare/Survey they act on the active photo only; `advance` (Shift+key) or
 /// Auto Advance then moves on (next candidate in Compare, next photo elsewhere).
 fn cull(app: &mut LightcraftApp, id: &str, mut params: serde_json::Value, advance: bool) {
+    if app.ui.workflow.is_some() {
+        if let Err(error) = crate::workspace::mark(app, id, params, advance) {
+            let ctx = app.tasks.repaint.clone().unwrap_or_default();
+            app.toast_error(&ctx, error);
+        }
+        return;
+    }
     use crate::panels::compare;
     compare::target_active(app, &mut params);
     let was = app.session.active();
@@ -670,13 +699,13 @@ fn fire_grid_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool 
         }
     } else if let Some(step) = f.strip_prefix("grid:extend:") {
         extend_selection(app, step.parse::<i64>().unwrap_or(0));
-    } else if compare::culling(app)
+    } else if (compare::culling(app) || crate::workspace::review::developing_group(app))
         && (matches!(f, "library.next" | "library.previous") || (matches!(f, "library.down" | "library.up") && !over_slider(app, ctx)))
     {
         // ↑ / ↓ step like → / ←: run as the grid's Photo Below / Above, they would leave one photo
         // of the survey (or the pair) selected (issue #3640)
         let d = if matches!(f, "library.next" | "library.down") { 1 } else { -1 };
-        let _ = if app.ui.view == crate::state::ViewMode::Compare { compare::compare_step(app, d) } else { compare::survey_step(app, d) };
+        let _ = app.run(if d == 1 { "workspace.next" } else { "workspace.previous" }, json!({}));
     } else {
         return false;
     }
