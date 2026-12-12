@@ -18,6 +18,19 @@ pub use view::{
     ToolOverlay, ViewMode, Zoom,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClippingSide {
+    Shadows,
+    Highlights,
+}
+
+impl UiState {
+    pub(crate) fn clipping_enabled(&self, side: ClippingSide) -> bool {
+        self.show_clipping && self.clipping_side.is_none_or(|active| active == side)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
@@ -102,6 +115,9 @@ pub struct UiState {
     /// Solo Mode (`view.soloSections`): opening one Edit section closes the others.
     pub single_panel: bool,
     pub show_clipping: bool,
+    /// With warnings enabled, None shows both ends of the histogram.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clipping_side: Option<ClippingSide>,
     pub histogram: bool,
     /// Soft proofing (S in the loupe): render as `proof` would hold the photo.
     pub soft_proof: bool,
@@ -583,6 +599,7 @@ impl Default for UiState {
             open_flyouts: vec![],
             single_panel: false,
             show_clipping: false,
+            clipping_side: None,
             histogram: true,
             soft_proof: false,
             proof: lightcraft_engine::pipeline::Proof { dest_warning: false, ..Default::default() },

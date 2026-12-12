@@ -1301,7 +1301,11 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings) -> lightcra
     }
     // Clipping warnings (J): clipped highlights red, clipped shadows blue, on the photo itself
     if app.ui.show_clipping {
-        return Overlay::ClipWarnings;
+        return match app.ui.clipping_side {
+            Some(crate::state::ClippingSide::Shadows) => Overlay::ShadowWarning,
+            Some(crate::state::ClippingSide::Highlights) => Overlay::HighlightWarning,
+            None => Overlay::ClipWarnings,
+        };
     }
     Overlay::None
 }

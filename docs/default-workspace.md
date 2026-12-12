@@ -19,6 +19,7 @@ LightCraft opens a new library in a photo grid. The title bar identifies the lib
 
 The title shows the active file and camera. The left shelf stacks Navigator, searchable Presets, Versions, History and Albums above the copy and paste controls. The right column keeps the histogram and capture settings above Adjust, Crop, Remove and Mask. White balance precedes exposure. Undo, Redo and Reset stay at the foot of the column while the controls scroll. The shelf folds automatically in narrow windows. **Tools** also provides the additional panels and the option to float the inspector or dock it beside the image again. **R** opens Crop. Existing keyboard customizations take precedence over workspace defaults.
 
+- In the histogram, toggle the left eye for clipped shadows and the right eye for clipped highlights. Press **J** to clear active warnings or show both when off.
 - Click a detail in **Navigator** to zoom to that point. Drag the outlined area to pan. Click the scale to switch between Fit and 100%. If the shelf or Navigator is closed, the overview appears on the photo when zoomed in.
 - In **Presets**, click the star on a row to save or remove a favorite without applying the preset. Click the star beside the search field to show only favorites. Search matches preset and group names. Clearing the search restores the groups you had open.
 - Open the browser beside **Profile** to compare two columns of previews. Hover to try a profile, click to apply it and keep using the global controls on the right. **Done** closes the browser.

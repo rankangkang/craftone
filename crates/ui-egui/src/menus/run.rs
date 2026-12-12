@@ -190,6 +190,26 @@ fn bool_param(command: &str, p: &Value, key: &str) -> Result<Option<bool>, Strin
 }
 
 /// What Shift+H says it switched to (the pins themselves may be off screen).
+fn toggle_clipping(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
+    use crate::state::ClippingSide::{Highlights, Shadows};
+    let ui = &mut app.ui;
+    let mut low = ui.clipping_enabled(Shadows);
+    let mut high = ui.clipping_enabled(Highlights);
+    match p.get("side").map(Value::as_str) {
+        Some(Some("shadows")) => low = !low,
+        Some(Some("highlights")) => high = !high,
+        None => (low, high) = (!ui.show_clipping, !ui.show_clipping),
+        _ => return Err("view.clipping: side must be shadows or highlights".into()),
+    }
+    ui.show_clipping = low || high;
+    ui.clipping_side = match (low, high) {
+        (true, false) => Some(Shadows),
+        (false, true) => Some(Highlights),
+        _ => None,
+    };
+    Ok(json!({"shadows":low,"highlights":high}))
+}
+
 fn tool_overlay_toast(mode: crate::state::ToolOverlay) -> String {
     use crate::state::ToolOverlay;
     crate::i18n::tr(match mode {
@@ -913,10 +933,7 @@ fn ui_commands_5(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.zoom_anim = false;
             Ok(json!({"zoom": zoom, "pan": pan}))
         }
-        "view.clipping" => {
-            app.ui.show_clipping = !app.ui.show_clipping;
-            Ok(Value::Null)
-        }
+        "view.clipping" => toggle_clipping(app, p),
         "view.visualizeHdr" => {
             // {on?}; no params toggles. Shown on photos edited in HDR (see `develop.hdr`).
             app.ui.hdr_visualize = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.hdr_visualize);

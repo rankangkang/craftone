@@ -436,6 +436,7 @@ Use `engine.execute` for the following registered UI commands. Inspect `ui.workf
 
 | Command | Effect |
 | --- | --- |
+| `view.clipping` | With `side` set to `shadows` or `highlights`, toggle just that warning. Without a side, clear active warnings or enable both. Returns both flags. |
 | `workspace.library` | Return to the previous Library view and its panel arrangement. |
 | `workspace.loupe` | Open Library on a single photo. |
 | `workspace.develop`, `workspace.editActive` | Open Develop on the current photo. Fails without an active photo. |

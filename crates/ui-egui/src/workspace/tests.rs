@@ -708,3 +708,23 @@ fn invalid_readouts_cannot_clamp_a_batch_or_steal_focus_on_tab() {
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(values(&h), before);
 }
+
+#[test]
+fn histogram_corners_choose_independent_warnings_and_j_clears_them() {
+    use lightcraft_pipeline::Overlay;
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    let d = app.session.develop_of(app.session.active().unwrap()).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    h.step();
+    for (button, expected) in [("shadows", Overlay::ShadowWarning), ("highlights", Overlay::ClipWarnings), ("shadows", Overlay::HighlightWarning)] {
+        request(&mut h, "ui.clickWidget", json!({"id":format!("histogram:{button}")}));
+        assert_eq!(crate::panels::detail::view_overlay(&h.app, &d), expected);
+    }
+    for expected in [Overlay::None, Overlay::ClipWarnings] {
+        request(&mut h, "ui.key", json!({"key":"J"}));
+        assert_eq!(crate::panels::detail::view_overlay(&h.app, &d), expected);
+    }
+    assert!(h.app.run("view.clipping", json!({"side":"unknown"})).is_err());
+    assert_eq!(crate::panels::detail::view_overlay(&h.app, &d), Overlay::ClipWarnings);
+}
