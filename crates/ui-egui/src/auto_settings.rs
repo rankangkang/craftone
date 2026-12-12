@@ -60,16 +60,13 @@ impl Prepared {
                 }
             };
             let info = source.info_or(input.info);
-            let auto = lightcraft_pipeline::auto::auto_tone(&source.image, &info, &input.settings);
+            let Some(auto) = lightcraft_pipeline::auto::estimate_tone(&source.image, &info, &input.settings) else {
+                failed.get_or_insert_with(|| "No measurable light in this crop. Settings unchanged.".into());
+                skipped += 1;
+                continue;
+            };
             let mut develop = (*input.settings).clone();
-            develop.light.exposure = auto.exposure;
-            develop.light.contrast = auto.contrast;
-            develop.light.highlights = auto.highlights;
-            develop.light.shadows = auto.shadows;
-            develop.light.whites = auto.whites;
-            develop.light.blacks = auto.blacks;
-            develop.color.vibrance = auto.vibrance;
-            develop.color.saturation = auto.saturation;
+            lightcraft_pipeline::auto::apply_tone(&mut develop, auto);
             settings.push((input.id, input.settings, develop));
             if let Some(p) = progress {
                 p.progress(i as u64 + 1, total);
@@ -90,7 +87,12 @@ fn apply(app: &mut LightcraftApp, completed: Completed) -> Result<usize, String>
     if app.session.library_generation() != completed.library || app.session.commits() != completed.commits || moved {
         return Err("Auto Settings was not applied because the library changed; try again".into());
     }
-    let ops: Vec<Op> = completed.settings.into_iter().filter_map(|(id, _, d)| app.session.develop_op(id, d, "Auto")).collect();
+    let ops: Vec<Op> = completed
+        .settings
+        .into_iter()
+        .filter(|(_, before, d)| **before != *d)
+        .filter_map(|(id, _, d)| app.session.develop_op(id, d, "Auto"))
+        .collect();
     if !ops.is_empty() {
         // through the command wrapper, so sidecars and the durable save follow as for any edit
         app.session
@@ -117,7 +119,9 @@ pub(crate) fn command(app: &mut LightcraftApp, params: &Value) -> Result<Value, 
         move |progress| prepared.run(Some(&progress)),
         |app, ctx, result| match result.and_then(|done| apply(app, done)) {
             Ok(0) => app.toast(ctx, crate::i18n::tr("Auto Settings").to_owned()),
-            Ok(skipped) => app.toast(ctx, format!("{}: {skipped} photo(s) could not be read", crate::i18n::tr("Auto Settings"))),
+            Ok(skipped) => {
+                app.toast(ctx, crate::i18n::tr_format!("Auto Settings skipped {count} photos that could not be analyzed.", count = skipped))
+            }
             Err(error) => app.toast(ctx, error),
         },
     )?;

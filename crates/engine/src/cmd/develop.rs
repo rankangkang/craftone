@@ -670,44 +670,48 @@ pub fn specs() -> Vec<CommandSpec> {
             if let Some(id) = ids.iter().find(|id| s.catalog.photo(**id).is_none()) {
                 return Err(bad(C, format!("no such photo: {}", id.0)));
             }
-            let mut first: Option<Value> = None;
-            let mut ops: Vec<Op> = Vec::new();
-            let mut failed = None;
+            let mut first = None;
+            let mut ops = vec![];
+            let mut skipped = Vec::new();
+            let mut failure = None;
             for id in ids {
-                // a photo that can't be read (offline, no decoder) is left out, not the whole selection
                 let src = match s.source_now(id, SourceLevel::Thumb) {
                     Ok(src) => src,
                     Err(e) => {
-                        failed.get_or_insert(e);
+                        failure.get_or_insert(e);
+                        skipped.push(json!({"photo":id,"reason":"unavailable"}));
                         continue;
                     }
                 };
-                let info = s.source_info(id);
                 let d = s.develop_of(id).unwrap_or_default();
-                let a = lightcraft_pipeline::auto::auto_tone(&src, &info, &d);
-                if first.is_none() {
-                    first = Some(serde_json::to_value(a).unwrap_or_default());
-                }
-                let mut nd = (*d).clone();
-                nd.light.exposure = a.exposure;
-                nd.light.contrast = a.contrast;
-                nd.light.highlights = a.highlights;
-                nd.light.shadows = a.shadows;
-                nd.light.whites = a.whites;
-                nd.light.blacks = a.blacks;
-                nd.color.vibrance = a.vibrance;
-                nd.color.saturation = a.saturation;
-                if let Some(op) = s.develop_op(id, nd, "Auto") {
+                let Some(a) = lightcraft_pipeline::auto::estimate_tone(&src, &s.source_info(id), &d) else {
+                    failure.get_or_insert_with(|| "No measurable light in this crop. Settings unchanged.".into());
+                    skipped.push(json!({"photo":id,"reason":"noLight"}));
+                    continue;
+                };
+                first.get_or_insert(a);
+                let mut next = (*d).clone();
+                lightcraft_pipeline::auto::apply_tone(&mut next, a);
+                if next != *d
+                    && let Some(op) = s.develop_op(id, next, "Auto")
+                {
                     ops.push(op);
                 }
             }
-            if let (None, Some(e)) = (&first, failed) {
-                return Err(bad(C, e));
+            if first.is_none()
+                && let Some(error) = failure
+            {
+                return Err(bad(C, error));
+            }
+            let mut result = json!(first);
+            if result.is_object() {
+                result["changed"] = json!(ops.len());
+                result["skipped"] = json!(skipped);
             }
             if !ops.is_empty() {
                 s.commit("Auto", Op::Batch { ops })?;
             }
-            Ok(first.unwrap_or_default())
+            Ok(result)
         }),
         cmd!(
             "develop.wb",

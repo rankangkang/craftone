@@ -680,3 +680,26 @@ fn targeted_read_cannot_overwrite_a_newer_edit_or_another_photo() {
     s.begin_interaction("Pick").unwrap();
     assert!(read.lock(&mut s).is_err());
 }
+
+#[test]
+fn auto_skips_black_frames_and_repeating_an_estimate_preserves_history() {
+    use crate::media::SourceLevel;
+    let mut s = crate::Session::with_demo();
+    let id = s.active().unwrap();
+    s.media.insert(id, SourceLevel::Thumb, std::sync::Arc::new(lightcraft_raster::Rgb32f::new(64, 48)));
+    let before = s.develop_of(id).unwrap();
+    let count = s.commits();
+    assert!(s.execute("develop.auto", &serde_json::json!({"ids":[id]})).is_err());
+    assert_eq!(s.commits(), count);
+    let other = s.catalog.photos().find(|p| p.id != id).unwrap().id;
+    let p = serde_json::json!({"ids":[id,other]});
+    let r = s.execute("develop.auto", &p).unwrap();
+    assert_eq!(r["skipped"][0]["photo"], serde_json::json!(id));
+    assert_eq!(r["skipped"][0]["reason"], "noLight");
+    assert_eq!(r["changed"], 1);
+    let applied = s.develop_of(other).unwrap();
+    assert_eq!(s.execute("develop.auto", &p).unwrap()["changed"], 0);
+    assert_eq!(s.commits(), count + 1);
+    assert_eq!(s.develop_of(id).unwrap(), before);
+    assert_eq!(s.develop_of(other).unwrap(), applied);
+}

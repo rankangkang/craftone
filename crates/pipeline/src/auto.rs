@@ -64,7 +64,11 @@ impl Distribution {
 /// toward grey, so high-key and low-key scenes keep their character. A bright tail
 /// limits positive exposure, independently of the shadow correction.
 pub fn auto_tone(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> AutoTone {
-    let mut tone = AutoTone {
+    estimate_tone(src, info, s).unwrap_or_else(|| current_tone(s))
+}
+
+fn current_tone(s: &DevelopSettings) -> AutoTone {
+    AutoTone {
         exposure: s.light.exposure,
         contrast: s.light.contrast,
         highlights: s.light.highlights,
@@ -73,12 +77,20 @@ pub fn auto_tone(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> AutoTo
         blacks: s.light.blacks,
         vibrance: s.color.vibrance,
         saturation: s.color.saturation,
-    };
+    }
+}
+
+/// No valid light distribution means no suggestion, not a successful edit.
+pub fn estimate_tone(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> Option<AutoTone> {
+    if src.width == 0 || src.height == 0 {
+        return None;
+    }
+    let mut tone = current_tone(s);
     let mut image = crop(src, info, s);
-    let Some(dist) = Distribution::measure(&image, info, s) else { return tone };
+    let dist = Distribution::measure(&image, info, s)?;
     let [black, low, mid, high, white] = [0.005, 0.05, 0.5, 0.95, 0.995].map(|p| dist.at(p).max(-10.0));
     if white <= -10.0 {
-        return tone;
+        return None;
     }
     let spread = high - low;
     let centre = (mid * 2. + low + high) / 4.;
@@ -117,13 +129,33 @@ pub fn auto_tone(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> AutoTo
             blacks: tone.blacks,
             ..proxy.light
         };
-        if clipped(&proxy) > base + 0.005 {
-            tone.exposure = tone.exposure.min(0.);
-            tone.whites = tone.whites.min(0.);
-            tone.contrast = tone.contrast.min(0.);
+        // Try smaller positive gains before dropping the whole lift. Keep
+        // protective reductions and never use the previous six settings as input.
+        for fraction in [0.75, 0.5, 0.25, 0.] {
+            if clipped(&proxy) <= base + 0.005 {
+                break;
+            }
+            let attenuate = |v: f64, scale: f64| if v > 0. { (v * fraction * scale).round() / scale } else { v };
+            proxy.light.exposure = attenuate(tone.exposure, 100.);
+            proxy.light.whites = attenuate(tone.whites, 1.);
+            proxy.light.contrast = attenuate(tone.contrast, 1.);
         }
+        tone.exposure = proxy.light.exposure;
+        tone.whites = proxy.light.whites;
+        tone.contrast = proxy.light.contrast;
     }
-    tone
+    Some(tone)
+}
+
+/// Commit only the measured light controls. In particular, keep the user's
+/// exposure zones and colour settings even when a batch has mixed recipes.
+pub fn apply_tone(d: &mut DevelopSettings, tone: AutoTone) {
+    d.light.exposure = tone.exposure;
+    d.light.contrast = tone.contrast;
+    d.light.highlights = tone.highlights;
+    d.light.shadows = tone.shadows;
+    d.light.whites = tone.whites;
+    d.light.blacks = tone.blacks;
 }
 
 /// A normal editable luminance range, in precisely the EV scale of masks::evaluate.
