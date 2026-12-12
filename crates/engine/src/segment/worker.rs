@@ -50,6 +50,7 @@ pub enum Kind {
     /// Load the model and encode the photo (so the first click is fast).
     Prepare,
     Clicks(Vec<lightcraft_segment::Click>),
+    BoxPrompt([f32; 4], Vec<lightcraft_segment::Click>),
     Text(String),
     People,
     /// The photo's subject among its people and animals (`Sam3::segment_subject`); `focus`: where
@@ -601,6 +602,9 @@ fn remote_job(state: &mut State, shared: &Shared, job: &mut Job, endpoint: &str)
         Kind::Text(text) => Operation::Text(text),
         Kind::People => return Err("Individual people require the local model. The remote worker only returns one selection.".into()),
         Kind::Subject { focus } => Operation::Subject(focus.map(|(x, y)| [x, y])),
+        Kind::BoxPrompt(bounds, clicks) => {
+            Operation::BoxPrompt { bounds, clicks: clicks.iter().map(|c| [c.x, c.y, if c.positive { 1. } else { 0. }]).collect() }
+        }
         Kind::Clicks(clicks) => Operation::Clicks(clicks.iter().map(|c| [c.x, c.y, if c.positive { 1.0 } else { 0.0 }]).collect()),
         Kind::Detail { prompt, region: r } => {
             region = Some(r);
@@ -629,6 +633,9 @@ fn remote_job(state: &mut State, shared: &Shared, job: &mut Job, endpoint: &str)
     let input = if region.is_some() || client.key != Some(job.key) { render(job)? } else { Input { rgb: Vec::new(), w: 0, h: 0 } };
     let request = Request { width: input.w, height: input.h, temporary: region.is_some(), operation };
     let logits = client.request(&request, &input.rgb)?;
+    if matches!(request.operation, Operation::BoxPrompt { .. }) && !logits.as_ref().is_some_and(|v| v.iter().any(|&l| l > 0.0625)) {
+        return Err("No object found in this rectangle.".into());
+    }
     if region.is_none() {
         client.key = Some(job.key);
     }
@@ -651,6 +658,14 @@ fn run_job(state: &mut State, shared: &Shared, job: &mut Job, failed: Option<&st
         Kind::Prepare => {
             encoded(state, shared, job, failed)?;
             Ok(None)
+        }
+        Kind::BoxPrompt(bounds, clicks) => {
+            let (m, enc) = encoded(state, shared, job, failed)?;
+            let p = m.segment_object(enc, &clicks, Some(bounds))?;
+            if !p.logits.iter().any(|&l| l > 0.0625) {
+                return Err(Failure::Other("No object found in this rectangle.".into()));
+            }
+            Ok(Some(SegMask::from_logits(side, &p.logits)))
         }
         Kind::Clicks(clicks) => {
             let (m, enc) = encoded(state, shared, job, failed)?;
@@ -776,6 +791,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let (jtx, jrx) = mpsc::channel();
         let clicks = |n: usize| Tag::Clicks {
+            bounds: None,
+            stamp: (0, 0),
             photo: lightcraft_catalog::PhotoId(1),
             mask: 1,
             comp: 0,

@@ -1232,6 +1232,9 @@ pub enum MaskShape {
     /// One object picked by clicks (SAM 3 point prompts): `hint` holds the clicks that include,
     /// `exclude` the ones that exclude; `seg` the segmentation computed from them.
     Object {
+        /// Optional single-object rectangle on the oriented photo.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bounds: Option<[f64; 4]>,
         hint: Vec<Point>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         exclude: Vec<Point>,

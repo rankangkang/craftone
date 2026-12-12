@@ -677,6 +677,22 @@ fn overlay_options(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 
 /// Controls for a range component: the selected range (two handles over a dark → light bar),
 /// Smoothness, and Show Luminance Map; colour ranges get Refine.
+fn object_bounds_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, bounds: Option<[f64; 4]>) {
+    let key = ui.make_persistent_id(("box-input", app.session.active(), app.session.active_mask, comp, bounds.map(|b| b.map(f64::to_bits))));
+    ui.collapsing(crate::i18n::tr("Object rectangle"), |ui| {
+        let mut r = ui.data(|d| d.get_temp::<[f64; 4]>(key)).or(bounds).unwrap_or([0.25, 0.25, 0.75, 0.75]);
+        for (v, label) in r.iter_mut().zip(["Left", "Top", "Right", "Bottom"]) {
+            ui.add(egui::Slider::new(v, 0.0..=1.0).fixed_decimals(3).text(crate::i18n::tr(label)));
+        }
+        ui.data_mut(|d| d.insert_temp(key, r));
+        if ui.add_enabled(r[0] < r[2] && r[1] < r[3], egui::Button::new(crate::i18n::tr("Select object"))).clicked()
+            && let Err(e) = app.run_typed("mask.objectBox", json!({"bounds":r,"component":comp}))
+        {
+            app.ai_error(ui.ctx(), e, Some(("object", "new")));
+        }
+    });
+}
+
 fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape: &MaskShape) {
     let t = Tokens::get(ui.ctx());
     let update = |app: &mut LightcraftApp, shape: MaskShape| {
@@ -783,6 +799,9 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
             }
         }
         MaskShape::Object { edge, .. } | MaskShape::Prompt { edge, .. } => {
+            if let MaskShape::Object { bounds, .. } = shape {
+                object_bounds_controls(app, ui, comp, *bounds);
+            }
             // Edge: how crisp the selection's border is (−100 hard … 0 as computed … 100 soft)
             let spec = ControlSpec {
                 id: "edge",
@@ -910,7 +929,7 @@ pub(crate) fn start_object(app: &mut LightcraftApp, ctx: &egui::Context, op: &st
     match r {
         Ok(_) => {
             app.ui.tool = "object".into();
-            app.toast(ctx, crate::i18n::tr("Click the object to select it · ⌥-click leaves a part out"));
+            app.toast(ctx, crate::i18n::tr("Click or drag a rectangle around an object · ⌥-click to exclude"));
         }
         Err(e) => app.ai_error(ctx, e, Some(("object", op))),
     }

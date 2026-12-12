@@ -165,7 +165,10 @@ fn remap(m: &mut Mask, fwd: &dyn Fn(Point) -> Point, back: &dyn Fn(Point) -> Poi
                     s.points.iter_mut().for_each(|p| *p = fwd(*p));
                 }
             }
-            MaskShape::Object { hint, exclude, seg, detail, .. } => {
+            MaskShape::Object { bounds, hint, exclude, seg, detail, .. } => {
+                if let Some(r) = bounds {
+                    *r = map_rect(*r, fwd);
+                }
                 hint.iter_mut().chain(exclude.iter_mut()).for_each(|p| *p = fwd(*p));
                 remap_segs(seg, detail, fwd, back);
             }
@@ -275,8 +278,25 @@ mod tests {
         SegMask::from_logits(SIDE, &l)
     }
 
+    #[test]
+    fn object_rectangle_and_refinement_turn_with_the_saved_mask() {
+        let p = Point::new(0.24, 0.31);
+        let mut m = mask(MaskShape::Object {
+            bounds: Some([0.1, 0.15, 0.38, 0.42]),
+            hint: vec![p],
+            exclude: vec![],
+            seg: Some(seg_at(p)),
+            detail: vec![],
+            edge: 0.,
+        });
+        turn(&mut m, Orientation::Rotate90);
+        let MaskShape::Object { bounds: Some([x0, y0, x1, y1]), hint, .. } = &m.components[0].shape else { panic!("lost rectangle") };
+        assert!(x0 < &hint[0].x && &hint[0].x < x1 && y0 < &hint[0].y && &hint[0].y < y1);
+        assert!(hint[0].x > 0.5 && hint[0].y < 0.5);
+    }
+
     fn object_at(p: Point) -> MaskShape {
-        MaskShape::Object { hint: vec![p], exclude: Vec::new(), seg: Some(seg_at(p)), detail: Vec::new(), edge: 0.0 }
+        MaskShape::Object { bounds: None, hint: vec![p], exclude: Vec::new(), seg: Some(seg_at(p)), detail: Vec::new(), edge: 0.0 }
     }
 
     /// The centre of what `s` selects (sampled on a fine grid).
@@ -354,6 +374,7 @@ mod tests {
         let mut m =
             mask(MaskShape::Radial { center: Point::new(f64::NAN, f64::INFINITY), rx: 0.1, ry: 0.1, angle: f64::NAN, feather: 0.0, invert: false });
         m.components.push(comp(MaskShape::Object {
+            bounds: None,
             hint: vec![Point::new(1e300, -1e300)],
             exclude: Vec::new(),
             seg: Some(SegMask { side: 1024, data: "not base64".into(), rect: Some([f64::NAN, 0.0, 2.0, -1.0]), grid: None }),
@@ -431,8 +452,14 @@ mod tests {
         for whole in [8.0f32, -8.0] {
             let detail = SegMask::from_logits_in(SIDE, &[8.0; SIDE * SIDE], [0.4, 0.4, 0.6, 0.6]);
             let coarse = SegMask::from_logits(SIDE, &[whole; SIDE * SIDE]);
-            let mut m =
-                mask(MaskShape::Object { hint: vec![Point::new(0.5, 0.5)], exclude: Vec::new(), seg: Some(coarse), detail: vec![detail], edge: 0.0 });
+            let mut m = mask(MaskShape::Object {
+                bounds: None,
+                hint: vec![Point::new(0.5, 0.5)],
+                exclude: Vec::new(),
+                seg: Some(coarse),
+                detail: vec![detail],
+                edge: 0.0,
+            });
             m.on_photo = false;
             attach(&mut m, &frame);
             let MaskShape::Object { detail, .. } = &m.components[0].shape else { panic!() };

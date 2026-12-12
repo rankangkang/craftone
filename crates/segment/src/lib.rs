@@ -81,6 +81,10 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+pub fn valid_bounds([x0, y0, x1, y1]: [f32; 4]) -> bool {
+    x0 >= 0. && y0 >= 0. && x1 <= 1. && y1 <= 1. && x0 < x1 && y0 < y1
+}
+
 /// Side of the square model input.
 pub const INPUT: usize = 1008;
 /// Side of the low-resolution masks the model predicts.
@@ -560,7 +564,18 @@ impl Sam3 {
 
     /// Segment one object from clicks (positions normalized to the image, 0..1).
     pub fn segment_clicks(&mut self, enc: &mut Encoded, clicks: &[Click]) -> Result<Prediction> {
-        if clicks.is_empty() {
+        self.segment_object(enc, clicks, None)
+    }
+
+    /// Single-object prompt in normalized photo coordinates. Bounds are `[left,top,right,bottom]`.
+    /// https://huggingface.co/docs/transformers/model_doc/sam3_tracker
+    pub fn segment_object(&mut self, enc: &mut Encoded, clicks: &[Click], bounds: Option<[f32; 4]>) -> Result<Prediction> {
+        if let Some(r) = bounds
+            && !valid_bounds(r)
+        {
+            return Err(Error::Model("invalid selection rectangle".into()));
+        }
+        if bounds.is_none() && clicks.is_empty() {
             return Err(Error::Model("no clicks".into()));
         }
         // the prompt grows with every click: the editor takes at most this many (the engine's `MAX_CLICKS`)
@@ -571,7 +586,7 @@ impl Sam3 {
         let tracker = self.tracker()?;
         let f = enc.tracker.as_ref().ok_or_else(|| Error::Model("tracker features".into()))?;
         // one click: SAM's three alternatives, best by predicted IoU; more: the single mask
-        let p = tracker.predict(f, clicks, clicks.len() == 1)?;
+        let p = tracker.predict(f, clicks, bounds, bounds.is_none() && clicks.len() == 1)?;
         Ok(Prediction { logits: p.logits, score: p.iou * sigmoid(p.object_score) })
     }
 

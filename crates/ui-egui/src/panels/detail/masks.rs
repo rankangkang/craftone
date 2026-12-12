@@ -245,7 +245,7 @@ pub(crate) fn component_pin(shape: &MaskShape) -> Option<Point> {
         MaskShape::Linear { start, end } => Some(Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0)),
         MaskShape::Brush { strokes } => strokes.iter().find(|s| !s.erase).and_then(|s| s.points.first()).copied(),
         MaskShape::Object { hint, seg, .. } => hint.first().copied().or_else(|| seg.as_ref().and_then(seg_center)),
-        MaskShape::Prompt { seg, .. } => seg.as_ref().and_then(seg_center),
+        MaskShape::Prompt { seg, .. } | MaskShape::People { seg, .. } => seg.as_ref().and_then(seg_center),
         _ => None,
     }
 }
@@ -659,6 +659,73 @@ fn own_pin_at(grips: &[(u32, usize, u8, Pos2)], active: Option<u32>, q: Pos2) ->
     active.is_some_and(|a| grips.iter().any(|g| g.0 == a && g.2 == 0 && g.3.distance(q) < 10.0))
 }
 
+// The displayed drag can cross a perspective or lens warp. Enclose the
+// mapped edges in the model's original-photo coordinates.
+fn box_on_photo(map: &CanvasMap, r: Rect) -> Option<[f64; 4]> {
+    let map = map.for_mask(true);
+    let mut b = [1_f64, 1., 0., 0.];
+    for i in 0..=16 {
+        let t = i as f32 / 16.;
+        let x = r.left() + t * r.width();
+        let y = r.top() + t * r.height();
+        for q in [pos2(x, r.top()), pos2(x, r.bottom()), pos2(r.left(), y), pos2(r.right(), y)] {
+            let n = map.norm(q);
+            if n.x.is_finite() && n.y.is_finite() {
+                b = [b[0].min(n.x), b[1].min(n.y), b[2].max(n.x), b[3].max(n.y)];
+            }
+        }
+    }
+    let b = b.map(|v| v.clamp(0., 1.));
+    (b[0] < b[2] && b[1] < b[3]).then_some(b)
+}
+
+#[test]
+fn object_rectangle_tracks_the_same_photo_region_across_zoom_and_pan() {
+    let f = lightcraft_pipeline::geometry::Frame::new(640, 320, &DevelopSettings::default(), true);
+    let select = |r: Rect| {
+        let map = CanvasMap::new(&f, r);
+        let a = map.screen(Point::new(0.3, 0.2));
+        let b = map.screen(Point::new(0.6, 0.7));
+        box_on_photo(&map, Rect::from_two_pos(b, a)).unwrap()
+    };
+    let a = select(Rect::from_min_size(pos2(10., 20.), vec2(320., 160.)));
+    let b = select(Rect::from_min_size(pos2(-250., -100.), vec2(1280., 640.)));
+    assert!(a.iter().zip(b).all(|(v, w)| (v - w).abs() < 1e-6));
+    assert!(a[0] < a[2] && a[1] < a[3]);
+}
+
+fn object_drag(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap) {
+    let id = resp.id.with(("object-box", app.session.active(), app.session.active_mask));
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        ui.data_mut(|d| d.insert_temp(id, origin));
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui.data_mut(|d| d.remove::<Pos2>(id));
+        return;
+    }
+    let end = resp.drag_stopped_by(egui::PointerButton::Primary);
+    let Some(origin) = ui.data_mut(|d| if end { d.remove_temp::<Pos2>(id) } else { d.get_temp::<Pos2>(id) }) else { return };
+    if !end && !resp.dragged_by(egui::PointerButton::Primary) {
+        return;
+    }
+    let Some(q) = resp.interact_pointer_pos() else { return };
+    let r = Rect::from_two_pos(origin, q).intersect(map.rect);
+    if r.width() < 2. || r.height() < 2. {
+        return;
+    }
+    let t = Tokens::get(ui.ctx());
+    ui.painter().rect_stroke(r, 0., Stroke::new(3., t.inset), StrokeKind::Inside);
+    ui.painter().rect_stroke(r, 0., Stroke::new(1.5, t.accent), StrokeKind::Inside);
+    if end
+        && let Some(bounds) = box_on_photo(map, r)
+        && let Err(e) = app.run_typed("mask.objectBox", json!({"bounds":bounds}))
+    {
+        app.ai_error(ui.ctx(), e, Some(("object", "new")));
+    }
+}
+
 /// Object tool: a click includes what's under it, ⌥-click leaves it out. A click on another
 /// mask's pin selects that mask instead of adding a click to the selected one (issue #3049);
 /// the tool then stays on only if the newly selected mask has an Object selection to refine. A
@@ -675,6 +742,7 @@ fn object_tool(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
+    object_drag(app, ui, resp, map);
     if resp.clicked()
         && let Some(q) = resp.interact_pointer_pos()
     {

@@ -61,6 +61,10 @@ impl Fourier {
     }
 }
 
+fn prompt_tokens(clicks: &[Click], bounds: Option<[f32; 4]>) -> impl Iterator<Item = (f32, f32, usize)> + '_ {
+    bounds.into_iter().flat_map(|[x0, y0, x1, y1]| [(x0, y0, 2), (x1, y1, 3)]).chain(clicks.iter().map(|c| (c.x, c.y, usize::from(c.positive))))
+}
+
 struct TwoWayBlock {
     self_attn: Attention,
     ln1: LayerNorm,
@@ -192,26 +196,29 @@ impl Tracker {
         Ok(Features { image: l2.clone(), s0: self.conv_s0.forward(l0)?, s1: self.conv_s1.forward(l1)? })
     }
 
-    /// Sparse prompt embeddings `[1, n + 1, 256]` (a padding point closes the list).
-    fn embed_clicks(&self, clicks: &[Click]) -> Result<Tensor> {
+    /// Points use the first two prompt embeddings. A rectangle has distinct
+    /// top-left and bottom-right embeddings and needs no point-only padding.
+    /// Prompt contract: https://docs.openvino.ai/2024/notebooks/segment-anything-with-output.html
+    fn embed_prompt(&self, clicks: &[Click], bounds: Option<[f32; 4]>) -> Result<Tensor> {
         let point_embed = to_vec(&self.point_embed)?;
-        let not_a_point = to_vec(&self.not_a_point)?;
-        let mut rows = Vec::with_capacity((clicks.len() + 1) * HIDDEN);
-        for c in clicks {
-            // the reference shifts pixel coordinates (in the 1008² input) by half a pixel
-            let (x, y) = ((c.x * IMAGE as f32 + 0.5) / IMAGE as f32, (c.y * IMAGE as f32 + 0.5) / IMAGE as f32);
+        let mut rows = Vec::with_capacity((clicks.len() + 2) * HIDDEN);
+        for (x, y, label) in prompt_tokens(clicks, bounds) {
+            let x = (x * IMAGE as f32 + 0.5) / IMAGE as f32;
+            let y = (y * IMAGE as f32 + 0.5) / IMAGE as f32;
             let e = self.point_pe.encode(x, y);
-            let label = usize::from(c.positive);
             rows.extend(e.iter().enumerate().map(|(i, v)| v + point_embed.get(label * HIDDEN + i).copied().unwrap_or(0.0)));
         }
-        rows.extend_from_slice(&not_a_point);
-        Ok(Tensor::from_vec(rows, (1, clicks.len() + 1, HIDDEN), &self.device)?)
+        if bounds.is_none() {
+            rows.extend(to_vec(&self.not_a_point)?);
+        }
+        let count = rows.len() / HIDDEN;
+        Ok(Tensor::from_vec(rows, (1, count, HIDDEN), &self.device)?)
     }
 
-    /// Predict masks for `clicks`. `multimask`: the three alternatives (best by predicted IoU is
-    /// returned), else the single-mask output with SAM 2's stability fallback.
-    pub fn predict(&self, f: &Features, clicks: &[Click], multimask: bool) -> Result<Prediction> {
-        let sparse = self.embed_clicks(clicks)?;
+    /// One unconstrained click uses multiple hypotheses. A box or multiple
+    /// clicks constrain one object and use the single-mask stability fallback.
+    pub fn predict(&self, f: &Features, clicks: &[Click], bounds: Option<[f32; 4]>, multimask: bool) -> Result<Prediction> {
+        let sparse = self.embed_prompt(clicks, bounds)?;
         let tokens = Tensor::cat(&[self.output_tokens.unsqueeze(0)?, sparse], 1)?; // [1, T, 256]
         let image = f.image.broadcast_add(&self.no_mask)?; // dense prompt: "no mask"
         let (b, c, h, w) = image.dims4()?;
@@ -250,4 +257,12 @@ impl Tracker {
         let stability = if union > 0.0 { inter / union } else { 1.0 };
         if stability >= 0.98 { pick(0) } else { pick(best_multi()) }
     }
+}
+
+#[test]
+fn a_rectangle_uses_corner_tokens_even_with_exclusion_clicks() {
+    let clicks = [Click { x: 0.5, y: 0.6, positive: false }];
+    let [x0, y0, x1, y1] = [0.1, 0.2, 0.7, 0.9];
+    let tokens: Vec<_> = prompt_tokens(&clicks, Some([x0, y0, x1, y1])).collect();
+    assert_eq!(tokens, [(x0, y0, 2), (x1, y1, 3), (clicks[0].x, clicks[0].y, 0)]);
 }
