@@ -11,3 +11,11 @@ Only a settled, unobstructed single image is eligible. During edits, comparisons
 Send the desktop command `view.hdrDisplay` with `enabled` set to true or false. Query `view.displayStatus` after rendering. The result distinguishes `requested` from `presented` and reports `headroom` and a fallback `reason`. An available native host alone says nothing about the screen's current brightness range.
 
 Tests use the library's own generated scene and procedural pixel rows. They check linear values above display white, the hue of highlights, invalid buffers and an upload to an actual Metal drawable. The desktop test on a screen without available HDR headroom exercised the SDR fallback. Luminance and color reproduction on an HDR display still require physical verification.
+
+## 10-bit Display P3 on macOS
+
+Choose **View → 10-bit P3 Photo Display** or send `view.p3Display` with `enabled` set to true. The standard-range rendition is computed with encoded 16-bit Display P3 channels. They are rounded directly to the 10-bit RGB fields of a Metal RGB10A2Unorm texture, labeled with the system Display P3 color space. This option and the extended linear HDR layer are mutually exclusive. The HDR opt-out does not disable the P3 option.
+
+`view.displayStatus` reports `p3` under `presented` when the frame was delivered through this layer. Core Animation converts it for the actual monitor. A ten-bit application surface cannot certify the panel, cable or compositor bit depth.
+
+The desktop check used a generated demo photo and verified transitions from P3 to ordinary soft proofing, back to P3 and finally back to the ordinary canvas. Additional tests pack two samples below an eight-bit step, upload the result to a native drawable and reject a mismatched texture format.

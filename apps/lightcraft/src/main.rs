@@ -612,7 +612,8 @@ fn main() -> eframe::Result {
                 let mut app = LightcraftApp::new_workspace(session, services(cc, app_log_file.as_deref()));
                 #[cfg(target_os = "macos")]
                 {
-                    app.precision.available = !hdr_display::disabled();
+                    app.precision.available = true;
+                    app.precision.hdr_disabled = hdr_display::disabled();
                 }
                 // Nightly is updated by the Launcher, never by the app's own release feed.
                 if !nightly {

@@ -966,6 +966,7 @@ fn ui_commands_5(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.hdr_visualize = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.hdr_visualize);
             Ok(json!({"on": app.ui.hdr_visualize}))
         }
+        "view.p3Display" => app.precision.toggle(crate::precision::Mode::P3, p),
         "view.hdrDisplay" => app.precision.toggle(crate::precision::Mode::Hdr, p),
         "view.displayStatus" => Ok(app.precision.status()),
         "view.softProof" => view_soft_proof_command(app, id, p),

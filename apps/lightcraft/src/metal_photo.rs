@@ -9,7 +9,7 @@ use lightcraft_ui_egui::{
     LightcraftApp,
     precision::{Mode, Target},
 };
-use lightcraft_wincolor::apple::{Canvas, Pixels};
+use lightcraft_wincolor::apple::{Canvas, Format, Pixels};
 use raw_window_handle::HasWindowHandle;
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -37,16 +37,18 @@ pub(crate) struct Presenter {
     notice: Option<String>,
 }
 
-fn render(job: RenderJob, headroom: f32) -> Result<Pixels, String> {
+fn render(job: RenderJob, mode: Mode, headroom: f32) -> Result<Pixels, String> {
     let result = job.run().rendered?;
-    let deep = result.deep.ok_or("No floating-point rendition was returned")?;
+    let deep = result.deep.ok_or("No high-depth rendition was returned")?;
     if deep.space != OutputSpace::DisplayP3 {
         return Err("The preview is outside the requested display space".into());
     }
-    let DeepSamples::F32(rgb) = deep.samples else {
-        return Err("The preview is missing floating-point samples".into());
-    };
-    Pixels::extended(deep.width, deep.height, &rgb, headroom).map_err(str::to_owned)
+    match (mode, deep.samples) {
+        (Mode::Hdr, DeepSamples::F32(rgb)) => Pixels::extended(deep.width, deep.height, &rgb, headroom),
+        (Mode::P3, DeepSamples::U16(rgb)) => Pixels::p3(deep.width, deep.height, &rgb),
+        _ => Err("The preview sample format does not match the native surface"),
+    }
+    .map_err(str::to_owned)
 }
 
 impl Presenter {
@@ -56,15 +58,23 @@ impl Presenter {
         if mode == Mode::Hdr && !job.settings.hdr.enabled {
             return Err("Enable HDR editing for this photo to use HDR display".into());
         }
-        if self.surface.is_none() {
-            self.surface = Some(Canvas::attach(frame.window_handle().map_err(|_| "No native window")?)?);
+        let format = if mode == Mode::Hdr { Format::Extended } else { Format::DisplayP3 };
+        if self.surface.as_ref().is_none_or(|s| s.format() != format) {
+            self.uploaded = None;
+            self.failure = None;
+            self.surface = Some(Canvas::attach(frame.window_handle().map_err(|_| "No native window")?, format)?);
         }
         let surface = self.surface.as_ref().ok_or("No native display layer")?;
         // Screen brightness, display selection and available headroom can
         // change outside the app. Round down to avoid chasing tiny changes.
-        ctx.request_repaint_after(Duration::from_secs(1));
-        let h = (surface.headroom()? * 64.0).floor() / 64.0;
-        app.precision.headroom = Some(h);
+        let h = if mode == Mode::Hdr {
+            ctx.request_repaint_after(Duration::from_secs(1));
+            let h = (surface.headroom()? * 64.0).floor() / 64.0;
+            app.precision.headroom = Some(h);
+            h
+        } else {
+            1.0
+        };
         let key = Key {
             photo: target.photo.0,
             generation: job.cache_generation,
@@ -109,7 +119,7 @@ impl Presenter {
             std::thread::Builder::new()
                 .name("photo-display".into())
                 .spawn(move || {
-                    let result = render(job, h);
+                    let result = render(job, mode, h);
                     let _ = tx.send((key, result));
                     ctx.request_repaint();
                 })

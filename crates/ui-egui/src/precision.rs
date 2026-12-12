@@ -12,6 +12,7 @@ pub enum Mode {
     #[default]
     Standard,
     Hdr,
+    P3,
 }
 
 impl Mode {
@@ -19,6 +20,7 @@ impl Mode {
         match self {
             Self::Standard => "standard",
             Self::Hdr => "hdr",
+            Self::P3 => "p3",
         }
     }
 }
@@ -26,6 +28,7 @@ impl Mode {
 #[derive(Default)]
 pub struct Canvas {
     pub available: bool,
+    pub hdr_disabled: bool,
     pub requested: Mode,
     pub presented: Mode,
     pub headroom: Option<f32>,
@@ -51,6 +54,7 @@ impl Target {
         job.request.depth = match mode {
             Mode::Standard => return None,
             Mode::Hdr => OutputDepth::F32Hdr,
+            Mode::P3 => OutputDepth::U16,
         };
         job.request.quality = Quality::Full;
         job.request.space = OutputSpace::DisplayP3;
@@ -66,6 +70,12 @@ impl Canvas {
 
     pub fn toggle(&mut self, mode: Mode, p: &Value) -> Result<Value, String> {
         let on = p.get("enabled").map(|v| v.as_bool().ok_or("Expected a boolean enabled value")).transpose()?.unwrap_or(self.requested != mode);
+        if !on && self.requested != mode {
+            return Ok(self.status());
+        }
+        if on && mode == Mode::Hdr && self.hdr_disabled {
+            return Err("HDR display is switched off".into());
+        }
         if on && !self.available {
             return Err("Native high-precision display is unavailable in this window".into());
         }
@@ -110,6 +120,23 @@ impl Canvas {
 mod tests {
     use super::*;
     use lightcraft_engine::pipeline::DeepSamples;
+
+    #[test]
+    fn native_p3_requests_high_depth_and_keeps_hdr_opt_out_independent() {
+        let mut s = Session::with_demo();
+        let target =
+            Target { photo: s.active().unwrap(), rect: [0.0, 0.0, 1.0, 1.0], size: [320, 200], window: PixelWindow { x: 0, y: 0, w: 320, h: 200 } };
+        let image = target.job(&mut s, Mode::P3).unwrap().run().rendered.unwrap().deep.unwrap();
+        let DeepSamples::U16(v) = image.samples else { panic!("missing encoded channels") };
+        assert_eq!(image.space, OutputSpace::DisplayP3);
+        assert!(v.iter().any(|c| !c.is_multiple_of(257)));
+        let mut canvas = Canvas { available: true, hdr_disabled: true, ..Default::default() };
+        canvas.toggle(Mode::P3, &json!({"enabled":true})).unwrap();
+        assert!(canvas.toggle(Mode::Hdr, &json!({"enabled":true})).is_err());
+        canvas.toggle(Mode::Hdr, &json!({"enabled":false})).unwrap();
+        assert_eq!(canvas.requested, Mode::P3);
+        assert_eq!(canvas.presented, Mode::Standard);
+    }
 
     #[test]
     fn hdr_target_delivers_linear_highlights_without_claiming_a_screen() {

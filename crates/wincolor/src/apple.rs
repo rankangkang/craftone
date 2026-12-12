@@ -4,7 +4,7 @@ use half::f16;
 use objc2::{MainThreadMarker, rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::{NSApplication, NSView};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGColorSpace, kCGColorSpaceExtendedLinearDisplayP3};
+use objc2_core_graphics::{CGColorSpace, kCGColorSpaceDisplayP3, kCGColorSpaceExtendedLinearDisplayP3};
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice,
     MTLOrigin, MTLPixelFormat, MTLResourceOptions, MTLSize, MTLTexture,
@@ -15,7 +15,22 @@ use std::ptr::NonNull;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Extended,
+    DisplayP3,
+}
+impl Format {
+    fn metal(self) -> MTLPixelFormat {
+        match self {
+            Self::Extended => MTLPixelFormat::RGBA16Float,
+            Self::DisplayP3 => MTLPixelFormat::RGB10A2Unorm,
+        }
+    }
+}
+
 pub struct Pixels {
+    format: Format,
     width: usize,
     height: usize,
     stride: usize,
@@ -23,6 +38,24 @@ pub struct Pixels {
 }
 
 impl Pixels {
+    /// Quantize the encoded P3 channels once from 16 to 10 bits. In
+    /// RGB10A2 the low ten bits hold red and the top two hold alpha.
+    pub fn p3(width: usize, height: usize, rgb: &[u16]) -> Result<Self> {
+        if width == 0 || height == 0 || width.max(height) > 8192 || rgb.len() != width * height * 3 {
+            return Err("Unsupported canvas size");
+        }
+        let stride = (width * 4).next_multiple_of(256);
+        let mut bytes = vec![0; stride * height];
+        let q = |c: u16| (u32::from(c) * 1023 + 32767) / 65535;
+        for (row, src) in bytes.chunks_exact_mut(stride).zip(rgb.chunks_exact(width * 3)) {
+            for (p, &[r, g, b]) in row.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<3>().0) {
+                let packed = q(r) | (q(g) << 10) | (q(b) << 20) | (3 << 30);
+                *p = packed.to_le_bytes();
+            }
+        }
+        Ok(Self { format: Format::DisplayP3, width, height, stride, bytes })
+    }
+
     /// Pack scene-linear Display P3. Compress just the over-limit colors,
     /// scaling RGB together to avoid changing the hue at the display peak.
     pub fn extended(width: usize, height: usize, rgb: &[f32], headroom: f32) -> Result<Self> {
@@ -46,11 +79,12 @@ impl Pixels {
                 }
             }
         }
-        Ok(Self { width, height, stride, bytes })
+        Ok(Self { format: Format::Extended, width, height, stride, bytes })
     }
 }
 
 pub struct Canvas {
+    format: Format,
     view: Retained<NSView>,
     layer: Retained<CAMetalLayer>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -65,7 +99,10 @@ fn transaction<T>(f: impl FnOnce() -> T) -> T {
 }
 
 impl Canvas {
-    pub fn attach(handle: WindowHandle<'_>) -> Result<Self> {
+    pub fn format(&self) -> Format {
+        self.format
+    }
+    pub fn attach(handle: WindowHandle<'_>, format: Format) -> Result<Self> {
         if !objc2::available!(macos = 10.15) {
             return Err("HDR display needs macOS 10.15 or later");
         }
@@ -83,17 +120,22 @@ impl Canvas {
         let queue = device.newCommandQueue().ok_or("Could not create a Metal command queue")?;
         // SAFETY: This immutable Core Graphics name is defined for the lifetime
         // of the process on supported macOS versions.
-        let name = unsafe { kCGColorSpaceExtendedLinearDisplayP3 };
-        let space = CGColorSpace::with_name(Some(name)).ok_or("Extended linear P3 is unavailable")?;
+        let name = unsafe {
+            match format {
+                Format::Extended => kCGColorSpaceExtendedLinearDisplayP3,
+                Format::DisplayP3 => kCGColorSpaceDisplayP3,
+            }
+        };
+        let space = CGColorSpace::with_name(Some(name)).ok_or("The requested P3 color space is unavailable")?;
         let layer = CAMetalLayer::new();
         layer.setDevice(Some(&device));
-        layer.setPixelFormat(MTLPixelFormat::RGBA16Float);
+        layer.setPixelFormat(format.metal());
         layer.setColorspace(Some(&space));
         layer.setFramebufferOnly(false);
-        layer.setWantsExtendedDynamicRangeContent(true);
+        layer.setWantsExtendedDynamicRangeContent(format == Format::Extended);
         layer.setHidden(true);
         transaction(|| parent.addSublayer(&layer));
-        Ok(Self { view, layer, queue })
+        Ok(Self { format, view, layer, queue })
     }
 
     pub fn headroom(&self) -> Result<f32> {
@@ -141,13 +183,13 @@ fn upload(layer: &CAMetalLayer, queue: &ProtocolObject<dyn MTLCommandQueue>, p: 
     layer.setDrawableSize(CGSize { width: p.width as f64, height: p.height as f64 });
     let drawable = layer.nextDrawable().ok_or("Metal has no drawable for the photo")?;
     let dst = drawable.texture();
-    if dst.width() != p.width || dst.height() != p.height || dst.pixelFormat() != MTLPixelFormat::RGBA16Float {
+    if dst.width() != p.width || dst.height() != p.height || dst.pixelFormat() != p.format.metal() {
         return Err("Unexpected Metal photo format");
     }
     let command = queue.commandBuffer().ok_or("Could not start a Metal upload")?;
     let blit = command.blitCommandEncoder().ok_or("Could not create a Metal transfer")?;
     // SAFETY: Pixels is privately constructed with 256-byte-aligned rows
-    // of width*8 bytes or more, including padding on the final row. Slice
+    // of width*8 (float) or width*4 (10-bit) bytes plus final-row padding. Slice
     // and mip zero exactly match the verified 2D drawable. The retained
     // command buffer owns both resources until the GPU completes its copy.
     unsafe {
@@ -188,6 +230,27 @@ mod tests {
         let pixels = Pixels::extended(35, 7, &[0.25, 0.5, 1.5].repeat(35 * 7), 2.0).unwrap();
         upload(&layer, &queue, &pixels).unwrap();
         assert!(layer.drawableSize().width > layer.drawableSize().height);
+    }
+
+    #[test]
+    fn packed_p3_retains_sub_eight_bit_changes_and_uploads_as_ten_bit() {
+        let p = Pixels::p3(2, 1, &[32768, 0, 65535, 32832, 0, 65535]).unwrap();
+        let unpack = |i: usize| u32::from_le_bytes(p.bytes.as_chunks::<4>().0[i]);
+        assert!(unpack(1) & 1023 > unpack(0) & 1023);
+        assert_eq!((unpack(0) >> 10) & 1023, 0);
+        assert_eq!(unpack(0) >> 20, 4095);
+        let Some(device) = MTLCreateSystemDefaultDevice() else {
+            lightcraft_testkit::skip!(Gpu, "Metal not available");
+            return;
+        };
+        let queue = device.newCommandQueue().unwrap();
+        let layer = CAMetalLayer::new();
+        layer.setDevice(Some(&device));
+        layer.setPixelFormat(MTLPixelFormat::RGB10A2Unorm);
+        layer.setFramebufferOnly(false);
+        upload(&layer, &queue, &p).unwrap();
+        let wrong = Pixels::extended(2, 1, &[0.0; 6], 2.0).unwrap();
+        assert!(upload(&layer, &queue, &wrong).is_err());
     }
 
     #[test]
