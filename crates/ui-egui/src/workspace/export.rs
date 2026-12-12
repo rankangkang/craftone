@@ -86,9 +86,15 @@ pub(crate) fn export_pages(ui: &mut egui::Ui, mut form: impl FnMut(&mut egui::Ui
             ui.add_space(8.);
             ui.vertical(|ui| {
                 ui.set_min_height(height);
-                egui::ScrollArea::vertical().id_salt(("export-scroll", page)).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+                if page == 5 {
+                    // The file check owns its list scroll. Keep its filters visible.
+                    ui.set_height(height);
                     ui.push_id(page, |ui| form(ui, page));
-                });
+                } else {
+                    egui::ScrollArea::vertical().id_salt(("export-scroll", page)).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+                        ui.push_id(page, |ui| form(ui, page));
+                    });
+                }
             });
         });
     } else {
@@ -99,13 +105,96 @@ pub(crate) fn export_pages(ui: &mut egui::Ui, mut form: impl FnMut(&mut egui::Ui
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+use lightcraft_engine::export::{CheckedFile, Placement};
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct FileReview {
+    rows: Vec<CheckedFile>,
+    numbered: Vec<usize>,
+    replaced: Vec<usize>,
+    skipped: Vec<usize>,
+    errors: Vec<usize>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FileReview {
+    fn new(rows: Vec<CheckedFile>) -> Self {
+        let mut report = Self { rows, ..Self::default() };
+        for (index, row) in report.rows.iter().enumerate() {
+            match row.action {
+                Placement::Write => (),
+                Placement::Skip => report.skipped.push(index),
+                Placement::Replace => report.replaced.push(index),
+                Placement::Renumber => report.numbered.push(index),
+                Placement::Error(_) => report.errors.push(index),
+            }
+        }
+        report
+    }
+
+    fn writes(&self) -> usize {
+        self.rows.len() - self.skipped.len() - self.errors.len()
+    }
+
+    fn show(&self, ui: &mut egui::Ui, key: egui::Id) {
+        let t = crate::theme::Tokens::get(ui.ctx());
+        let filters = [
+            ("All", None),
+            ("Renumber", Some(&self.numbered)),
+            ("Overwrite", Some(&self.replaced)),
+            ("Skip", Some(&self.skipped)),
+            ("Errors", Some(&self.errors)),
+        ];
+        let id = ui.make_persistent_id("check-filter");
+        let mut active = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
+        if filters.get(active).is_none_or(|(_, items)| items.is_some_and(Vec::is_empty)) {
+            active = 0;
+        }
+        let summary = format!("{} {}", i18n::tr("Will write"), self.writes());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            let r = ui.label(egui::RichText::new(summary).font(t.semibold(12.)).color(t.text));
+            ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            for (i, (name, items)) in filters.iter().enumerate() {
+                let count = items.map_or(self.rows.len(), Vec::len);
+                let text = format!("{} {count}", i18n::tr(name));
+                if count == 0 {
+                    ui.label(egui::RichText::new(text).font(t.font(11.5)).color(t.text_dim));
+                } else if widgets::text_button(ui, &format!("checkFilter:{i}"), &text, i == active).clicked() {
+                    active = i;
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, active));
+        widgets::divider(ui);
+        let indices = filters[active].1;
+        let count = indices.map_or(self.rows.len(), Vec::len);
+        let height = ui.available_height().clamp(80., 290.);
+        ui.spacing_mut().item_spacing.y = 0.;
+        egui::ScrollArea::vertical().id_salt(("checked-files", key, active)).max_height(height).auto_shrink([false, false]).show_rows(
+            ui,
+            28.,
+            count,
+            |ui, range| {
+                for i in range {
+                    let at = indices.map_or(i, |order| order[i]);
+                    checked_row(ui, &self.rows[at], at, &t);
+                }
+            },
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn preflight(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &lightcraft_engine::export::ExportOptions, dir: &str) {
-    use lightcraft_engine::export::{CheckedFile, DestinationCheck, Placement};
+    use lightcraft_engine::export::DestinationCheck;
     use std::sync::{Arc, OnceLock};
-    type Results = Arc<OnceLock<Result<Vec<CheckedFile>, String>>>;
+    type Results = Arc<OnceLock<Result<FileReview, String>>>;
     let cache = ui.make_persistent_id("file-check");
     let key = egui::Id::unique((
         app.session.library_generation(),
+        app.session.catalog.revision,
         format!("{:?}", app.session.source),
         app.session.selection.ids.as_slice(),
         opts.to_json().to_string(),
@@ -133,7 +222,7 @@ pub(crate) fn preflight(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &light
         let sink = result.clone();
         let ctx = ui.ctx().clone();
         if let Err(e) = std::thread::Builder::new().name("export-check".into()).spawn(move || {
-            let _ = sink.set(Ok(plan.check()));
+            let _ = sink.set(Ok(FileReview::new(plan.check())));
             ctx.request_repaint();
         }) {
             let _ = result.set(Err(e.to_string()));
@@ -153,43 +242,50 @@ pub(crate) fn preflight(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &light
             return;
         }
     };
-    let count = |action: Placement| rows.iter().filter(|r| r.action == action).count();
-    let skip = count(Placement::Skip);
-    let err = rows.iter().filter(|r| matches!(r.action, Placement::Error(_))).count();
-    let replace = count(Placement::Replace);
-    let numbered = count(Placement::Renumber);
-    ui.horizontal_wrapped(|ui| {
-        for (name, n) in [("Will write", rows.len() - skip - err), ("Renumber", numbered), ("Overwrite", replace), ("Skip", skip), ("Errors", err)] {
-            let ink = if n > 0 && matches!(name, "Overwrite" | "Errors") { t.caution } else { t.text_label };
-            ui.colored_label(ink, format!("{} {n}", i18n::tr(name)));
-        }
+    rows.show(ui, key);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn checked_row(ui: &mut egui::Ui, row: &CheckedFile, index: usize, t: &crate::theme::Tokens) {
+    let (label, ink) = match row.action {
+        Placement::Write => ("New", t.text_label),
+        Placement::Skip => ("Skip", t.text_dim),
+        Placement::Replace => ("Overwrite", t.caution),
+        Placement::Renumber => ("Renumber", t.accent),
+        Placement::Error(_) => ("Error", t.caution),
+    };
+    let value = if let Placement::Error(e) = &row.action {
+        i18n::tr(e).to_string()
+    } else {
+        std::path::Path::new(&row.path).file_name().map_or_else(|| row.path.clone(), |s| s.to_string_lossy().into_owned())
+    };
+    let caption = format!("{} → {value}", row.source_name);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = 28.;
+        ui.add_sized([94., 28.], egui::Label::new(egui::RichText::new(i18n::tr(label)).color(ink)).truncate());
+        let hint = if matches!(row.action, Placement::Error(_)) { format!("{caption}\n{}", row.path) } else { row.path.clone() };
+        let line = ui.add(egui::Label::new(caption).truncate().selectable(true)).on_hover_text(hint);
+        widgets::register_response(format!("exportCheck:{index}"), line.rect, &line);
     });
-    widgets::divider(ui);
-    let line = 28.;
-    ui.spacing_mut().item_spacing.y = 0.;
-    let top = ui.cursor().top();
-    let first = (((ui.clip_rect().top() - top) / line).floor().max(0.) as usize).min(rows.len());
-    let end = (((ui.clip_rect().bottom() - top) / line).ceil().max(0.) as usize).min(rows.len());
-    ui.add_space(first as f32 * line);
-    for row in rows.iter().take(end).skip(first) {
-        let (label, ink) = match row.action {
-            Placement::Write => ("New", t.text_label),
-            Placement::Skip => ("Skip", t.text_dim),
-            Placement::Replace => ("Overwrite", t.caution),
-            Placement::Renumber => ("Renumber", t.accent),
-            Placement::Error(_) => ("Error", t.caution),
-        };
-        let value = if let Placement::Error(e) = &row.action {
-            i18n::tr(e).to_string()
-        } else {
-            std::path::Path::new(&row.path).file_name().map_or_else(|| row.path.clone(), |s| s.to_string_lossy().into_owned())
-        };
-        let caption = format!("{} → {value}", row.source_name);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().interact_size.y = line;
-            ui.add_sized([94., line], egui::Label::new(egui::RichText::new(i18n::tr(label)).color(ink)).truncate());
-            ui.add(egui::Label::new(caption).truncate()).on_hover_text(&row.path);
-        });
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{CheckedFile, FileReview, Placement};
+
+    #[test]
+    fn a_filtered_file_check_keeps_source_order_and_counts_writes_once() {
+        let rows = [Placement::Renumber, Placement::Skip, Placement::Write, Placement::Replace, Placement::Error("offline".into()), Placement::Skip]
+            .into_iter()
+            .enumerate()
+            .map(|(n, action)| CheckedFile { source_name: n.to_string(), path: String::new(), action })
+            .collect();
+        let report = FileReview::new(rows);
+        assert_eq!(
+            report.writes(),
+            report.rows.iter().filter(|r| matches!(r.action, Placement::Write | Placement::Renumber | Placement::Replace)).count()
+        );
+        let skipped = report.skipped.iter().map(|&i| &report.rows[i].source_name).collect::<Vec<_>>();
+        assert_eq!(skipped, report.rows.iter().filter(|r| r.action == Placement::Skip).map(|r| &r.source_name).collect::<Vec<_>>());
     }
-    ui.add_space((rows.len() - end) as f32 * line);
 }
