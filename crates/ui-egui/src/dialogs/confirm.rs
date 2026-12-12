@@ -220,7 +220,10 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
             }
         }
         Dialog::CopySettings { groups } => app.run("develop.copy", json!({"groups": groups})),
-        Dialog::PasteSettings { groups } => {
+        Dialog::PasteSettings { groups, .. } => {
+            if super::stale_paste(app, dlg) {
+                return Err(crate::i18n::tr("The selection or copied settings changed. Reopen Paste Selected Settings.").into());
+            }
             app.run("develop.paste", json!({"groups":groups, "localMode": if app.ui.replace_local_edits { "replace" } else { "merge" }}))
         }
         Dialog::Export { opts, full_size, resize, limit_kb, dir, .. } => {

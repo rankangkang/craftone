@@ -250,6 +250,12 @@ pub enum Dialog {
     /// Paste Selected Settings: which of the copied groups to paste.
     PasteSettings {
         groups: Vec<String>,
+        #[serde(skip)]
+        selection: Vec<lightcraft_catalog::PhotoId>,
+        #[serde(skip)]
+        generation: u64,
+        #[serde(skip)]
+        clipboard: u64,
     },
     /// `resize` is used unless `full_size`; `limit_kb` 0 = no limit; `dir` empty = default export folder.
     Export {

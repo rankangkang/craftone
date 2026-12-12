@@ -1393,7 +1393,12 @@ fn ui_commands_9(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             let groups =
                 app.session.copy_groups.iter().filter_map(|g| serde_json::to_value(g).ok().and_then(|v| v.as_str().map(str::to_string))).collect();
             app.ui.replace_local_edits = false;
-            app.ui.dialog = Some(Dialog::PasteSettings { groups });
+            app.ui.dialog = Some(Dialog::PasteSettings {
+                groups,
+                selection: app.session.selected(),
+                generation: app.session.library_generation(),
+                clipboard: app.session.clipboard_generation(),
+            });
             Ok(Value::Null)
         }
         "view.focusSearch" => {

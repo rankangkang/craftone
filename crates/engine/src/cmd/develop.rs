@@ -1161,6 +1161,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let (patch, origin) = super::transfer::copy(s, id, &s.copy_groups);
                 s.clipboard = Some(patch);
                 s.clipboard_origin = origin;
+                s.clipboard_generation = s.clipboard_generation.wrapping_add(1);
                 Ok(json!({"groups": s.copy_groups}))
             }
         ),

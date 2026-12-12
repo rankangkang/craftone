@@ -319,6 +319,7 @@ pub struct Session {
     /// Copied develop settings (partial JSON) for Paste.
     pub clipboard: Option<Value>,
     clipboard_origin: Option<cmd::transfer::Origin>,
+    clipboard_generation: u64,
     /// The folder on disk the [`LibrarySource::Folder`] view browses.
     pub browse: Option<Browse>,
     /// The folder the [`LibrarySource::LibraryFolder`] view shows: the library's photos imported
@@ -485,6 +486,11 @@ impl Session {
         self.library_generation
     }
 
+    /// Identifies the copy a paste dialog reviewed without cloning a potentially large mask.
+    pub fn clipboard_generation(&self) -> u64 {
+        self.clipboard_generation
+    }
+
     pub fn new() -> Session {
         Session {
             library_generation: LIBRARY_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -528,6 +534,7 @@ impl Session {
             focus_scan: Default::default(),
             clipboard: None,
             clipboard_origin: None,
+            clipboard_generation: 0,
             meta_clipboard: None,
             browse: None,
             library_folder: None,

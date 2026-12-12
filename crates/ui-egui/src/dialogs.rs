@@ -660,6 +660,13 @@ fn sam_ok_label(dlg: &Dialog, sam: &SamState) -> &'static str {
     }
 }
 
+fn stale_paste(app: &LightcraftApp, dlg: &Dialog) -> bool {
+    let Dialog::PasteSettings { selection, generation, clipboard, .. } = dlg else { return false };
+    let current = &app.session.selection;
+    let targets = if current.ids.is_empty() { current.active.as_slice() } else { current.ids.as_slice() };
+    *generation != app.session.library_generation() || *clipboard != app.session.clipboard_generation() || selection != targets
+}
+
 /// Whether the confirm button works: installing waits for the licence to be accepted (and Synchronize waits for the
 /// scan), a rename waits for its conflicts to be settled, smart-album rules that can't mean anything wait to be fixed.
 fn can_confirm(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> bool {
@@ -670,6 +677,9 @@ fn can_confirm(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> bool {
         }
         _ => false,
     };
+    if stale_paste(app, dlg) {
+        return false;
+    }
     let waiting = matches!(
         dlg,
         Dialog::DenoiseModel { accepted: false, .. } | Dialog::FaceModel { accepted: false, .. } | Dialog::SynchronizeFolder { counts: None, .. }
@@ -1409,6 +1419,7 @@ fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], com
         app.ui.replace_local_edits,
         app.session.catalog.revision,
         app.session.library_generation(),
+        app.session.clipboard_generation(),
         &app.session.selection.ids,
         app.session.active(),
     ));
@@ -1437,8 +1448,12 @@ fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], com
 
 /// The body of the PasteSettings dialog.
 fn paste_settings_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
-    let Dialog::PasteSettings { groups } = dlg else { return };
-    let n = app.session.selected().len();
+    if stale_paste(app, dlg) {
+        ui.colored_label(t.caution, crate::i18n::tr("The selection or copied settings changed. Reopen Paste Selected Settings."));
+        return;
+    }
+    let Dialog::PasteSettings { groups, selection, .. } = dlg else { return };
+    let n = selection.len();
     ui.label(
         egui::RichText::new(crate::i18n::tr_format!(
             "Paste into {n} photo{} — only settings that were copied are pasted",

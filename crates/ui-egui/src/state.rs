@@ -427,6 +427,7 @@ pub struct UiState {
     pub status: String,
     #[serde(skip)]
     pub dialog: Option<Dialog>,
+    #[serde(skip)]
     pub replace_local_edits: bool,
     /// The last app version whose startup dialog was shown; `None` = the dialog was never
     /// presented (never run, pre-feature settings, or a file saved before it was shown — that is
