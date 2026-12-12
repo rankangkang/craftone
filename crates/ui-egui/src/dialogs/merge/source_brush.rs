@@ -42,7 +42,9 @@ impl Brush {
         if self.enabled {
             let combo = crate::widgets::combo_box("brushSource").width(190.0).selected_text(name(self.source)).show_ui(ui, |ui| {
                 for i in 1..=n {
-                    ui.add_enabled_ui(Some(i) != opts.dark_frame, |ui| ui.selectable_value(&mut self.source, i, name(i)));
+                    ui.add_enabled_ui(Some(i) != opts.dark_frame && !opts.disabled.contains(&i), |ui| {
+                        ui.selectable_value(&mut self.source, i, name(i))
+                    });
                 }
             });
             crate::widgets::name_combo(&combo.response, tr("Brush source"));

@@ -34,6 +34,7 @@ pub struct Options {
     pub gap_pixels: u8,
     pub trail_decay: u8,
     pub strokes: Vec<brush::Stroke>,
+    pub disabled: Vec<usize>,
 }
 
 pub struct Stack {
@@ -194,7 +195,11 @@ impl Options {
         if self.dark_frame.is_some_and(|i| i == 0 || i > total) {
             return Err(MergeError::Mismatch("Select a dark frame in the source list".into()));
         }
-        let count = total - usize::from(self.dark_frame.is_some());
+        let disabled: std::collections::HashSet<_> = self.disabled.iter().copied().collect();
+        if disabled.len() != self.disabled.len() || disabled.iter().any(|&i| i == 0 || i > total || Some(i) == self.dark_frame) {
+            return Err(MergeError::Mismatch("Disable a light frame only once, using its number from the source list".into()));
+        }
+        let count = total - usize::from(self.dark_frame.is_some()) - disabled.len();
         if self.mode == Mode::StarTrails {
             if self.align {
                 return Err(MergeError::Mismatch("Turn off alignment to preserve star motion".into()));
@@ -209,7 +214,7 @@ impl Options {
         }
         let indices: Vec<_> = (0..total).filter(|i| self.dark_frame != Some(i + 1)).collect();
         brush::validate(&self.strokes, &indices)?;
-        Ok(indices)
+        Ok(indices.into_iter().filter(|i| !disabled.contains(&(i + 1))).collect())
     }
 }
 
@@ -245,7 +250,12 @@ pub fn combine_with(
     };
     let mut frame = read(used[0])?;
     let reference = options.align.then(|| describe(&frame.image).0);
-    let masks = brush::Masks::new(&frame, &options.strokes);
+    let active_strokes: std::borrow::Cow<'_, [brush::Stroke]> = if options.disabled.is_empty() {
+        std::borrow::Cow::Borrowed(&options.strokes)
+    } else {
+        std::borrow::Cow::Owned(options.strokes.iter().filter(|s| used.binary_search(&(s.source - 1)).is_ok()).cloned().collect())
+    };
+    let masks = brush::Masks::new(&frame, &active_strokes);
     let mut reference_valid = vec![true; frame.image.data.len()];
     masks.apply(used[0], &mut reference_valid);
     let mut covered = reference_valid.clone();
@@ -379,6 +389,36 @@ mod tests {
         .frame
         .image
         .get(1, 1)
+    }
+
+    #[test]
+    fn disabled_frames_are_not_read_and_their_brushwork_is_suspended() {
+        let mut opts = Options {
+            mode: Mode::Mean,
+            disabled: vec![1],
+            strokes: vec![brush::Stroke { source: 1, action: brush::Action::Keep, radius: 0.15, points: vec![[0.5, 0.5]] }],
+            ..Default::default()
+        };
+        let frame = |i: usize| Ok(Frame::from_linear_rec2020(Rgb32f::from_fn(32, 32, |_, _| [[0.9, 0.2, 0.4][i]; 3]), None));
+        let partial = combine(
+            3,
+            &opts,
+            |i| {
+                assert_ne!(i, 0);
+                frame(i)
+            },
+            &crate::no_progress,
+        )
+        .unwrap();
+        assert_eq!(partial.used, [1, 2]);
+        assert_eq!(partial.frame.image.get(16, 16), partial.frame.image.get(0, 0));
+        opts.disabled.clear();
+        let full = combine(3, &opts, frame, &crate::no_progress).unwrap();
+        assert!(full.frame.image.get(16, 16)[1] > full.frame.image.get(0, 0)[1]);
+        for invalid in [vec![2, 3], vec![1, 1], vec![4], vec![0]] {
+            opts.disabled = invalid;
+            assert!(combine(3, &opts, |_| panic!("invalid configuration should not read files"), &crate::no_progress).is_err());
+        }
     }
 
     #[test]

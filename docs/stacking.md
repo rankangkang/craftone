@@ -73,3 +73,7 @@ The `strokes` field of `merge.stack` takes a list. Positions are normalized on t
 ```
 
 Use `exclude` to remove a contribution. The total limit is 65,536 points. The test paints on a rotated reference in all nine modes and also checks conflicting strokes. A desktop input test paints directly on the preview.
+
+## Source frames
+
+Uncheck a frame in **Source frames** to recompute without it. Re-enabling restores the frame and any strokes that refer to it. Source positions stay fixed. The first enabled light now sets the reference, so check placement again after changing it. The command accepts `disabled` as an array of one-based positions. The CLI accepts repeated `--disable-frame N`. A disabled source is never decoded or grouped under the result. A selected dark frame must remain enabled. Tests use a deliberately unreadable excluded frame and check stroke suspension and recovery.

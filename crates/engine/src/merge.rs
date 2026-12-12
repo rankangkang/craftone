@@ -114,6 +114,13 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 impl MergeJob {
+    fn participants(&self) -> std::result::Result<Vec<usize>, String> {
+        match &self.kind {
+            MergeKind::Stack { options } => options.light_indices(self.sources.len()).map_err(err),
+            _ => Ok((0..self.sources.len()).collect()),
+        }
+    }
+
     fn load(&self, orient: bool, progress: &ProgressFn, span: (f32, f32)) -> std::result::Result<Vec<Frame>, String> {
         use rayon::prelude::*;
         let done = std::sync::atomic::AtomicUsize::new(0);
@@ -145,12 +152,13 @@ impl MergeJob {
         let mut lens = Vec::new();
         let (image, color, orientation, metadata, baseline, samples, crop, mut info, ghost) = match &self.kind {
             MergeKind::Stack { options } => {
+                let active = options.light_indices(self.sources.len()).map_err(err)?;
                 let memory_budget = merge_memory(crate::memory::total_ram()) as usize;
                 let load = |i: usize| {
                     let path = &self.sources[i].1;
                     let bytes = (self.read)(path).map_err(lightcraft_merge::MergeError::Decode)?;
                     let f = lightcraft_merge::load_frame_with(&bytes, self.preview, false, &crate::camera_preview::starting_colour_tags)?;
-                    options.mode.check_memory(self.sources.len(), f.image.data.len(), memory_budget)?;
+                    options.mode.check_memory(active.len(), f.image.data.len(), memory_budget)?;
                     Ok(f)
                 };
                 let mut sequence = None;
@@ -158,7 +166,7 @@ impl MergeJob {
                 let observe = |frame: &Frame| {
                     if export_sequence {
                         if sequence.is_none() {
-                            let first = options.light_indices(self.sources.len())?[0];
+                            let first = active[0];
                             sequence = Some(sequence::Sequence::create(&self.sources[first].1).map_err(lightcraft_merge::MergeError::Output)?);
                         }
                         if let Some(seq) = &mut sequence {
@@ -173,7 +181,7 @@ impl MergeJob {
                 let f = r.frame;
                 lens = f.lens;
                 let unaligned = if options.align { r.alignments.iter().skip(1).filter(|a| a.model == "identity").count() } else { 0 };
-                let info = json!({"strokes":options.strokes.len(),"sequencePath":sequence.as_ref().map(|s|s.path()),"sequenceFrames":sequence.as_ref().map(|s|s.written),"mode":options.mode,"trailDecay":options.trail_decay,"gapPixels":options.gap_pixels,"darkFrame":options.dark_frame,"cameraIdentityVerified":options.dark_frame.is_some() && f.metadata.serial_number.is_some(),
+                let info = json!({"disabled":options.disabled,"strokes":options.strokes.len(),"sequencePath":sequence.as_ref().map(|s|s.path()),"sequenceFrames":sequence.as_ref().map(|s|s.written),"mode":options.mode,"trailDecay":options.trail_decay,"gapPixels":options.gap_pixels,"darkFrame":options.dark_frame,"cameraIdentityVerified":options.dark_frame.is_some() && f.metadata.serial_number.is_some(),
                     "used":r.used.iter().map(|&i|self.sources[i].0.0).collect::<Vec<_>>(),"reference":self.sources[r.used[0]].0.0, "frames":r.alignments.len(), "unaligned":unaligned,
                     "alignment":r.alignments.iter().map(|a|json!({"model":a.model,"inliers":a.inliers,"rmsPx":a.rms})).collect::<Vec<_>>()});
                 (f.image, f.color, f.orientation, f.metadata, f.baseline_exposure, lightcraft_merge::DngSamples::Half, None, info, None)
@@ -261,8 +269,12 @@ impl MergeJob {
         }
         let mut metadata = metadata;
         if self.finish.stack {
-            let names: Vec<&str> =
-                self.sources.iter().map(|(_, p)| std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p)).collect();
+            let names: Vec<&str> = self
+                .participants()?
+                .into_iter()
+                .map(|i| &self.sources[i].1)
+                .map(|p| std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p))
+                .collect();
             metadata.caption = Some(format!("Merged from {}", names.join(", ")));
         }
         metadata.software = Some("LightCraft Photo Merge".into());
@@ -446,7 +458,8 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
             let trail_decay =
                 serde_json::from_value(p.get("trailDecay").cloned().unwrap_or(json!(0))).map_err(|e| bad(format!("trailDecay: {e}")))?;
             let strokes = serde_json::from_value(p.get("strokes").cloned().unwrap_or(json!([]))).map_err(|e| bad(format!("strokes: {e}")))?;
-            MergeKind::Stack { options: stacking::Options { mode, align, dark_frame, gap_pixels, trail_decay, strokes } }
+            let disabled = serde_json::from_value(p.get("disabled").cloned().unwrap_or(json!([]))).map_err(|e| bad(format!("disabled: {e}")))?;
+            MergeKind::Stack { options: stacking::Options { mode, align, dark_frame, gap_pixels, trail_decay, strokes, disabled } }
         }
         "merge.hdr" => MergeKind::Hdr { hdr },
         "merge.panorama" => MergeKind::Panorama { pano },
@@ -556,7 +569,7 @@ impl Session {
             }
         };
         if !reused && job.finish.stack {
-            let sources: Vec<PhotoId> = job.sources.iter().map(|(p, _)| *p).collect();
+            let sources: Vec<PhotoId> = job.participants().map_err(EngineError::Other)?.into_iter().map(|i| job.sources[i].0).collect();
             if let Some(op) = self.catalog.stack_with_ops(id, &sources) {
                 self.commit("Stack with Sources", op)?;
             }

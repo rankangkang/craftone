@@ -32,6 +32,7 @@ pub struct MergeDialog {
     pub trail_decay: u8,
     pub sequence: bool,
     pub strokes: Vec<lightcraft_engine::merge::stacking::brush::Stroke>,
+    pub disabled: Vec<usize>,
     pub align: bool,
     /// none | low | medium | high
     pub deghost: String,
@@ -57,6 +58,7 @@ impl Default for MergeDialog {
             trail_decay: 0,
             sequence: false,
             strokes: vec![],
+            disabled: vec![],
             align: true,
             deghost: "none".into(),
             show_overlay: false,
@@ -172,7 +174,7 @@ fn spawn(app: &LightcraftApp, options: &MergeDialog, ids: &[PhotoId], preview: b
 /// defaults; options that don't parse at all fall back to the defaults.
 pub fn last_options(app: &LightcraftApp, command: &str) -> MergeDialog {
     let saved = app.session.last_merge.get(command).and_then(|v| serde_json::from_value::<MergeDialog>(v.clone()).ok());
-    MergeDialog { command: command.into(), dark_frame: None, sequence: false, strokes: vec![], ..saved.unwrap_or_default() }
+    MergeDialog { command: command.into(), dark_frame: None, sequence: false, strokes: vec![], disabled: vec![], ..saved.unwrap_or_default() }
 }
 
 /// Open the merge dialog for the selection, with the options of the last merge of this kind.
@@ -217,6 +219,7 @@ pub fn start_final(app: &mut LightcraftApp, opts: &MergeDialog) -> Result<Value,
     app.merge.final_task = Some(task);
     let mut defaults = opts.clone();
     defaults.strokes.clear();
+    defaults.disabled.clear();
     defaults.dark_frame = None;
     defaults.sequence = false;
     app.session.last_merge.insert(opts.command.clone(), defaults.params());
@@ -572,6 +575,34 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                             .map(|p| format!("{i} · {}", p.file_name))
                             .unwrap_or_else(|| crate::i18n::tr("Missing source").to_string())
                     };
+                    ui.collapsing(crate::i18n::tr("Source frames"), |ui| {
+                        ui.label(crate::i18n::tr("Uncheck a frame to suspend it and its brush strokes."));
+                        let row_height = ui.spacing().interact_size.y;
+                        egui::ScrollArea::vertical().id_salt("source-list").max_height(146.0).show_rows(
+                            ui,
+                            row_height,
+                            app.merge.ids.len(),
+                            |ui, range| {
+                                for index in range {
+                                    let n = index + 1;
+                                    let mut active = !opts.disabled.contains(&n);
+                                    if ui.add_enabled(opts.dark_frame != Some(n), egui::Checkbox::new(&mut active, name(n))).changed() {
+                                        if active {
+                                            opts.disabled.retain(|&f| f != n);
+                                        } else {
+                                            opts.disabled.push(n);
+                                        }
+                                    }
+                                }
+                            },
+                        );
+                        if ui.button(crate::i18n::tr("Enable all frames")).clicked() {
+                            opts.disabled.clear();
+                        }
+                    });
+                    if !opts.disabled.is_empty() {
+                        ui.label(crate::i18n::tr_format!("{} frames disabled", opts.disabled.len()));
+                    }
                     app.merge.brush.controls(ui, opts, app.merge.ids.len(), name);
                     let caption = ui.label(crate::i18n::tr("Dark frame"));
                     let combo = crate::widgets::combo_box("darkFrame")
@@ -580,7 +611,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut opts.dark_frame, None, crate::i18n::tr("None"));
                             for i in 1..=app.merge.ids.len() {
-                                ui.selectable_value(&mut opts.dark_frame, Some(i), name(i));
+                                ui.add_enabled_ui(!opts.disabled.contains(&i), |ui| ui.selectable_value(&mut opts.dark_frame, Some(i), name(i)));
                             }
                         })
                         .response
