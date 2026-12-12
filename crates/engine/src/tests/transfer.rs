@@ -203,3 +203,47 @@ fn recopy_invalidates_a_prepared_paste_even_when_only_the_clipboard_changed() {
     assert!(done.apply(&mut s).is_err());
     assert!(s.develop_of(PhotoId(2)).unwrap().masks.is_empty());
 }
+
+#[test]
+fn saved_grids_follow_a_virtual_copy_but_not_an_incompatible_decode() {
+    let mut s = demo();
+    let mut source = s.catalog.photo(PhotoId(1)).unwrap().as_ref().clone();
+    // Same content and size. Only the availability of sensor pixels differs.
+    source.id = PhotoId(301);
+    source.preview_only = Some("synthetic preview".into());
+    s.catalog.apply(lightcraft_catalog::Op::AddPhoto { photo: Box::new(source) }).unwrap();
+    select(&mut s, &[1]);
+    let copy = s.execute("photo.virtualCopy", &json!({})).unwrap()["ids"][0].as_u64().unwrap();
+    select(&mut s, &[1]);
+    let seg = lightcraft_develop::SegMask::from_logits(2, &[8., -8., 8., -8.]);
+    s.execute("mask.add", &json!({"kind":"people","seg":seg})).unwrap();
+    select(&mut s, &[1, copy, 301]);
+    let r = s.execute("develop.sync", &json!({"groups":["masks"]})).unwrap();
+    assert_eq!(r["local"]["incompatible"], 1);
+    assert_eq!(r["changed"], 1);
+    assert!(s.develop_of(PhotoId(301)).unwrap().masks.is_empty());
+    let target = s.develop_of(PhotoId(copy)).unwrap();
+    assert_eq!(target.masks[0].components, s.develop_of(PhotoId(1)).unwrap().masks[0].components);
+    assert!(r["local"]["photos"].as_array().unwrap().iter().any(|p| p["photo"] == 301 && p["masks"]["incompatible"] == 1));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.develop_of(PhotoId(copy)).unwrap().masks.is_empty());
+}
+
+#[test]
+fn a_preset_cannot_carry_a_frozen_subtraction_onto_an_unrelated_photo() {
+    use lightcraft_develop::{Preset, SettingsGroup};
+    let mut s = demo();
+    select(&mut s, &[1]);
+    s.execute("mask.add", &json!({"kind":"linear"})).unwrap();
+    let seg = lightcraft_develop::SegMask::from_logits(2, &[8., -8., 8., -8.]);
+    s.execute("mask.addComponent", &json!({"kind":"people","op":"subtract","seg":seg})).unwrap();
+    assert!(s.execute("preset.create", &json!({"name":"Foreign","groups":["masks"]})).is_err());
+    let source = s.develop_of(PhotoId(1)).unwrap();
+    let preset = Preset::from_settings("synthetic", "Synthetic", "Tests", &source, &[SettingsGroup::Masks]);
+    select(&mut s, &[2]);
+    let before = s.develop_of(PhotoId(2)).unwrap();
+    assert!(preset.apply(&before, 1.).masks.is_empty());
+    s.presets.push(preset);
+    assert!(s.execute("preset.apply", &json!({"id":"synthetic"})).is_err());
+    assert_eq!(s.develop_of(PhotoId(2)).unwrap(), before);
+}

@@ -348,6 +348,12 @@ pub struct Preset {
 }
 
 impl Preset {
+    /// A preset carries no trusted original or decoder identity. Never transplant
+    /// a saved segmentation, including one used as a subtraction.
+    pub fn has_saved_selections(&self) -> bool {
+        self.settings.get("masks").and_then(Value::as_array).is_some_and(|masks| masks.iter().any(saved_selection))
+    }
+
     pub fn from_settings(id: &str, name: &str, group: &str, s: &DevelopSettings, groups: &[SettingsGroup]) -> Preset {
         Preset { id: id.into(), name: name.into(), group: group.into(), settings: extract_groups(s, groups), favorite: false, builtin: false }
     }
@@ -394,6 +400,15 @@ impl Preset {
     }
 }
 
+fn saved_selection(mask: &Value) -> bool {
+    mask.get("components").and_then(Value::as_array).is_some_and(|components| {
+        components.iter().any(|c| {
+            let shape = &c["shape"];
+            !shape["seg"].is_null() || shape.get("detail").and_then(Value::as_array).is_some_and(|v| !v.is_empty())
+        })
+    })
+}
+
 /// The preset's masks, added to the photo's own (ones it already has are skipped), their effect
 /// scaled by the amount.
 fn add_masks(out: &mut DevelopSettings, masks: &[Value], amount: f64) {
@@ -406,6 +421,9 @@ fn add_masks(out: &mut DevelopSettings, masks: &[Value], amount: f64) {
     let mut next_id = out.next_mask_id();
     let mut used: std::collections::HashSet<u32> = out.masks.iter().map(|q| q.id).collect();
     for m in masks {
+        if saved_selection(m) {
+            continue;
+        }
         let Ok(mut m) = serde_json::from_value::<crate::Mask>(m.clone()) else { continue };
         if by_name.get(&m.name).is_some_and(|ix| ix.iter().any(|&i| out.masks.get(i).is_some_and(|q| q.components == m.components))) {
             continue;

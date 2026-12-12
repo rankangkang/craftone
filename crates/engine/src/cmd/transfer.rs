@@ -5,7 +5,7 @@ use crate::{
     activity::TaskHandle,
     media::{SourceLevel, SourceRef, source_identity},
 };
-use lightcraft_catalog::{Op, PhotoId, Source};
+use lightcraft_catalog::{Op, Photo, PhotoId};
 use lightcraft_develop::{DevelopSettings, LocalSync, Mask, MaskShape, SettingsGroup, Spot, SpotMode};
 use lightcraft_geom::Point;
 use lightcraft_pipeline::geometry::Frame;
@@ -16,8 +16,34 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(crate) struct Origin {
     frame: Frame,
-    source: Source,
-    hash: Option<String>,
+    pixels: PixelIdentity,
+}
+
+/// A saved smart grid is defined on a particular decoded raster. These are
+/// properties of that raster, not of the user's crop or geometry settings.
+#[derive(Clone, PartialEq)]
+struct PixelIdentity {
+    valid: bool,
+    size: (u32, u32),
+    source: lightcraft_preview::Hash128,
+    format: String,
+    preview: bool,
+    checked: String,
+    lens: u64,
+}
+
+impl PixelIdentity {
+    fn of(photo: &Photo) -> Self {
+        Self {
+            valid: photo.content_hash.as_ref().is_none_or(|s| !s.trim().is_empty()),
+            size: (photo.width, photo.height),
+            source: source_identity(photo),
+            format: photo.format.to_ascii_lowercase(),
+            preview: photo.preview_only.is_some(),
+            checked: photo.preview_checked.clone(),
+            lens: fingerprint(&photo.embedded_lens),
+        }
+    }
 }
 
 impl Origin {
@@ -25,16 +51,11 @@ impl Origin {
         let ph = s.catalog.photo(id)?;
         let mut frame = s.mask_frame(id, d)?;
         frame.masks_on_photo = true;
-        Some(Self { frame, source: ph.source.clone(), hash: ph.content_hash.clone() })
+        Some(Self { frame, pixels: PixelIdentity::of(ph) })
     }
 
     fn same_pixels(&self, other: &Self) -> bool {
-        self.frame.src_w == other.frame.src_w
-            && self.frame.src_h == other.frame.src_h
-            && match (&self.hash, &other.hash) {
-                (Some(a), Some(b)) => !a.is_empty() && a == b,
-                _ => self.source == other.source,
-            }
+        self.frame.src_w == other.frame.src_w && self.frame.src_h == other.frame.src_h && self.pixels.valid && self.pixels == other.pixels
     }
 }
 
@@ -109,6 +130,7 @@ pub(crate) struct Counts {
     removed: usize,
     unlinked: usize,
     unchanged: usize,
+    incompatible: usize,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -135,6 +157,7 @@ impl Report {
             self.total.conflicts += c.conflicts;
             self.total.unlinked += c.unlinked;
             self.total.unchanged += c.unchanged;
+            self.total.incompatible += c.incompatible;
         }
         self.photos.push(PhotoReport { photo, masks, spots });
     }
@@ -224,6 +247,7 @@ fn masks(d: &mut DevelopSettings, incoming: &[Mask], mode: Mode, counts: &mut Co
     let mut next = d.next_mask_id();
     let mut used: std::collections::HashSet<_> = d.masks.iter().map(|m| m.id).collect();
     let turn = crate::orientation_change(from.frame.orient, to.frame.orient);
+    let mut incompatible = 0;
     merge(&mut d.masks, incoming, mode, counts, |m, prev| {
         // A subtract/intersect component cannot safely be dropped on its own.
         if !from.same_pixels(to)
@@ -233,6 +257,7 @@ fn masks(d: &mut DevelopSettings, incoming: &[Mask], mode: Mode, counts: &mut Co
                     MaskShape::Object { .. }
                         | MaskShape::Prompt { .. }
                         | MaskShape::People { .. }
+                        | MaskShape::DepthRange { .. }
                         | MaskShape::Landscape { .. }
                         | MaskShape::Sky
                         | MaskShape::Subject
@@ -240,6 +265,7 @@ fn masks(d: &mut DevelopSettings, incoming: &[Mask], mode: Mode, counts: &mut Co
                 )
             })
         {
+            incompatible += 1;
             return None;
         }
         let mut item = m.clone();
@@ -256,6 +282,7 @@ fn masks(d: &mut DevelopSettings, incoming: &[Mask], mode: Mode, counts: &mut Co
         }
         Some(item)
     });
+    counts.incompatible += incompatible;
 }
 
 pub(crate) fn linked(
@@ -331,15 +358,14 @@ struct Geometry {
     width: usize,
     height: usize,
     lens: Option<Box<lightcraft_develop::EmbeddedLens>>,
-    source: Source,
-    hash: Option<String>,
+    pixels: PixelIdentity,
 }
 
 impl Geometry {
     fn origin(&self, d: &DevelopSettings) -> Origin {
         let mut frame = Frame::with_lens(self.width, self.height, &d.effective(), false, self.lens.as_deref());
         frame.masks_on_photo = true;
-        Origin { frame, source: self.source.clone(), hash: self.hash.clone() }
+        Origin { frame, pixels: self.pixels.clone() }
     }
 }
 
@@ -347,7 +373,7 @@ struct Snapshot {
     library: u64,
     revision: u64,
     clipboard: Option<u64>,
-    photos: Vec<(PhotoId, lightcraft_preview::Hash128, Arc<DevelopSettings>)>,
+    photos: Vec<(PhotoId, PixelIdentity, Arc<DevelopSettings>)>,
 }
 
 pub struct CompletedTransfer {
@@ -420,7 +446,7 @@ pub fn prepare_transfer(s: &mut Session, command: &str, p: &Value) -> Result<Pre
     for id in ids.into_iter().chain(source) {
         let photo = s.catalog.photo(id).ok_or_else(|| super::bad(cmd, "missing transfer photo"))?;
         let before = s.develop_of(id).ok_or_else(|| super::bad(cmd, "missing settings"))?;
-        snapshot.photos.push((id, source_identity(photo), before.clone()));
+        snapshot.photos.push((id, PixelIdentity::of(photo), before.clone()));
         if Some(id) == source {
             continue;
         }
@@ -428,8 +454,7 @@ pub fn prepare_transfer(s: &mut Session, command: &str, p: &Value) -> Result<Pre
             width: photo.width.max(1) as usize,
             height: photo.height.max(1) as usize,
             lens: photo.embedded_lens.clone(),
-            source: photo.source.clone(),
-            hash: photo.content_hash.clone(),
+            pixels: PixelIdentity::of(photo),
         });
         let source = if pick {
             let reader = s.media.source_ref(photo, SourceLevel::Thumb);
@@ -535,7 +560,7 @@ impl CompletedTransfer {
             || s.catalog.revision != snapshot.revision
             || snapshot.clipboard.is_some_and(|g| g != s.clipboard_generation())
             || snapshot.photos.iter().any(|(id, key, before)| {
-                s.catalog.photo(*id).is_none_or(|p| source_identity(p) != *key) || s.develop_of(*id).is_none_or(|d| d != *before)
+                s.catalog.photo(*id).is_none_or(|p| PixelIdentity::of(p) != *key) || s.develop_of(*id).is_none_or(|d| d != *before)
             })
         {
             return Err(super::bad(command, "The library or copied settings changed. No settings applied."));

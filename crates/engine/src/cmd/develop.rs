@@ -1291,6 +1291,12 @@ pub fn specs() -> Vec<CommandSpec> {
             let pid = str_param(p, "id").ok_or_else(|| bad("preset.apply", "missing id"))?;
             let preset = s.presets.iter().find(|x| x.id == pid).cloned().ok_or_else(|| bad("preset.apply", format!("unknown preset `{pid}`")))?;
             let amount = f64_or(p, "amount", 100.0).clamp(0.0, 200.0) / 100.0;
+            if amount > 0. && preset.has_saved_selections() {
+                return Err(crate::EngineError::Other(
+                    "This preset contains photo-specific selections. Apply a preset without them and create the selections on the current photo."
+                        .into(),
+                ));
+            }
             // `id` names the preset here: the photos are `ids`, else the selection
             let ids = s.targets(&json!({"ids": p.get("ids")}))?;
             let ops = ids
@@ -1314,7 +1320,13 @@ pub fn specs() -> Vec<CommandSpec> {
             let groups = groups_param(p, c)?.unwrap_or_else(SettingsGroup::default_copy);
             let d = s.develop_of(id).unwrap_or_default();
             let pid = format!("user.{}.{}", s.presets.len(), name.to_lowercase().replace(' ', "-"));
-            s.presets.push(Preset::from_settings(&pid, name, group, &d, &groups));
+            let preset = Preset::from_settings(&pid, name, group, &d, &groups);
+            if preset.has_saved_selections() {
+                return Err(crate::EngineError::Other(
+                    "Saved selections belong to this photo. Exclude masks or save the adjustments as a mask effect.".into(),
+                ));
+            }
+            s.presets.push(preset);
             Ok(json!({"id": pid}))
         }),
         cmd!(

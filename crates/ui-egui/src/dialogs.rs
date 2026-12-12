@@ -1492,6 +1492,9 @@ fn local_details(ui: &mut egui::Ui, key: egui::Id, groups: &[String], photos: &[
                     skipped = c["skipped"]
                 );
                 ui.label(text);
+                if c["incompatible"].as_u64().unwrap_or_default() > 0 {
+                    ui.label(crate::i18n::tr("Smart masks skipped because the original or its decoded image differs."));
+                }
             }
         }
     });
