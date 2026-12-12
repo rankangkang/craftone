@@ -12,6 +12,7 @@ use egui::RichText;
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
+use crate::i18n::{tr, tr_format};
 use crate::panels::settings::{check, heading, hint};
 use crate::theme::Tokens;
 use crate::widgets::register;
@@ -231,7 +232,7 @@ fn licence_line(m: &Value) -> String {
         Some("no") => "non-commercial use only",
         _ => "terms unclear",
     };
-    format!("{name} · {terms}")
+    format!("{} · {}", tr(name), tr(terms))
 }
 
 fn open_page(app: &mut LightcraftApp, url: &str) {
@@ -303,7 +304,15 @@ pub fn settings_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     }
     if let Some(d) = all.iter().find(|m| m["role"] == "detector") {
         ui.add_space(4.0);
-        hint(ui, t, &format!("Faces are found by {} ({}, included).", d["name"].as_str().unwrap_or("the detector"), mb(d["sizeBytes"].as_u64())));
+        hint(
+            ui,
+            t,
+            &tr_format!(
+                "Faces are found by {detector} ({size}, included).",
+                detector = tr(d["name"].as_str().unwrap_or("the detector")),
+                size = mb(d["sizeBytes"].as_u64())
+            ),
+        );
     }
 }
 
@@ -311,10 +320,10 @@ pub fn settings_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
 fn scan_progress(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let (left, peak, faces) = (app.caches.faces_pending, app.caches.faces_peak.max(1), app.caches.faces_indexed);
     if left == 0 {
-        hint(ui, t, &format!("{faces} faces learned."));
+        hint(ui, t, &tr_format!("{faces} faces learned.", faces = faces));
         return;
     }
-    let text = format!("Scanning photos for faces: {left} left · {faces} faces so far");
+    let text = tr_format!("Scanning photos for faces: {left} left · {faces} faces so far", left = left, faces = faces);
     crate::progress::Progress::new(Some(1.0 - left as f32 / peak as f32)).label(text).widget("faces:scanProgress").show(ui);
 }
 
@@ -329,7 +338,7 @@ fn model_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, m: &Value, 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(m["name"].as_str().unwrap_or("")).color(t.text));
+                    ui.label(RichText::new(tr(m["name"].as_str().unwrap_or(""))).color(t.text));
                     let size = mb(m["sizeBytes"].as_u64());
                     if !size.is_empty() {
                         ui.label(RichText::new(size).color(t.text_dim));
@@ -347,12 +356,12 @@ fn model_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, m: &Value, 
                 }));
                 // how fast it is, as times faster than a ResNet-100 model (milliseconds would depend on the computer),
                 // with whether it passed its test when it has been installed
-                let speed = m["speedText"].as_str().filter(|s| !s.is_empty());
+                let speed = m["speedText"].as_str().filter(|s| !s.is_empty()).map(tr);
                 let (line, ok) = match m["accepted"]["selfTest"].as_object() {
                     Some(test) if test.get("ok").and_then(Value::as_bool) == Some(true) => {
-                        (Some(speed.map_or("Works".to_string(), |s| format!("Works · {s}"))), true)
+                        (Some(speed.map_or_else(||tr("Works").to_string(), |s| format!("{} · {s}",tr("Works")))), true)
                     }
-                    Some(_) => (Some("Failed its last test".to_string()), false),
+                    Some(_) => (Some(tr("Failed its last test").to_string()), false),
                     None => (speed.map(str::to_string), true),
                 };
                 if let Some(line) = line {
@@ -362,9 +371,9 @@ fn model_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, m: &Value, 
                     (Some("running"), Some(d)) => {
                         let (got, total) = (d["bytes"].as_u64().unwrap_or(0), d["total"].as_u64().unwrap_or(0));
                         let text = if total > 0 && got >= total {
-                            "Checking…".to_string()
+                            tr("Checking…").to_string()
                         } else {
-                            format!("{} of {} from {host}", mb(Some(got)), mb(Some(total)))
+                            tr_format!("{got} of {total} from {host}",got=mb(Some(got)),total=mb(Some(total)),host=host)
                         };
                         crate::progress::Progress::new(crate::progress::fraction_of(got, total))
                             .label(text)
@@ -425,12 +434,13 @@ fn model_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, m: &Value, 
                             }
                             if !host.is_empty() {
                                 let label = if dl_state == Some("failed") { "Try again" } else { "Download" };
-                                let tip = format!(
-                                    "Shows the model's terms, then downloads {} from {host} and installs it{}. Nothing else is sent.",
-                                    mb(m["sizeBytes"].as_u64()),
-                                    if detector { "" } else { ", starts using it" }
-                                );
-                                let r = ui.button(label).on_hover_text(tip);
+                                let size=mb(m["sizeBytes"].as_u64());
+                                let tip=if detector {
+                                    tr_format!("Review the terms before downloading and installing {size} from {host}. Nothing else is sent.", size=size,host=host)
+                                } else {
+                                    tr_format!("Review the terms before downloading {size} from {host}. The model will be installed and enabled. Nothing else is sent.", size=size,host=host)
+                                };
+                                let r = ui.button(tr(label)).on_hover_text(tip);
                                 register(ui, format!("faces:download:{id}"), r.rect);
                                 if r.clicked() {
                                     open_download_dialog(app, m);
