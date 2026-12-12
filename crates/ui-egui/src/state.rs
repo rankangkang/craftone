@@ -410,7 +410,7 @@ pub struct UiState {
     #[serde(skip)]
     pub compare: Option<(u64, u64)>,
     #[serde(skip)]
-    pub(crate) stack_review: Option<crate::panels::compare::StackTour>,
+    pub stack_review: Option<crate::panels::compare::StackTour>,
     /// Reference view: the reference photo.
     #[serde(skip)]
     pub reference: Option<u64>,

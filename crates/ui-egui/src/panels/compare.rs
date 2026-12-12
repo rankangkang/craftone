@@ -49,7 +49,7 @@ pub fn compare_pair(app: &mut LightcraftApp) -> Option<(PhotoId, PhotoId)> {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct StackTour {
+pub struct StackTour {
     library: u64,
     grid: ViewMode,
     pub(crate) group: lightcraft_engine::stack_review::StackReview,
