@@ -121,6 +121,7 @@ impl Photo {
             && self.label.is_none()
             && self.edited.is_none()
             && self.history.is_empty()
+            && self.earlier_edits.is_empty()
             && self.versions.is_empty()
             && *self.develop == self.import_defaults()
             && self.analysis.is_none()
@@ -331,6 +332,7 @@ impl Op {
             | Op::SetDeleted { id, .. }
             | Op::SetLocal { id, .. }
             | Op::SetVersions { id, .. }
+            | Op::SetEarlierEdits { id, .. }
             | Op::SetHistory { id, .. }
             | Op::PushHistory { id, .. }
             | Op::SetHistoryCursor { id, .. }

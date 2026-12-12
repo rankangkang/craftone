@@ -1452,11 +1452,37 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("version.update", "Update Version with Current Settings", [], None, "{index}", has_active, |s, p| {
             edit_version(s, p, "version.update", "Update Version", |v, current| v.settings = current)
         }),
+        cmd!(
+            "history.restoreEarlier",
+            "Restore Earlier Edit",
+            [],
+            None,
+            "{index} — apply a step from history.list earlierEdits as a new edit",
+            has_active,
+            |s, p| {
+                let cmd = "history.restoreEarlier";
+                let id = active(s, cmd)?;
+                let index = index_req(p, "index", cmd)?;
+                let settings =
+                    s.catalog.photo(id).and_then(|p| p.earlier_edits.get(index)).ok_or_else(|| bad(cmd, "Unknown earlier edit"))?.settings.clone();
+                s.set_develop(id, (*settings).clone(), "Restore Earlier Edit")?;
+                ok()
+            }
+        ),
         cmd!("history.clear", "Clear History", [], None, "{} — keeps the current settings as the only step", has_active, |s, _| {
             let id = active(s, "history.clear")?;
             let d = s.develop_of(id).unwrap_or_default();
             let history = vec![lightcraft_catalog::HistoryStep { label: "Cleared History".into(), settings: d }];
-            s.commit("Clear History", Op::Batch { ops: vec![Op::SetHistory { id, history }, Op::SetHistoryCursor { id, cursor: None }] })?;
+            s.commit(
+                "Clear History",
+                Op::Batch {
+                    ops: vec![
+                        Op::SetHistory { id, history },
+                        Op::SetHistoryCursor { id, cursor: None },
+                        Op::SetEarlierEdits { id, steps: Vec::new() },
+                    ],
+                },
+            )?;
             ok()
         }),
         cmd!(

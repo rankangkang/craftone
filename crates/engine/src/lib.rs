@@ -167,6 +167,7 @@ fn single_photo(op: &Op, depth: usize) -> Option<PhotoId> {
         | Op::SetCopyName { id, .. }
         | Op::SetMeta { id, .. }
         | Op::SetVersions { id, .. }
+        | Op::SetEarlierEdits { id, .. }
         | Op::SetHistory { id, .. }
         | Op::PushHistory { id, .. }
         | Op::SetHistoryCursor { id, .. } => Some(*id),
@@ -1284,9 +1285,19 @@ impl Session {
         }
         let settings = Arc::new(settings);
         let step = lightcraft_catalog::HistoryStep { label: label.into(), settings: settings.clone() };
-        Some(Op::Batch {
-            ops: vec![Op::SetDevelop { id, settings, label: label.into(), edited: Some((self.clock)()) }, Op::PushHistory { id, step }],
-        })
+        let mut ops = vec![Op::SetDevelop { id, settings, label: label.into(), edited: Some((self.clock)()) }];
+        let photo = self.catalog.photo(id)?;
+        if let Some(index) = photo.history_cursor
+            && let Some(tail) = photo.history.get(index.saturating_add(1)..)
+            && !tail.is_empty()
+        {
+            let mut steps = photo.earlier_edits.clone();
+            steps.extend_from_slice(tail);
+            steps.drain(..steps.len().saturating_sub(lightcraft_catalog::HISTORY_LIMIT));
+            ops.push(Op::SetEarlierEdits { id, steps });
+        }
+        ops.push(Op::PushHistory { id, step });
+        Some(Op::Batch { ops })
     }
 
     /// Put the old masks of `d` (on the corrected frame, `Mask::on_photo` false) on photo `id`

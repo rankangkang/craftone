@@ -305,6 +305,7 @@ pub(crate) fn develop_shelf(app: &mut LightcraftApp, ui: &mut Ui) {
                 if photo.history.is_empty() {
                     ui.label(egui::RichText::new(i18n::tr("No edits yet.")).font(t.font(12.)).color(t.text_dim));
                 }
+                crate::panels::right::earlier_edits(app, ui, &photo);
                 egui::ScrollArea::vertical().id_salt("shelf-history").max_height(154.).show(ui, |ui| {
                     for (i, h) in photo.history.iter().enumerate().rev() {
                         let response = saved_row(

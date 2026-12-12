@@ -247,6 +247,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({
                 "history": ph.history.iter().map(|h| h.label.clone()).collect::<Vec<_>>(),
                 "cursor": ph.history_index(),
+                "earlierEdits":ph.earlier_edits.iter().map(|h|&h.label).collect::<Vec<_>>(),
                 "versions": ph.versions.iter().map(|v| json!({"name": v.name, "created": v.created})).collect::<Vec<_>>(),
             }))
         }),

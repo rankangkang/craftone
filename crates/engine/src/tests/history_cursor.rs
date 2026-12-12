@@ -207,3 +207,31 @@ fn fractional_history_restore_preserves_the_cursor() {
     assert_eq!(after, before);
     assert_eq!(exposure(&s), 3.0);
 }
+
+#[test]
+fn history_retains_displaced_steps_through_undo_replay_and_clear() {
+    let (mut s, n) = three_edits();
+    let id = s.active().unwrap();
+    let base = s.catalog.to_snapshot();
+    let _ = s.drain_log();
+    s.execute("history.restore", &json!({"index":n-3})).unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":-0.5})).unwrap();
+    let saved = |s: &Session| s.catalog.photo(id).unwrap().earlier_edits.iter().map(|h| h.settings.light.exposure).collect::<Vec<_>>();
+    assert_eq!(saved(&s), [2., 3.]);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(saved(&s).is_empty());
+    s.execute("edit.redo", &json!({})).unwrap();
+    let log: String = s.drain_log().iter().map(lightcraft_catalog::Catalog::op_to_log_line).collect();
+    let mut replay = lightcraft_catalog::Catalog::from_snapshot(&base).unwrap();
+    replay.replay(&log).unwrap();
+    assert_eq!(s.catalog.to_snapshot(), replay.to_snapshot());
+    assert_eq!(saved(&s), [2., 3.]);
+    assert!(s.execute("history.restoreEarlier", &json!({"index":99})).is_err());
+    s.execute("history.restoreEarlier", &json!({"index":0})).unwrap();
+    assert_eq!(exposure(&s), 2.);
+    assert_eq!(saved(&s), [2., 3.]);
+    s.execute("history.clear", &json!({})).unwrap();
+    assert!(saved(&s).is_empty());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(saved(&s), [2., 3.]);
+}

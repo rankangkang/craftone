@@ -142,6 +142,24 @@ pub(super) fn history_row(i: usize, cursor: Option<usize>) -> HistoryRow {
     }
 }
 
+pub(crate) fn earlier_edits(app: &mut LightcraftApp, ui: &mut egui::Ui, p: &lightcraft_catalog::Photo) {
+    if p.earlier_edits.is_empty() {
+        return;
+    }
+    ui.push_id(("earlier-edits", p.id), |ui| {
+        ui.collapsing(crate::i18n::tr("Earlier Edits"), |ui| {
+            for (index, step) in p.earlier_edits.iter().enumerate().rev() {
+                let label = crate::i18n::history_label(&step.label, &app.session.presets);
+                if ui.button(format!("{} · {}", index + 1, label)).clicked()
+                    && let Err(e) = app.run("history.restoreEarlier", json!({"index":index}))
+                {
+                    app.toast_error(ui.ctx(), e);
+                }
+            }
+        });
+    });
+}
+
 pub(super) fn activity(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let Some(p) = app.session.catalog.photo(id).cloned() else { return };
     header(ui, "History");
@@ -188,5 +206,6 @@ pub(super) fn activity(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
                 }
             });
         }
+        earlier_edits(app, ui, &p);
     });
 }

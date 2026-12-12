@@ -21,3 +21,9 @@ Plain text search includes virtual copy names. Use `copyname:"proof print"` to m
 Open a version or history row's context menu to create a virtual copy at that point. `photo.virtualCopy` takes a single source photo with either `historyIndex` or `versionIndex` from `history.list` (zero-based). The new copy starts a fresh history with the saved settings. The source remains selected, keeping its edit, versions and history cursor untouched.
 
 Use **Rename Virtual Copy…** in Info or the grid menu. `photo.renameCopy` takes one copy ID and a nonempty name. Only the display name changes. Its shared file, stack position and edits are retained. Search updates immediately and the operation can be undone.
+
+## Earlier edits
+
+Moving the history cursor keeps the forward steps available as before. Editing from an older point moves the displaced steps into **Earlier Edits** below History. Choosing one applies it as a new edit. The active history and Earlier Edits each keep the 200 most recent steps. Clear History clears both lists and can be undone. Virtual copies start with their own history.
+
+`history.list` returns `earlierEdits` in saved order. Pass a zero-based index to `history.restoreEarlier` for the active photo. The archive is stored with the photo, including shared mask data.

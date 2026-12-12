@@ -136,6 +136,7 @@ fn virtual_copy(
     c.copy_name = Some(name.to_string());
     c.versions.clear();
     c.history_cursor = None;
+    c.earlier_edits.clear();
     if let Some(settings) = from {
         c.develop = settings.clone();
     }

@@ -135,6 +135,10 @@ pub enum Op {
         id: PhotoId,
         versions: Vec<Version>,
     },
+    SetEarlierEdits {
+        id: PhotoId,
+        steps: Vec<HistoryStep>,
+    },
     SetHistory {
         id: PhotoId,
         history: Vec<HistoryStep>,
@@ -972,9 +976,12 @@ impl Catalog {
             Op::SetCaptured { .. } => self.changes.now = Aspects::CAPTURED,
             Op::SetFileModified { .. } | Op::SetFile { .. } | Op::Relink { .. } => self.changes.now = Aspects::FILE,
             Op::SetAnalysis { .. } => self.changes.now = Aspects::ANALYSIS,
-            Op::SetDevelop { .. } | Op::SetVersions { .. } | Op::SetHistory { .. } | Op::PushHistory { .. } | Op::SetHistoryCursor { .. } => {
-                self.changes.now = Aspects::DEVELOP
-            }
+            Op::SetDevelop { .. }
+            | Op::SetVersions { .. }
+            | Op::SetEarlierEdits { .. }
+            | Op::SetHistory { .. }
+            | Op::PushHistory { .. }
+            | Op::SetHistoryCursor { .. } => self.changes.now = Aspects::DEVELOP,
             // (its ops say for themselves, one by one)
             Op::Batch { .. } => {}
             Op::AddAlbum { .. }
@@ -1073,6 +1080,13 @@ impl Catalog {
                 shared::Anchor::new(p.develop.clone()).versions(&mut versions);
                 Op::SetVersions { id, versions: std::mem::replace(&mut p.versions, versions) }
             }
+            Op::SetEarlierEdits { id, mut steps } => {
+                let p = self.photo_mut(id)?;
+                let own = shared::Anchor::new(p.develop.clone());
+                steps.drain(..steps.len().saturating_sub(HISTORY_LIMIT));
+                steps.iter_mut().for_each(|s| own.step(s));
+                Op::SetEarlierEdits { id, steps: std::mem::replace(&mut p.earlier_edits, steps) }
+            }
             Op::SetHistory { id, mut history } => {
                 let p = self.photo_mut(id)?;
                 let own = shared::Anchor::new(p.develop.clone());
@@ -1091,7 +1105,7 @@ impl Catalog {
                 shared::Anchor::new(p.develop.clone()).step(&mut step);
                 let old = p.history.clone();
                 let old_cursor = p.history_cursor.take();
-                // a new edit made from an earlier step drops the steps after it
+                // The engine saves the displaced steps separately before starting a new line of edits.
                 if let Some(c) = old_cursor {
                     p.history.truncate(c.saturating_add(1));
                 }
@@ -1610,6 +1624,7 @@ fn changes_what_albums_test(op: &Op) -> bool {
         | Op::SetAnalysis { .. }
         | Op::SetDevelop { .. }
         | Op::SetVersions { .. }
+        | Op::SetEarlierEdits { .. }
         | Op::SetHistory { .. }
         | Op::PushHistory { .. }
         | Op::SetHistoryCursor { .. }
