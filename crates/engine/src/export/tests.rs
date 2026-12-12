@@ -1752,3 +1752,17 @@ fn destination_check_predicts_conflicts_without_writing() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn preflight_keeps_the_actual_source_name_when_a_template_replaces_it() {
+    let mut session = crate::Session::with_demo();
+    let id = session.active().unwrap();
+    session.execute("library.select", &json!({"ids":[id]})).unwrap();
+    let source = session.catalog.photo(id).unwrap().file_name.clone();
+    let opts = ExportOptions { naming: "print-{seq}".to_string(), ..ExportOptions::default() };
+    let expected = opts.file_name_for(session.catalog.photo(id).unwrap(), 1);
+    let files = DestinationCheck::new(&mut session, opts, std::env::temp_dir().to_string_lossy().into_owned()).check();
+    assert_eq!(files[0].source_name, source);
+    assert_ne!(files[0].source_name, expected);
+    assert!(std::path::Path::new(&files[0].path).ends_with(&expected));
+}

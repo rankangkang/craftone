@@ -1524,6 +1524,7 @@ fn export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut
         export_output_rows(app, ui, opts, *full_size, *resize);
     }
     ui.add_space(4.0);
+    export_compression_rows(ui, opts);
     export_naming_rows(ui, opts);
     export_destination_rows(app, ui, t, opts, dir);
     export_save_preset_row(app, ui, opts, *full_size, resize, *limit_kb, preset_name);
@@ -1570,6 +1571,7 @@ fn workspace_export_page(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens,
             export_format_rows(ui, t, opts);
             export_color_rows(ui, t, opts);
             export_quality_rows(ui, opts, limit_kb);
+            export_compression_rows(ui, opts);
         }
         2 if opts.format.is_rendered() => {
             export_size(ui, full_size, resize, &mut opts.ppi);
@@ -1578,7 +1580,10 @@ fn workspace_export_page(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens,
         2 => {
             ui.label(crate::i18n::tr("Original Size"));
         }
-        3 => export_naming_rows(ui, opts),
+        3 => {
+            export_naming_rows(ui, opts);
+            crate::workspace::naming_examples(app, ui, opts);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         5 => crate::workspace::preflight(app, ui, opts, dir),
         _ => {
@@ -1881,7 +1886,7 @@ fn export_watermark(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut Expor
 }
 
 /// Export dialog: compression and the file name.
-fn export_naming_rows(ui: &mut egui::Ui, opts: &mut ExportOptions) {
+fn export_compression_rows(ui: &mut egui::Ui, opts: &mut ExportOptions) {
     use lightcraft_engine::export::ExportFormat as F;
     if opts.format == F::Tiff {
         use lightcraft_engine::export::TiffCompression as Z;
@@ -1903,19 +1908,18 @@ fn export_naming_rows(ui: &mut egui::Ui, opts: &mut ExportOptions) {
             &mut opts.dng_compression,
         );
     }
-    let naming_id = egui::Id::unique("export-naming");
+}
+
+fn export_naming_rows(ui: &mut egui::Ui, opts: &mut ExportOptions) {
+    let naming_id = crate::text_field::id("field:exportNaming");
     let tags_open = field(ui, "File name", |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let w = crate::import::tag_field_width(ui);
-        crate::widgets::named(
-            ui.add(
-                egui::TextEdit::singleline(&mut opts.naming)
-                    .id(naming_id)
-                    .hint_text("{name}-{seq}  ·  {date}  ·  {title}  ·  {folder}")
-                    .desired_width(w),
-            ),
-            crate::i18n::tr("File name"),
-        );
+        crate::text_field::TextField::singleline("field:exportNaming", &mut opts.naming)
+            .label(crate::i18n::tr("File name"))
+            .hint("{name}-{seq}  ·  {date}  ·  {title}  ·  {folder}")
+            .width(w)
+            .show(ui);
         crate::import::tag_toggle(ui, "exportNaming")
     });
     if tags_open {

@@ -1,5 +1,32 @@
 use crate::{LightcraftApp, i18n, widgets};
 
+/// Examples use batch order and the engine's actual template expansion, before
+/// collision handling. Don't stat a network destination on every keystroke.
+pub(crate) fn naming_examples(app: &LightcraftApp, ui: &mut egui::Ui, opts: &lightcraft_engine::export::ExportOptions) {
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let ids = &app.session.selection.ids;
+    if ids.is_empty() {
+        return;
+    }
+    ui.add_space(6.);
+    widgets::divider(ui);
+    ui.label(egui::RichText::new(i18n::tr("File names before conflict handling")).font(t.semibold(12.)));
+    let mut seen = std::collections::HashSet::new();
+    let mut duplicate = false;
+    for (index, id) in ids.iter().take(4).enumerate() {
+        let Some(photo) = app.session.catalog.photo(*id) else { continue };
+        let dest = opts.file_name_for(photo, index + 1);
+        duplicate |= !seen.insert(dest.clone());
+        let caption = format!("{} → {dest}", photo.file_name);
+        let label = ui.add(egui::Label::new(egui::RichText::new(&caption).color(t.text_label)).truncate()).on_hover_text(&caption);
+        widgets::register_response(format!("exportNameExample:{index}"), label.rect, &label);
+    }
+    if duplicate {
+        let warning = ui.colored_label(t.caution, i18n::tr("These examples include duplicate names. Add {seq} for a sequence number."));
+        ui.ctx().accesskit_node_builder(warning.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    }
+}
+
 /// Keep the last batch inspectable while the user browses. The engine result is
 /// the source for the names and errors, including partial success and cancellation.
 pub(crate) fn last_batch(app: &LightcraftApp, ui: &mut egui::Ui) {

@@ -284,7 +284,7 @@ pub struct DestinationCheck {
     opts: ExportOptions,
     dest: Destination,
     originals: crate::originals::OriginalGuard,
-    photos: Vec<(lightcraft_catalog::PhotoId, String, Option<String>)>,
+    photos: Vec<(lightcraft_catalog::PhotoId, String, String, Option<String>)>,
     subfolder: String,
 }
 
@@ -322,7 +322,7 @@ impl DestinationCheck {
                     lightcraft_catalog::Source::File { path } => Some(path.clone()),
                     _ => None,
                 };
-                Some((*id, opts.file_name_for(photo, index + 1), source))
+                Some((*id, photo.file_name.clone(), opts.file_name_for(photo, index + 1), source))
             })
             .collect();
         Self { opts, dest: Destination { dir, exact: None }, originals: session.original_guard(), photos, subfolder }
@@ -334,11 +334,7 @@ impl DestinationCheck {
         let mut placer = Placer::new(&self.opts, &self.dest, &mut discard, &exists, false);
         self.photos
             .into_iter()
-            .map(|(photo, name, source)| {
-                let source_name = source
-                    .as_deref()
-                    .and_then(|p| std::path::Path::new(p).file_name())
-                    .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
+            .map(|(photo, source_name, name, source)| {
                 let mut inspect = || -> Result<(String, Placement), String> {
                     if let Some(file) = &source {
                         if !std::fs::metadata(file).is_ok_and(|m| m.is_file()) {

@@ -1,4 +1,6 @@
 {
+  "File names before conflict handling": "文件名预览（处理重名前）",
+  "These examples include duplicate names. Add {seq} for a sequence number.": "预览中出现重名。可添加 {seq} 插入序号。",
   "Hide this warning. J turns both warnings off.": "关闭此端警告。按 J 可同时关闭两端警告。",
   "Show this warning. J toggles both warnings.": "显示此端警告。按 J 可统一切换两端警告。",
   "Auto Sync · Only linked masks without individual edits": "自动同步 · 仅更新已关联且未单独修改的蒙版",
