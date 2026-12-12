@@ -94,6 +94,7 @@ pub enum SortKey {
     ColorLabel,
     Extension,
     FileModified,
+    AspectRatio,
     FileSize,
     /// A shuffle fixed by [`Sort::seed`]: the same seed always gives the same order, and photos
     /// added or edited later never reshuffle the others. Pick a new seed to reshuffle.
@@ -135,6 +136,15 @@ impl Sort {
             SortKey::ColorLabel => a.label.cmp(&b.label),
             SortKey::Extension => cmp_extension(&a.file_name, &b.file_name),
             SortKey::FileModified => a.file_modified.cmp(&b.file_modified),
+            SortKey::AspectRatio => {
+                let ratio = |p: &Photo| if p.width == 0 || p.height == 0 { (0_u64, 0_u64) } else { (u64::from(p.width), u64::from(p.height)) };
+                let (aw, ah) = ratio(a);
+                let (bw, bh) = ratio(b);
+                if (ah == 0) != (bh == 0) {
+                    return (ah == 0).cmp(&(bh == 0));
+                }
+                (aw * bh).cmp(&(bw * ah))
+            }
             SortKey::FileSize => a.file_size.cmp(&b.file_size),
             SortKey::Random => shuffle_rank(self.seed, a.id).cmp(&shuffle_rank(self.seed, b.id)),
         }

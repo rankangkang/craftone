@@ -272,3 +272,17 @@ fn library_sort_modification_dates_exclude_catalog_edits_and_keep_unknown_dates_
     assert_eq!(&run(&sort)[..2], &[a, b]);
     assert_ne!(c.date_group(a, sort.key, GroupBy::Month), c.date_group(b, sort.key, GroupBy::Month));
 }
+
+#[test]
+fn library_sort_aspect_ratios_use_upright_originals_and_exact_fractions() {
+    let mut c = Catalog::new();
+    for (id, w, h) in [(1, 300, 200), (2, 2, 3), (3, 0, 0), (4, 3, 2), (5, u32::MAX, u32::MAX - 1), (6, u32::MAX, u32::MAX)] {
+        let p = Photo::new(PhotoId(id), Source::Demo { scene: 1 }, &format!("p{id}.jpg"), "JPEG", w, h, "2026-01-01");
+        c.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
+    }
+    let mut sort = Sort { key: SortKey::AspectRatio, ascending: true, ..Default::default() };
+    let ordered = |sort: &Sort| c.query(&Filter::default(), sort).iter().map(|id| id.0).collect::<Vec<_>>();
+    assert_eq!(ordered(&sort), [2, 6, 5, 1, 4, 3]);
+    sort.ascending = false;
+    assert_eq!(ordered(&sort), [4, 1, 5, 6, 2, 3]);
+}
