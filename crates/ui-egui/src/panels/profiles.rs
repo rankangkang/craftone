@@ -5,7 +5,7 @@
 use egui::{Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::DevelopSettings;
-use lightcraft_engine::presets::{PROFILES, profile_groups};
+use lightcraft_engine::presets::rendering_profiles;
 use serde_json::json;
 
 use super::presets::cover_uv;
@@ -81,12 +81,12 @@ fn groups(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSe
     if !favs.is_empty() {
         sections.push(("Favorites", "fav", false, favs));
     }
-    for g in profile_groups() {
+    for g in app.session.profile_groups_for_active() {
         sections.push((
             g,
             "",
             false,
-            PROFILES.iter().filter(|p| p.group == g).map(|p| (p.id.to_string(), p.name.to_string(), p.group.to_string())).collect(),
+            rendering_profiles().filter(|p| p.group == g).map(|p| (p.id.to_string(), p.name.to_string(), p.group.to_string())).collect(),
         ));
     }
     // imported profile groups: LUT folders, then camera profiles

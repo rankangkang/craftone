@@ -72,7 +72,7 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
 }
 
 fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, below: f32) {
-    use lightcraft_engine::presets::{PROFILES, profile_groups};
+    use lightcraft_engine::presets::rendering_profiles;
     let t = Tokens::get(ui.ctx());
     ui.set_min_width(200.0);
     let cur = d.profile.id.as_str();
@@ -102,11 +102,11 @@ fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSett
         }
         ui.separator();
     }
-    for g in profile_groups() {
+    for g in app.session.profile_groups_for_active() {
         let r = crate::widgets::menu_button(ui, crate::i18n::tr(g), |ui| {
             crate::menu_level::level(ui, 2, Some(below), |ui| {
                 ui.set_min_width(170.0);
-                for p in PROFILES.iter().filter(|p| p.group == g) {
+                for p in rendering_profiles().filter(|p| p.group == g) {
                     item(ui, "group", p.id, p.name, &mut pick);
                 }
             });

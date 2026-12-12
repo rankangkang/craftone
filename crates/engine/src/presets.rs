@@ -552,15 +552,46 @@ pub fn profile_groups() -> Vec<&'static str> {
     out
 }
 
+/// Include camera styles alongside the base profiles. The base registry stays aligned
+/// with the shared rendering library. Camera-specific recipes live in the local pipeline.
+pub fn rendering_profiles() -> impl Iterator<Item = &'static ProfileInfo> {
+    static CAMERA: std::sync::LazyLock<Vec<ProfileInfo>> = std::sync::LazyLock::new(|| {
+        crate::pipeline::profiles::camera::styles().map(|style| ProfileInfo { id: style.id, name: style.name, group: style.group }).collect()
+    });
+    PROFILES.iter().chain(CAMERA.iter())
+}
+
+/// Bring the active camera's group to the front of the camera section.
+pub fn rendering_groups(make: &str) -> Vec<&'static str> {
+    let mut groups = profile_groups();
+    let mut camera = Vec::new();
+    for style in crate::pipeline::profiles::camera::styles() {
+        if !camera.contains(&style.group) {
+            if !style.make.is_empty() && style.make.eq_ignore_ascii_case(make.trim()) {
+                camera.insert(0, style.group);
+            } else {
+                camera.push(style.group);
+            }
+        }
+    }
+    groups.extend(camera);
+    groups
+}
+
 /// A profile by id.
 pub fn profile(id: &str) -> Option<&'static ProfileInfo> {
-    PROFILES.iter().find(|p| p.id == id)
+    rendering_profiles().find(|p| p.id == id)
 }
 
 /// How many recently used profiles the profile menu lists.
 pub const RECENT_PROFILES: usize = 5;
 
 impl Session {
+    pub fn profile_groups_for_active(&self) -> Vec<&'static str> {
+        let make = self.active().and_then(|id| self.catalog.photo(id)).map(|p| p.meta.make.as_str()).unwrap_or_default();
+        rendering_groups(make)
+    }
+
     /// A profile by id, looking up built-in profiles first and imported LUT profiles second.
     pub fn profile_info(&self, id: &str) -> Option<(&str, &str)> {
         if let Some(p) = profile(id) {
@@ -606,9 +637,10 @@ impl Session {
         };
         let lut_item = |id: &str| imported.iter().find(|p| p.0 == id).map(imported_item);
         let list = |ids: &[String]| ids.iter().filter_map(|id| profile(id).map(item).or_else(|| lut_item(id))).collect::<Vec<_>>();
-        let mut groups: Vec<Value> = profile_groups()
+        let mut groups: Vec<Value> = self
+            .profile_groups_for_active()
             .into_iter()
-            .map(|g| json!({"name": g, "profiles": PROFILES.iter().filter(|p| p.group == g).map(item).collect::<Vec<_>>()}))
+            .map(|g| json!({"name": g, "profiles": rendering_profiles().filter(|p| p.group == g).map(item).collect::<Vec<_>>()}))
             .collect();
         // imported LUT profiles by their groups, then camera profiles
         let mut lut_groups: Vec<&str> = self.lut_profiles.iter().map(|p| p.group.as_str()).collect();

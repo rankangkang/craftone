@@ -916,3 +916,32 @@ fn the_hold_of_the_view_is_kept_with_the_library_and_holds_nothing_over_from_ano
     s.close_library().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn camera_style_changes_render_but_not_the_users_sliders_and_survives_reopen() {
+    let dir = temp_dir("camera-style");
+    let mut s = open(&dir, true);
+    let id = s.active().unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":0.35})).unwrap();
+    let before = s.develop_of(id).unwrap();
+    let plain = s.render_now(id, 96, 96).unwrap().image;
+    let list = s.execute("cameraStyles.list", &json!({})).unwrap();
+    let style = list["styles"].as_array().unwrap().iter().find(|s| s["make"] == "").unwrap()["id"].as_str().unwrap();
+    s.execute("develop.profile", &json!({"id":style,"amount":0})).unwrap();
+    assert_eq!(s.render_now(id, 96, 96).unwrap().image.as_bytes(), plain.as_bytes());
+    s.execute("develop.profile", &json!({"id":style,"amount":120})).unwrap();
+    let applied = s.render_now(id, 96, 96).unwrap().image;
+    assert_ne!(applied.as_bytes(), plain.as_bytes());
+    s.execute("profile.favorite", &json!({"id":style})).unwrap();
+    s.close_library().unwrap();
+    drop(s);
+    let mut s = open(&dir, false);
+    let mut after = (*s.develop_of(id).unwrap()).clone();
+    assert_eq!(after.profile.id, style);
+    assert!(s.profile_favorites.iter().any(|p| p == style));
+    assert_eq!(s.render_now(id, 96, 96).unwrap().image.as_bytes(), applied.as_bytes());
+    after.profile = before.profile.clone();
+    assert_eq!(after, *before);
+    drop(s);
+    let _ = std::fs::remove_dir_all(dir);
+}

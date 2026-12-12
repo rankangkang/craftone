@@ -214,11 +214,25 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(query "profiles.list", "List Profiles", [], None, "{} — every profile (built-in, then imported LUTs marked `imported`) with its group and favourite flag", always, |s, _| {
             let favorite = |id: &str| s.profile_favorites.iter().any(|f| f == id);
-            let builtin = crate::presets::PROFILES.iter().map(|p| json!({"id": p.id, "name": p.name, "group": p.group, "favorite": favorite(p.id)}));
+            let builtin = crate::presets::rendering_profiles().map(|p| json!({"id": p.id, "name": p.name, "group": p.group, "favorite": favorite(p.id)}));
             // imported LUT profiles too (#618), marked as in `profiles.menu`
             let imported =
                 s.lut_profiles.iter().map(|p| json!({"id": p.id, "name": p.name, "group": p.group, "favorite": favorite(&p.id), "imported": true}));
             Ok(Value::Array(builtin.chain(imported).collect()))
+        }),
+        cmd!(query "cameraStyles.list", "List Camera Styles", [], None, "{make?} — creative approximations grouped by camera make. Apply with develop.profile", always, |s,p|{
+            let make=match p.get("make") {
+                Some(Value::String(m))=>Some(m.trim()),
+                None=>None,
+                _=>return Err(crate::cmd::bad("cameraStyles.list","Expected a camera make")),
+            };
+            let active=s.active().and_then(|id|s.catalog.photo(id));
+            let list=crate::pipeline::profiles::camera::styles()
+                .filter(|style|make.is_none_or(|m|style.make.eq_ignore_ascii_case(m)))
+                .map(|style|json!({"id":style.id,"name":style.name,"make":style.make,"group":style.group,
+                    "selected":active.is_some_and(|p|p.develop.profile.id==style.id),
+                    "favorite":s.profile_favorites.iter().any(|id|id==style.id)})).collect::<Vec<_>>();
+            Ok(json!({"styles":list,"approximate":true,"cameraMake":active.map(|p|&p.meta.make)}))
         }),
         cmd!(query "profiles.menu", "Profile Menu", [], None, "{} — favourites, recent (newest first) and groups", always, |s, _| Ok(s.profile_menu())),
         cmd!(query "history.list", "List History", [], None, "{id?} — returns {history: labels oldest first, cursor: index of the step the settings are at (later steps can be returned to), versions}", has_active, |s, p| {
