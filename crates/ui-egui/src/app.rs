@@ -372,6 +372,16 @@ impl LightcraftApp {
                     panels::faces::offer_detector(self);
                 }
             }
+            Ok(v) if v.get("autoLocal").is_some() => {
+                let report = &v["autoLocal"];
+                self.ui.status = crate::i18n::tr_format!(
+                    "Auto Sync kept local masks · {unlinked} unlinked · {conflicts} changed · {skipped} unavailable",
+                    unlinked = report["unlinked"],
+                    conflicts = report["conflicts"],
+                    skipped = report["skipped"]
+                );
+                self.ui.toast = Some((self.ui.status.clone(), self.tick_now() + TOAST_SECONDS, None));
+            }
             Ok(v) if matches!(id, "develop.sync" | "develop.paste" | "develop.pastePrevious") => {
                 let skipped = v["local"]["skipped"].as_u64().unwrap_or_default();
                 let conflicts = v["local"]["conflicts"].as_u64().unwrap_or_default();

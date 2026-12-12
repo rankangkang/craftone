@@ -1435,15 +1435,62 @@ fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], com
                     conflicts = v["conflicts"],
                     skip = v["skipped"]
                 );
-                ui.data_mut(|data| data.insert_temp(key, text));
+                ui.data_mut(|data| data.insert_temp(key, (text, std::sync::Arc::new(v["photos"].clone()))));
             }
             Err(e) => app.toast_error(ui.ctx(), e),
         }
     }
-    if let Some(summary) = ui.data(|data| data.get_temp::<String>(key)) {
+    if let Some((summary, photos)) = ui.data(|data| data.get_temp::<(String, std::sync::Arc<serde_json::Value>)>(key)) {
         let line = ui.label(summary);
         ui.ctx().accesskit_node_builder(line.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        if let Some(photos) = photos.as_array() {
+            ui.collapsing(crate::i18n::tr("By photo"), |ui| local_details(ui, key, groups, photos));
+        }
     }
+}
+
+fn local_details(ui: &mut egui::Ui, key: egui::Id, groups: &[String], photos: &[serde_json::Value]) {
+    // Bound each frame's text layout even for thousands of selected photos.
+    const PAGE: usize = 16;
+    let page_id = key.with("page");
+    let mut start = ui.data(|d| d.get_temp::<usize>(page_id)).unwrap_or(0);
+    if start >= photos.len() {
+        start = 0;
+    }
+    if photos.len() > PAGE {
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(start > 0, egui::Button::new(crate::i18n::tr("Previous"))).clicked() {
+                start = start.saturating_sub(PAGE);
+            }
+            if ui.add_enabled(start + PAGE < photos.len(), egui::Button::new(crate::i18n::tr("Next"))).clicked() {
+                start += PAGE;
+            }
+            ui.label(format!("{}–{} / {}", start + 1, (start + PAGE).min(photos.len()), photos.len()));
+        });
+        ui.data_mut(|d| d.insert_temp(page_id, start));
+    }
+    egui::ScrollArea::vertical().id_salt(("changes", start)).max_height(130.).show(ui, |ui| {
+        for entry in photos.iter().skip(start).take(PAGE) {
+            ui.label(crate::i18n::tr_format!("Photo {id}", id = entry["photo"]));
+            for (group, label) in [("masks", "Masks"), ("spots", "Repairs")] {
+                if !groups.iter().any(|g| g == group) {
+                    continue;
+                }
+                let c = &entry[group];
+                let text = crate::i18n::tr_format!(
+                    "{group} · Add {added} · Update {updated} · Remove {removed} · Unchanged {same} · Conflicts {conflicts} · Skip {skipped}",
+                    group = crate::i18n::tr(label),
+                    added = c["added"],
+                    updated = c["updated"],
+                    removed = c["removed"],
+                    same = c["unchanged"],
+                    conflicts = c["conflicts"],
+                    skipped = c["skipped"]
+                );
+                ui.label(text);
+            }
+        }
+    });
 }
 
 /// The body of the PasteSettings dialog.

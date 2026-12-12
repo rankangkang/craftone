@@ -320,6 +320,8 @@ pub struct Session {
     pub clipboard: Option<Value>,
     clipboard_origin: Option<cmd::transfer::Origin>,
     clipboard_generation: u64,
+    // Collected once when a mask gesture commits, never on its live drag frames.
+    auto_local: cmd::transfer::Report,
     /// The folder on disk the [`LibrarySource::Folder`] view browses.
     pub browse: Option<Browse>,
     /// The folder the [`LibrarySource::LibraryFolder`] view shows: the library's photos imported
@@ -535,6 +537,7 @@ impl Session {
             clipboard: None,
             clipboard_origin: None,
             clipboard_generation: 0,
+            auto_local: Default::default(),
             meta_clipboard: None,
             browse: None,
             library_folder: None,
@@ -682,11 +685,14 @@ impl Session {
     }
 
     fn run_command(&mut self, id: &str, journal: Option<&Value>, f: impl FnOnce(&mut Session) -> Result<Value>) -> Result<Value> {
+        if self.depth == 0 {
+            self.auto_local = Default::default();
+        }
         let log_start = self.pending_log.len();
         let was_active = self.active();
         self.depth += 1;
         // last-resort guard: a panic in a command is that command's error, not a crash
-        let r = guard::catch(&format!("`{id}`"), || f(self)).unwrap_or_else(|e| Err(EngineError::Other(e)));
+        let mut r = guard::catch(&format!("`{id}`"), || f(self)).unwrap_or_else(|e| Err(EngineError::Other(e)));
         self.depth -= 1;
         if self.depth == 0 && was_active.is_some() && self.active() != was_active {
             self.previous_active = was_active;
@@ -723,6 +729,13 @@ impl Session {
             {
                 return Err(e);
             }
+        }
+        if self.depth == 0
+            && self.auto_local.has_warnings()
+            && let Ok(value) = &mut r
+            && (value.is_object() || value.is_null())
+        {
+            value["autoLocal"] = serde_json::json!(std::mem::take(&mut self.auto_local));
         }
         r
     }
@@ -1164,7 +1177,13 @@ impl Session {
     /// White balance goes on each photo as the active photo's mode or value on the photo's own
     /// scale ([`sync_same`]): As Shot its own camera white, Auto its own (`own_auto`, worked out on
     /// its pixels), a Temp or Tint the same number, only the slider that moved.
-    fn auto_sync_ops(&self, id: PhotoId, new: &DevelopSettings, label: &str, own_auto: &std::collections::HashMap<PhotoId, (f64, f64)>) -> Vec<Op> {
+    fn auto_sync_ops(
+        &mut self,
+        id: PhotoId,
+        new: &DevelopSettings,
+        label: &str,
+        own_auto: &std::collections::HashMap<PhotoId, (f64, f64)>,
+    ) -> Vec<Op> {
         if !self.auto_sync_applies(id, label) {
             return Vec::new();
         }
@@ -1198,7 +1217,9 @@ impl Session {
         }
         let ainfo = self.source_info(id);
         let wb_changed = old.wb != new.wb;
-        self.selection
+        let mut report = cmd::transfer::Report::default();
+        let ops = self
+            .selection
             .ids
             .iter()
             .filter(|x| **x != id)
@@ -1206,7 +1227,7 @@ impl Session {
             .filter_map(|(x, d)| {
                 let mut synced = lightcraft_develop::apply_partial(&d, &delta, 1.0);
                 if old.masks != new.masks {
-                    cmd::transfer::linked(self, id, new, &old, x, &mut synced);
+                    cmd::transfer::linked(self, id, new, &old, x, &mut synced, &mut report);
                 }
                 if wb_changed {
                     sync_same::synced_wb(&ainfo, &old, new, &self.source_info(x), &d, own_auto.get(&x).copied(), &mut synced);
@@ -1214,7 +1235,11 @@ impl Session {
                 let synced = self.fit_constrained_crop(x, synced);
                 (synced != *d).then(|| self.develop_op(x, synced, label)).flatten()
             })
-            .collect()
+            .collect();
+        if report.has_warnings() {
+            self.auto_local = report;
+        }
+        ops
     }
 
     /// Auto Sync carries an edit of photo `id` labelled `label` to the other selected photos: it is

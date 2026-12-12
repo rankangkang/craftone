@@ -251,3 +251,7 @@
 自动化可用 `mask.add` 或 `mask.addComponent`，参数示例为 `{"kind":"object","bounds":[0.1,0.15,0.6,0.7],"exclude":[[0.45,0.6]]}`。已有对象可用 `mask.objectBox` 指定 `id`、`component` 和 `bounds`，允许省略前两项，默认使用活动蒙版的最后一个对象组件。矩形依次为原片方向下归一化的左、上、右、下边。框与选区数据一起保存，重开无需重新推理。框选使用整张照片的模型输入，未启用二次放大细化。远程模式下需同时升级工作端。
 
 单对象矩形依据[交互模型的公开接口](https://huggingface.co/docs/transformers/model_doc/sam3_tracker)与[矩形角点标签说明](https://docs.openvino.ai/2024/notebooks/segment-anything-with-output.html)进行独立编码。测试以合成网格核对角点与排除点、坐标旋转、非法输入、无模型重开。未使用真实权重验证密集物体及细长轮廓。
+
+### 同步补充
+
+**M05**　显式传递的 `local.photos` 每行包含照片编号与 `masks`、`spots` 各自的统计。面板在 Preview local changes 后可展开 By photo，长列表分页查看。目标已被改动的冲突和无法应用的组分开计数，未变化项目记为 `unchanged`。自动同步只更新曾建立关联且未独立修改的蒙版，遇到未关联、冲突或不兼容时，结束交互的命令在 `autoLocal` 返回统计，面板也显示提示。测试用三张不同照片验证未关联和冲突可同时报告，预览与实际提交逐图统计一致。

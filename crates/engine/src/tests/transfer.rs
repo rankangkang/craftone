@@ -132,3 +132,29 @@ fn repeated_sync_survives_a_recipe_round_trip_and_duplicate_is_independent() {
     assert_eq!(copies.masks.len(), 2);
     assert_ne!(copies.masks[0].sync, copies.masks[1].sync);
 }
+
+#[test]
+fn auto_sync_warns_once_and_manual_preview_identifies_the_conflicting_photo() {
+    let mut s = demo();
+    select(&mut s, &[1]);
+    s.execute("mask.add", &json!({"kind":"linear"})).unwrap();
+    select(&mut s, &[1, 2]);
+    let groups = json!({"groups":["masks"]});
+    s.execute("develop.sync", &groups).unwrap();
+    select(&mut s, &[2]);
+    s.execute("mask.adjust", &json!({"id":1,"values":{"exposure":-0.7}})).unwrap();
+    let edited = s.develop_of(PhotoId(2)).unwrap();
+    select(&mut s, &[1, 2, 3]);
+    s.execute("develop.autoSync", &json!({"on":true})).unwrap();
+    let r = s.execute("mask.adjust", &json!({"id":1,"values":{"exposure":1.2}})).unwrap();
+    assert_eq!(r["autoLocal"]["conflicts"], 1);
+    assert_eq!(r["autoLocal"]["unlinked"], 1);
+    assert_eq!(edited, s.develop_of(PhotoId(2)).unwrap());
+    assert!(s.develop_of(PhotoId(3)).unwrap().masks.is_empty());
+    let preview = s.execute("develop.sync", &json!({"groups":["masks"],"preview":true})).unwrap();
+    assert!(preview.get("autoLocal").is_none());
+    let rows = preview["local"]["photos"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["photo"] == 2 && r["masks"]["conflicts"] == 1));
+    assert!(rows.iter().any(|r| r["photo"] == 3 && r["masks"]["added"] == 1));
+    assert_eq!(s.execute("develop.sync", &groups).unwrap()["local"], preview["local"]);
+}

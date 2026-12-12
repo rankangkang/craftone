@@ -96,12 +96,47 @@ pub(super) fn copy(s: &Session, id: PhotoId, groups: &[SettingsGroup]) -> (Value
 }
 
 #[derive(Default, serde::Serialize)]
-struct Counts {
+pub(crate) struct Counts {
     added: usize,
     updated: usize,
     conflicts: usize,
     skipped: usize,
     removed: usize,
+    unlinked: usize,
+    unchanged: usize,
+}
+
+#[derive(Default, serde::Serialize)]
+pub(crate) struct Report {
+    #[serde(flatten)]
+    total: Counts,
+    photos: Vec<PhotoReport>,
+}
+
+#[derive(serde::Serialize)]
+struct PhotoReport {
+    photo: PhotoId,
+    masks: Counts,
+    spots: Counts,
+}
+
+impl Report {
+    fn add(&mut self, photo: PhotoId, masks: Counts, spots: Counts) {
+        for c in [&masks, &spots] {
+            self.total.added += c.added;
+            self.total.updated += c.updated;
+            self.total.removed += c.removed;
+            self.total.skipped += c.skipped;
+            self.total.conflicts += c.conflicts;
+            self.total.unlinked += c.unlinked;
+            self.total.unchanged += c.unchanged;
+        }
+        self.photos.push(PhotoReport { photo, masks, spots });
+    }
+
+    pub(crate) fn has_warnings(&self) -> bool {
+        self.total.unlinked + self.total.conflicts + self.total.skipped > 0
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -130,6 +165,7 @@ fn merge<T: Item>(items: &mut Vec<T>, incoming: &[T], mode: Mode, counts: &mut C
         };
         let index = positions.get(&key).copied();
         if index.is_none() && mode == Mode::Linked {
+            counts.unlinked += 1;
             continue;
         }
         let existing = index.and_then(|i| items.get(i));
@@ -138,6 +174,8 @@ fn merge<T: Item>(items: &mut Vec<T>, incoming: &[T], mode: Mode, counts: &mut C
             let Some([last_sent, written]) = prev.link().and_then(|l| l.received) else {
                 if prev.digest() != sent {
                     counts.conflicts += 1;
+                } else {
+                    counts.unchanged += 1;
                 }
                 continue;
             };
@@ -146,6 +184,7 @@ fn merge<T: Item>(items: &mut Vec<T>, incoming: &[T], mode: Mode, counts: &mut C
                 continue;
             }
             if sent == last_sent {
+                counts.unchanged += 1;
                 continue;
             }
         }
@@ -214,16 +253,28 @@ fn masks(d: &mut DevelopSettings, incoming: &[Mask], mode: Mode, counts: &mut Co
     });
 }
 
-pub(crate) fn linked(s: &Session, source: PhotoId, new: &DevelopSettings, old: &DevelopSettings, target: PhotoId, d: &mut DevelopSettings) {
-    if d.masks.is_empty() {
+pub(crate) fn linked(
+    s: &Session,
+    source: PhotoId,
+    new: &DevelopSettings,
+    old: &DevelopSettings,
+    target: PhotoId,
+    d: &mut DevelopSettings,
+    report: &mut Report,
+) {
+    let (Some(from), Some(to)) = (Origin::new(s, source, new), Origin::new(s, target, d)) else {
+        report.add(target, Counts { skipped: 1, ..Default::default() }, Counts::default());
         return;
-    }
-    let (Some(from), Some(to)) = (Origin::new(s, source, new), Origin::new(s, target, d)) else { return };
+    };
     let mut changed: Vec<_> = new.masks.iter().filter(|m| m.sync.is_some() && !old.masks.contains(m)).cloned().collect();
     for mask in &mut changed {
         lightcraft_pipeline::mask_space::attach(mask, &from.frame);
     }
-    masks(d, &changed, Mode::Linked, &mut Counts::default(), &from, &to);
+    let mut counts = Counts::default();
+    masks(d, &changed, Mode::Linked, &mut counts, &from, &to);
+    if !changed.is_empty() {
+        report.add(target, counts, Counts::default());
+    }
 }
 
 fn map_spot(src: &Spot, from: &Frame, to: &Frame) -> Option<Spot> {
@@ -272,17 +323,18 @@ pub(super) fn apply(
     let incoming: Option<Vec<Mask>> = obj.remove("masks").map(serde_json::from_value).transpose().map_err(|e| super::bad(cmd, format!("{e}")))?;
     let repairs: Option<Vec<Spot>> = obj.remove("spots").map(serde_json::from_value).transpose().map_err(|e| super::bad(cmd, format!("{e}")))?;
     let mut ops = Vec::new();
-    let mut counts = Counts::default();
+    let mut report = Report::default();
     for id in ids {
         let Some(old) = s.develop_of(id) else { continue };
         let mut d = lightcraft_develop::apply_partial(&old, &patch, 1.);
         if incoming.is_some() || repairs.is_some() {
             let (Some(from), Some(to)) = (origin.as_ref(), Origin::new(s, id, &d)) else { return Err(super::bad(cmd, "missing source geometry")) };
+            let (mut mask_counts, mut spot_counts) = (Counts::default(), Counts::default());
             let mut identified = d.clone();
             identify(id, &mut identified);
             if let Some(items) = &incoming {
                 let before = identified.masks.clone();
-                masks(&mut identified, items, mode, &mut counts, from, &to);
+                masks(&mut identified, items, mode, &mut mask_counts, from, &to);
                 if identified.masks != before {
                     d.masks = identified.masks;
                     if mode == Mode::Replace {
@@ -295,7 +347,7 @@ pub(super) fn apply(
                 // Load lazily, once per target. In particular, a preview must not
                 // record new RAW metadata or mutate the catalog via source_now.
                 let mut picker = None;
-                merge(&mut identified.spots, items, mode, &mut counts, |src, _| {
+                merge(&mut identified.spots, items, mode, &mut spot_counts, |src, _| {
                     let mut spot = map_spot(src, &from.frame, &to.frame)?;
                     if spot.auto_source == Some(true) && spot.mode != SpotMode::Fill {
                         spot.source_offset = None;
@@ -313,6 +365,7 @@ pub(super) fn apply(
                     d.spots = identified.spots;
                 }
             }
+            report.add(id, mask_counts, spot_counts);
         }
         if d != *old
             && let Some(op) = s.develop_op(id, d, label)
@@ -324,5 +377,5 @@ pub(super) fn apply(
     if !preview && changed != 0 {
         s.commit(label, Op::Batch { ops })?;
     }
-    Ok(json!({"changed": changed, "local": counts, "preview": preview}))
+    Ok(json!({"changed": changed, "local": report, "preview": preview}))
 }
