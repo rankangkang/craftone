@@ -313,7 +313,7 @@ fn mask_effects_import_apply_save_export_and_persist() {
         assert!(s.execute("mask.applyEffect", &json!({"name": "nope"})).is_err());
         s.execute("mask.applyEffect", &json!({"name": "brighten"})).unwrap();
         let d = s.develop_of(s.active().unwrap()).unwrap();
-        let a = d.masks.last().unwrap().adjust;
+        let a = &d.masks.last().unwrap().adjust;
         assert_eq!((a.exposure, a.shadows, a.clarity, a.amount), (1.0, 20.0, 0.0, 70.0));
         assert_eq!(s.execute("mask.effects", &json!({})).unwrap()["current"], "Brighten");
         // save the mask's sliders under a new name, export, delete, re-import

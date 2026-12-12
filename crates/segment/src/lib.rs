@@ -110,8 +110,11 @@ pub const GPU_BUILD: bool = cfg!(target_os = "macos");
 #[cfg(not(target_arch = "wasm32"))]
 /// The best device here: Metal on macOS (when a GPU is available), else the CPU.
 pub fn best_device() -> Device {
+    // Candle can panic selecting device zero when Metal is compiled in but
+    // the process sees no adapters. Isolate only the probe, so model-loading
+    // errors still reach the caller and the CPU path remains available.
     #[cfg(target_os = "macos")]
-    if let Ok(d) = Device::new_metal(0) {
+    if let Ok(Ok(d)) = std::panic::catch_unwind(|| Device::new_metal(0)) {
         return d;
     }
     Device::Cpu
@@ -609,6 +612,12 @@ impl Sam3 {
         Ok(detector::merge(&out, threshold))
     }
 
+    /// Individual people in image order. The index belongs only to this inference,
+    /// never to a person across photos. No additional weights or encoding pass.
+    pub fn segment_people(&mut self, enc: &mut Encoded, threshold: f32) -> Result<Vec<Instance>> {
+        detector::instances(&self.detect(enc, "person")?, threshold)
+    }
+
     /// The photo's subject among its people and animals ([`detector::subject`]): the ones the
     /// camera's focus (`focus`, normalized; `None` when the file doesn't record it) falls on, or
     /// without it the most prominent, with whoever is about as large. `None` when the subject is
@@ -666,7 +675,7 @@ fn sigmoid(x: f32) -> f32 {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use detector::Output as DetectorOutput;
+pub use detector::{Instance, Output as DetectorOutput};
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Wait for queued GPU work to finish (benchmarks).

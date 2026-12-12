@@ -39,7 +39,7 @@ pub const LOCAL: &[ControlSpec] = &[
 ];
 
 pub fn local_get(a: &LocalAdjustments, key: &str) -> f64 {
-    serde_json::to_value(a).ok().and_then(|v| v.get(key).and_then(|x| x.as_f64())).unwrap_or(0.0)
+    lightcraft_engine::cmd::mask_effects::get(a, key)
 }
 
 fn kind_label(s: &MaskShape) -> (&'static str, Icon) {
@@ -175,6 +175,9 @@ fn classic_picker(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
         }
     });
+    if ui.button(crate::i18n::tr("Select Highlights")).clicked() {
+        create(app, ui, "highlights");
+    }
 }
 fn classic_layers(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
     let t = Tokens::get(ui.ctx());
@@ -461,6 +464,7 @@ pub(super) fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, sec
     super::mask_effects::effect_row(app, ui, &m);
     if !instrument {
         local_controls(app, ui, &m, |_| true);
+        super::edit::mask_light(app, ui, &m);
     }
     let amt = ControlSpec {
         id: "amount",
@@ -1037,6 +1041,7 @@ fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str) {
         ("subject", "Subject"),
         ("background", "Background"),
         ("luminanceRange", "Luminance Range"),
+        ("highlights", "Select Highlights"),
     ] {
         if kind == "brush" && op == "intersect" {
             continue;

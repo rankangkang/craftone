@@ -46,6 +46,10 @@ impl DevelopSettings {
     /// the box off and a preset applied at an amount would not find its base value.
     pub fn to_json_for_merge(&self) -> Value {
         let mut v = self.to_json();
+        // Explicit zeroes let a full Light paste clear zone gains on the destination.
+        for (key, value) in ZONE_FIELDS.into_iter().zip(self.light.zones()) {
+            v["light"][key] = value.into();
+        }
         if let Some(detail) = v.get_mut("detail").and_then(Value::as_object_mut) {
             detail.insert("nr_outliers".into(), Value::Bool(self.detail.nr_outliers));
         }
@@ -95,6 +99,9 @@ impl DevelopSettings {
                 controls::set(self, c.id, v);
             }
         }
+        for mask in &mut self.masks {
+            mask.adjust.normalize_mask_light();
+        }
         let c = &mut self.curve;
         for p in [&mut c.master, &mut c.red, &mut c.green, &mut c.blue].into_iter().flatten() {
             *p = lightcraft_geom::Point::new(p.x.clamp(0.0, 1.0), p.y.clamp(0.0, 1.0));
@@ -112,6 +119,18 @@ impl DevelopSettings {
 
     /// Stable 64-bit hash of the settings (FNV-1a over canonical JSON), for preview cache keys.
     pub fn hash64(&self) -> u64 {
+        // Transfer bookkeeping and the origin of a resolved pin do not affect pixels.
+        if self.masks.iter().any(|m| m.sync.is_some()) || self.spots.iter().any(|s| s.sync.is_some() || s.auto_source.is_some()) {
+            let mut render = self.clone();
+            for mask in &mut render.masks {
+                mask.sync = None;
+            }
+            for spot in &mut render.spots {
+                spot.sync = None;
+                spot.auto_source = None;
+            }
+            return render.hash64();
+        }
         let s = serde_json::to_string(self).unwrap_or_default();
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for b in s.as_bytes() {

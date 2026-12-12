@@ -375,6 +375,17 @@ impl Default for WhiteBalance {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Light {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zone_blacks: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zone_shadows: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zone_midtones: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zone_highlights: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zone_whites: f64,
+
     pub exposure: f64,
     pub contrast: f64,
     pub highlights: f64,
@@ -922,10 +933,78 @@ pub struct Crop {
 // ---------------------------------------------------------------------------------------------
 // Masks and local adjustments
 
-/// The sliders available inside a mask (Lightroom's local adjustments).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Working-space mask curves, independent of the encoded output tone curve.
+/// Empty channels are identities. The point limit also bounds imported presets.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LocalCurves {
+    #[serde(deserialize_with = "read_channel", skip_serializing_if = "Vec::is_empty")]
+    pub luma: Vec<[f64; 2]>,
+    #[serde(deserialize_with = "read_channel", skip_serializing_if = "Vec::is_empty")]
+    pub red: Vec<[f64; 2]>,
+    #[serde(deserialize_with = "read_channel", skip_serializing_if = "Vec::is_empty")]
+    pub green: Vec<[f64; 2]>,
+    #[serde(deserialize_with = "read_channel", skip_serializing_if = "Vec::is_empty")]
+    pub blue: Vec<[f64; 2]>,
+}
+
+pub const LOCAL_CURVE_LIMIT: usize = 64;
+fn read_channel<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<[f64; 2]>, D::Error> {
+    let mut points = Vec::<[f64; 2]>::deserialize(d)?;
+    if points.len() == 1 || points.len() > LOCAL_CURVE_LIMIT || points.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
+        return Err(serde::de::Error::custom("Use 2 to 64 curve points in 0..1 or an empty list to reset"));
+    }
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    if points.windows(2).any(|p| p[1][0] - p[0][0] < 1e-6) {
+        return Err(serde::de::Error::custom("Curve inputs must be distinct"));
+    }
+    if points == [[0., 0.], [1., 1.]] {
+        points.clear();
+    }
+    Ok(points)
+}
+
+pub const ZONE_FIELDS: [&str; 5] = ["zone_blacks", "zone_shadows", "zone_midtones", "zone_highlights", "zone_whites"];
+pub const ZONE_CONTROLS: [&str; 5] = ["light.zoneBlacks", "light.zoneShadows", "light.zoneMidtones", "light.zoneHighlights", "light.zoneWhites"];
+
+impl Light {
+    pub fn zones(&self) -> [f64; 5] {
+        [self.zone_blacks, self.zone_shadows, self.zone_midtones, self.zone_highlights, self.zone_whites]
+    }
+}
+impl LocalAdjustments {
+    /// Canonical values for command edits, preset imports and full settings merges.
+    pub fn normalize_mask_light(&mut self) {
+        if self.curves.as_deref().is_some_and(|c| *c == LocalCurves::default()) {
+            self.curves = None;
+        }
+        for z in [&mut self.zone_blacks, &mut self.zone_shadows, &mut self.zone_midtones, &mut self.zone_highlights, &mut self.zone_whites] {
+            *z = if z.is_finite() { z.clamp(-2., 2.) } else { 0. };
+        }
+    }
+
+    pub fn zones(&self) -> [f64; 5] {
+        [self.zone_blacks, self.zone_shadows, self.zone_midtones, self.zone_highlights, self.zone_whites]
+    }
+}
+
+/// The sliders and optional curve group available inside a mask.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LocalAdjustments {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curves: Option<std::sync::Arc<LocalCurves>>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zone_blacks: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zone_shadows: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zone_midtones: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zone_highlights: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub zone_whites: f64,
+
     pub temp: f64,
     pub tint: f64,
     pub exposure: f64,
@@ -972,6 +1051,13 @@ pub struct LocalAdjustments {
 impl Default for LocalAdjustments {
     fn default() -> Self {
         Self {
+            curves: None,
+            zone_blacks: 0.,
+            zone_shadows: 0.,
+            zone_midtones: 0.,
+            zone_highlights: 0.,
+            zone_whites: 0.,
+
             temp: 0.0,
             tint: 0.0,
             exposure: 0.0,
@@ -1164,9 +1250,20 @@ pub struct MaskComponent {
     pub shape: MaskShape,
 }
 
+/// Persistent identity of a local edit. On a recipient, retain the last sent
+/// and last written fingerprints separately (e.g. a resampled healing source).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalSync {
+    pub key: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<[u64; 2]>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mask {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync: Option<LocalSync>,
     pub id: u32,
     pub name: String,
     pub visible: bool,
@@ -1197,6 +1294,7 @@ impl Default for Mask {
     fn default() -> Self {
         Self {
             id: 0,
+            sync: None,
             name: "Mask 1".into(),
             visible: true,
             invert: false,
@@ -1291,6 +1389,8 @@ pub enum SpotMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Spot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync: Option<LocalSync>,
     pub mode: SpotMode,
     /// Target: a single point (circle spot) or a brushed path. Normalized coords.
     pub points: Vec<Point>,
@@ -1300,11 +1400,23 @@ pub struct Spot {
     pub opacity: f64,
     /// Source offset (normalized) from the target; None = auto (content-aware remove).
     pub source_offset: Option<Point>,
+    /// Missing in older files, whose resolved offsets must be preserved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_source: Option<bool>,
 }
 
 impl Default for Spot {
     fn default() -> Self {
-        Self { mode: SpotMode::Remove, points: Vec::new(), size: 0.02, feather: 50.0, opacity: 100.0, source_offset: None }
+        Self {
+            sync: None,
+            auto_source: None,
+            mode: SpotMode::Remove,
+            points: Vec::new(),
+            size: 0.02,
+            feather: 50.0,
+            opacity: 100.0,
+            source_offset: None,
+        }
     }
 }
 

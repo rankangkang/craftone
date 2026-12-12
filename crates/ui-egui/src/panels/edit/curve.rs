@@ -209,18 +209,99 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
             });
         });
     });
-    let ch = app.ui.curve_channel.clone();
+    graph(app, ui, id, d, app.ui.curve_channel.clone(), None);
+}
+
+pub(super) fn mask_curve(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_develop::Mask) {
+    let Some(photo) = app.session.active() else { return };
+    let Some(d) = app.session.develop_of(photo) else { return };
+    let tabs = [("Luma", "luma"), ("Red", "red"), ("Green", "green"), ("Blue", "blue")];
+    let key = ui.make_persistent_id(("mask-curve-channel", photo, m.id));
+    let mut selected = ui.data(|data| data.get_temp::<usize>(key)).unwrap_or(0);
+    if let Some(i) = crate::widgets::segmented(ui, "maskCurveChannel", &tabs, Some(selected), 4) {
+        selected = i;
+        ui.data_mut(|data| data.insert_temp(key, i));
+    }
+    let ch = tabs[selected].1;
+    graph(app, ui, photo, &d, ch.to_string(), Some(m));
+    ui.horizontal_wrapped(|ui| {
+        if text_button(ui, "resetMaskChannel", "Reset Channel", false).clicked() {
+            write_curve(app, ui, m.id, ch, &[]);
+        }
+        if text_button(ui, "resetMaskCurves", "Reset Curves", false).clicked()
+            && let Err(e) = app.run("mask.adjust", json!({"id":m.id,"values":{"curves":null}}))
+        {
+            app.toast_error(ui.ctx(), e);
+        }
+    });
+}
+
+fn write_curve(app: &mut LightcraftApp, ui: &egui::Ui, mid: u32, ch: &str, points: &[[f64; 2]]) {
+    if let Err(e) = app.run("mask.adjust", json!({"id":mid,"values":{"curves":{(ch):points}}})) {
+        app.toast_error(ui.ctx(), e);
+    }
+}
+
+fn channel_points(d: &DevelopSettings, ch: &str, mask: Option<&lightcraft_develop::Mask>) -> Vec<Point> {
+    let identity = || vec![Point::new(0., 0.), Point::new(1., 1.)];
+    if let Some(m) = mask {
+        let Some(c) = &m.adjust.curves else { return identity() };
+        let points = match ch {
+            "red" => &c.red,
+            "green" => &c.green,
+            "blue" => &c.blue,
+            _ => &c.luma,
+        };
+        return if points.len() < 2 { identity() } else { points.iter().map(|p| Point::new(p[0], p[1])).collect() };
+    }
+    let v = match ch {
+        "red" => &d.curve.red,
+        "green" => &d.curve.green,
+        "blue" => &d.curve.blue,
+        _ => &d.curve.master,
+    };
+    // in the order the curve is drawn (points from a sidecar, a preset or an agent can come
+    // unsorted or not finite): the drag below keeps each point between its neighbours
+    let mut v: Vec<Point> = v.iter().copied().filter(|q| q.x.is_finite() && q.y.is_finite()).collect();
+    v.sort_by(|a, b| a.x.total_cmp(&b.x));
+    if v.len() < 2 { identity() } else { v }
+}
+
+/// Keep a dragged point between its neighbours, even with tightly spaced imported points.
+fn move_point(v: &mut [Point], i: usize, x: f64, y: f64) {
+    let lo = if i == 0 { 0. } else { v[i - 1].x + 0.01 };
+    let hi = if i + 1 >= v.len() { 1. } else { v[i + 1].x - 0.01 };
+    let x = if lo <= hi {
+        x.clamp(lo, hi)
+    } else if i > 0 && i + 1 < v.len() {
+        (v[i - 1].x + v[i + 1].x) / 2.
+    } else {
+        v[i].x
+    };
+    v[i] = Point::new(x, y);
+}
+
+fn graph(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings, ch: String, mask: Option<&lightcraft_develop::Mask>) {
+    let t = Tokens::get(ui.ctx());
+    let owner = mask.map(|m| (id, m.id));
     let w = ui.available_width();
     let side = (w - 48.0).max(80.0);
     let (outer, _) = ui.allocate_exact_size(vec2(w, side + 12.0), Sense::hover());
     let r = Rect::from_min_size(pos2(outer.left() + 24.0, outer.top() + 6.0), vec2(side, side));
-    let resp = ui.interact(r, egui::Id::unique(("curve", &ch)), Sense::click_and_drag());
-    crate::widgets::announce(&resp, crate::i18n::tr("Tone Curve"));
-    register(ui, "curve", r);
-    crate::widgets::context_menu(&resp, |ui| curve_reset_menu(app, ui, &ch));
+    let resp = ui.interact(r, egui::Id::unique(("curve", owner, &ch)), Sense::click_and_drag());
+    if mask.is_some() {
+        crate::widgets::announce(&resp, crate::i18n::tr("Mask Curve"));
+        crate::widgets::register_response("maskCurve", r, &resp);
+    } else {
+        crate::widgets::announce(&resp, crate::i18n::tr("Tone Curve"));
+        register(ui, "curve", r);
+        crate::widgets::context_menu(&resp, |ui| curve_reset_menu(app, ui, &ch));
+    }
     let p = ui.painter();
     p.rect_filled(r, 2.0, t.canvas);
-    if let Some(hist) = preview_histogram(app, id) {
+    if mask.is_none()
+        && let Some(hist) = preview_histogram(app, id)
+    {
         draw_curve_histogram(p, r, &hist, &ch);
     }
     for i in 1..4 {
@@ -254,20 +335,7 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
         control(app, ui, d, "curve.refineSaturation", true);
         return;
     }
-    let pts_of = |d: &DevelopSettings| -> Vec<Point> {
-        let v = match ch.as_str() {
-            "red" => &d.curve.red,
-            "green" => &d.curve.green,
-            "blue" => &d.curve.blue,
-            _ => &d.curve.master,
-        };
-        // in the order the curve is drawn (points from a sidecar, a preset or an agent can come
-        // unsorted or not finite): the drag below keeps each point between its neighbours
-        let mut v: Vec<Point> = v.iter().copied().filter(|q| q.x.is_finite() && q.y.is_finite()).collect();
-        v.sort_by(|a, b| a.x.total_cmp(&b.x));
-        if v.len() < 2 { vec![Point::new(0.0, 0.0), Point::new(1.0, 1.0)] } else { v }
-    };
-    let pts = pts_of(d);
+    let pts = channel_points(d, &ch, mask);
     let curve = lightcraft_color::spline::MonotoneCurve::new(&pts.iter().map(|q| (q.x, q.y)).collect::<Vec<_>>());
     let color = match ch.as_str() {
         "red" => hex("#dd3333"),
@@ -279,11 +347,16 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
     p.add(egui::Shape::line(line, Stroke::new(2.0, color)));
     // interaction: drag a point (both axes, between its neighbours; ⌥ = fine), drag empty space to add and
     // drag a new point, click empty space to add, double-click a point to delete it
-    let drag_id = egui::Id::unique(("curve-drag", &ch));
+    let drag_id = egui::Id::unique(("curve-drag", owner, &ch));
     // the point being dragged (stored as `Option<usize>` so a stale value can be cleared)
     let mut dragging: Option<usize> = ui.data(|dd| dd.get_temp::<Option<usize>>(drag_id)).flatten();
     let nearest = |q: Pos2| pts.iter().enumerate().map(|(i, p)| (i, to_screen(p.x, p.y).distance(q))).min_by(|a, b| a.1.total_cmp(&b.1));
     let hovered = resp.hover_pos().and_then(nearest).filter(|(_, dist)| *dist < 10.0).map(|(i, _)| i);
+    let selected_id = drag_id.with("selected");
+    let mut selected = ui.data(|data| data.get_temp::<usize>(selected_id)).unwrap_or(0).min(pts.len() - 1);
+    if let Some(i) = dragging.or(hovered.filter(|_| resp.clicked())) {
+        selected = i.min(pts.len() - 1);
+    }
     if dragging.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     } else if hovered.is_some() {
@@ -291,7 +364,7 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
     }
     for (i, q) in pts.iter().enumerate() {
         let c = to_screen(q.x, q.y);
-        if dragging == Some(i) || (dragging.is_none() && hovered == Some(i)) {
+        if dragging == Some(i) || (dragging.is_none() && hovered == Some(i)) || (mask.is_some() && selected == i) {
             p.circle_filled(c, 5.5, color);
             p.circle_stroke(c, 5.5, Stroke::new(1.0, t.canvas));
         } else {
@@ -323,7 +396,8 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
         && let Some(q) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
     {
         // pick the point under the press, not where the pointer is once the drag threshold passed
-        let _ = app.run("develop.beginInteraction", json!({"label": "Tone Curve"}));
+        let label = if mask.is_some() { "Mask Curve" } else { "Tone Curve" };
+        let _ = app.run("develop.beginInteraction", json!({"label":label}));
         match nearest(q) {
             Some((i, dist)) if dist < 10.0 => dragging = Some(i),
             _ => {
@@ -342,7 +416,7 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
         // ⌥-drag = fine adjustment, as in Lightroom: the point moves a tenth of the pointer's
         // motion (relative to where it is, so pressing ⌥ mid-drag doesn't make it jump)
         let fine = ui.input(|i| i.modifiers.alt);
-        let (mut x, y) = match v.get(i) {
+        let (x, y) = match v.get(i) {
             Some(cur) if fine => {
                 let dd = ui.input(|i| i.pointer.delta());
                 ((cur.x + (dd.x / r.width()) as f64 * 0.1).clamp(0.0, 1.0), (cur.y - (dd.y / r.height()) as f64 * 0.1).clamp(0.0, 1.0))
@@ -350,20 +424,7 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
             _ => from_screen(q),
         };
         if i < v.len() {
-            let lo = if i == 0 { 0.0 } else { v[i - 1].x + 0.01 };
-            let hi = if i + 1 >= v.len() { 1.0 } else { v[i + 1].x - 0.01 };
-            if i == 0 {
-                x = x.min(hi);
-            } else if i + 1 == v.len() {
-                x = x.max(lo);
-            } else if lo <= hi {
-                x = x.clamp(lo, hi);
-            } else {
-                // neighbours closer than the 0.02 spacing (two clicks side by side, or points
-                // from a file) leave no room: the point stays midway (`clamp` would panic: min above max)
-                x = (v[i - 1].x + v[i + 1].x) / 2.0;
-            }
-            v[i] = Point::new(x, y);
+            move_point(&mut v, i, x, y);
             new_pts = Some(v);
         }
     } else if resp.clicked()
@@ -376,7 +437,17 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
         v.insert(i, Point::new(x, y));
         new_pts = Some(v);
     }
-    if let Some(v) = new_pts {
+    if let Some(m) = mask {
+        if let Some(v) = &new_pts
+            && v.len() > pts.len()
+        {
+            selected = v.iter().zip(&pts).position(|(a, b)| a != b).unwrap_or(v.len() - 1);
+        }
+        if let Some(v) = &new_pts {
+            let arr: Vec<_> = v.iter().map(|q| [q.x, q.y]).collect();
+            write_curve(app, ui, m.id, &ch, &arr);
+        }
+    } else if let Some(v) = &new_pts {
         let arr: Vec<[f64; 2]> = v.iter().map(|p| [p.x, p.y]).collect();
         let _ = app.run("develop.curve", json!({"channel": ch, "points": arr}));
     }
@@ -387,9 +458,13 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
         dragging = None;
     }
     ui.data_mut(|dd| dd.insert_temp(drag_id, dragging));
+    if let Some(m) = mask {
+        point_controls(app, ui, m.id, &ch, new_pts.as_deref().unwrap_or(&pts), &mut selected);
+        ui.data_mut(|data| data.insert_temp(selected_id, selected));
+        return;
+    }
     curve_footer(app, ui, d);
     control(app, ui, d, "curve.refineSaturation", true);
-    let _ = id;
 }
 
 /// The row under the curve graph: point-curve presets and reset every curve.
@@ -508,6 +583,64 @@ pub(super) fn set_tat(app: &mut LightcraftApp, ctx: &egui::Context, tool: &str, 
     } else {
         app.ui.tool = tool.to_string();
         app.toast(ctx, crate::i18n::tr("Targeted adjustment on: drag up or down on the photo · Esc to stop"));
+    }
+}
+
+/// Keyboard and numeric editing of the same points as the canvas. Add splits the
+/// interval after the selection (the previous interval at the white end).
+fn point_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, mid: u32, ch: &str, pts: &[Point], selected: &mut usize) {
+    use lightcraft_develop::{ControlSpec, Section, Track};
+    let mut points: Vec<_> = pts.iter().map(|q| [q.x, q.y]).collect();
+    let n = points.len();
+    *selected = (*selected).min(n - 1);
+    let actions = [("Prev", "prev"), ("Next", "next"), ("Add", "add"), ("Delete", "delete")];
+    let index = *selected;
+    if let Some(action) = crate::widgets::segmented(ui, "maskPoint", &actions, None, 4) {
+        match action {
+            0 => *selected = (index + n - 1) % n,
+            1 => *selected = (index + 1) % n,
+            2 => {
+                let i = index.min(n - 2);
+                let x = (pts[i].x + pts[i + 1].x) * 0.5;
+                let curve = lightcraft_color::spline::MonotoneCurve::new(&pts.iter().map(|q| (q.x, q.y)).collect::<Vec<_>>());
+                points.insert(i + 1, [x, curve.eval(x)]);
+                write_curve(app, ui, mid, ch, &points);
+                *selected = i + 1;
+                return;
+            }
+            _ if index > 0 && index + 1 < n => {
+                points.remove(index);
+                write_curve(app, ui, mid, ch, &points);
+                *selected = index - 1;
+                return;
+            }
+            _ => app.toast(ui.ctx(), crate::i18n::tr("Select an interior point to delete it")),
+        }
+    }
+    let i = *selected;
+    for (axis, (id, label)) in [("maskCurveInput", "Input"), ("maskCurveOutput", "Output")].into_iter().enumerate() {
+        let spec = ControlSpec {
+            id,
+            label,
+            section: Section::Curve,
+            min: 0.,
+            max: 255.,
+            default: if axis == 0 { 255. * i as f64 / (n - 1) as f64 } else { 255. * points[i][0] },
+            step: 1.,
+            decimals: 0,
+            track: Track::Plain,
+        };
+        let out = crate::widgets::slider(ui, &spec, points[i][axis] * 255., true, None);
+        super::apply_slider_out(app, &spec, out, |app, v| {
+            let mut x = v / 255.;
+            if axis == 0 {
+                let lo = if i == 0 { 0. } else { points[i - 1][0] + 1e-5 };
+                let hi = if i + 1 == n { 1. } else { points[i + 1][0] - 1e-5 };
+                x = if lo <= hi { x.clamp(lo, hi) } else { points[i][0] };
+            }
+            points[i][axis] = x;
+            app.run("mask.adjust", json!({"id":mid,"values":{"curves":{(ch):points}}}))
+        });
     }
 }
 

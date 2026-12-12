@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 mod cache;
 mod quick;
+pub(crate) use quick::source_identity;
 mod render;
 mod session;
 mod settings_hash;

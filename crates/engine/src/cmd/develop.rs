@@ -720,12 +720,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mode: WbMode =
                     serde_json::from_value(p.get("mode").cloned().unwrap_or(json!("custom"))).map_err(|e| bad("develop.wb", e.to_string()))?;
                 let id = active(s, "develop.wb")?;
-                let info = s.source_info(id);
+                let mut info = s.source_info(id);
                 let (mut t, mut tint) = match mode {
                     WbMode::AsShot => (info.as_shot_temp, info.as_shot_tint),
                     WbMode::Auto => {
                         let src = s.source_now(id, SourceLevel::Thumb).map_err(|e| bad("develop.wb", e))?;
-                        lightcraft_pipeline::auto::auto_wb(&src, &info)
+                        info = s.source_info(id);
+                        let d = s.develop_of(id).unwrap_or_default();
+                        lightcraft_pipeline::auto::auto_wb_for(&src, &info, &d)
+                            .ok_or_else(|| crate::EngineError::Other("No consistent neutral colours in this crop. White balance unchanged.".into()))?
                     }
                     m => m
                         .preset()
@@ -1155,8 +1158,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(g) = groups_param(p, c)? {
                     s.copy_groups = g;
                 }
-                let d = s.develop_of(id).unwrap_or_default();
-                s.clipboard = Some(lightcraft_develop::extract_groups(&d, &s.copy_groups));
+                let (patch, origin) = super::transfer::copy(s, id, &s.copy_groups);
+                s.clipboard = Some(patch);
+                s.clipboard_origin = origin;
                 Ok(json!({"groups": s.copy_groups}))
             }
         ),
@@ -1165,23 +1169,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste Settings from Previous",
             ["Edit"],
             Some("Cmd+Alt+V"),
-            "{ids?, groups?: [settingsGroup] (default: the copy groups)} — from the photo that was active before this one",
+            "{ids?, localMode?: merge|replace, preview?: bool, groups?: [settingsGroup] (default: the copy groups)} — from the photo that was active before this one",
             has_active,
             |s, p| {
                 let c = "develop.pastePrevious";
                 let prev =
                     s.previous_active.filter(|id| s.catalog.photo(*id).is_some_and(|ph| !ph.deleted)).ok_or_else(|| bad(c, "no previous photo"))?;
                 let groups = groups_param(p, c)?.unwrap_or_else(|| s.copy_groups.clone());
-                let partial = lightcraft_develop::extract_groups(&s.develop_of(prev).unwrap_or_default(), &groups);
-                let ids: Vec<PhotoId> = s.targets(p)?.into_iter().filter(|id| *id != prev).collect();
-                let ops = ids
-                    .iter()
-                    .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
-                    .filter_map(|(id, d)| s.develop_op(id, lightcraft_develop::apply_partial(&d, &partial, 1.0), "Paste from Previous"))
-                    .collect::<Vec<_>>();
-                let n = ops.len();
-                s.commit("Paste from Previous", Op::Batch { ops })?;
-                Ok(json!({"changed": n, "from": prev.0}))
+                let (partial, origin) = super::transfer::copy(s, prev, &groups);
+                let ids = s.targets(p)?.into_iter().filter(|id| *id != prev).collect();
+                let mut result = super::transfer::apply(s, ids, partial, origin, p, c, "Paste from Previous")?;
+                result["from"] = json!(prev.0);
+                Ok(result)
             }
         ),
         cmd!(
@@ -1189,7 +1188,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste Edit Settings",
             ["Edit"],
             Some("Cmd+V"),
-            "{ids?, groups?: [settingsGroup] (paste only these of the copied groups)}",
+            "{ids?, localMode?: merge|replace, preview?: bool, groups?: [settingsGroup] (paste only these of the copied groups)}",
             has_clipboard,
             |s, p| {
                 let c = "develop.paste";
@@ -1201,14 +1200,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     clip = lightcraft_develop::extract_groups(&full, &only);
                 }
                 let ids = s.targets(p)?;
-                let ops = ids
-                    .iter()
-                    .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
-                    .filter_map(|(id, d)| s.develop_op(id, lightcraft_develop::apply_partial(&d, &clip, 1.0), "Paste Settings"))
-                    .collect::<Vec<_>>();
-                let n = ops.len();
-                s.commit("Paste Settings", Op::Batch { ops })?;
-                Ok(json!({"changed": n}))
+                super::transfer::apply(s, ids, clip, s.clipboard_origin.clone(), p, c, "Paste Settings")
             }
         ),
         cmd!(
@@ -1216,26 +1208,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "Sync Settings",
             [],
             None,
-            "{groups?} — copy the active photo's settings to all selected photos",
+            "{groups?, localMode?: merge|replace, preview?: bool} — copy the active photo's settings to all selected photos",
             has_selection,
             |s, p| {
                 let c = "develop.sync";
                 let id = active(s, c)?;
                 let groups = groups_param(p, c)?.unwrap_or_else(SettingsGroup::default_copy);
-                let d = s.develop_of(id).unwrap_or_default();
-                let partial = lightcraft_develop::extract_groups(&d, &groups);
-                let ops = s
-                    .selection
-                    .ids
-                    .clone()
-                    .into_iter()
-                    .filter(|x| *x != id)
-                    .filter_map(|x| s.develop_of(x).map(|d| (x, d)))
-                    .filter_map(|(x, dd)| s.develop_op(x, lightcraft_develop::apply_partial(&dd, &partial, 1.0), "Sync Settings"))
-                    .collect::<Vec<_>>();
-                let n = ops.len();
-                s.commit("Sync Settings", Op::Batch { ops })?;
-                Ok(json!({"changed": n}))
+                let (partial, origin) = super::transfer::copy(s, id, &groups);
+                let ids = s.selection.ids.iter().copied().filter(|x| *x != id).collect();
+                super::transfer::apply(s, ids, partial, origin, p, c, "Sync Settings")
             }
         ),
         cmd!(

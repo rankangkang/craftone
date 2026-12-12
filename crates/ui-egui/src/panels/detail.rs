@@ -23,6 +23,7 @@ mod lens_blur;
 mod look_ahead;
 mod masks;
 mod retouch;
+pub(crate) mod target;
 mod window;
 
 pub(crate) use brush::settle_wheel_edit;
@@ -128,11 +129,7 @@ pub enum Gesture {
     Eye {
         a: Point,
     },
-    /// Targeted adjustment drag from `at` (normalized); `acc` = vertical travel not yet applied.
-    Targeted {
-        at: Point,
-        acc: f32,
-    },
+    Targeted(target::Drag),
     /// A drag of one of the histogram's tonal zones (see [`super::histogram`]): the control the
     /// press locked and the unrounded value its sideways travel has reached. It holds no canvas
     /// geometry: the zone stays locked wherever the pointer goes.
@@ -1172,37 +1169,6 @@ pub fn prep_mode(app: &LightcraftApp) -> lightcraft_engine::prep::Mode {
     }
 }
 
-/// Targeted adjustment tool: dragging up/down on the photo raises/lowers the tone-curve region or
-/// the colour-mixer bands under the press point (`develop.targeted`, one call per whole step, all
-/// in one interaction = one undo step).
-fn targeted_drag(app: &mut LightcraftApp, resp: &egui::Response, map: &CanvasMap, target: &str) {
-    if resp.drag_started()
-        && let Some(q) = resp.interact_pointer_pos()
-    {
-        let _ = app.run("develop.beginInteraction", json!({"label": "Targeted Adjustment"}));
-        app.gesture = Some(Gesture::Targeted { at: map.norm(q), acc: 0.0 });
-    }
-    if resp.dragged()
-        && let Some(Gesture::Targeted { at, acc }) = &mut app.gesture
-    {
-        *acc -= resp.drag_delta().y * 0.5;
-        let step = acc.trunc();
-        if step != 0.0 {
-            *acc -= step;
-            let at = *at;
-            let mut p = json!({"target": target, "x": at.x, "y": at.y, "delta": step});
-            if target == "curve" && app.ui.curve_channel != "parametric" {
-                p["channel"] = json!(app.ui.curve_channel);
-            }
-            let _ = app.run("develop.targeted", p);
-        }
-    }
-    if resp.drag_stopped() && matches!(app.gesture, Some(Gesture::Targeted { .. })) {
-        app.gesture = None;
-        let _ = app.run("develop.endInteraction", json!({}));
-    }
-}
-
 /// Whether a slider is adjusting the photo right now. Then the mask overlay, its lines, handles
 /// and pins hide so the effect itself can be judged, even an overlay switched on with O; they come
 /// back as they were when the slider is let go. Sliders that shape the mask itself (Refine,
@@ -1346,7 +1312,7 @@ fn general_cursor(app: &LightcraftApp, ui: &egui::Ui, resp: &egui::Response, img
         return;
     }
     let cursor = match app.ui.tool.as_str() {
-        "wbPicker" | "colorRange" | "pointColor" => egui::CursorIcon::Crosshair,
+        "wbPicker" | "colorRange" | "pointColor" | "tat:defringe" => egui::CursorIcon::Crosshair,
         tool if tool.starts_with("tat:") => egui::CursorIcon::ResizeVertical,
         _ if img.width() > canvas.width() + 1.0 || img.height() > canvas.height() + 1.0 => {
             if resp.dragged() {
@@ -1384,7 +1350,7 @@ fn general_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::
         return;
     }
     if let Some(target) = app.ui.tool.strip_prefix("tat:").map(str::to_string) {
-        targeted_drag(app, resp, map, &target);
+        target::drag(app, resp, map, &target);
         return;
     }
     if app.ui.tool == "colorRange" {

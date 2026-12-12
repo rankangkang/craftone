@@ -8,7 +8,7 @@ mod activity;
 mod aidefringe;
 mod before;
 pub(crate) mod browse;
-mod color;
+pub mod color;
 pub(crate) mod convert;
 mod cull;
 pub mod curves;
@@ -46,6 +46,7 @@ pub mod reload;
 pub mod similar;
 mod slideshow;
 mod sync;
+pub(crate) mod transfer;
 mod xmp;
 
 use serde::Serialize;

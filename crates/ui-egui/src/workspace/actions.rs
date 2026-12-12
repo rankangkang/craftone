@@ -50,6 +50,7 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
                     .iter()
                     .filter_map(|g| serde_json::to_value(g).ok().and_then(|v| v.as_str().map(str::to_string)))
                     .collect();
+                app.ui.replace_local_edits = false;
                 app.ui.dialog = Some(Dialog::SyncSelection {
                     groups,
                     source,

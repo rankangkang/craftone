@@ -296,6 +296,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             }
         }
         editor_row(app, ui, id, d, "curve", Icon::Curve);
+        zone_panel(app, ui, d, None);
         ui.add_space(8.0);
     });
     section(app, ui, &d, "color", "Color", |app, ui, d| {
@@ -411,10 +412,23 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         let open = app.ui.flyout_open("defringe");
         if flyout_row(ui, "defringe", crate::i18n::tr("Defringe"), Icon::Picker, open).clicked() {
             app.ui.toggle_flyout("defringe");
+            if open && app.ui.tool == "tat:defringe" {
+                app.ui.tool.clear();
+            }
         }
         if open {
             crate::panels::aidefringe::section(app, ui, id, d);
             sub_title(ui, crate::i18n::tr("Manual"));
+            let active = app.ui.tool == "tat:defringe";
+            let tip = crate::i18n::tr("Click a purple or green fringe on the photo. Drag up or down to change the amount. Esc to stop.");
+            if text_button(ui, "tat-defringe", "Sample Fringe", active).on_hover_text(tip).clicked() {
+                if active {
+                    app.ui.tool.clear();
+                } else {
+                    app.ui.tool = "tat:defringe".into();
+                    app.toast(ui.ctx(), tip.to_owned());
+                }
+            }
             control(app, ui, d, "optics.defringePurple", true);
             let on = d.optics.defringe_purple_amount > 0.0;
             control(app, ui, d, "optics.defringePurpleHueLo", on);
@@ -496,5 +510,63 @@ fn editor_row(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &Devel
     }
     if open && !side {
         editor(app, ui, id, d, key);
+    }
+}
+
+pub(super) fn mask_light(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_develop::Mask) {
+    let open = app.ui.flyout_open("maskCurve");
+    if flyout_row(ui, "maskCurve", "Mask Curve", Icon::Curve, open).clicked() {
+        app.ui.toggle_flyout("maskCurve");
+    }
+    if open {
+        curve::mask_curve(app, ui, m);
+    }
+    if let Some(d) = app.session.active().and_then(|id| app.session.develop_of(id)) {
+        zone_panel(app, ui, &d, Some(m));
+    }
+}
+
+fn zone_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, mask: Option<&lightcraft_develop::Mask>) {
+    use lightcraft_develop::{ZONE_CONTROLS, ZONE_FIELDS};
+    let key = if mask.is_some() { "maskZones" } else { "lightZones" };
+    let open = app.ui.flyout_open(key);
+    if flyout_row(ui, key, "Exposure Zones", Icon::Sliders, open).clicked() {
+        app.ui.toggle_flyout(key);
+    }
+    if !open {
+        return;
+    }
+    for (id, field) in ZONE_CONTROLS.into_iter().zip(ZONE_FIELDS).rev() {
+        if let Some(m) = mask {
+            let Some(spec) = controls::find(id) else { continue };
+            let spec = ControlSpec { id: field, ..*spec };
+            let value = super::masking::local_get(&m.adjust, field);
+            let out = slider(ui, &spec, value, true, None);
+            apply_slider_out(app, &spec, out, |app, v| app.run("mask.adjust", json!({"id":m.id,"values":{(field):v}})));
+        } else {
+            control(app, ui, d, id, true);
+        }
+    }
+    // Possible maximum over all visible selections. Exact limiting is per pixel.
+    let global = d.light.zones();
+    if (0..4).any(|i| {
+        let mut fall = global[i] - global[i + 1];
+        for m in d.masks.iter().filter(|m| m.visible && !m.components.is_empty()) {
+            let z = m.adjust.zones();
+            fall += (z[i] - z[i + 1]).max(0.) * m.adjust.amount / 100.;
+        }
+        fall > 1.875
+    }) {
+        ui.label(crate::i18n::tr("Strong adjustments may be limited to preserve tonal order."));
+    }
+    if text_button(ui, if mask.is_some() { "resetMaskZones" } else { "resetLightZones" }, "Reset Zones", false).clicked() {
+        let reset = |keys: [&str; 5]| keys.into_iter().map(|k| (k.to_owned(), json!(0.))).collect::<serde_json::Map<_, _>>();
+        let result = match mask {
+            Some(m) => app.run("mask.adjust", json!({"id":m.id,"values":reset(ZONE_FIELDS)})),
+            None => app.run("develop.set", json!({"values":reset(ZONE_CONTROLS)})),
+        };
+        if let Err(e) = result {
+            app.toast_error(ui.ctx(), e);
+        }
     }
 }

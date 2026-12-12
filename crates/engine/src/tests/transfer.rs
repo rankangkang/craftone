@@ -1,0 +1,134 @@
+use super::{Session, demo, json};
+use lightcraft_catalog::PhotoId;
+
+fn select(s: &mut Session, ids: &[u64]) {
+    s.execute("library.select", &json!({"ids": ids, "active": ids[0]})).unwrap();
+}
+
+#[test]
+fn local_sync_requires_a_link_and_respects_independent_changes() {
+    let mut s = demo();
+    select(&mut s, &[2]);
+    s.execute("mask.add", &json!({"kind":"linear", "name":"same"})).unwrap();
+    let original = s.develop_of(PhotoId(2)).unwrap();
+    select(&mut s, &[1]);
+    s.execute("mask.add", &json!({"kind":"radial", "name":"same"})).unwrap();
+    select(&mut s, &[1, 2]);
+    s.execute("develop.autoSync", &json!({"on":true})).unwrap();
+    let adjust = |s: &mut Session, id, ev: f64| {
+        s.execute("mask.adjust", &json!({"id":id,"values":{"exposure":ev}})).unwrap();
+    };
+    adjust(&mut s, 1u32, 0.5);
+    assert_eq!(s.develop_of(PhotoId(2)).unwrap(), original);
+    let groups = json!({"groups":["masks"]});
+    s.execute("develop.sync", &groups).unwrap();
+    let merged = s.develop_of(PhotoId(2)).unwrap();
+    assert_eq!(merged.masks.len(), 2);
+    assert_eq!(merged.masks[0], original.masks[0]);
+    let linked = merged.masks[1].id;
+    assert_ne!(linked, merged.masks[0].id);
+    let rev = s.catalog.revision;
+    s.execute("develop.sync", &groups).unwrap();
+    assert_eq!(rev, s.catalog.revision);
+    s.begin_interaction("Mask Adjustment").unwrap();
+    adjust(&mut s, 1, 1.5);
+    s.end_interaction().unwrap();
+    assert!(s.develop_of(PhotoId(2)).unwrap().masks[1].adjust.exposure > merged.masks[1].adjust.exposure);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.develop_of(PhotoId(2)).unwrap(), merged);
+    select(&mut s, &[2]);
+    adjust(&mut s, linked, -1.);
+    let edited = s.develop_of(PhotoId(2)).unwrap();
+    select(&mut s, &[1, 2]);
+    adjust(&mut s, 1, 2.);
+    let result = s.execute("develop.sync", &groups).unwrap();
+    assert_eq!(result["local"]["conflicts"], 1);
+    assert_eq!(s.develop_of(PhotoId(2)).unwrap(), edited);
+}
+
+#[test]
+fn clearing_is_explicit_and_preview_does_not_write() {
+    let mut s = demo();
+    select(&mut s, &[2]);
+    s.execute("mask.add", &json!({"kind":"brush"})).unwrap();
+    s.execute("spot.add", &json!({"points":[[0.5,0.5]]})).unwrap();
+    let old = s.develop_of(PhotoId(2)).unwrap();
+    select(&mut s, &[1, 2]);
+    let mut args = json!({"groups":["spots","masks"]});
+    s.execute("develop.sync", &args).unwrap();
+    assert_eq!(s.develop_of(PhotoId(2)).unwrap(), old);
+    args["localMode"] = json!("replace");
+    args["preview"] = json!(true);
+    assert_eq!(s.execute("develop.sync", &args).unwrap()["local"]["removed"], 2);
+    assert_eq!(s.develop_of(PhotoId(2)).unwrap(), old);
+    args["preview"] = json!(false);
+    s.execute("develop.sync", &args).unwrap();
+    let empty = s.develop_of(PhotoId(2)).unwrap();
+    assert!(empty.spots.is_empty() && empty.masks.is_empty());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.develop_of(PhotoId(2)).unwrap(), old);
+}
+
+#[test]
+fn paste_chooses_auto_sources_on_the_recipient_and_keeps_manual_pins() {
+    let mut s = demo();
+    let target = PhotoId(2);
+    let auto = json!({"points":[[0.5,0.5]]});
+    select(&mut s, &[2]);
+    s.execute("spot.add", &auto).unwrap();
+    let expected = s.develop_of(target).unwrap().spots[0].source_offset;
+    select(&mut s, &[1]);
+    s.execute("spot.add", &auto).unwrap();
+    s.execute("spot.add", &json!({"points":[[0.4,0.4]],"source":[0.125,0.125]})).unwrap();
+    let source = s.develop_of(PhotoId(1)).unwrap();
+    assert_ne!(source.spots[0].source_offset, expected);
+    s.execute("develop.copy", &json!({"groups":["spots"]})).unwrap();
+    select(&mut s, &[2]);
+    s.execute("develop.paste", &json!({})).unwrap();
+    let d = s.develop_of(target).unwrap();
+    assert_eq!(d.spots.len(), 3);
+    assert_eq!(d.spots[1].source_offset, expected);
+    assert_eq!(d.spots[2].source_offset, source.spots[1].source_offset);
+    s.execute("develop.pastePrevious", &json!({"groups":["spots"]})).unwrap();
+    assert_eq!(s.develop_of(target).unwrap(), d);
+}
+
+#[test]
+fn foreign_ai_subtraction_cannot_be_dropped_or_wipe_the_target() {
+    let mut s = demo();
+    select(&mut s, &[2]);
+    s.execute("mask.add", &json!({"kind":"linear"})).unwrap();
+    let old = s.develop_of(PhotoId(2)).unwrap();
+    select(&mut s, &[1]);
+    s.execute("mask.add", &json!({"kind":"radial"})).unwrap();
+    let seg = lightcraft_develop::SegMask::from_logits(2, &[1., -1., 1., -1.]);
+    s.execute("mask.addComponent", &json!({"op":"subtract","kind":"prompt","text":"sky","seg":seg})).unwrap();
+    select(&mut s, &[1, 2]);
+    for mode in ["merge", "replace"] {
+        let result = s.execute("develop.sync", &json!({"groups":["masks"],"localMode":mode})).unwrap();
+        assert_eq!(result["local"]["skipped"], 1);
+        assert_eq!(s.develop_of(PhotoId(2)).unwrap(), old);
+    }
+}
+
+#[test]
+fn repeated_sync_survives_a_recipe_round_trip_and_duplicate_is_independent() {
+    let mut s = demo();
+    select(&mut s, &[1]);
+    s.execute("mask.add", &json!({"kind":"linear"})).unwrap();
+    assert!(s.execute("mask.adjust", &json!({"values":{"zone_gains":[1,2]}})).is_err());
+    select(&mut s, &[1, 2]);
+    let groups = json!({"groups":["masks"]});
+    s.execute("develop.sync", &groups).unwrap();
+    let d = s.develop_of(PhotoId(2)).unwrap();
+    let json = serde_json::to_string(&*d).unwrap();
+    let mut restored: lightcraft_develop::DevelopSettings = serde_json::from_str(&json).unwrap();
+    s.set_develop(PhotoId(2), restored.clone(), "Round trip").unwrap();
+    restored.masks[0].sync = None;
+    assert_eq!(restored.hash64(), d.hash64());
+    s.execute("mask.duplicate", &json!({"id":1})).unwrap();
+    s.execute("develop.sync", &groups).unwrap();
+    let copies = s.develop_of(PhotoId(2)).unwrap();
+    assert_eq!(copies.masks.len(), 2);
+    assert_ne!(copies.masks[0].sync, copies.masks[1].sync);
+}

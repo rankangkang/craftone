@@ -1389,6 +1389,52 @@ fn new_album_body(app: &mut LightcraftApp, ui: &mut egui::Ui, confirm: &mut bool
     }
 }
 
+fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], command: &str) {
+    if !groups.iter().any(|g| matches!(g.as_str(), "masks" | "spots")) {
+        app.ui.replace_local_edits = false;
+        return;
+    }
+    let response = ui.checkbox(&mut app.ui.replace_local_edits, crate::i18n::tr("Replace selected masks or repairs"));
+    crate::widgets::register(ui, "replaceLocalEdits", response.rect);
+    ui.label(crate::i18n::tr(if app.ui.replace_local_edits {
+        "An empty source clears the corresponding edits on the selected photos."
+    } else {
+        "Merge keeps existing edits and skips local changes to linked items."
+    }));
+    let review = ui.button(crate::i18n::tr("Preview local changes"));
+    crate::widgets::register(ui, "previewLocalEdits", review.rect);
+    let key = ui.make_persistent_id((
+        command,
+        groups,
+        app.ui.replace_local_edits,
+        app.session.catalog.revision,
+        app.session.library_generation(),
+        &app.session.selection.ids,
+        app.session.active(),
+    ));
+    if review.clicked() {
+        let mode = if app.ui.replace_local_edits { "replace" } else { "merge" };
+        match app.run(command, json!({"groups": groups, "localMode": mode, "preview": true})) {
+            Ok(result) => {
+                let v = &result["local"];
+                let text = crate::i18n::tr_format!(
+                    "Add {add} · Update {update} · Remove {remove} · Conflicts {conflicts} · Skip {skip}",
+                    add = v["added"],
+                    update = v["updated"],
+                    remove = v["removed"],
+                    conflicts = v["conflicts"],
+                    skip = v["skipped"]
+                );
+                ui.data_mut(|data| data.insert_temp(key, text));
+            }
+            Err(e) => app.toast_error(ui.ctx(), e),
+        }
+    }
+    if let Some(summary) = ui.data(|data| data.get_temp::<String>(key)) {
+        ui.label(summary);
+    }
+}
+
 /// The body of the PasteSettings dialog.
 fn paste_settings_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
     let Dialog::PasteSettings { groups } = dlg else { return };
@@ -1402,6 +1448,7 @@ fn paste_settings_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, d
         .color(t.text_dim),
     );
     group_checklist(ui, "pasteGroup", groups);
+    local_mode(app, ui, groups, "develop.paste");
 }
 
 /// The body of the ContactSheet dialog.
@@ -2306,6 +2353,7 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
                 });
             }
             group_checklist(ui, "syncGroup", groups);
+            local_mode(app, ui, groups, "develop.sync");
         }
         Dialog::CopySettings { groups } => group_checklist(ui, "copyGroup", groups),
         Dialog::PasteSettings { .. } => paste_settings_body(app, ui, t, dlg),

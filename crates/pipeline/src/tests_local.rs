@@ -128,3 +128,38 @@ fn local_defringe_desaturates_purple_edges_only() {
     let flat = |img: &Rgba8| sat(at(img, 70));
     assert!((flat(&on) - flat(&plain)).abs() <= 2.0, "flat purple kept: {} vs {}", flat(&on), flat(&plain));
 }
+
+#[test]
+fn mask_curves_and_exposure_zones_keep_coverage_and_use_amount_once() {
+    use lightcraft_develop::LocalCurves;
+    let src = Rgb32f::from_fn(W, H, |_, _| [0.18; 3]);
+    let before = shot(&src, &DevelopSettings::default());
+    let curves = LocalCurves { red: vec![[0., 0.], [0.2, 0.28], [1., 1.]], ..Default::default() };
+    let mut s = left_mask(LocalAdjustments { curves: Some(curves.into()), ..Default::default() });
+    let single = shot(&src, &s);
+    assert!(single.data[20][0] > before.data[20][0]);
+    let mut second = s.masks[0].clone();
+    second.id = 2;
+    second.adjust.curves = Some(LocalCurves { luma: vec![[0., 0.], [0.3, 0.43], [1., 1.]], ..Default::default() }.into());
+    s.masks.push(second);
+    let together = shot(&src, &s);
+    assert!(together.data[20][1] > single.data[20][1]);
+    s.masks.reverse();
+    assert_eq!(shot(&src, &s).data, together.data);
+    s.masks[0].visible = false;
+    assert_eq!(shot(&src, &s).data, single.data);
+    s.masks[1].adjust.amount = 0.;
+    assert_eq!(shot(&src, &s).data, before.data);
+    s.masks[1].adjust = LocalAdjustments { zone_midtones: 0.5, amount: 200., ..Default::default() };
+    let local = shot(&src, &s);
+    assert!(local.data[20][1] > before.data[20][1]);
+    let mut global = DevelopSettings::default();
+    global.light.zone_midtones = 1.;
+    let all = shot(&src, &global);
+    assert_eq!(local.data[20], all.data[20]);
+    for y in 0..H {
+        let right = y * W + W / 2..(y + 1) * W;
+        assert_eq!(local.data[right.clone()], before.data[right.clone()]);
+        assert_eq!(together.data[right.clone()], before.data[right]);
+    }
+}

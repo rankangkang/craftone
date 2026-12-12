@@ -1,5 +1,6 @@
 //! The per-pixel stage: everything after the spatial planes are ready, in one parallel pass.
 
+pub mod advanced;
 use lightcraft_color::luminance_2020;
 use lightcraft_color::spline::{Lut1, MonotoneCurve};
 use lightcraft_color::transfer::linear_to_srgb;
@@ -173,6 +174,7 @@ pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
 /// Everything the per-pixel stage computes once per render: the CPU loop below and the GPU kernel
 /// (`lightcraft-gpu`) both read their parameters from here, so the two cannot drift apart.
 pub struct FinishParams {
+    pub advanced: advanced::AdvancedLight,
     /// A LUT profile and its amount (0..2), applied to the display-encoded colour.
     pub lut: Option<(std::sync::Arc<crate::lut::Lut3d>, f32)>,
     pub tone: ToneMap,
@@ -265,6 +267,7 @@ impl FinishParams {
         let calibration = s.section_enabled("calibration");
         let peak = s.hdr.peak();
         FinishParams {
+            advanced: advanced::AdvancedLight::new(s),
             peak,
             calib: if calibration { crate::colorops::calibration_matrix(&s.calibration) } else { None },
             shadow_tint: if calibration { (s.calibration.shadows_tint / 100.0) as f32 } else { 0.0 },
@@ -476,6 +479,57 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
     exact: bool,
     store: impl Fn(usize, usize, [f32; 3]) -> T + Sync + Send,
 ) -> Vec<T> {
+    finish_pixels::<_, false>(p, fp, exact, store, None)
+}
+
+/// Stop at the input of the requested operation, before output quantization, proof and grain.
+/// A channel curve sees the parametric and master curves, but not its own adjustment.
+pub(crate) fn sample_input(
+    p: &Prepared,
+    plan: &crate::Plan<'_>,
+    info: &SourceInfo,
+    at: (usize, usize),
+    stage: crate::sampling::Stage,
+) -> Option<[f32; 3]> {
+    use crate::sampling::Stage;
+    let mut fp = FinishParams::new(FinishParamsInput {
+        settings: &plan.settings,
+        frame: &plan.frame,
+        info,
+        image_size: (plan.w, plan.h),
+        px_per_long: p.px_per_long,
+        air_pre: p.air,
+        space: OutputSpace::Srgb,
+        draft: false,
+    });
+    if stage == Stage::Bw {
+        // Keep the upstream mixer, saturation and local hue, including the profile's settings.
+        fp.ops.0.bw = None;
+        fp.ops.0.grading = None;
+    }
+    let mut prefix = plan.settings.curve.clone();
+    prefix.red.clear();
+    prefix.green.clear();
+    prefix.blue.clear();
+    if stage == Stage::Master {
+        prefix.master.clear();
+    }
+    fp.curves = matches!(stage, Stage::Master | Stage::Channel).then(|| curve_luts(&prefix)).flatten();
+    fp.grain = None;
+    let values = finish_pixels::<_, true>(p, &fp, true, |_, _, e| e, Some((at, stage)));
+    values.first().copied()
+}
+
+// Compile out picker branches for regular renders. Sampling evaluates just one pixel after
+// spatial preparation, sharing the complete CPU tone, colour and gamut mapping path.
+fn finish_pixels<T: Copy + Default + Send, const PICK: bool>(
+    p: &Prepared,
+    fp: &FinishParams,
+    exact: bool,
+    store: impl Fn(usize, usize, [f32; 3]) -> T + Sync + Send,
+    pick: Option<((usize, usize), crate::sampling::Stage)>,
+) -> Vec<T> {
+    use crate::sampling::Stage;
     let (w, h) = (p.img.width, p.img.height);
     let p_lut = fp.lut.clone();
     let FinishParams { light, curves, vig, to_out, out_luma, grain, .. } = fp;
@@ -491,57 +545,41 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
     let preview_light = if exact { None } else { light.as_ref().and_then(|lo| crate::light_v3::PreviewOps::new(lo, &|v| encode_srgb(srgb, v))) };
     let peak = fp.peak;
     let hdr = peak > 1.0;
-    let mut out = vec![T::default(); w * h];
-    for_rows(&mut out, w, |y, row| {
+    let (x0, y0, width, height) = if let Some(((x, y), _)) = pick { (x, y, 1, 1) } else { (0, 0, w, h) };
+    let stage = pick.map(|(_, stage)| stage);
+    let mut out = vec![T::default(); width * height];
+    for_rows(&mut out, width, |y, row| {
+        let y = y + y0;
         // the crystal grain of the whole row at once when its pixels are axis-aligned
         let crystal_row = crystal_row(fp, y, row.len());
         for (x, px) in row.iter_mut().enumerate() {
+            let x = x + x0;
             let i = y * w + x;
             let raw = p.img.data[i];
             let local = pixel_local_terms(p, &terms, i);
             let l_sat = local.values[11];
             let l_hue = local.values[12];
-            let l_pre = p.log_l.data[i];
-            let l0 = l_pre + fp.ev;
-            let (mut c, l1) = adjust_scene_pixel(p, fp, i, raw, &local);
-
-            // --- local tone in log luminance
-            let shift = l1 - l0;
-            let base = p.base.data[i] + fp.ev + shift;
-            let delta = local_tone_delta(p, fp, i, base, l1, &local);
-            if delta != 0.0 {
-                let g = delta.exp2();
-                c = c.map(|v| v * g);
-            }
-
-            // --- calibration (scene linear, before the tone map)
-            if fp.calib.is_some() || fp.shadow_tint != 0.0 {
-                c = crate::colorops::calibrate(c, fp.calib.as_ref(), fp.shadow_tint);
-            }
-
-            // --- tone map on luminance, highlight desaturation
-            let yl = luminance_2020(c);
-            let o = fp.tone.apply(yl);
-            let mut d = if yl > 1e-9 { c.map(|v| v * o / yl) } else { [0.0; 3] };
-            let k = fp.tone.chroma_scale(o);
-            if k != 1.0 {
-                d = d.map(|v| o + (v - o) * k);
-            }
-            let mx = d[0].max(d[1]).max(d[2]);
-            if mx > peak {
-                let t = ((mx - peak) / (mx - o).max(1e-6)).clamp(0.0, 1.0);
-                d = d.map(|v| v + (o - v) * t);
-            }
+            let mut d = tone_mapped_pixel(p, fp, i, raw, &local);
 
             // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
             d = apply_light(d, light.as_ref(), preview_light.as_ref(), exact, srgb);
 
             // --- colour
+            if PICK && stage == Some(Stage::Mixer) {
+                *px = store(x, y, d);
+                continue;
+            }
             d = fp.ops.apply(d, l_sat, l_hue);
+            if PICK && stage == Some(Stage::Bw) {
+                *px = store(x, y, d);
+                continue;
+            }
             if let Some((dir, amt)) = local.tint {
                 let lab = lightcraft_color::perceptual::oklab_from_2020(d);
                 d = lightcraft_color::perceptual::oklab_to_2020([lab[0], lab[1] + dir[0] * 0.08 * amt, lab[2] + dir[1] * 0.08 * amt]);
             }
+
+            d = fp.advanced.apply_curves(d, &p.masks, i);
 
             // --- vignette (display linear, post-crop)
             if let Some(v) = vig {
@@ -617,6 +655,13 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             } else {
                 r.map(|v| encode_srgb(srgb, v))
             };
+            if PICK {
+                if let Some(l) = curves {
+                    e = std::array::from_fn(|k| l[k].eval(e[k]));
+                }
+                *px = store(x, y, e);
+                continue;
+            }
             if let Some(l) = curves {
                 let e0 = e;
                 e = if hdr {
@@ -672,6 +717,46 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
         }
     });
     out
+}
+
+#[inline]
+fn tone_mapped_pixel(p: &Prepared, fp: &FinishParams, i: usize, raw: [f32; 3], local: &PixelLocalTerms) -> [f32; 3] {
+    let peak = fp.peak;
+    let l_pre = p.log_l.data[i];
+    let l0 = l_pre + fp.ev;
+    let (mut c, l1) = adjust_scene_pixel(p, fp, i, raw, local);
+
+    // --- local tone in log luminance
+    let shift = l1 - l0;
+    let base = p.base.data[i] + fp.ev + shift;
+    let delta = local_tone_delta(p, fp, i, base, l1, local);
+    if delta != 0.0 {
+        let g = delta.exp2();
+        c = c.map(|v| v * g);
+    }
+
+    // --- calibration (scene linear, before the tone map)
+    if fp.calib.is_some() || fp.shadow_tint != 0.0 {
+        c = crate::colorops::calibrate(c, fp.calib.as_ref(), fp.shadow_tint);
+    }
+
+    c = fp.advanced.expose(c, &p.masks, i);
+
+    // --- tone map on luminance, highlight desaturation
+    let yl = luminance_2020(c);
+    let o = fp.tone.apply(yl);
+    let mut d = if yl > 1e-9 { c.map(|v| v * o / yl) } else { [0.0; 3] };
+    let k = fp.tone.chroma_scale(o);
+    if k != 1.0 {
+        d = d.map(|v| o + (v - o) * k);
+    }
+    let mx = d[0].max(d[1]).max(d[2]);
+    if mx > peak {
+        let t = ((mx - peak) / (mx - o).max(1e-6)).clamp(0.0, 1.0);
+        d = d.map(|v| v + (o - v) * t);
+    }
+
+    d
 }
 
 #[inline]

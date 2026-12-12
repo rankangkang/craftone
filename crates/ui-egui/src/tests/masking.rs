@@ -2304,7 +2304,7 @@ fn effect_dropdown_applies_saves_and_shows_the_matching_effect() {
     h.step();
     click(&mut h, "dropdown:maskEffect");
     click(&mut h, "maskEffect:Lift");
-    let a = develop(&h).masks.last().expect("a mask").adjust;
+    let a = develop(&h).masks.last().expect("a mask").adjust.clone();
     assert_eq!((a.exposure, a.shadows, a.clarity, a.amount), (0.7, 25.0, 0.0, 50.0));
     assert_eq!(exec(&mut h, "mask.effects", json!({}))["current"], "Lift");
 }
@@ -2746,7 +2746,7 @@ fn a_masks_lens_blur_block_picks_the_side_and_switches_off() {
     assert_eq!(h.request("ui.resize", json!({"width": 1200, "height": 3200}), T)["ok"], true);
     exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.7]}));
     h.settle(SETTLE);
-    let adjust = |h: &Headless| develop(h).masks[0].adjust;
+    let adjust = |h: &Headless| develop(h).masks[0].adjust.clone();
     // the block's own sliders, not one more in the list
     assert!(h.app.widgets.iter().any(|(id, _)| id == "section:maskLensBlur"));
     assert!(h.app.widgets.iter().any(|(id, _)| id == "slider:lens_blur_transition"));
@@ -2856,4 +2856,34 @@ fn workspace_can_place_then_move_a_new_gradient_and_undo_each_drag() {
     exec(&mut h, "edit.undo", json!({}));
     assert_eq!(develop(&h), before);
     h.settle(SETTLE);
+}
+
+#[test]
+fn mask_curves_edit_one_channel_and_exposure_zones_have_independent_resets() {
+    let mut h = detail("panel.masking");
+    assert_eq!(h.request("ui.resize", json!({"width":1200,"height":3200}), T)["ok"], true);
+    exec(&mut h, "mask.add", json!({"kind":"linear"}));
+    h.step();
+    click(&mut h, "flyout:maskCurve");
+    h.step();
+    click(&mut h, "button:maskCurveChannel-red");
+    h.step();
+    let undo = h.app.session.undo.len();
+    let r = h.request("ui.dragWidget", json!({"id":"maskCurve","fx":0.5,"fy":0.5,"dx":10.,"dy":-25.,"steps":8}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    let after = develop(&h);
+    let c = after.masks[0].adjust.curves.as_ref().unwrap();
+    assert!(c.red[1][1] > c.red[1][0] && c.luma.is_empty() && after.curve.red.is_empty());
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+    click(&mut h, "flyout:maskZones");
+    h.step();
+    let r = h.request("ui.clickWidget", json!({"id":"slider:zone_midtones","fx":0.75}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    let changed = develop(&h);
+    assert!(changed.masks[0].adjust.zone_midtones > 0.);
+    assert_eq!(changed.light, after.light);
+    click(&mut h, "button:resetMaskZones");
+    assert_eq!(develop(&h).masks[0].adjust, after.masks[0].adjust);
+    click(&mut h, "button:resetMaskChannel");
+    assert!(develop(&h).masks[0].adjust.curves.is_none());
 }

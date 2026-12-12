@@ -415,6 +415,7 @@ fn add_masks(out: &mut DevelopSettings, masks: &[Value], amount: f64) {
         while used.contains(&next_id) {
             next_id = next_id.checked_add(1).unwrap_or(1);
         }
+        m.sync = None;
         m.id = next_id;
         used.insert(next_id);
         m.adjust.amount = (m.adjust.amount * amount).clamp(0.0, 200.0);

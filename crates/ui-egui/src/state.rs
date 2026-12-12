@@ -427,6 +427,7 @@ pub struct UiState {
     pub status: String,
     #[serde(skip)]
     pub dialog: Option<Dialog>,
+    pub replace_local_edits: bool,
     /// The last app version whose startup dialog was shown; `None` = the dialog was never
     /// presented (never run, pre-feature settings, or a file saved before it was shown — that is
     /// why `None` serializes, as `null`, instead of being omitted: a settings file from this
@@ -706,6 +707,7 @@ impl Default for UiState {
             lens_lookup_ids: Vec::new(),
             status: String::new(),
             dialog: None,
+            replace_local_edits: false,
             print: Default::default(),
         }
     }

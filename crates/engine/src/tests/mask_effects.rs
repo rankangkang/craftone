@@ -29,7 +29,7 @@ fn names(v: &Value) -> Vec<String> {
 }
 
 fn mask_adjust(s: &Session, id: u32) -> lightcraft_develop::LocalAdjustments {
-    s.develop_of(s.active().unwrap()).unwrap().masks.iter().find(|m| m.id == id).unwrap().adjust
+    s.develop_of(s.active().unwrap()).unwrap().masks.iter().find(|m| m.id == id).unwrap().adjust.clone()
 }
 
 fn with_effect(s: &mut Session, name: &str, values: Value) {
@@ -290,4 +290,63 @@ fn zips_and_camera_raw_xmp_presets_import() {
     }
     assert!(s.execute("mask.importEffects", &json!({})).is_err());
     let _ = std::fs::remove_dir_all(&lib);
+}
+
+#[test]
+fn mask_curves_and_exposure_zones_persist_and_partial_presets_keep_shape_and_strength() {
+    let mut s = Session::with_demo();
+    s.execute("mask.add", &json!({"kind":"radial"})).unwrap();
+    let mid = s.active_mask.unwrap();
+    let ch = json!([[0., 0.], [0.4, 0.6], [1., 1.]]);
+    s.execute("mask.adjust", &json!({"values":{"curves":{"luma":ch},"zone_midtones":0.75,"amount":175}})).unwrap();
+    s.execute("mask.adjust", &json!({"values":{"curves":{"blue":ch}}})).unwrap();
+    let original = mask_adjust(&s, mid);
+    let item = s.develop_of(s.active().unwrap()).unwrap();
+    let restored = lightcraft_develop::DevelopSettings::from_json(&item.to_json()).unwrap();
+    assert_eq!(restored.masks[0].adjust, original);
+    let mut imported = item.to_json();
+    imported["masks"][0]["adjust"] = json!({"zone_whites":12., "curves":{"blue":[[0.,0.],[1.,1.]]}});
+    let normalized = lightcraft_develop::DevelopSettings::default().merged(&imported).unwrap();
+    let adjusted = &normalized.masks[0].adjust;
+    assert!(adjusted.curves.is_none() && adjusted.zone_whites > 0. && adjusted.zone_whites <= 2.);
+
+    let a = original.curves.as_ref().unwrap();
+    assert!(!a.luma.is_empty() && a.luma == a.blue);
+    s.execute("mask.saveEffect", &json!({"name":"Lift","fields":"changed"})).unwrap();
+    s.execute("mask.add", &json!({"kind":"linear"})).unwrap();
+    let other = s.active_mask.unwrap();
+    s.execute("mask.adjust", &json!({"values":{"exposure":1.5,"amount":65,"curves":{"red":ch}}})).unwrap();
+    let before = mask_adjust(&s, other);
+    let shape = s.develop_of(s.active().unwrap()).unwrap().masks[1].components.clone();
+    s.execute("mask.applyEffect", &json!({"name":"Lift"})).unwrap();
+    let after = mask_adjust(&s, other);
+    assert_eq!(after.curves, original.curves);
+    assert_eq!(after.zone_midtones, original.zone_midtones);
+    assert_eq!((after.amount, after.exposure), (before.amount, before.exposure));
+    assert_eq!(s.develop_of(s.active().unwrap()).unwrap().masks[1].components, shape);
+    s.execute("mask.adjust", &json!({"values":{"curves":null}})).unwrap();
+    assert!(mask_adjust(&s, other).curves.is_none());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(mask_adjust(&s, other), after);
+    for invalid in [json!([[0., 0.], [0., 1.]]), json!([[0., 0.], [1., 1.5]]), json!([[0.5, 0.5]])] {
+        assert!(s.execute("mask.adjust", &json!({"values":{"curves":{"red":invalid},"zone_whites":1.}})).is_err());
+        assert_eq!(mask_adjust(&s, other), after);
+    }
+}
+
+#[test]
+fn exposure_zones_clear_on_full_light_paste_but_not_on_auto_or_an_exposure_edit() {
+    use lightcraft_develop::{DevelopSettings, SettingsGroup, extract_groups};
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let blank = DevelopSettings::default();
+    assert!(blank.to_json()["light"].get("zone_shadows").is_none());
+    s.execute("develop.set", &json!({"control":"light.zoneShadows","value":1.25})).unwrap();
+    let zones = s.develop_of(id).unwrap().light.zones();
+    assert_ne!(zones, blank.light.zones());
+    s.execute("develop.auto", &json!({})).unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":0.5})).unwrap();
+    let d = s.develop_of(id).unwrap();
+    assert_eq!(d.light.zones(), zones);
+    assert_eq!(d.merged(&extract_groups(&blank, &[SettingsGroup::Light])).unwrap().light.zones(), blank.light.zones());
 }

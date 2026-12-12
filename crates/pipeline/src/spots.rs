@@ -164,23 +164,38 @@ pub fn pick_source(
     spot: &Spot,
     avoid: Option<Point>,
 ) -> Option<Point> {
-    let frame = crate::frame_for(src, info, s, true);
-    let (w, h) = frame.fit(512, 512);
-    if w == 0 || h == 0 {
-        return None;
+    SourcePicker::new(src, info, s).pick(spot, avoid)
+}
+
+/// A framed proxy shared by all automatic repairs on one destination photo.
+pub struct SourcePicker {
+    frame: crate::geometry::Frame,
+    image: Rgb32f,
+}
+
+impl SourcePicker {
+    pub fn new(src: &Rgb32f, info: &crate::SourceInfo, s: &lightcraft_develop::DevelopSettings) -> Self {
+        let frame = crate::frame_for(src, info, s, true);
+        let (w, h) = frame.fit(512, 512);
+        let image = frame.sample(src, w, h);
+        Self { frame, image }
     }
-    let img = frame.sample(src, w, h);
-    let (to_out, to_norm) = (frame.norm_to_out(w, h), frame.out_to_norm(w, h));
-    let t = to_out.apply(*spot.points.first()?);
-    let r = radius_px(spot.size, frame.px_per_long(w)) as f32;
-    let avoid = avoid.map(|o| {
-        let (a, b) = (to_out.apply(Point::new(0.0, 0.0)), to_out.apply(o));
-        ((b.x - a.x) as f32, (b.y - a.y) as f32)
-    });
-    let far = |d: &(f32, f32)| avoid.is_none_or(|a| ((d.0 - a.0).powi(2) + (d.1 - a.1).powi(2)).sqrt() > r);
-    let d = ranked_sources(&img, (t.x as f32, t.y as f32), r).into_iter().find(far)?;
-    let (n0, n1) = (to_norm.apply(t), to_norm.apply(Point::new(t.x + d.0 as f64, t.y + d.1 as f64)));
-    Some(Point::new(n1.x - n0.x, n1.y - n0.y))
+
+    pub fn pick(&self, spot: &Spot, avoid: Option<Point>) -> Option<Point> {
+        let frame = &self.frame;
+        let (w, h) = (self.image.width, self.image.height);
+        let (to_out, to_norm) = (frame.norm_to_out(w, h), frame.out_to_norm(w, h));
+        let t = to_out.apply(*spot.points.first()?);
+        let r = radius_px(spot.size, frame.px_per_long(w)) as f32;
+        let avoid = avoid.map(|o| {
+            let (a, b) = (to_out.apply(Point::new(0.0, 0.0)), to_out.apply(o));
+            ((b.x - a.x) as f32, (b.y - a.y) as f32)
+        });
+        let far = |d: &(f32, f32)| avoid.is_none_or(|a| ((d.0 - a.0).powi(2) + (d.1 - a.1).powi(2)).sqrt() > r);
+        let d = ranked_sources(&self.image, (t.x as f32, t.y as f32), r).into_iter().find(far)?;
+        let (n0, n1) = (to_norm.apply(t), to_norm.apply(Point::new(t.x + d.0 as f64, t.y + d.1 as f64)));
+        Some(Point::new(n1.x - n0.x, n1.y - n0.y))
+    }
 }
 
 /// The most a window grows to take in the spots that touch it.
@@ -541,6 +556,7 @@ mod tests {
                     feather: 0.0,
                     opacity: 0.0,
                     source_offset: Some(Point::new(8.0 / 64.0, 0.0)),
+                    ..Default::default()
                 };
                 apply(&mut img, &[spot], &frame, frame.px_per_long(64), method);
                 for (i, (actual, expected)) in img.data.iter().zip(&original.data).enumerate() {
@@ -567,6 +583,7 @@ mod tests {
                 feather: 0.0,
                 opacity: 100.0,
                 source_offset: Some(Point::new(0.125, 0.0)),
+                ..Default::default()
             };
             apply(&mut img, &[spot], &frame, frame.px_per_long(w), method);
             let (x, y) = (cx as usize, cy as usize);

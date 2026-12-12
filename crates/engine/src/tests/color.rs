@@ -607,3 +607,76 @@ fn zero_amount_preset_keeps_as_shot_mode_and_settings() {
     assert_eq!(after, before);
     assert_eq!(after.wb.mode, WbMode::AsShot);
 }
+
+fn edge_photo(colour: [f32; 3], wide: bool) -> (Session, std::sync::Arc<lightcraft_raster::Rgb32f>) {
+    let mut s = demo();
+    let id = s.active().unwrap();
+    let img = std::sync::Arc::new(lightcraft_raster::Rgb32f::from_fn(2001, 61, |x, _| {
+        if x == 1000 || (wide && x < 1000) {
+            colour
+        } else if x < 1000 {
+            [0.02; 3]
+        } else {
+            [0.88; 3]
+        }
+    }));
+    s.media.insert_with_info(id, crate::media::SourceLevel::Full, img.clone(), Default::default());
+    (s, img)
+}
+
+#[test]
+fn targeted_fringe_pick_reduces_the_selected_colour_and_drag_is_one_edit() {
+    let chroma = |p| {
+        let [_, a, b] = lightcraft_color::perceptual::oklab_from_2020(p);
+        a.hypot(b)
+    };
+    for (rgb, key, other) in
+        [([0.34, 0.03, 0.54], "optics.defringePurple", "optics.defringeGreen"), ([0.03, 0.42, 0.08], "optics.defringeGreen", "optics.defringePurple")]
+    {
+        let (mut s, img) = edge_photo(rgb, false);
+        let before = active_dev(&s);
+        let mut p = json!({"target":"defringe","x":0.5,"y":0.5});
+        s.begin_interaction("Sample Fringe").unwrap();
+        let result = s.execute("develop.targeted", &p).unwrap();
+        let amount = result[key].as_f64().unwrap();
+        assert!(amount > 0.0 && result.get(other).is_none());
+        let mut after = (*img).clone();
+        lightcraft_pipeline::optics::defringe(&mut after, &active_dev(&s), img.width as f64 / 4000.);
+        assert!(chroma(after.data[1000]) < chroma(rgb));
+        p["delta"] = json!(1);
+        s.execute("develop.targeted", &p).unwrap();
+        let last = s.execute("develop.targeted", &p).unwrap();
+        assert_eq!(last[key], amount + 2.0);
+        s.end_interaction().unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(active_dev(&s), before);
+    }
+}
+
+#[test]
+fn targeted_rejects_broad_green_neutral_and_unsupported_edges_without_editing() {
+    for (rgb, wide) in [([0.03, 0.42, 0.08], true), ([0.35; 3], false), ([0.72, 0.03, 0.01], false)] {
+        let (mut s, _) = edge_photo(rgb, wide);
+        let before = active_dev(&s);
+        let commits = s.commits();
+        assert!(s.execute("develop.targeted", &json!({"target":"defringe","x":0.5,"y":0.5})).is_err());
+        assert_eq!(s.commits(), commits);
+        assert_eq!(active_dev(&s), before);
+    }
+}
+
+#[test]
+fn targeted_read_cannot_overwrite_a_newer_edit_or_another_photo() {
+    use crate::cmd::color::TargetJob;
+    let (mut s, _) = edge_photo([0.34, 0.03, 0.54], false);
+    let p = json!({"target":"sat","x":0.5,"y":0.5});
+    s.begin_interaction("Pick").unwrap();
+    let read = TargetJob::prepare(&mut s, &p).unwrap().read().unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":0.75})).unwrap();
+    assert!(read.lock(&mut s).is_err());
+    let read = TargetJob::prepare(&mut s, &p).unwrap().read().unwrap();
+    s.end_interaction().unwrap();
+    s.execute("library.next", &json!({})).unwrap();
+    s.begin_interaction("Pick").unwrap();
+    assert!(read.lock(&mut s).is_err());
+}

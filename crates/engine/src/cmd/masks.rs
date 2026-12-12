@@ -17,6 +17,17 @@ fn cap_color_range_samples(shape: &mut MaskShape) {
     }
 }
 
+fn requested_shape(s: &mut Session, kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
+    if kind != "highlights" {
+        return shape_from(kind, p, c);
+    }
+    let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+    let src = s.source_now(id, crate::media::SourceLevel::Thumb).map_err(|e| bad(c, e))?;
+    let settings = s.develop_of(id).unwrap_or_default();
+    lightcraft_pipeline::auto::highlights(&src, &s.source_info(id), &settings)
+        .ok_or_else(|| crate::EngineError::Other("No distinct highlights in this crop. Try a manual luminance range.".into()))
+}
+
 fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
     Ok(match kind {
         "brush" => MaskShape::Brush { strokes: vec![] },
@@ -60,7 +71,9 @@ fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
         other => {
             return Err(bad(
                 c,
-                format!("unknown mask kind `{other}` (brush|linear|radial|sky|subject|background|luminanceRange|colorRange|object|prompt)"),
+                format!(
+                    "unknown mask kind `{other}` (brush|linear|radial|sky|subject|background|highlights|luminanceRange|colorRange|object|prompt)"
+                ),
             ));
         }
     })
@@ -165,7 +178,11 @@ fn masks_edit(s: &mut Session, c: &str, label: &str, f: impl FnOnce(&mut Vec<Mas
     // the Lens Blur focus follows its mask: a deleted one stops being the focus, so a new mask
     // that gets its id (the next id is the highest + 1) doesn't turn into it
     let focus = d.lens_blur.focus_mask.filter(|f| d.masks.iter().any(|m| m.id == *f));
+    super::transfer::identify(id, &mut d);
     f(&mut d.masks, &mut active)?;
+    for (i, mask) in d.masks.iter_mut().enumerate() {
+        mask.sync.get_or_insert_with(|| super::transfer::fresh(id, s.catalog.revision, i));
+    }
     d.lens_blur.focus_mask = focus.filter(|f| d.masks.iter().any(|m| m.id == *f));
     s.set_develop(id, d, label)?;
     s.active_mask = active;
@@ -256,11 +273,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create New Mask",
             [],
             None,
-            "{kind: brush|linear|radial|sky|subject|background|luminanceRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…]; prompt: text; object/prompt: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
+            "{kind: brush|linear|radial|sky|subject|background|highlights|luminanceRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…]; prompt: text; object/prompt: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
             has_active,
             |s, p| {
                 let kind = str_param(p, "kind").unwrap_or("radial").to_string();
-                let mut shape = shape_from(&kind, p, "mask.add")?;
+                let mut shape = requested_shape(s, &kind, p, "mask.add")?;
                 let later = resolve_ai(s, &mut shape, "mask.add")?;
                 let name = str_param(p, "name").map(str::to_string);
                 if let Later::Text(text) = &later {
@@ -302,7 +319,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if !s.develop_of(id).is_some_and(|d| d.masks.iter().any(|m| m.id == mid)) {
                     return Err(bad("mask.addComponent", format!("no mask {mid}")));
                 }
-                let mut shape = shape_from(&kind, p, "mask.addComponent")?;
+                let mut shape = requested_shape(s, &kind, p, "mask.addComponent")?;
                 let later = resolve_ai(s, &mut shape, "mask.addComponent")?;
                 if let Later::Text(text) = &later {
                     let op = p.get("op").and_then(Value::as_str).unwrap_or("add");
@@ -688,14 +705,27 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Mask Adjustments",
             [],
             None,
-            "{id?, values: {exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, moire, defringe, lens_blur, lens_blur_off, lens_blur_outside, lens_blur_boost, lens_blur_transition, color_hue, color_sat, amount}}",
+            "{id?, values: {curves: {luma?, red?, green?, blue?} (each [[x,y], ...] in 0..1, [] resets channel, null for whole group), zone_blacks, zone_shadows, zone_midtones, zone_highlights, zone_whites (-2..2 EV), exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, moire, defringe, lens_blur, lens_blur_off, lens_blur_outside, lens_blur_boost, lens_blur_transition, color_hue, color_sat, amount}}",
             has_active,
             |s, p| {
                 let vals = p.get("values").cloned().ok_or_else(|| bad("mask.adjust", "missing values"))?;
                 let mid = mask_id(p, s.active_mask, "mask.adjust")?;
                 masks_edit(s, "mask.adjust", "Mask Adjustment", |masks, _| {
                     let i = find(masks, mid, "mask.adjust")?;
-                    let mut v = serde_json::to_value(masks[i].adjust).unwrap_or_default();
+                    let mut v = serde_json::to_value(&masks[i].adjust).unwrap_or_default();
+                    let fields = vals.as_object().ok_or_else(|| bad("mask.adjust", "values must be an object"))?;
+                    for field in fields.keys() {
+                        if v.get(field).is_none()
+                            && field != "curves"
+                            && !lightcraft_develop::ZONE_FIELDS.contains(&field.as_str())
+                            && !matches!(
+                                field.as_str(),
+                                "lens_blur" | "lens_blur_off" | "lens_blur_outside" | "lens_blur_boost" | "lens_blur_transition"
+                            )
+                        {
+                            return Err(bad("mask.adjust", format!("unknown adjustment {field}")));
+                        }
+                    }
                     lightcraft_develop::presets::deep_merge(&mut v, &vals);
                     let a: LocalAdjustments = serde_json::from_value(v).map_err(|e| bad("mask.adjust", e.to_string()))?;
                     masks[i].adjust = clamp_local(a);
@@ -763,6 +793,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 masks_edit(s, "mask.duplicate", label, |masks, active| {
                     let i = find(masks, mid, "mask.duplicate")?;
                     let mut m = masks[i].clone();
+                    m.sync = None;
                     m.id = next;
                     m.name = format!("{} copy", m.name);
                     if invert {
@@ -871,9 +902,12 @@ pub fn specs() -> Vec<CommandSpec> {
                         size: d.radius.clamp(SPOT_SIZE.0, SPOT_SIZE.1),
                         feather: base.feather,
                         opacity: 100.0,
+                        sync: None,
+                        auto_source: Some(true),
                         source_offset: None,
                     };
                     spot.source_offset = pick_source(s, id, &dd, &spot, None);
+                    spot.sync = Some(super::transfer::fresh(id, s.catalog.revision, dd.spots.len()));
                     dd.spots.push(spot);
                 }
                 s.set_develop(id, dd, "Find Dust Spots")?;
@@ -928,9 +962,12 @@ pub fn specs() -> Vec<CommandSpec> {
                         size: b.radius.clamp(SPOT_SIZE.0, SPOT_SIZE.1),
                         feather: base.feather,
                         opacity: 100.0,
+                        sync: None,
+                        auto_source: Some(true),
                         source_offset: None,
                     };
                     spot.source_offset = pick_source(s, id, &dd, &spot, None);
+                    spot.sync = Some(super::transfer::fresh(id, s.catalog.revision, dd.spots.len()));
                     dd.spots.push(spot);
                 }
                 s.set_develop(id, dd, "Find Blemishes")?;
@@ -964,6 +1001,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     size,
                     feather: f64_or(p, "feather", d.feather).clamp(0.0, 100.0),
                     opacity: f64_or(p, "opacity", d.opacity).clamp(0.0, 100.0),
+                    sync: None,
+                    auto_source: (mode != SpotMode::Fill).then(|| point(p, "source").is_none()),
                     source_offset: point(p, "source"),
                 };
                 let mut dd = (*s.develop_of(id).unwrap_or_default()).clone();
@@ -971,6 +1010,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     // resolve the automatic source now: it gets a pin and stays put at every size
                     spot.source_offset = pick_source(s, id, &dd, &spot, None);
                 }
+                spot.sync = Some(super::transfer::fresh(id, s.catalog.revision, dd.spots.len()));
                 dd.spots.push(spot);
                 let n = dd.spots.len();
                 s.set_develop(id, dd, "Remove")?;
@@ -1008,10 +1048,12 @@ pub fn specs() -> Vec<CommandSpec> {
                         // the source moves along (its offset is relative to the target)
                     }
                     if let Some(o) = point(p, "source") {
+                        sp.auto_source = Some(false);
                         sp.source_offset = Some(o);
                     }
                     if let Some(d) = point(p, "moveSource") {
                         let o = sp.source_offset.unwrap_or(Point::new(0.0, 0.0));
+                        sp.auto_source = Some(false);
                         sp.source_offset = Some(Point::new(o.x + d.x, o.y + d.y));
                     }
                     if let Some(v) = p.get("size").and_then(Value::as_f64) {
@@ -1046,6 +1088,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let spot = dd.spots[i].clone();
                 let next = pick_source(s, id, &dd, &spot, spot.source_offset).ok_or_else(|| bad(c, "no other source fits in the photo"))?;
                 spots_edit(s, c, "Refresh Source", |spots| {
+                    spots[i].auto_source = Some(true);
                     spots[i].source_offset = Some(next);
                     Ok(())
                 })?;
@@ -1154,6 +1197,7 @@ fn spot_index(s: &Session, p: &Value, c: &str) -> Result<usize> {
 fn spots_edit(s: &mut Session, c: &str, label: &str, f: impl FnOnce(&mut Vec<Spot>) -> Result<()>) -> Result<()> {
     let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
     let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+    super::transfer::identify(id, &mut d);
     f(&mut d.spots)?;
     s.set_develop(id, d, label)
 }
@@ -1199,6 +1243,7 @@ fn pick_source(s: &mut Session, id: crate::PhotoId, d: &lightcraft_develop::Deve
 
 pub(crate) fn clamp_local(mut a: LocalAdjustments) -> LocalAdjustments {
     let c = |v: &mut f64, lo: f64, hi: f64| *v = if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+    a.normalize_mask_light();
     c(&mut a.exposure, -4.0, 4.0);
     for v in [
         &mut a.temp,

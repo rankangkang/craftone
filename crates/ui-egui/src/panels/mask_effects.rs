@@ -6,7 +6,7 @@
 
 use egui::{Sense, vec2};
 use lightcraft_develop::Mask;
-use lightcraft_engine::cmd::mask_effects::{self as fx, FIELDS, MaskEffect};
+use lightcraft_engine::cmd::mask_effects::{self as fx, EFFECT_FIELDS, MaskEffect};
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
@@ -17,6 +17,13 @@ use crate::widgets::{register, register_response};
 /// A slider's label in the effect lists (the colour tint's hue and saturation are one "Color").
 pub fn field_label(k: &str) -> &'static str {
     match k {
+        "curves" => "Mask Curve",
+        "zone_blacks" => "Blacks EV",
+        "zone_shadows" => "Shadows EV",
+        "zone_midtones" => "Midtones EV",
+        "zone_highlights" => "Highlights EV",
+        "zone_whites" => "Whites EV",
+
         "color_hue" | "color_sat" => "Color",
         _ => super::masking::LOCAL.iter().find(|s| s.id == k).map_or("", |s| s.label),
     }
@@ -24,7 +31,7 @@ pub fn field_label(k: &str) -> &'static str {
 
 /// The choices of the New Effect Preset checklist: each slider once (Color = hue + saturation).
 fn checklist() -> Vec<&'static str> {
-    FIELDS.iter().copied().filter(|k| *k != "color_hue").collect()
+    EFFECT_FIELDS.iter().copied().filter(|k| *k != "color_hue").collect()
 }
 
 /// "Exposure +0.50 · Clarity −20" — what an effect sets, for the lists.
@@ -36,7 +43,8 @@ pub fn summary(e: &MaskEffect) -> String {
         .map(|k| {
             let v = fx::get(&e.adjust, k);
             match k.as_str() {
-                "exposure" => format!("{} {:+.2}", crate::i18n::tr(field_label(k)), v),
+                "curves" => crate::i18n::tr(field_label(k)).to_owned(),
+                key if key == "exposure" || key.starts_with("zone_") => format!("{} {:+.2}", crate::i18n::tr(field_label(k)), v),
                 "color_sat" => format!("{} {:.0}°/{:.0}", crate::i18n::tr("Color"), e.adjust.color_hue, v),
                 _ => format!("{} {:+.0}", crate::i18n::tr(field_label(k)), v),
             }
@@ -274,7 +282,8 @@ fn menu(app: &mut LightcraftApp, ui: &mut egui::Ui, mask: &Mask, current: Option
         r.clicked()
     };
     if item(ui, "maskEffectMenu:reset", crate::i18n::tr("Reset Sliders").to_string(), true) {
-        let zero: serde_json::Map<String, Value> = FIELDS.iter().map(|k| (k.to_string(), json!(0.0))).collect();
+        let zero: serde_json::Map<String, Value> =
+            EFFECT_FIELDS.iter().map(|k| (k.to_string(), if *k == "curves" { Value::Null } else { json!(0.0) })).collect();
         let _ = app.run("mask.adjust", json!({"id": mask.id, "values": zero}));
         if let Some(tool) = fx::mask_tool(mask) {
             let _ = app.run("mask.toolEffect", json!({"tool": tool}));
@@ -408,12 +417,12 @@ pub fn save_body(
         });
     });
     ui.label(egui::RichText::new(crate::i18n::tr("Settings to include")).color(t.text_dim));
-    let adjust = app
+    let changed = app
         .session
         .active()
         .and_then(|id| app.session.develop_of(id))
-        .and_then(|d| app.session.active_mask.and_then(|mid| d.masks.iter().find(|m| m.id == mid).map(|m| m.adjust)));
-    let changed = adjust.as_ref().map(fx::changed_fields).unwrap_or_default();
+        .and_then(|d| app.session.active_mask.and_then(|mid| d.masks.iter().find(|m| m.id == mid).map(|m| fx::changed_fields(&m.adjust))))
+        .unwrap_or_default();
     let list = checklist();
     ui.columns(2, |cols| {
         for (i, k) in list.iter().enumerate() {

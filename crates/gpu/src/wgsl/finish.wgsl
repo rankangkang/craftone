@@ -473,6 +473,65 @@ fn gamut_apply(r: vec3<f32>, luma: vec3<f32>, tg: f32, top: f32) -> vec3<f32> {
     return r;
 }
 
+// Same five anchors and positive slope bound as finish::advanced::zone_ev.
+fn zone_exposure(rgb: vec3<f32>, i: u32, n: u32) -> vec3<f32> {
+    var o = pu(F_ZONE_OFF);
+    let y = lum2020(rgb);
+    if (o == 0u || y <= 0.0) { return rgb; }
+    var z: array<f32, 5>;
+    for (var k = 0u; k < 5u; k++) { z[k] = aux[o + k]; }
+    o += 5u;
+    for (var m = 0u; m < pu(F_ZONE_COUNT); m++) {
+        let a = masks[u32(aux[o]) * n + i];
+        for (var k = 0u; k < 5u; k++) { z[k] += a * aux[o + 1u + k]; }
+        o += 6u;
+    }
+    var fall = 1.875;
+    for (var k = 0u; k < 5u; k++) {
+        z[k] = clamp(z[k], -8.0, 8.0);
+        if (k > 0u) { fall = max(fall, z[k - 1u] - z[k]); }
+    }
+    let pos = clamp(log2(y / 0.18) * 0.5 + 2.0, 0.0, 4.0);
+    let k = min(u32(pos), 3u);
+    let ev = (z[k] + (z[k + 1u] - z[k]) * (pos - f32(k))) * (1.875 / fall);
+    return rgb * exp2(ev);
+}
+
+fn local_lookup(o: u32, x: f32) -> f32 {
+    let f = clamp(x, 0.0, 1.0) * f32(CURVE_N - 1u);
+    let i = min(u32(f), CURVE_N - 2u);
+    return aux[o + i] + (aux[o + i + 1u] - aux[o + i]) * (f - f32(i)) + max(x - 1.0, 0.0);
+}
+
+fn mask_curves(rgb: vec3<f32>, i: u32, n: u32) -> vec3<f32> {
+    var o = pu(F_LOCAL_CURVE_OFF);
+    var delta = vec3<f32>(0.0);
+    for (var m = 0u; m < pu(F_LOCAL_CURVE_COUNT); m++) {
+        let a = masks[u32(aux[o]) * n + i];
+        let flags = u32(aux[o + 1u]);
+        o += 2u;
+        if (a <= 0.0) {
+            o += countOneBits(flags) * CURVE_N;
+            continue;
+        }
+        var v = rgb;
+        if ((flags & 1u) != 0u) {
+            let y = lum2020(rgb);
+            let mapped = local_lookup(o, y);
+            v = mapped + (rgb - y) * min(mapped / max(y, 1e-6), 16.0);
+            o += CURVE_N;
+        }
+        for (var k = 0u; k < 3u; k++) {
+            if ((flags & (2u << k)) != 0u) {
+                v[k] = local_lookup(o, v[k]);
+                o += CURVE_N;
+            }
+        }
+        delta += a * (v - rgb);
+    }
+    return max(rgb + delta, min(rgb, vec3<f32>(0.0)));
+}
+
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = pu(F_W);
@@ -642,6 +701,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         c = calibrate(c);
     }
 
+    c = zone_exposure(c, i, n);
+
     // --- tone map on luminance, highlight desaturation
     let yl = lum2020(c);
     let o = tone_apply(yl);
@@ -670,6 +731,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let lab = oklab(d);
         d = oklab_inv(vec3<f32>(lab.x, lab.y + tint_dir.x * 0.08 * tint_amt, lab.z + tint_dir.y * 0.08 * tint_amt));
     }
+
+    if (pu(F_LOCAL_CURVE_COUNT) != 0u) { d = mask_curves(d, i, n); }
 
     // --- vignette (display linear, post-crop)
     if (pu(F_VIG) != 0u) {

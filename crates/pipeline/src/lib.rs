@@ -48,6 +48,7 @@ pub mod optics;
 pub mod output;
 pub mod profiles;
 pub mod redeye;
+pub mod sampling;
 pub mod spots;
 pub mod straighten;
 pub mod tone;

@@ -346,6 +346,7 @@ pub fn apply_craft_profile_fields(dst: &mut lc::DevelopSettings, src: &DevelopSe
         shadows: src.light.shadows,
         whites: src.light.whites,
         blacks: src.light.blacks,
+        ..dst.light
     };
     dst.curve = from_craft_tone_curve(&src.curve);
     dst.color = lc::ColorAdj { vibrance: src.color.vibrance, saturation: src.color.saturation };

@@ -66,6 +66,7 @@ mod slow_drive;
 mod spots;
 mod sync;
 mod task_queue;
+mod transfer;
 mod view_follow;
 pub(super) mod xmp;
 
@@ -612,11 +613,34 @@ fn auto_applies_to_every_selected_photo() {
     let ids: Vec<u64> = s.catalog.photos().take(3).map(|p| p.id.0).collect();
     assert_eq!(ids.len(), 3, "the demo library has enough photos to select");
     s.execute("library.select", &json!({"ids": ids.clone(), "active": ids[1]})).unwrap();
+    // Distinct prior colours and metering results catch both copying the active
+    // photo's Auto to its neighbours and resetting a user's creative controls.
+    let expected: Vec<_> = ids
+        .iter()
+        .map(|&id| {
+            let photo = PhotoId(id);
+            let mut original = (*s.develop_of(photo).unwrap()).clone();
+            original.color.vibrance = 30.0 - id as f64;
+            original.color.saturation = -(id as f64);
+            s.set_develop(photo, original.clone(), "Colour").unwrap();
+            let src = s.source_now(photo, crate::media::SourceLevel::Thumb).unwrap();
+            let a = lightcraft_pipeline::auto::auto_tone(&src, &s.source_info(photo), &original);
+            original.light = lightcraft_develop::Light {
+                exposure: a.exposure,
+                contrast: a.contrast,
+                highlights: a.highlights,
+                shadows: a.shadows,
+                whites: a.whites,
+                blacks: a.blacks,
+                ..original.light
+            };
+            original
+        })
+        .collect();
+    assert!(expected.windows(2).any(|pair| pair[0].light != pair[1].light));
     s.execute("develop.auto", &json!({})).unwrap();
-    for id in ids {
-        let d = (*s.develop_of(PhotoId(id)).unwrap()).clone();
-        assert_eq!(d.light.contrast, 68.0, "photo {id} got Auto's contrast");
-        assert_eq!(d.color.vibrance, 30.0, "photo {id} got Auto's vibrance");
+    for (id, want) in ids.into_iter().zip(expected) {
+        assert_eq!(*s.develop_of(PhotoId(id)).unwrap(), want, "photo {id} got its own Auto");
     }
 }
 
@@ -630,8 +654,14 @@ fn auto_skips_a_selected_photo_it_cannot_read() {
     let photo = Photo::new(missing, Source::File { path: "/lightcraft-test/missing.jpg".into() }, "missing.jpg", "JPEG", 100, 100, "");
     s.catalog.apply(Op::AddPhoto { photo: Box::new(photo) }).unwrap();
     s.execute("library.select", &json!({"ids": [missing.0, good.0], "active": good.0})).unwrap();
-    s.execute("develop.auto", &json!({})).unwrap();
-    assert_eq!(s.develop_of(PhotoId(good.0)).unwrap().color.vibrance, 30.0, "the readable photo got Auto");
+    let original = s.develop_of(good).unwrap();
+    let offline = s.develop_of(missing).unwrap();
+    let applied = s.execute("develop.auto", &json!({})).unwrap();
+    let d = s.develop_of(PhotoId(good.0)).unwrap();
+    assert_ne!(d.light, original.light, "the readable photo got Auto");
+    assert_eq!(d.color, original.color);
+    assert_eq!(applied["exposure"], d.light.exposure);
+    assert_eq!(s.develop_of(missing).unwrap(), offline);
     s.execute("library.select", &json!({"ids": [missing.0], "active": missing.0})).unwrap();
     assert!(s.execute("develop.auto", &json!({})).is_err(), "with nothing readable the error is reported");
     assert!(s.execute("develop.auto", &json!({"ids": [good.0, 999_999]})).is_err(), "a wrong id is refused, not skipped");

@@ -229,6 +229,12 @@ impl LightcraftApp {
         if brush_stroke_ends_before(id) {
             self.cancel_brush_gesture();
         }
+        if brush_stroke_ends_before(id)
+            || (id.starts_with("develop.") && !matches!(id, "develop.targeted" | "develop.get"))
+            || id.starts_with("crop.")
+        {
+            panels::detail::target::end(self, id == "develop.cancelInteraction").map_err(CommandError::from)?;
+        }
         // (seen before and after each command, so a selection changed and changed back between two
         // UI passes still counts as changed)
         self.selection_changes();
@@ -364,6 +370,18 @@ impl LightcraftApp {
                 // no detector yet: offer it (its terms first) instead of only saying so
                 if id == "faces.detect" && e.kind == ErrorKind::ModelMissing(AiModel::FaceDetector) {
                     panels::faces::offer_detector(self);
+                }
+            }
+            Ok(v) if matches!(id, "develop.sync" | "develop.paste" | "develop.pastePrevious") => {
+                let skipped = v["local"]["skipped"].as_u64().unwrap_or_default();
+                let conflicts = v["local"]["conflicts"].as_u64().unwrap_or_default();
+                if skipped + conflicts > 0 && v["preview"] != true {
+                    self.ui.status = crate::i18n::tr_format!(
+                        "Local edits skipped: {skipped} unavailable, {conflicts} changed on target",
+                        skipped = skipped,
+                        conflicts = conflicts
+                    );
+                    self.ui.toast = Some((self.ui.status.clone(), self.tick_now() + TOAST_SECONDS, None));
                 }
             }
             Ok(v) if id == "faces.detect" => self.ui.status = detect_summary(v),
@@ -748,6 +766,7 @@ impl LightcraftApp {
         } else {
             frame_rate::forget(ctx);
         }
+        panels::detail::target::frame_end(self, ctx);
         panels::edit::wheel_pointer_frame_end(ctx);
         panels::right::forget_stale_enter_keywords(self, ctx);
         ctx.output(|o| {

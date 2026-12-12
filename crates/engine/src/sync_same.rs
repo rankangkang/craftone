@@ -121,7 +121,11 @@ impl Session {
                 match src {
                     // with the facts its own decoder gave
                     Ok((src, info)) => {
-                        own.insert(x, lightcraft_pipeline::auto::auto_wb(&src, &info));
+                        if let Some(settings) = self.develop_of(x)
+                            && let Some(wb) = lightcraft_pipeline::auto::auto_wb_for(&src, &info, &settings)
+                        {
+                            own.insert(x, wb);
+                        }
                     }
                     Err(e) => log::warn!("Auto Sync: Auto white balance on photo {}: {e}", x.0),
                 }

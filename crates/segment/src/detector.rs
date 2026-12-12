@@ -475,6 +475,52 @@ pub fn share(instances: &mut [Vec<f32>], semantic: &[f32]) {
     }
 }
 
+/// A single detection with its own mask and normalized image-space bounds.
+#[derive(Clone, Debug)]
+pub struct Instance {
+    pub bounds: [f32; 4],
+    pub mask: Prediction,
+}
+
+/// Keep distinct instances even when their boxes overlap. Reject duplicates by
+/// mask overlap before sharing the semantic mask, so they cannot steal its edges.
+pub fn instances(out: &Output, threshold: f32) -> Result<Vec<Instance>> {
+    if !(0.0..=1.0).contains(&threshold) {
+        return Err(Error::Model("invalid detection threshold".into()));
+    }
+    let presence = crate::sigmoid(out.presence);
+    let mut ranked: Vec<_> =
+        out.logits.iter().enumerate().map(|(i, l)| (i, crate::sigmoid(*l) * presence)).filter(|(_, score)| *score > threshold).collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut kept = Vec::new();
+    let mut masks: Vec<Vec<f32>> = Vec::new();
+    for (i, score) in ranked {
+        let bounds = *out.boxes.get(i).ok_or_else(|| Error::Model("missing detection bounds".into()))?;
+        let logits = to_vec(&out.masks.i(i)?)?;
+        if !logits.iter().any(|v| *v > 0.) {
+            continue;
+        }
+        let duplicate = masks.iter().any(|other| {
+            let mut union = 0;
+            let mut intersection = 0;
+            for (a, b) in logits.iter().zip(other) {
+                union += usize::from(*a > 0. || *b > 0.);
+                intersection += usize::from(*a > 0. && *b > 0.);
+            }
+            intersection * 10 >= union * 9
+        });
+        if !duplicate {
+            masks.push(logits);
+            kept.push((bounds, score));
+        }
+    }
+    share(&mut masks, &out.semantic);
+    let mut results: Vec<_> =
+        kept.into_iter().zip(masks).map(|((bounds, score), logits)| Instance { bounds, mask: Prediction { score, logits } }).collect();
+    results.sort_by(|a, b| a.bounds[0].total_cmp(&b.bounds[0]).then_with(|| a.bounds[1].total_cmp(&b.bounds[1])));
+    Ok(results)
+}
+
 /// The instances of `out` scoring above `threshold` (sigmoid(logit) × sigmoid(presence)),
 /// merged into one mask: each its share of the semantic mask ([`share`]), then the per-pixel
 /// maximum of their probabilities, as logits.
@@ -710,6 +756,27 @@ mod tests {
 
     /// Describe: the instances above the threshold, each with its share of the semantic mask, merged;
     /// a query below the threshold adds nothing, and nothing found is `None`.
+    #[test]
+    fn separate_people_keep_overlapping_boxes_and_reject_duplicate_masks() {
+        let rows = [[-3f32, -2., 2., 3.], [2., 2., -2., -3.], [1., 3., -4., -4.], [2., 3., 4., 5.]];
+        let dummy = Tensor::zeros(1, candle_core::DType::F32, &Device::Cpu).unwrap();
+        let out = Output {
+            masks: Tensor::from_vec(rows.concat(), (4, 1, 4), &Device::Cpu).unwrap(),
+            logits: vec![6., 5., 3., -5.],
+            presence: 8.,
+            boxes: vec![[0.2, 0., 1., 1.], [0., 0., 0.9, 1.], [0., 0., 0.9, 1.], [0., 0., 1., 1.]],
+            text: dummy.clone(),
+            memory: dummy,
+            semantic: vec![5.; 4],
+        };
+        let result = instances(&out, 0.5).unwrap();
+        assert_eq!(result.len(), 2);
+        assert!(result[0].bounds[0] < result[1].bounds[0]);
+        assert!(result[0].mask.logits[0] > 0. && result[0].mask.logits[3] < 0.);
+        assert!(result[1].mask.logits[0] < 0. && result[1].mask.logits[3] > 0.);
+        assert!(result[0].mask.score < result[1].mask.score);
+    }
+
     #[test]
     fn describe_merges_the_shares_of_what_it_found() {
         // two instances, weak inside and both fading where they touch (cell 2); a third query scores low

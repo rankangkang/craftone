@@ -136,6 +136,7 @@ mod tests {
         let mut app = app();
         let ids: Vec<_> = app.session.catalog.photos().take(3).map(|p| p.id).collect();
         app.session.execute("library.select", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
+        let originals: Vec<_> = ids.iter().map(|id| app.session.develop_of(*id).unwrap()).collect();
         let before = app.session.commits();
         let reply = app.run("develop.auto", json!({})).unwrap();
         assert_eq!(reply["pending"], true);
@@ -144,8 +145,14 @@ mod tests {
         assert!(app.tasks.is_running(LABEL));
         assert!(crate::tasks::wait_for(&mut app, &egui::Context::default(), LABEL, std::time::Duration::from_secs(60)));
         assert_eq!(app.session.commits(), before + 1);
-        for id in ids {
-            assert_eq!(app.session.develop_of(id).unwrap().color.vibrance, 30.0);
+        for (id, original) in ids.iter().zip(&originals) {
+            let now = app.session.develop_of(*id).unwrap();
+            assert_ne!(now.light, original.light);
+            assert_eq!(now.color, original.color);
+        }
+        app.session.execute("edit.undo", &json!({})).unwrap();
+        for (id, original) in ids.into_iter().zip(originals) {
+            assert_eq!(app.session.develop_of(id).unwrap(), original);
         }
     }
     #[test]

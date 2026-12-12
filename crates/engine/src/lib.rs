@@ -204,6 +204,7 @@ pub struct Interaction {
     /// photo shows was fitted by Constrain Crop, and the final commit starts again from the original
     /// crop, so Auto Sync carries the edit and not the active photo's fitted crop.
     pub crop_edited: bool,
+    pub(crate) target: Option<cmd::color::LockedTarget>,
 }
 
 /// The most photos an edit may touch for the view to follow it photo by photo; a larger edit is worked out whole.
@@ -317,6 +318,7 @@ pub struct Session {
     pub(crate) focus_scan: focus_scan::FocusScan,
     /// Copied develop settings (partial JSON) for Paste.
     pub clipboard: Option<Value>,
+    clipboard_origin: Option<cmd::transfer::Origin>,
     /// The folder on disk the [`LibrarySource::Folder`] view browses.
     pub browse: Option<Browse>,
     /// The folder the [`LibrarySource::LibraryFolder`] view shows: the library's photos imported
@@ -525,6 +527,7 @@ impl Session {
             #[cfg(not(target_arch = "wasm32"))]
             focus_scan: Default::default(),
             clipboard: None,
+            clipboard_origin: None,
             meta_clipboard: None,
             browse: None,
             library_folder: None,
@@ -1171,7 +1174,7 @@ impl Session {
         new_json["hdr"] = serde_json::json!(new.hdr);
         let Some(mut delta) = json_delta(&old_json, &new_json) else { return Vec::new() };
         if let Some(o) = delta.as_object_mut() {
-            for k in ["spots", "red_eye", "version", "process"] {
+            for k in ["masks", "spots", "red_eye", "version", "process"] {
                 o.remove(k);
             }
             // AI Defringe is per photo, like AI Denoise's switch: its switch and Amount stay with the photo they were set on
@@ -1182,7 +1185,7 @@ impl Session {
                     o.remove("optics");
                 }
             }
-            if o.is_empty() {
+            if o.is_empty() && old.masks == new.masks {
                 return Vec::new();
             }
         }
@@ -1195,6 +1198,9 @@ impl Session {
             .filter_map(|x| self.develop_of(*x).map(|d| (*x, d)))
             .filter_map(|(x, d)| {
                 let mut synced = lightcraft_develop::apply_partial(&d, &delta, 1.0);
+                if old.masks != new.masks {
+                    cmd::transfer::linked(self, id, new, &old, x, &mut synced);
+                }
                 if wb_changed {
                     sync_same::synced_wb(&ainfo, &old, new, &self.source_info(x), &d, own_auto.get(&x).copied(), &mut synced);
                 }
@@ -1289,7 +1295,7 @@ impl Session {
             self.apply_silent(Op::SetDevelop { id, settings: Arc::new(on), label: label.into(), edited: None })?;
         }
         let original = self.develop_of(id).unwrap_or_default();
-        self.interaction = Some(Interaction { label: label.into(), photo: id, original, crop_edited: false });
+        self.interaction = Some(Interaction { label: label.into(), photo: id, original, crop_edited: false, target: None });
         Ok(())
     }
 
