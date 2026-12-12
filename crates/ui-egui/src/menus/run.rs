@@ -1531,6 +1531,17 @@ fn ui_commands_9(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
 /// Part 10 of 12 of the UI commands; `None` means the id is not one of this part's.
 fn ui_commands_10(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Value) -> Option<Result<Value, String>> {
     let r: Result<Value, String> = match id {
+        "dialog.exportVariants" => {
+            let dir = app
+                .session
+                .last_export
+                .as_ref()
+                .and_then(|p| p["dir"].as_str())
+                .map(str::to_string)
+                .unwrap_or_else(crate::control::default_export_dir);
+            app.ui.dialog = Some(Dialog::ExportVariants { dir, variants: lightcraft_engine::export::variants::Variant::defaults() });
+            Ok(Value::Null)
+        }
         "dialog.export" => {
             let prev = app.session.last_export.clone().unwrap_or_default();
             let u = |k: &str, d: u64| prev.get(k).and_then(Value::as_u64).unwrap_or(d);

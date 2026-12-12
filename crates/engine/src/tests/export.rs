@@ -1893,3 +1893,47 @@ fn a_user_preset_naming_a_built_in_is_renamed_when_the_library_opens() {
     assert_eq!((b["format"].as_str(), b["longEdge"].as_u64()), (Some("jpeg"), Some(2048)), "{b}");
     let _ = std::fs::remove_dir_all(&lib);
 }
+
+#[test]
+fn export_variants_validate_every_output_and_read_back_different_sizes_spaces_and_formats() {
+    use crate::export::{variants::MultiBatch, write_file_new};
+    let mut s = Session::with_demo();
+    let ids = s.visible_cloned();
+    let root = temp_dir("multi-output");
+    let small = json!({"subfolder":"Web","format":"jpeg","longEdge":72,"colorSpace":"srgb"});
+    let large = json!({"subfolder":"Print","format":"png","longEdge":144,"colorSpace":"displayP3"});
+    for bad in [
+        json!({"subfolder":"web"}),
+        json!({"subfolder":"../escape"}),
+        json!({"subfolder":"Test","format":"invalid"}),
+        json!({"subfolder":"Test","colour":"typo"}),
+    ] {
+        assert!(MultiBatch::prepare(&mut s, &json!({"ids":[ids[0]],"dir":root,"variants":[small,bad]})).is_err());
+    }
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    let p = json!({"dir":root,"ids":[ids[1],ids[0]],"variants":[small,large]});
+    let plan = MultiBatch::prepare(&mut s, &p).unwrap();
+    let result = plan.run(&mut write_file_new, &mut |_, _, _| true).unwrap();
+    assert_eq!(result["written"], 4, "{result}");
+    let files = result["files"].as_array().unwrap();
+    let mut profiles = Vec::new();
+    for (i, item) in files.iter().enumerate() {
+        let path = std::path::Path::new(item["path"].as_str().unwrap());
+        let bytes = std::fs::read(path).unwrap();
+        let header = lightcraft_codecs::read_header(&bytes).unwrap();
+        let (folder, format, edge) =
+            if i < 2 { ("Web", lightcraft_codecs::Format::Jpeg, 72) } else { ("Print", lightcraft_codecs::Format::Png, 144) };
+        assert!(path.starts_with(root.join(folder)));
+        assert_eq!(item["photo"], json!(ids[1 - i % 2]));
+        assert_eq!(header.format, format);
+        assert_eq!(header.width.max(header.height), edge);
+        profiles.push(lightcraft_codecs::decode(&bytes, Default::default()).unwrap().icc);
+    }
+    assert_ne!(profiles[0], profiles[2]);
+    let plan = MultiBatch::prepare(&mut s, &p).unwrap();
+    let result = plan.run(&mut write_file_new, &mut |n, _, _| n < 2).unwrap();
+    assert_eq!(result["cancelled"], true);
+    assert_eq!(result["written"], 2);
+    assert_eq!(std::fs::read_dir(root.join("Print")).unwrap().count(), 2);
+    let _ = std::fs::remove_dir_all(root);
+}

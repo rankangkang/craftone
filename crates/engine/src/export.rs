@@ -20,6 +20,7 @@ mod options;
 mod params;
 mod place;
 mod prepare;
+pub mod variants;
 mod watermark;
 
 #[cfg(test)]

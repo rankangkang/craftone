@@ -222,6 +222,7 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
             app.run(command, json!({"groups":groups, "localMode": if app.ui.replace_local_edits { "replace" } else { "merge" }}))
         }
         Dialog::CopySettings { groups } => app.run("develop.copy", json!({"groups": groups})),
+        Dialog::ExportVariants { dir, variants } => app.run("app.export", json!({"dir":dir,"variants":variants,"background":true})),
         Dialog::Export { opts, full_size, resize, limit_kb, dir, .. } => {
             let mut p = export_dialog_params(opts, *full_size, resize, *limit_kb);
             p["dir"] = json!(dir);

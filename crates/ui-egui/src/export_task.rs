@@ -37,10 +37,50 @@ impl ExportTask {
     }
 }
 
+pub(crate) fn variants(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
+    if app.export.is_some() || app.session.activity.any_of(&["multiExport"]) {
+        return Err("An export is running".into());
+    }
+    let plan = lightcraft_engine::export::variants::MultiBatch::prepare(&mut app.session, p)?;
+    if p.get("background").and_then(Value::as_bool) != Some(true) || app.services.write_shared.is_none() {
+        let writer = app.services.write.as_mut().ok_or("No export writer")?;
+        return plan.run(writer, &mut |_, _, _| true);
+    }
+    let writer = app.services.write_shared.clone().ok_or("No background writer")?;
+    let total = plan.total;
+    let work = move |task: lightcraft_engine::activity::TaskHandle| {
+        plan.run(&mut |path, bytes| writer(path, bytes), &mut |done, total, file| {
+            task.progress(done as u64, total as u64);
+            task.detail(file);
+            !task.is_cancelled()
+        })
+    };
+    crate::tasks::spawn_tracked(app, "Exporting multiple outputs", "multiExport", Default::default(), work, |app, ctx, result| match result {
+        Ok(report) => {
+            let written = report["written"].as_u64().unwrap_or_default();
+            let total = report["total"].as_u64().unwrap_or_default();
+            let failed = report["failed"].as_u64().unwrap_or_default();
+            let message = if report["cancelled"] == true {
+                crate::i18n::tr_format!("Export cancelled. Wrote {written} of {total} files.", written = written, total = total)
+            } else {
+                crate::i18n::tr_format!("Wrote {written} of {total} files. Failed {failed}.", written = written, total = total, failed = failed)
+            };
+            crate::workspace::record_export(app, report);
+            if failed > 0 {
+                app.toast_error(ctx, message);
+            } else {
+                app.toast(ctx, message);
+            }
+        }
+        Err(e) => app.toast_error(ctx, e),
+    })?;
+    Ok(json!({"started":true,"total":total}))
+}
+
 /// Start exporting `items` in the background, then do `after` with the files written (Add to Apple
 /// Photos). Errors per photo are collected, not fatal.
 pub fn start(app: &mut LightcraftApp, items: Vec<PreparedExport>, opts: ExportOptions, to: Destination, after: AfterExport) -> Result<Value, String> {
-    if app.export.is_some() {
+    if app.export.is_some() || app.session.activity.any_of(&["multiExport"]) {
         return Err("an export is already running".into());
     }
     let write = app.services.write_shared.clone().ok_or("no background writer")?;
@@ -87,7 +127,7 @@ pub fn start(app: &mut LightcraftApp, items: Vec<PreparedExport>, opts: ExportOp
 
 /// Export a single paginated PDF with the same activity row and cancellation as image exports.
 pub fn start_contact_sheet(app: &mut LightcraftApp, params: &Value) -> Result<Value, String> {
-    if app.export.is_some() {
+    if app.export.is_some() || app.session.activity.any_of(&["multiExport"]) {
         return Err("an export is already running".into());
     }
     let path = params.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("missing path")?.to_string();
@@ -136,7 +176,7 @@ pub fn start_contact_sheet(app: &mut LightcraftApp, params: &Value) -> Result<Va
 /// activity row and cancellation as the other exports.
 pub fn start_print(app: &mut LightcraftApp, params: &Value) -> Result<Value, String> {
     use lightcraft_engine::print::{compose, output};
-    if app.export.is_some() {
+    if app.export.is_some() || app.session.activity.any_of(&["multiExport"]) {
         return Err("an export is already running".into());
     }
     let path = params.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("missing path")?.to_string();

@@ -260,6 +260,10 @@ pub enum Dialog {
         #[serde(skip)]
         clipboard: u64,
     },
+    ExportVariants {
+        dir: String,
+        variants: Vec<lightcraft_engine::export::variants::Variant>,
+    },
     /// `resize` is used unless `full_size`; `limit_kb` 0 = no limit; `dir` empty = default export folder.
     Export {
         opts: lightcraft_engine::export::ExportOptions,

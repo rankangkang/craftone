@@ -418,3 +418,96 @@ mod tiff_lzw_note_tests {
         assert!(note_rect(&h).is_none(), "back to ZIP: the note goes");
     }
 }
+
+pub(super) fn variants(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    dir: &mut String,
+    variants: &mut Vec<lightcraft_engine::export::variants::Variant>,
+) {
+    use crate::{
+        i18n::{tr, tr_format},
+        text_field::TextField,
+    };
+    use lightcraft_engine::export::{
+        ExportFormat as F, OutputSpace as C,
+        variants::{Variant, validate_variants},
+    };
+    super::frame::field(ui, "Folder", |ui| {
+        super::frame::trailing_button_row(ui, |ui| {
+            if let Some(pick) = app.services.pick_folder.as_mut()
+                && ui.button(tr("Choose…")).clicked()
+                && let Some(path) = pick()
+            {
+                *dir = path;
+            }
+            TextField::singleline("field:variantsFolder", dir).label(tr("Folder")).width(ui.available_width()).show(ui);
+        });
+    });
+    let mut remove = None;
+    let len = variants.len();
+    for (index, v) in variants.iter_mut().enumerate() {
+        ui.push_id(index, |ui| {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.strong(tr_format!("Output {n}", n = index + 1));
+                if len > 1 && ui.button(tr("Remove output")).clicked() {
+                    remove = Some(index);
+                }
+            });
+            super::frame::field(ui, "Subfolder", |ui| {
+                TextField::singleline(&format!("field:outputFolder:{index}"), &mut v.subfolder)
+                    .label(tr("Subfolder"))
+                    .width(ui.available_width())
+                    .show(ui);
+            });
+            choice_combo(
+                ui,
+                "Format",
+                &format!("variantFormat{index}"),
+                &[(F::Jpeg, "JPEG", "jpeg"), (F::Png, "PNG", "png"), (F::Tiff, "TIFF", "tiff")],
+                &mut v.format,
+            );
+            choice_combo(
+                ui,
+                "Color space",
+                &format!("variantSpace{index}"),
+                &[
+                    (C::Srgb, "sRGB", "srgb"),
+                    (C::DisplayP3, "P3", "p3"),
+                    (C::AdobeRgb, "Adobe RGB", "adobeRgb"),
+                    (C::ProPhoto, "ProPhoto", "proPhoto"),
+                    (C::Rec2020, "Rec.2020", "rec2020"),
+                ],
+                &mut v.color_space,
+            );
+            ui.horizontal(|ui| {
+                let mut full = v.long_edge == 0;
+                if ui.checkbox(&mut full, tr("Full size")).changed() {
+                    v.long_edge = if full { 0 } else { 1600 };
+                }
+                if !full {
+                    let label = ui.label(tr("Long edge"));
+                    ui.add(egui::DragValue::new(&mut v.long_edge).range(1..=100_000).suffix(" px")).labelled_by(label.id);
+                }
+            });
+            if v.format == F::Jpeg {
+                ui.add(egui::Slider::new(&mut v.quality, 1..=100).text(tr("Quality")));
+            }
+            ui.checkbox(&mut v.remove_location, tr("Remove location information"));
+        });
+    }
+    if let Some(i) = remove {
+        variants.remove(i);
+    }
+    if ui.button(tr("Add output")).clicked() {
+        let mut n = variants.len() + 1;
+        while variants.iter().any(|v| v.subfolder.eq_ignore_ascii_case(&format!("Output-{n}"))) {
+            n += 1;
+        }
+        variants.push(Variant { subfolder: format!("Output-{n}"), ..Default::default() });
+    }
+    if let Err(message) = validate_variants(variants) {
+        ui.label(tr(&message));
+    }
+}
