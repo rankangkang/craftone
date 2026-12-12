@@ -785,3 +785,31 @@ fn repeated_gradients_are_distinguishable_and_keep_their_places_on_selection() {
         assert!(browser.contains_rect(workspace_rect(&h, &format!("button:componentMenu{i}"))));
     }
 }
+
+#[test]
+fn the_filter_bank_moves_real_focus_without_navigating_or_changing_criteria() {
+    let mut h = Headless::new(LightcraftApp::new_workspace(Session::with_demo(), Services::default()), [1280., 800.], 1.);
+    let all = h.app.session.visible_cloned();
+    h.app.run("library.filter", json!({"rating":4})).unwrap();
+    let matches = h.app.session.visible_cloned();
+    assert!(!matches.is_empty() && matches.len() < all.len());
+    h.step();
+    h.step();
+    let before = h.app.session.active();
+    let groups = h.app.ui.workflow.as_ref().unwrap().filter_groups.clone();
+    let id = super::readout::filter_id;
+    h.view.ctx.memory_mut(|m| m.request_focus(id("workspace.filterProperties")));
+    h.step();
+    for (key, name) in [("ArrowRight", "workspace.filterMetadata"), ("Home", "workspace.filterText"), ("End", "workspace.filterOff")] {
+        request(&mut h, "ui.key", json!({"key":key}));
+        assert!(h.view.ctx.memory(|m| m.has_focus(id(name))));
+        assert_eq!(h.app.session.active(), before);
+        assert_eq!(h.app.ui.workflow.as_ref().unwrap().filter_groups, groups);
+        assert_eq!(h.app.session.visible(), matches);
+    }
+    request(&mut h, "ui.key", json!({"key":"Space"}));
+    assert!(h.app.session.filters_off());
+    assert_eq!(h.app.session.visible(), all);
+    request(&mut h, "ui.key", json!({"key":"Tab"}));
+    assert!(!h.view.ctx.memory(|m| m.has_focus(id("workspace.filterOff"))));
+}

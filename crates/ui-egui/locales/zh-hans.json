@@ -1,4 +1,6 @@
 {
+  "Suspend filters and keep the current criteria": "暂停筛选，保留已设条件",
+  "Shift-click to combine filter rows": "按住 Shift 点击，可组合多个筛选条件",
   "External Editing": "外部编辑",
   "Dialogs": "对话框",
   "Other editor": "其他编辑器",

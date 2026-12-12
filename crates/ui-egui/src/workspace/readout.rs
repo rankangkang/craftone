@@ -73,6 +73,37 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut Ui, library: bool) {
     });
 }
 
+pub(super) fn filter_id(id: &str) -> egui::Id {
+    egui::Id::unique(("workspace-filter", id))
+}
+
+// Move focus without applying a filter. Enter or Space activates the focused
+// key, and a custom photo shortcut resumes once focus returns to the grid.
+fn filter_focus(ui: &Ui, commands: &[&str]) {
+    use egui::{Key, Modifiers};
+    let Some(index) = ui.memory(|m| m.focused()).and_then(|focus| commands.iter().position(|id| filter_id(id) == focus)) else { return };
+    let target = ui.input_mut(|input| {
+        let mut pressed = |key| input.consume_key(Modifiers::NONE, key);
+        if pressed(Key::ArrowLeft) {
+            Some(index.saturating_sub(1))
+        } else if pressed(Key::ArrowRight) {
+            Some((index + 1).min(commands.len() - 1))
+        } else if pressed(Key::Home) {
+            Some(0)
+        } else if pressed(Key::End) {
+            Some(commands.len() - 1)
+        } else {
+            None
+        }
+    });
+    if let Some(target) = target {
+        ui.memory_mut(|m| {
+            m.move_focus(egui::FocusDirection::None);
+            m.request_focus(filter_id(commands[target]));
+        });
+    }
+}
+
 fn grid_header(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) {
     use super::FilterPage;
     let off = app.session.filters_off() || super::filter_page(&app.ui) == Some(FilterPage::Off);
@@ -91,17 +122,20 @@ fn grid_header(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) {
             .iter()
             .map(|(_, name, _)| ui.painter().layout_no_wrap(i18n::tr(name).to_owned(), t.semibold(12.5), t.text).size().x.ceil())
             .fold(0., f32::max);
-        let gap = if r.width() > 320. { 2. } else { 0. };
-        let width = (widest + 16.).max(68.).min(((r.width() - 3. * gap) / 4.).floor().max(1.));
-        let bank = Rect::from_center_size(pos2(r.center().x, r.top() + 17.), vec2(4. * width + 3. * gap, 30.));
+        let width = (widest + 16.).max(68.).min((r.width() / options.len() as f32).floor().max(1.));
+        let bank = Rect::from_center_size(pos2(r.center().x, r.top() + 17.), vec2(options.len() as f32 * width, 30.));
         let mut keys = ui.new_child(egui::UiBuilder::new().id_salt("filters").max_rect(bank).layout(Layout::left_to_right(Align::Center)));
-        keys.spacing_mut().item_spacing.x = gap;
-        for (id, label, group) in options {
+        keys.spacing_mut().item_spacing.x = 0.;
+        filter_focus(&keys, &options.map(|(id, _, _)| id));
+        for (i, (id, label, group)) in options.into_iter().enumerate() {
             let active = if off { group == FilterPage::Off } else { super::expanded(&app.ui, group) };
-            let (_, resp) = keys.allocate_exact_size(vec2(width, 30.), egui::Sense::click());
+            let (_, rect) = keys.allocate_space(vec2(width, 30.));
+            let resp = keys.interact(rect, filter_id(id), egui::Sense::click());
             widgets::announce_selected(&resp, i18n::tr(label), active);
             widgets::register_response(format!("workspace:{id}"), resp.rect, &resp);
-            super::material::mode_key(&keys, t, &resp, i18n::tr(label), active, super::material::Join::at(0, 1));
+            super::material::mode_key(&keys, t, &resp, i18n::tr(label), active, super::material::Join::at(i, options.len()));
+            let hint = if group == FilterPage::Off { "Suspend filters and keep the current criteria" } else { "Shift-click to combine filter rows" };
+            resp.clone().on_hover_text(i18n::tr(hint));
             if resp.clicked()
                 && let Err(e) = app.run(id, json!({"toggle":true,"extend":ui.input(|i|i.modifiers.shift)}))
             {
