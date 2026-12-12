@@ -230,6 +230,7 @@ fn update_set(s: &mut Session, p: &Value, delete: bool) -> Result<Value> {
 pub fn specs() -> Vec<CommandSpec> {
     #[allow(unused_mut)]
     let mut v = vec![
+        cmd!(query "export.history","List Export Jobs",[],None,"{} → recorded output batches. Verify and resume with app.export {resume: id, dir}",always,|s,_|crate::export::history::records(s).map_err(|e|bad("export.history",e))),
         cmd!(query "export.sets","List Output Sets",[],None,"{} → saved multi-output presets",always,|s,_|Ok(json!(s.export_sets))),
         cmd!(
             "export.saveSet",

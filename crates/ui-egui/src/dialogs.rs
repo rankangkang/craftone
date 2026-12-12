@@ -319,7 +319,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, blocked: bool) {
         .default_width(match dlg {
             Dialog::Import { .. } => crate::import::DIALOG_SIZE[0],
             Dialog::SmartRules { .. } => 680.0,
-            Dialog::ExportVariants { .. } | Dialog::CameraReport { .. } | Dialog::AllMetadata { .. } => 620.0,
+            Dialog::ExportHistory { .. } | Dialog::ExportVariants { .. } | Dialog::CameraReport { .. } | Dialog::AllMetadata { .. } => 620.0,
             Dialog::Print => 1100.0,
             Dialog::FaceModel { .. } => 460.0,
             Dialog::LightroomCatalog { .. } => 440.0,
@@ -477,6 +477,7 @@ fn dialog_title(app: &LightcraftApp, dlg: &Dialog) -> String {
         Dialog::MergeKeywords { .. } => "Merge Keywords",
         Dialog::NewSmartAlbum { .. } => "Create Smart Album",
         Dialog::AllMetadata { .. } => "All Metadata",
+        Dialog::ExportHistory { .. } => "Export History",
         Dialog::CameraReport { .. } => "RAW Compatibility",
         Dialog::SystemInfo { .. } => "System Info",
         Dialog::DenoiseModel { .. } => "AI Denoise Model",
@@ -643,6 +644,7 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
         Dialog::About
         | Dialog::Shortcuts
         | Dialog::Settings { .. }
+        | Dialog::ExportHistory { .. }
         | Dialog::CameraReport { .. }
         | Dialog::SystemInfo { .. }
         | Dialog::AllMetadata { .. }
@@ -2444,6 +2446,7 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
         Dialog::DenoiseModel { info, accepted } => crate::panels::denoise::model_dialog(app, ui, t, info, accepted),
         Dialog::FaceModel { info, accepted, .. } => crate::panels::faces::model_dialog(app, ui, t, info, accepted),
         Dialog::LightroomResult { .. } => lightroom_result_body(ui, dlg),
+        Dialog::ExportHistory { records } => export::history(app, ui, records),
         Dialog::CameraReport { report } => camera_body(ui, report),
         Dialog::SystemInfo { .. } => system_info_body(ui, t, dlg),
         Dialog::AllMetadata { .. } => all_metadata_body(ui, t, dlg),

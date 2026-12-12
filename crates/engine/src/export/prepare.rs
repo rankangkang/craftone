@@ -39,6 +39,7 @@ pub fn export_photo(session: &mut crate::Session, id: lightcraft_catalog::PhotoI
 /// the heavy part (read, decode, render, encode) without the session, so it can run on another
 /// thread.
 pub struct PreparedExport {
+    pub(super) origin: Option<super::history::Origin>,
     pub photo: lightcraft_catalog::PhotoId,
     pub file_name: String,
     /// The folder of the photo's original on disk ([`DestinationMode::SameAsOriginal`]); `None`
@@ -178,7 +179,7 @@ fn prepare_guarded(
         };
         (work, weight)
     };
-    Ok(PreparedExport { photo: id, file_name, source_dir, subfolder, work, guard, weight })
+    Ok(PreparedExport { origin: super::history::Origin::capture(session, id), photo: id, file_name, source_dir, subfolder, work, guard, weight })
 }
 
 /// The folder a photo's original is in, for [`DestinationMode::SameAsOriginal`]. None for a demo

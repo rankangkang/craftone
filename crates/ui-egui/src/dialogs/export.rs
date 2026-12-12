@@ -561,3 +561,49 @@ fn output_sets(app: &mut LightcraftApp, ui: &mut egui::Ui, variants: &mut Vec<li
     });
     ui.separator();
 }
+
+pub(super) fn history(app: &mut LightcraftApp, ui: &mut egui::Ui, records: &serde_json::Value) {
+    use crate::i18n::{tr, tr_format};
+    let Some(jobs) = records["jobs"].as_array() else {
+        return;
+    };
+    ui.label(tr("Verify existing files and export missing or changed outputs with new names. The original destination must be connected."));
+    if jobs.is_empty() {
+        ui.label(tr("No resumable exports in this library."));
+    }
+    if records["unreadable"].as_u64().is_some_and(|n| n > 0) {
+        ui.label(tr("Some export records could not be read."));
+    }
+    for job in jobs {
+        ui.push_id(job["id"].as_str(), |ui| {
+            ui.separator();
+            ui.strong(tr_format!(
+                "{time} · {photos} photos · {total} files",
+                time = job["created"].as_str().unwrap_or_default(),
+                photos = job["photos"],
+                total = job["total"]
+            ));
+            ui.label(job["dir"].as_str().unwrap_or_default());
+            let last = &job["last"];
+            if last.is_object() {
+                ui.label(tr_format!(
+                    "Last run · {written} written · {verified} verified · {failed} failed",
+                    written = last["written"],
+                    verified = last["verified"],
+                    failed = last["failed"]
+                ));
+                if last["cancelled"] == true {
+                    ui.label(tr("Cancelled"));
+                }
+            } else {
+                ui.label(tr("No final report. Verify files to continue."));
+            }
+            let enabled = !app.session.activity.any_of(&["export", "multiExport"]);
+            if ui.add_enabled(enabled, egui::Button::new(tr("Verify and resume"))).clicked()
+                && let Err(e) = app.run("app.export", serde_json::json!({"dir":job["dir"],"resume":job["id"],"background":true}))
+            {
+                app.toast_error(ui.ctx(), e);
+            }
+        });
+    }
+}

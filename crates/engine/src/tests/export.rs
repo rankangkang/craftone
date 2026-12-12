@@ -1967,3 +1967,71 @@ fn export_variants_saved_sets_survive_reopen_and_keep_the_new_target_independent
     drop(s);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn export_history_survives_restart_verifies_contents_and_recovers_only_missing_work() {
+    use crate::export::{variants::MultiBatch, write_file_new};
+    let root = temp_dir("resume-outputs");
+    let library = root.join("library");
+    let out = root.join("delivery");
+    let mut s = Session::new();
+    s.open_library(&library, true).unwrap();
+    let ids = s.visible_cloned()[..2].to_vec();
+    let plan = MultiBatch::prepare(
+        &mut s,
+        &json!({"ids":ids,"dir":out,"variants":[{"subfolder":"One","format":"jpeg","longEdge":72},{"subfolder":"Two","format":"png","longEdge":80}]}),
+    )
+    .unwrap();
+    let partial = plan.run(&mut write_file_new, &mut |i, _, _| i < 2).unwrap();
+    assert_eq!(partial["cancelled"], true);
+    let job = partial["job"].clone();
+    let changed = std::path::Path::new(partial["files"][1]["path"].as_str().unwrap());
+    let mut data = std::fs::read(changed).unwrap();
+    data.rotate_left(1);
+    std::fs::write(changed, &data).unwrap();
+    s.close_library().unwrap();
+    drop(s);
+    let mut s = Session::new();
+    s.open_library(&library, false).unwrap();
+    let list = s.execute("export.history", &json!({})).unwrap();
+    assert_eq!(list["jobs"][0]["id"], job);
+    assert_eq!(list["jobs"][0]["last"]["cancelled"], true);
+    assert_eq!(list["jobs"][0]["last"]["written"], 2);
+    assert!(MultiBatch::prepare(&mut s, &json!({"dir":root,"resume":job})).is_err());
+    let resume = json!({"dir":out,"resume":job});
+    let result = MultiBatch::prepare(&mut s, &resume).unwrap().run(&mut write_file_new, &mut |_, _, _| true).unwrap();
+    assert_eq!(result["verified"], 1, "{result}");
+    assert_eq!(result["written"], 3);
+    assert_eq!(std::fs::read(changed).unwrap(), data);
+    let valid = MultiBatch::prepare(&mut s, &resume).unwrap().run(&mut |_, _| panic!("already delivered"), &mut |_, _, _| true).unwrap();
+    assert_eq!(valid["verified"], 4);
+    let list = s.execute("export.history", &json!({})).unwrap();
+    assert_eq!(list["jobs"][0]["last"]["verified"], valid["verified"]);
+    assert_eq!(list["jobs"][0]["last"]["cancelled"], false);
+    assert_eq!(valid["written"], 0);
+    s.execute("library.select", &json!({"ids":[ids[0]]})).unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":1.7})).unwrap();
+    assert!(MultiBatch::prepare(&mut s, &resume).is_err());
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn export_history_covers_an_ordinary_rendered_batch_and_a_failed_writer() {
+    use crate::export::{Destination, export_batch, variants::MultiBatch, write_file_new};
+    let root = temp_dir("resume-single");
+    let mut s = Session::new();
+    s.open_library(root.join("library"), true).unwrap();
+    let id = s.active().unwrap();
+    let options = ExportOptions { resize: Some(crate::export::Resize::long_edge(72)), ..Default::default() };
+    let to = Destination { dir: root.join("out").to_string_lossy().into_owned(), exact: None };
+    let failed = export_batch(&mut s, &[id], &options, &to, &mut |_, _| Err("disk full".into()), &|_| false);
+    assert!(failed.is_err());
+    let jobs = s.execute("export.history", &json!({})).unwrap();
+    let retry = json!({"dir":to.dir,"resume":jobs["jobs"][0]["id"]});
+    let result = MultiBatch::prepare(&mut s, &retry).unwrap().run(&mut write_file_new, &mut |_, _, _| true).unwrap();
+    assert_eq!(result["written"], 1);
+    assert!(std::path::Path::new(result["files"][0]["path"].as_str().unwrap()).is_file());
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}

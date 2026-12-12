@@ -168,7 +168,7 @@ pub struct Library {
     /// The folder the library was opened from (`None`: its stores were given, not opened here). The
     /// stores hold their own copy; this one is for what is not a store, so far the thumbnail cache
     /// (issue #3240).
-    folder: Option<OpenedFolder>,
+    pub(crate) folder: Option<OpenedFolder>,
     /// Keeps other processes out of this library while it's open (last: released after the
     /// journal's background snapshot has landed).
     lock: Option<LibraryLock>,

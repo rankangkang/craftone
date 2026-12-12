@@ -1,7 +1,7 @@
 //! Render one selection to independent output specifications in the same grid order.
 //! All recipes and targets are checked before the first write. Only one variant
 //! runs at a time, sharing the usual export memory gate and placement rules.
-use super::{Destination, ExportFormat, ExportOptions, OutputSpace, PreparedExport, prepare_batch, run_batch};
+use super::{Destination, ExportFormat, ExportOptions, OutputSpace, PreparedExport, prepare_batch};
 use crate::Session;
 use lightcraft_catalog::PhotoId;
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,7 @@ pub struct VariantSet {
 }
 
 pub struct MultiBatch {
+    resume: Option<super::history::Job>,
     destination: Destination,
     groups: Vec<(ExportOptions, Vec<PreparedExport>)>,
     pub total: usize,
@@ -93,6 +94,23 @@ pub struct MultiBatch {
 impl MultiBatch {
     pub fn prepare(s: &mut Session, params: &Value) -> Result<Self, String> {
         let obj = params.as_object().ok_or("Expected export options")?;
+        if let Some(job) = params.get("resume") {
+            if obj.keys().any(|k| !matches!(k.as_str(), "resume" | "dir" | "background")) || params.get("background").is_some_and(|v| !v.is_boolean())
+            {
+                return Err("Resume accepts only a job ID, its directory and a background flag".into());
+            }
+            let dir = params.get("dir").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("Choose the original output directory")?;
+            let (job, plan) = super::history::load(s, job.as_str().ok_or("Expected a job ID")?, dir)?;
+            let ids: Vec<_> = plan.inputs.iter().map(|p| p.id).collect();
+            let total = ids.len().checked_mul(plan.outputs.len()).ok_or("Too many outputs")?;
+            let mut groups = Vec::new();
+            for opt in &plan.outputs {
+                let items = prepare_batch(s, &ids, opt)?;
+                job.check_inputs(&plan, &items)?;
+                groups.push((opt.clone(), items));
+            }
+            return Ok(Self { resume: Some(job), destination: Destination { dir: dir.to_owned(), exact: None }, groups, total });
+        }
         if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "dir" | "variants" | "variantSet" | "ids" | "id" | "background")) {
             return Err(format!("Unexpected multi-output option {k}"));
         }
@@ -128,7 +146,7 @@ impl MultiBatch {
             let items = prepare_batch(s, &ids, &opt)?;
             groups.push((opt, items));
         }
-        Ok(Self { destination: Destination { dir, exact: None }, groups, total })
+        Ok(Self { resume: None, destination: Destination { dir, exact: None }, groups, total })
     }
 
     pub fn run(
@@ -136,6 +154,13 @@ impl MultiBatch {
         write: &mut dyn FnMut(&str, &[u8]) -> Result<(), String>,
         progress: &mut dyn FnMut(usize, usize, &str) -> bool,
     ) -> Result<Value, String> {
+        let job = if self.resume.is_some() {
+            self.resume
+        } else if let Some((_, items)) = self.groups.first() {
+            super::history::Job::begin(&self.destination, items, self.groups.iter().map(|(o, _)| o.clone()).collect())?
+        } else {
+            None
+        };
         let mut files = Vec::new();
         let mut cancelled = false;
         for (i, (opt, items)) in self.groups.into_iter().enumerate() {
@@ -145,11 +170,25 @@ impl MultiBatch {
                 check_folder(&self.destination.dir, &opt.subfolder)?;
                 write(path, bytes)
             };
-            let results = run_batch(items, &opt, &self.destination, &mut guarded, &|path| Path::new(path).exists(), false, &mut |index, name| {
+            let mut step = |index: usize, name: &str| {
                 cancelled = !progress(offset + index, self.total, name);
                 !cancelled
-            })?;
-            for (photo, mut result) in photos.into_iter().zip(results) {
+            };
+            let exists = |path: &str| Path::new(path).exists();
+            let results = if let Some(job) = &job {
+                super::history::Delivery { job, variant: i, destination: &self.destination, options: &opt }.run(
+                    items,
+                    &mut guarded,
+                    &exists,
+                    false,
+                    &mut step,
+                )?
+            } else {
+                super::batch::run_unrecorded(items, &opt, &self.destination, &mut guarded, &exists, false, &mut step)?
+            };
+            for (index, mut result) in results.into_iter().enumerate() {
+                let position = result["position"].as_u64().and_then(|n| usize::try_from(n).ok()).map(|n| n % photos.len()).unwrap_or(index);
+                let photo = photos[position];
                 result["variant"] = json!(i);
                 result["subfolder"] = json!(opt.subfolder);
                 result["photo"] = json!(photo);
@@ -160,12 +199,18 @@ impl MultiBatch {
                 break;
             }
         }
+        if let Some(job) = &job {
+            job.finish(&files, cancelled)?;
+        }
         let failed = files.iter().filter(|f| f.get("error").is_some()).count();
-        Ok(json!({"total":self.total,"written":files.len()-failed,"failed":failed,"cancelled":cancelled,"files":files}))
+        let verified = files.iter().filter(|f| f["verified"] == true).count();
+        Ok(
+            json!({"job":job.as_ref().map(|j|&j.id),"verified":verified,"total":self.total,"written":files.len()-failed-verified,"failed":failed,"cancelled":cancelled,"files":files}),
+        )
     }
 }
 
-fn check_folder(dir: &str, folder: &str) -> Result<(), String> {
+pub(super) fn check_folder(dir: &str, folder: &str) -> Result<(), String> {
     let path = Path::new(dir).join(folder);
     match std::fs::symlink_metadata(path) {
         Ok(m) if !m.is_dir() => Err(format!("{folder} is not a regular output directory")),

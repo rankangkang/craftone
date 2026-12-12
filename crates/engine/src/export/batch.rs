@@ -23,6 +23,25 @@ pub fn run_batch(
     stop_on_error: bool,
     progress: &mut dyn FnMut(usize, &str) -> bool,
 ) -> Result<Vec<serde_json::Value>, String> {
+    if let Some(job) = super::history::Job::begin(to, &items, vec![o.clone()])? {
+        let total = items.len();
+        let files =
+            super::history::Delivery { job: &job, variant: 0, destination: to, options: o }.run(items, write, exists, stop_on_error, progress)?;
+        job.finish(&files, files.len() < total)?;
+        return Ok(files);
+    }
+    run_unrecorded(items, o, to, write, exists, stop_on_error, progress)
+}
+
+pub(super) fn run_unrecorded(
+    items: Vec<PreparedExport>,
+    o: &ExportOptions,
+    to: &Destination,
+    write: &mut dyn FnMut(&str, &[u8]) -> Result<(), String>,
+    exists: &dyn Fn(&str) -> bool,
+    stop_on_error: bool,
+    progress: &mut dyn FnMut(usize, &str) -> bool,
+) -> Result<Vec<serde_json::Value>, String> {
     let lanes = export_parallelism(items.len());
     run_batch_with(items, &mut Placer::new(o, to, write, exists, stop_on_error), progress, lanes)
 }

@@ -260,6 +260,9 @@ pub enum Dialog {
         #[serde(skip)]
         clipboard: u64,
     },
+    ExportHistory {
+        records: serde_json::Value,
+    },
     ExportVariants {
         #[serde(default)]
         set_name: String,

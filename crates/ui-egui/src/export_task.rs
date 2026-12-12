@@ -60,10 +60,16 @@ pub(crate) fn variants(app: &mut LightcraftApp, p: &Value) -> Result<Value, Stri
             let written = report["written"].as_u64().unwrap_or_default();
             let total = report["total"].as_u64().unwrap_or_default();
             let failed = report["failed"].as_u64().unwrap_or_default();
+            let verified = report["verified"].as_u64().unwrap_or_default();
             let message = if report["cancelled"] == true {
                 crate::i18n::tr_format!("Export cancelled. Wrote {written} of {total} files.", written = written, total = total)
             } else {
-                crate::i18n::tr_format!("Wrote {written} of {total} files. Failed {failed}.", written = written, total = total, failed = failed)
+                crate::i18n::tr_format!(
+                    "Wrote {written} files. Verified {verified} existing files. Failed {failed}.",
+                    written = written,
+                    verified = verified,
+                    failed = failed
+                )
             };
             crate::workspace::record_export(app, report);
             if failed > 0 {
