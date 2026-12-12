@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub enum Mode {
     #[default]
     Focus,
+    Mean,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -80,6 +81,13 @@ fn focus(image: &Rgb32f, valid: &[bool]) -> Plane {
     pooled
 }
 
+fn contribution(mode: Mode, image: &Rgb32f, valid: &[bool]) -> Plane {
+    match mode {
+        Mode::Focus => focus(image, valid),
+        Mode::Mean => Plane::from_fn(image.width, image.height, |x, y| if valid[y * image.width + x] { 1.0 } else { 0.0 }),
+    }
+}
+
 pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> Result<Frame>, progress: &Progress) -> Result<Stack> {
     if count < 2 {
         return Err(MergeError::TooFew(count, 2));
@@ -89,7 +97,7 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
     validate(&frame)?;
     let reference = options.align.then(|| describe(&frame.image).0);
     let mut alignments = vec![align::Alignment::identity()];
-    let mut weights = focus(&frame.image, &vec![true; frame.image.data.len()]);
+    let mut weights = contribution(options.mode, &frame.image, &vec![true; frame.image.data.len()]);
     for i in 1..count {
         check(progress, i as f32 / count as f32, "Reading stack")?;
         let next = load(i)?;
@@ -106,7 +114,7 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
         let (img, valid) = if a.model == "identity" { (next.image, vec![true; frame.image.data.len()]) } else { align::warp(&next.image, &a.h) };
         alignments.push(a);
         check(progress, (i as f32 + 0.5) / count as f32, "Combining stack")?;
-        let scores = focus(&img, &valid);
+        let scores = contribution(options.mode, &img, &valid);
         frame.image.data.par_iter_mut().zip(&mut weights.data).enumerate().for_each(|(j, (p, total))| {
             let score = scores.data[j];
             *total += score;
@@ -126,6 +134,19 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mean_reduces_zero_mean_noise_without_clipping_highlights() {
+        let base = |x: usize| if x.is_multiple_of(2) { 0.1 } else { 1.5 };
+        let result = combine(
+            4,
+            &Options { mode: Mode::Mean, align: false },
+            |i| Ok(Frame::from_linear_rec2020(Rgb32f::from_fn(24, 16, |x, y| [base(x) + [-0.2, 0.4, 0.1, -0.3][(x + y + i) % 4]; 3]), None)),
+            &crate::no_progress,
+        )
+        .unwrap();
+        assert!(result.frame.image.data.iter().enumerate().all(|(x, p)| (p[0] - base(x)).abs() < 1e-6));
+    }
 
     #[test]
     fn focus_recovers_opposite_sharp_regions_and_preserves_flat_tones() {

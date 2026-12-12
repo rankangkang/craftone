@@ -67,7 +67,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Image Stack",
             [],
             None,
-            "{ids?, mode=focus, align=true, autoSettings=true, stack=false, preview=false, previewPath?}",
+            "{ids?, mode=focus|mean, align=true, autoSettings=true, stack=false, preview=false, previewPath?}",
             can_merge,
             |s, p| run(s, "merge.stack", p)
         ),

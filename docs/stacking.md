@@ -11,3 +11,7 @@ Use a sequence of the same scene focused at different depths with matching expos
 The local focus measure follows the [modified Laplacian](https://www1.cs.columbia.edu/CAVE/publications/pdfs/Nayar_CVPR92.pdf). We pool horizontal and vertical responses on square-root luminance at two scales, smooth the evidence and apply a steep continuous weight to the original linear samples. Warped-out pixels never vote. Flat areas blend across frames. Only the running image, weights, descriptor and current frame with scratch buffers are needed.
 
 Tests use original procedural stripe patterns and shifted views generated with LightCraft's own scene generator. These establish behavior on controlled inputs. Real focus series with fine foreground strands and focus breathing still need visual review.
+
+## Mean
+
+Use `mean` with frames at the same exposure to reduce independent noise. A running linear-light average counts only valid contributions at each pixel, so a warped edge does not introduce a black border. Signed values and highlights above source white survive the calculation. The noise test rotates four complementary offsets over alternating dark and bright patches.

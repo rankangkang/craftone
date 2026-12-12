@@ -507,7 +507,19 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                 ui.add_space(4.0);
             }
             if opts.command == "merge.stack" {
-                ui.label(crate::i18n::tr("Focus stacking"));
+                use lightcraft_engine::merge::stacking::Mode;
+                let methods = [(Mode::Focus, "Focus stacking"), (Mode::Mean, "Mean")];
+                let label = methods.iter().find(|(mode, _)| *mode == opts.mode).map_or("Method", |(_, label)| *label);
+                let caption = ui.label(crate::i18n::tr("Method"));
+                crate::widgets::combo_box("stackMethod")
+                    .selected_text(crate::i18n::tr(label))
+                    .show_ui(ui, |ui| {
+                        for (mode, label) in methods {
+                            ui.selectable_value(&mut opts.mode, mode, crate::i18n::tr(label));
+                        }
+                    })
+                    .response
+                    .labelled_by(caption.id);
                 ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));
             }
             if opts.is_hdr() {
