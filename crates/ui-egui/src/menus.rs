@@ -30,6 +30,21 @@ pub use ui_commands::{LANGUAGE_COMMANDS, UI_COMMANDS, language_from_command, ui_
 pub mod menu_level;
 pub mod menubar;
 
+/// Both menus serialize the same keys the command accepts.
+pub(crate) const SORT_OPTIONS: &[(&str, lightcraft_catalog::SortKey)] = {
+    use lightcraft_catalog::SortKey;
+    &[
+        ("Capture Date", SortKey::CaptureDate),
+        ("Import Date", SortKey::ImportDate),
+        ("Modified Date", SortKey::EditDate),
+        ("File Name", SortKey::FileName),
+        ("Rating", SortKey::Rating),
+        ("Flag", SortKey::Flag),
+        ("File Size", SortKey::FileSize),
+        ("Random", SortKey::Random),
+    ]
+};
+
 /// (id, label, shortcut, menu path)
 pub type UiCommand = (&'static str, &'static str, Option<&'static str>, &'static str);
 

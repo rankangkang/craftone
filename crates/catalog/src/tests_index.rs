@@ -209,3 +209,22 @@ fn a_photo_in_two_stacks_read_from_a_file_answers_as_a_scan() {
     assert_eq!(indexed(&c), scanned(&c));
     assert_eq!(c.stack_of(PhotoId(2)).map(|s| s.id), None, "the repair took it out of the second stack");
 }
+
+#[test]
+fn library_sort_flags_follow_edits_and_preserve_natural_ties() {
+    let mut c = library();
+    let (first, last) = (PhotoId(1), PhotoId(PHOTOS));
+    c.apply(Op::SetFlag { id: first, flag: Flag::Reject }).unwrap();
+    c.apply(Op::SetFlag { id: last, flag: Flag::Pick }).unwrap();
+    let filter = Filter::default();
+    let mut sort = Sort { key: SortKey::Flag, ascending: false, ..Default::default() };
+    let ids = c.query(&filter, &sort);
+    assert_eq!(ids.first(), Some(&last));
+    assert_eq!(ids.last(), Some(&first));
+    c.apply(Op::SetFlag { id: first, flag: Flag::Pick }).unwrap();
+    let updated = c.follow(&ids, &[first], &filter, &sort, None);
+    assert_eq!(updated, c.query(&filter, &sort));
+    assert_eq!(&updated[..2], &[last, first]);
+    sort.ascending = true;
+    assert_eq!(c.query(&filter, &sort), updated.into_iter().rev().collect::<Vec<_>>());
+}

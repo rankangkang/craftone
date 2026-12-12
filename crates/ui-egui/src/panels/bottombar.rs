@@ -312,17 +312,9 @@ pub(crate) fn sort_menu(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     use lightcraft_catalog::SortKey::*;
     let cur = app.session.sort;
     ui.label(egui::RichText::new(crate::i18n::tr("Sort by")).weak());
-    for (label, key, k) in [
-        ("Capture Date", CaptureDate, "captureDate"),
-        ("Import Date", ImportDate, "importDate"),
-        ("Modified Date", EditDate, "editDate"),
-        ("File Name", FileName, "fileName"),
-        ("Rating", Rating, "rating"),
-        ("File Size", FileSize, "fileSize"),
-        ("Random", Random, "random"),
-    ] {
+    for &(label, key) in crate::menus::SORT_OPTIONS {
         if ui.selectable_label(cur.key == key, crate::i18n::tr(label)).clicked() {
-            let _ = app.run("library.sort", json!({"key": k}));
+            let _ = app.run("library.sort", json!({"key":key}));
         }
     }
     if cur.key == Random && ui.button(crate::i18n::tr("Reshuffle")).clicked() {

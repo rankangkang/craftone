@@ -90,6 +90,7 @@ pub enum SortKey {
     EditDate,
     FileName,
     Rating,
+    Flag,
     FileSize,
     /// A shuffle fixed by [`Sort::seed`]: the same seed always gives the same order, and photos
     /// added or edited later never reshuffle the others. Pick a new seed to reshuffle.
@@ -116,6 +117,15 @@ impl Sort {
             SortKey::EditDate => a.edited.cmp(&b.edited),
             SortKey::FileName => cmp_name(&a.file_name, &b.file_name),
             SortKey::Rating => a.rating.cmp(&b.rating),
+            SortKey::Flag => {
+                // Descending: picks first, rejected photos last.
+                let rank = |flag| match flag {
+                    Flag::Pick => 2,
+                    Flag::None => 1,
+                    Flag::Reject => 0,
+                };
+                rank(a.flag).cmp(&rank(b.flag))
+            }
             SortKey::FileSize => a.file_size.cmp(&b.file_size),
             SortKey::Random => shuffle_rank(self.seed, a.id).cmp(&shuffle_rank(self.seed, b.id)),
         }
