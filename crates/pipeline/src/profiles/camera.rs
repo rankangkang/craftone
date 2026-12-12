@@ -3,6 +3,7 @@
 use lightcraft_develop::{DevelopSettings, Wheel};
 
 mod family_f;
+mod family_s;
 
 #[derive(Clone, Copy)]
 enum Filter {
@@ -118,7 +119,7 @@ const COMMON: &[Style] = &[
 ];
 
 pub fn styles() -> impl Iterator<Item = &'static Style> {
-    COMMON.iter().chain(family_f::STYLES)
+    COMMON.iter().chain(family_f::STYLES).chain(family_s::STYLES)
 }
 
 pub fn find(id: &str) -> Option<&'static Style> {

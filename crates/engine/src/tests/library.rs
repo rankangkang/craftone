@@ -972,3 +972,13 @@ fn camera_style_renders(make: &str) {
 fn camera_style_f_family_renders_distinct_color_and_filter_choices() {
     camera_style_renders("fujifilm");
 }
+
+#[test]
+fn camera_style_s_family_renders_distinct_and_prioritizes_the_active_make() {
+    camera_style_renders("Sony");
+    let groups = crate::presets::rendering_groups("Sony");
+    let other = crate::presets::rendering_groups("FUJIFILM");
+    let rank = |groups: &[&str], maker: &str| groups.iter().position(|g| g.starts_with(maker)).unwrap();
+    assert!(rank(&groups, "SONY") < rank(&groups, "FUJIFILM"));
+    assert!(rank(&other, "FUJIFILM") < rank(&other, "SONY"));
+}

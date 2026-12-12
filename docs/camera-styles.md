@@ -9,3 +9,7 @@ The recipes use original settings. No manufacturer LUTs, proprietary assets or t
 ## FUJIFILM metadata group
 
 The [X-T5 image quality guide](https://fujifilm-dsc.com/en/manual/x-t5/menu_shooting/image_quality_setting/) describes color, tone and filter behaviors. Our 20 interpretations include eleven color recipes, two monochrome renderings with clear, yellow, red and green variants, and a warm toned rendering. In a monochrome recipe, any positive amount selects grayscale. The strength controls filter contrast, toning and texture. Red darkens a blue sky more than yellow. Green separates foliage from red tones. These styles are available across camera models for creative use. They have not been fitted to manufacturer reference images.
+
+## SONY metadata group
+
+The [ILCE-7RM5 shooting guide](https://helpguide.sony.net/ilc/2230/v1/en/contents/TP0002911200.html) documents ten capture modes. The ten interpretations here range from gentle skin tones to higher contrast and matte rendering, with two monochrome treatments. The recipe changes after capture are independent of the existing camera model calibration. These are artistic approximations. The tests check for distinct results and reversibility, without asserting a color match to the camera.
