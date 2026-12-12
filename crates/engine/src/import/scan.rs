@@ -294,6 +294,10 @@ fn browse_order_until(files: &mut [String], sort: &lightcraft_catalog::Sort, can
             files.sort_by(|a, b| directed(cmp_name(&name(a), &name(b))));
             !cancel.load(Relaxed)
         }
+        SortKey::Extension => {
+            files.sort_by(|a, b| directed(lightcraft_catalog::query::cmp_extension(a, b).then_with(|| cmp_name(&name(a), &name(b)))));
+            !cancel.load(Relaxed)
+        }
         SortKey::FileSize => by_key(files, &|f| std::fs::metadata(f).ok().map(|m| m.len())),
         SortKey::Random => !cancel.load(Relaxed),
     }

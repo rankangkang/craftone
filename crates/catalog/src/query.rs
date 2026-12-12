@@ -92,6 +92,7 @@ pub enum SortKey {
     Rating,
     Flag,
     ColorLabel,
+    Extension,
     FileSize,
     /// A shuffle fixed by [`Sort::seed`]: the same seed always gives the same order, and photos
     /// added or edited later never reshuffle the others. Pick a new seed to reshuffle.
@@ -128,6 +129,7 @@ impl Sort {
                 rank(a.flag).cmp(&rank(b.flag))
             }
             SortKey::ColorLabel => a.label.cmp(&b.label),
+            SortKey::Extension => cmp_extension(&a.file_name, &b.file_name),
             SortKey::FileSize => a.file_size.cmp(&b.file_size),
             SortKey::Random => shuffle_rank(self.seed, a.id).cmp(&shuffle_rank(self.seed, b.id)),
         }
@@ -555,6 +557,14 @@ impl Filter {
         let hay = Hay { p, cat, whole: prepared.whole, kept: std::cell::OnceCell::new(), own: std::cell::OnceCell::new() };
         prepared.tokens.iter().all(|t| token_matches(p, t, &hay))
     }
+}
+
+/// Group files by their final extension. A leading dot alone does not make an extension.
+pub fn cmp_extension(a: &str, b: &str) -> std::cmp::Ordering {
+    fn suffix(name: &str) -> &str {
+        std::path::Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or_default()
+    }
+    cmp_name(suffix(a), suffix(b))
 }
 
 /// Case-insensitive file name order without allocating (compares per-character lowercase via `char::to_lowercase`).

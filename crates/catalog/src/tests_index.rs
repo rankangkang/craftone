@@ -243,3 +243,16 @@ fn library_sort_labels_use_palette_order_and_leave_unlabeled_photos_together() {
     c.apply(op).unwrap();
     assert_eq!(ids, c.query(&Filter::default(), &sort));
 }
+
+#[test]
+fn library_sort_extensions_ignore_case_and_use_the_last_suffix() {
+    let mut c = Catalog::new();
+    for (i, name) in ["z.jpg", "a.RAW", "x", "b.edit.JPG", "y.DnG"].iter().enumerate() {
+        let p = Photo::new(PhotoId(1 + i as u64), Source::Demo { scene: 1 }, name, "Image", 10, 9, "2026-01-01");
+        c.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
+    }
+    let sort = Sort { key: SortKey::Extension, ascending: true, ..Default::default() };
+    let ids = c.query(&Filter::default(), &sort);
+    let names = ids.iter().map(|id| c.photo(*id).unwrap().file_name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["x", "y.DnG", "b.edit.JPG", "z.jpg", "a.RAW"]);
+}
