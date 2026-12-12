@@ -197,6 +197,16 @@ pub(crate) fn start_from_file(s: &Session, p: &mut Photo, file: FileFacts, now: 
     Some(sc)
 }
 
+fn pair_imported(s: &Session, opts: &ImportOptions, promoted: &[Photo], ops: &mut Vec<Op>, report: &mut ImportReport) {
+    if !opts.local {
+        let added = ops.iter().filter_map(|op| if let Op::AddPhoto { photo } = op { Some(photo.as_ref()) } else { None });
+        for (raw, jpeg) in s.catalog.automatic_pairs(added.chain(promoted)) {
+            report.paired.push((raw.0, jpeg.0));
+            ops.push(Op::PairOriginals { raw, jpeg, linked: true });
+        }
+    }
+}
+
 /// The catalog half of an import: add the photos [`ImportJob::prepare`] readied (one undoable op;
 /// a Move's sources are removed once it is saved). On a failed commit a Move's placed files are
 /// taken back.
@@ -222,6 +232,7 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
     }
     let mut purge: Vec<PhotoId> = Vec::new();
     let mut purged: std::collections::HashSet<PhotoId> = Default::default();
+    let mut promoted = Vec::new();
     for it in prepared.items {
         match it {
             PreparedItem::Promote(id, fresh) => {
@@ -231,6 +242,14 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
                 }
                 if s.catalog.photo(id).is_some_and(|p| p.local) {
                     ops.push(Op::SetLocal { id, local: false });
+                    // Replaced files need review after their metadata is reloaded.
+                    if fresh.is_none()
+                        && let Some(old) = s.catalog.photo(id)
+                    {
+                        let mut p = (**old).clone();
+                        p.local = false;
+                        promoted.push(p);
+                    }
                 }
                 // "Import as new": a trashed photo with the same content is replaced, as for a new file
                 let content =
@@ -348,6 +367,7 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
     if !purge.is_empty() {
         ops.insert(0, s.catalog.delete_photos_permanently_ops(&purge));
     }
+    pair_imported(s, opts, &promoted, &mut ops, &mut report);
     let log0 = s.pending_log.len();
     let (verb, n) = if report.imported.is_empty() && !report.restored.is_empty() {
         ("Restore", report.restored.len())

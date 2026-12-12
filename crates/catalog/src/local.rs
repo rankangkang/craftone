@@ -348,6 +348,10 @@ impl Op {
             Op::SetAlbumPhotos { photos, .. } | Op::SetStack { photos, .. } => photos.iter().for_each(|p| out(*p)),
             Op::SetAlbumCover { cover, .. } => cover.iter().for_each(|p| out(*p)),
             Op::AddStack { stack } => stack.photos.iter().for_each(|p| out(*p)),
+            Op::PairOriginals { raw, jpeg, .. } => {
+                out(*raw);
+                out(*jpeg);
+            }
             Op::Batch { ops } => ops.iter().for_each(|o| o.photo_ids(out)),
             Op::RemoveAlbum { .. }
             | Op::RenameAlbum { .. }

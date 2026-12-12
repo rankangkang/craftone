@@ -28,6 +28,7 @@ pub mod lock;
 mod log_writer;
 pub mod model;
 pub mod opened_folder;
+pub mod pairs;
 pub mod query;
 pub mod rules;
 pub mod safe_file;
@@ -182,6 +183,12 @@ pub enum Op {
         id: AlbumId,
         rules: Box<Filter>,
     },
+    /// An independent, symmetric relationship between two original photos.
+    PairOriginals {
+        raw: PhotoId,
+        jpeg: PhotoId,
+        linked: bool,
+    },
     AddStack {
         stack: Stack,
     },
@@ -282,6 +289,8 @@ pub enum Op {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
     photos: BTreeMap<PhotoId, Arc<Photo>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    original_pairs: BTreeMap<PhotoId, PhotoId>,
     albums: BTreeMap<AlbumId, Album>,
     next_photo: u64,
     next_album: u64,
@@ -969,6 +978,7 @@ impl Catalog {
             | Op::AddStack { .. }
             | Op::RemoveStack { .. }
             | Op::SetStack { .. }
+            | Op::PairOriginals { .. }
             | Op::SetLabelName { .. }
             | Op::SetBrowsed { .. }
             | Op::SetFolderRecord { .. } => self.changes.broad = self.revision.saturating_add(1),
@@ -993,8 +1003,15 @@ impl Catalog {
                 let p = self.photos.remove(&id).ok_or(CatalogError::NoPhoto(id))?;
                 self.index.file_changed(id, file_path(&p.source), None);
                 self.index.text_changed(id, None);
-                // album membership is restored by the batch the engine builds (see `delete_permanently`)
-                Op::AddPhoto { photo: Box::new((*p).clone()) }
+                // Restore the association only after both originals exist again.
+                let add = Op::AddPhoto { photo: Box::new((*p).clone()) };
+                if let Some(other) = self.original_pairs.remove(&id) {
+                    self.original_pairs.remove(&other);
+                    let (raw, jpeg) = if p.kind == MediaKind::Raw { (id, other) } else { (other, id) };
+                    Op::Batch { ops: vec![add, Op::PairOriginals { raw, jpeg, linked: true }] }
+                } else {
+                    add
+                }
             }
             Op::SetRating { id, rating } => {
                 if rating > 5 {
@@ -1169,6 +1186,7 @@ impl Catalog {
                 };
                 Op::SetAlbumRules { id, rules: std::mem::replace(old, rules) }
             }
+            Op::PairOriginals { raw, jpeg, linked } => self.apply_pair(raw, jpeg, linked)?,
             Op::AddStack { stack } => {
                 if self.stacks.contains_key(&stack.id) {
                     return Err(CatalogError::Invalid(format!("stack {:?} exists", stack.id)));
@@ -1380,6 +1398,9 @@ impl Catalog {
     /// wrote).
     pub fn repair(&mut self) -> Vec<String> {
         let mut changed = Vec::new();
+        if self.repair_pairs() {
+            changed.push("Cleared invalid original photo pairs".into());
+        }
         // Photos others hold are copied below (`Arc::make_mut`), which moves them in memory and strands the text kept
         // for their address ([`index::Indexes`]), and stacks and albums change outside `apply`: nothing derived is
         // kept across a repair, and the lookups are built again when asked.
@@ -1575,6 +1596,7 @@ fn changes_what_albums_test(op: &Op) -> bool {
         | Op::AddStack { .. }
         | Op::RemoveStack { .. }
         | Op::SetStack { .. }
+        | Op::PairOriginals { .. }
         | Op::SetLabelName { .. }
         | Op::SetBrowsed { .. }
         | Op::SetKeyword { .. }

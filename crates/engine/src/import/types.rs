@@ -205,6 +205,9 @@ pub struct Skipped {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ImportReport {
     pub imported: Vec<u64>,
+    /// Newly associated original IDs, RAW first, including a matching file imported earlier.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paired: Vec<(u64, u64)>,
     pub duplicates: Vec<Duplicate>,
     /// [`OnDeleted::Restore`]: photos brought back from Recently Deleted instead of imported.
     #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -39,6 +39,7 @@ pub(crate) struct Indexes {
     /// File name, lower-cased ([`file_name_index_key`]) → the photos whose file has it (same
     /// states as `folders`).
     names: OnceLock<HashMap<String, HashSet<PhotoId>>>,
+    stems: OnceLock<HashMap<String, HashSet<PhotoId>>>,
     /// The smart albums on a loop (see [`crate::Catalog::album_on_a_loop`]). Built from the albums'
     /// rules, so forgotten whenever an album is added or removed or its rules change (and by no
     /// other op: photos never change which album tests which).
@@ -166,6 +167,9 @@ impl Indexes {
         }
         if let Some(m) = self.folders.get_mut() {
             rekey(m, id, old.and_then(photo_folder_index_key), new.and_then(photo_folder_index_key));
+        }
+        if let Some(m) = self.stems.get_mut() {
+            rekey(m, id, old.and_then(crate::pairs::key), new.and_then(crate::pairs::key));
         }
         if let Some(m) = self.names.get_mut() {
             rekey(m, id, old.and_then(file_name_index_key), new.and_then(file_name_index_key));
@@ -517,6 +521,10 @@ impl Catalog {
     /// builds the index in one pass over the library; it costs about one set entry per photo.
     pub fn photos_in_folder_any_case(&self, folder_key: &str) -> Vec<PhotoId> {
         sorted(self.index.folders.get_or_init(|| self.file_index("folder", photo_folder_index_key)).get(folder_key))
+    }
+
+    pub(crate) fn photos_at_stem(&self, stem: &str) -> Vec<PhotoId> {
+        sorted(self.index.stems.get_or_init(|| self.file_index("original pairs", crate::pairs::key)).get(stem))
     }
 
     /// The photos whose file is named `name_lower` (lower-cased, as [`file_name_index_key`] gives),

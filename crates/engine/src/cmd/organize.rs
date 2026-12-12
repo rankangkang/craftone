@@ -139,6 +139,36 @@ fn virtual_copy(s: &mut Session, src: PhotoId, name: &str) -> Result<Option<Phot
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec {
+            explicit_targets: true,
+            ..cmd!(
+                "photo.autoPair",
+                "Find RAW and JPEG Pairs",
+                ["Photo"],
+                None,
+                "{ids?, preview?} → {pairs:[[raw,jpeg]], changed} — find unambiguous same-folder matches for these photos across the library",
+                has_selection,
+                |s, p| {
+                    let ids = s.targets(p)?;
+                    let photos = ids
+                        .iter()
+                        .map(|&id| s.catalog.photo(id).map(AsRef::as_ref).ok_or_else(|| bad("photo.autoPair", "Unknown photo")))
+                        .collect::<Result<Vec<_>>>()?;
+                    let pairs = s.catalog.automatic_pairs(photos);
+                    let preview = match p.get("preview") {
+                        None => false,
+                        Some(Value::Bool(b)) => *b,
+                        _ => return Err(bad("photo.autoPair", "Expected a boolean preview option")),
+                    };
+                    let changed = if preview {
+                        0
+                    } else {
+                        commit_ops(s, "Pair originals", pairs.iter().map(|&(raw, jpeg)| Op::PairOriginals { raw, jpeg, linked: true }).collect())?
+                    };
+                    Ok(json!({"pairs":pairs,"changed":changed}))
+                }
+            )
+        },
         cmd!(
             "photo.virtualCopy",
             "Create Virtual Copy",

@@ -1,5 +1,18 @@
 use super::{Icon, LightcraftApp, PhotoId, Sense, Tokens, divider, header, json, padded, register, text_button, vec2};
 
+fn original_pair(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    use crate::i18n::{tr, tr_format};
+    if let Some(other) = app.session.catalog.paired_original(id).and_then(|peer| app.session.catalog.photo(peer)) {
+        ui.label(tr_format!("Paired original · {name}", name = other.file_name));
+    } else if ui.button(tr("Find matching RAW or JPEG")).clicked() {
+        match app.run("photo.autoPair", json!({"id":id})) {
+            Ok(v) if v["changed"] == 0 => app.toast(ui.ctx(), tr("No unambiguous match found")),
+            Err(e) => app.toast_error(ui.ctx(), e),
+            _ => {}
+        }
+    }
+}
+
 fn mark(app: &mut LightcraftApp, ui: &egui::Ui, cmd: &str, mut params: serde_json::Value) {
     let result = if app.ui.workflow.is_some() {
         crate::workspace::mark(app, cmd, params, false)
@@ -26,6 +39,9 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ui.add_space(5.);
         }
         camera_card(ui, &p, app.ui.histogram);
+        if !p.deleted && p.original_kind().is_some() {
+            original_pair(app, ui, id);
+        }
         ui.add_space(6.0);
         if let Some(why) = &p.preview_only {
             if crate::widgets::preview_only_notice(ui, "info", why) {
