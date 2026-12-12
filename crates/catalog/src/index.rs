@@ -229,8 +229,17 @@ pub(crate) struct PhotoText {
 
 impl PhotoText {
     /// The fields of `p` that the text joins before its keywords and people.
-    fn fields(p: &Photo) -> [&String; 7] {
-        [&p.file_name, &p.meta.title, &p.meta.caption, &p.meta.camera, &p.meta.lens, &p.meta.location, &p.format]
+    fn fields(p: &Photo) -> [&str; 8] {
+        [
+            &p.file_name,
+            &p.meta.title,
+            &p.meta.caption,
+            &p.meta.camera,
+            &p.meta.lens,
+            &p.meta.location,
+            &p.format,
+            p.copy_name.as_deref().unwrap_or_default(),
+        ]
     }
 
     pub(crate) fn of(p: &Photo) -> PhotoText {
@@ -259,7 +268,7 @@ impl PhotoText {
     }
 
     /// Whether the lower-cased word `t` is in the file name, title, caption, camera, lens,
-    /// location, format, a keyword or the name of a person.
+    /// location, format, copy name, a keyword or the name of a person.
     pub(crate) fn contains(&self, t: &str) -> bool {
         self.text.contains(t)
     }
@@ -267,12 +276,7 @@ impl PhotoText {
     /// [`PhotoText::contains`] read from `p`'s fields one by one, for a word that holds NUL: the joined text can't tell
     /// the NUL that separates two fields from one inside a field, and a word never runs over two fields.
     pub(crate) fn field_contains(p: &Photo, t: &str) -> bool {
-        Self::fields(p)
-            .into_iter()
-            .map(String::as_str)
-            .chain(p.meta.keywords.iter().map(String::as_str))
-            .chain(p.people())
-            .any(|f| f.to_lowercase().contains(t))
+        Self::fields(p).into_iter().chain(p.meta.keywords.iter().map(String::as_str)).chain(p.people()).any(|f| f.to_lowercase().contains(t))
     }
 
     #[cfg(test)]

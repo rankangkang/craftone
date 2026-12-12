@@ -286,3 +286,23 @@ fn library_sort_aspect_ratios_use_upright_originals_and_exact_fractions() {
     sort.ascending = false;
     assert_eq!(ordered(&sort), [4, 1, 5, 6, 2, 3]);
 }
+
+#[test]
+fn virtual_copy_names_are_searchable_in_plain_and_fielded_queries() {
+    let mut c = library();
+    let original = PhotoId(1);
+    let id = c.alloc_photo_id();
+    let mut p = (**c.photo(original).unwrap()).clone();
+    p.id = id;
+    p.copy_of = Some(original);
+    p.copy_name = Some("Été proof 预览".into());
+    let search = |c: &Catalog, text: &str| c.query(&Filter { text: text.into(), ..Default::default() }, &Sort::default());
+    assert!(search(&c, "预览").is_empty());
+    let inverse = c.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
+    for q in ["ÉTÉ proof", "预览", r#"copyname:"été proof""#, "copy:true 预览"] {
+        assert_eq!(search(&c, q), [id]);
+    }
+    assert!(search(&c, "file:预览").is_empty());
+    c.apply(inverse).unwrap();
+    assert!(search(&c, "预览").is_empty());
+}

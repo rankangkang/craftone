@@ -57,6 +57,7 @@ fn library() -> Catalog {
 fn before_text_matches(p: &Photo, t: &str) -> bool {
     let hay = [&p.file_name, &p.meta.title, &p.meta.caption, &p.meta.camera, &p.meta.lens, &p.meta.location, &p.format];
     hay.iter().any(|h| h.to_lowercase().contains(t))
+        || p.copy_name.as_ref().is_some_and(|name| name.to_lowercase().contains(t))
         || p.meta.keywords.iter().any(|k| k.to_lowercase().contains(t))
         || p.people().iter().any(|n| n.to_lowercase().contains(t))
 }
@@ -80,6 +81,7 @@ const QUERIES: &[&str] = &[
     "img",
     "IMG_0001",
     "IMG_0001.JPG",
+    "black and white",
     "canon r5",
     "CANON eos",
     "ōsaka",
@@ -290,7 +292,7 @@ fn the_cache_follows_a_file_name_and_a_format() {
 }
 
 /// A photo that comes or goes (an import, a virtual copy, a permanent delete and its undo) does
-/// too, and a virtual copy's name is read by a Text rule.
+/// too. A copy name matches plain text and Text rules but remains distinct from the file name.
 #[test]
 fn the_cache_follows_photos_that_come_and_go() {
     let mut c = library();
@@ -302,13 +304,13 @@ fn the_cache_follows_photos_that_come_and_go() {
     copy.copy_name = Some("Zcopy Name".into());
     copy.file_name = "Zfresh.jpg".into();
     let undo = c.apply(Op::AddPhoto { photo: Box::new(copy) }).unwrap();
-    assert_eq!((found(&c, "zfresh"), found_by_rule(&c, "zcopy"), found(&c, "zcopy")), (1, 1, 0));
+    assert_eq!((found(&c, "zfresh"), found_by_rule(&c, "zcopy"), found(&c, "zcopy"), found(&c, "file:zcopy")), (1, 1, 1, 0));
     assert_current(&c);
     let redo = c.apply(undo).unwrap();
-    assert_eq!((found(&c, "zfresh"), found_by_rule(&c, "zcopy")), (0, 0));
+    assert_eq!((found(&c, "zfresh"), found_by_rule(&c, "zcopy"), found(&c, "zcopy")), (0, 0, 0));
     assert_current(&c);
     c.apply(redo).unwrap();
-    assert_eq!(found(&c, "zfresh"), 1);
+    assert_eq!((found(&c, "zfresh"), found(&c, "zcopy")), (1, 1));
     assert_current(&c);
     let removed = c.apply(Op::RemovePhoto { id: PhotoId(1) }).unwrap();
     assert_eq!(found(&c, "ōsaka"), 0);
