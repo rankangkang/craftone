@@ -1583,7 +1583,6 @@ fn export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut
     ui.set_min_width(EXPORT_BODY_W);
     let n = app.session.selection.ids.len().max(1);
     ui.label(egui::RichText::new(crate::i18n::tr_format!("{n} photo{}", if n == 1 { "" } else { "s" }, n = n)).color(t.text_dim));
-    crate::workspace::last_batch(app, ui);
     export_preset_row(app, ui, opts, full_size, resize, limit_kb);
     ui.add_space(4.0);
     export_format_rows(ui, t, opts);
@@ -1629,8 +1628,7 @@ fn workspace_export(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg:
     if previews > 0 {
         ui.colored_label(t.caution, crate::i18n::tr_format!("Preview only · {n} selected photos use an embedded preview for export.", n = previews));
     }
-    crate::workspace::export_pages(ui, |ui, page| workspace_export_page(app, ui, t, dlg, page));
-    crate::workspace::last_batch(app, ui);
+    crate::workspace::export_pages(ui, app.last_export_result.is_some(), |ui, page| workspace_export_page(app, ui, t, dlg, page));
 }
 
 fn workspace_export_page(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog, page: usize) {
@@ -1656,6 +1654,7 @@ fn workspace_export_page(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens,
         }
         #[cfg(not(target_arch = "wasm32"))]
         5 => crate::workspace::preflight(app, ui, opts, dir),
+        6 => crate::workspace::last_batch(app, ui),
         _ => {
             export_preset_row(app, ui, opts, full_size, resize, limit_kb);
             export_save_preset_row(app, ui, opts, *full_size, resize, *limit_kb, preset_name);

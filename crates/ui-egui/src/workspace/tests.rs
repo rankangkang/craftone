@@ -946,3 +946,33 @@ fn changing_the_sync_source_hides_the_old_preview_and_disarms_replacement() {
     assert!(!h.app.ui.replace_local_edits);
     assert_eq!(h.request("ui.dialog.confirm", json!({}), Duration::from_secs(20))["ok"], false);
 }
+
+#[test]
+fn the_export_report_opens_on_errors_and_keeps_skips_separate_from_writes() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let mut files = vec![json!({"path":"gallery/one.jpg"}), json!({"file":"two.raw","error":"offline"})];
+    files.extend((0..11).map(|i| json!({"skipped":format!("gallery/skip-{i}.jpg")})));
+    record_export(&mut app, json!({"files":files}));
+    app.run("dialog.export", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    h.step();
+    h.step();
+    let visible = |h: &Headless, index: usize| h.app.widgets.iter().any(|(key, _)| *key == format!("exportResult:file:{index}"));
+    let click = |h: &mut Headless, id: &str| {
+        request(h, "ui.clickWidget", json!({"id":id}));
+        h.step();
+    };
+    click(&mut h, "workspace:lastExport");
+    assert!(visible(&h, 1) && !visible(&h, 0));
+    click(&mut h, "button:exportResult:1");
+    assert!(visible(&h, 2) && !visible(&h, 1) && !visible(&h, 12));
+    click(&mut h, "exportResult:next");
+    assert!(visible(&h, 12) && !visible(&h, 2));
+    click(&mut h, "button:exportResult:2");
+    assert!(visible(&h, 0) && !visible(&h, 12));
+    record_export(&mut h.app, json!({"files":[{"skipped":"gallery/one.jpg"}]}));
+    h.step();
+    h.step();
+    assert!(visible(&h, 0) && !visible(&h, 1));
+    assert!(h.app.widgets.iter().any(|(k, _)| k == "button:exportResult:1"));
+}

@@ -638,7 +638,7 @@ pub fn export_active(app: &mut LightcraftApp, p: &Value) -> Result<Value, String
         out
     };
     if !background && app.ui.workflow.is_some() {
-        app.last_export_result = Some(out.clone());
+        crate::workspace::record_export(app, out.clone());
     }
     // remember for Export with Previous (and to prefill the dialog)
     let mut last = p.clone();

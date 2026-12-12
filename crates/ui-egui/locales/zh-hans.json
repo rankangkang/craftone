@@ -1,4 +1,7 @@
 {
+  "Written": "已写入",
+  "Last export": "上次导出",
+  "Skipped": "已跳过",
   "default": "默认",
   "(library default)": "（图库默认）",
   "GPU: starting…": "正在启动 GPU…",

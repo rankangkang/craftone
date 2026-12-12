@@ -276,11 +276,11 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
             let msg = match r {
                 Ok((files, photos, _)) => {
                     let m = export_summary(&files, photos.as_ref(), total, cancelled);
-                    app.last_export_result = Some(json!({"files": files, "cancelled": cancelled, "applePhotos": photos}));
+                    crate::workspace::record_export(app, json!({"files": files, "cancelled": cancelled, "applePhotos": photos}));
                     m
                 }
                 Err(e) => {
-                    app.last_export_result = Some(json!({"error": e}));
+                    crate::workspace::record_export(app, json!({"error": e}));
                     e
                 }
             };

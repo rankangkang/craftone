@@ -36,7 +36,7 @@ pub(crate) use console::{console, footer, inspector, status};
 pub(crate) use controls::{in_workspace, parameter_row, set_photo};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use export::preflight;
-pub(crate) use export::{export_pages, last_batch, naming_examples};
+pub(crate) use export::{ExportRows, export_pages, last_batch, naming_examples, record_export};
 pub(crate) use navigator::{develop_shelf, navigator, remember_view, shelf_map_visible, source_sections, sources};
 pub(crate) use strip::{escape, film_focus, overlay, pinned, toggle as toggle_strip};
 
