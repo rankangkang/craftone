@@ -11,6 +11,26 @@ use crate::{
 use egui::{Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use serde_json::json;
 
+// Leave the same space for the photo when deciding whether to split and
+// when actually sizing both inspectors. The ordinary docking minimum is
+// for a single column and makes the photo too small beside two of them.
+const PHOTO_WITH_BROWSER: f32 = 480.;
+const BROWSER_MIN: f32 = 200.;
+const BROWSER_WIDTH: f32 = 234.;
+const AUXILIARY_WIDTH: f32 = 334.;
+
+pub(super) fn fits_browser(width: f32, auxiliary: bool, left: bool, right_width: f32) -> bool {
+    let browser = if auxiliary {
+        AUXILIARY_WIDTH
+    } else if left {
+        BROWSER_WIDTH
+    } else {
+        BROWSER_MIN
+    };
+    let panels = if left { LEFT_WIDTH.min + RIGHT_WIDTH.clamp(right_width) + 9. } else { RIGHT_WIDTH.min + 6. };
+    width >= PHOTO_WITH_BROWSER + browser + panels
+}
+
 pub(crate) fn arranging(ui: &UiState) -> bool {
     ui.workflow.as_ref().is_some_and(|w| w.arrange)
 }
@@ -22,29 +42,27 @@ pub(crate) fn standard_layout(app: &mut LightcraftApp, ui: &mut Ui, mut draw: im
     // Keep one stable photo rect for the whole tool session. Neither the
     // selection nor the number of entries affects horizontal space.
     let aux = app.ui.workflow.as_ref().and_then(|w| w.auxiliary);
-    let width = if aux.is_some() { 334. } else { 234. };
     let secondary = super::mode(&app.ui) == Some(super::Mode::Develop)
         && app.session.active().is_some()
         && (aux.is_some() || matches!(app.ui.right, RightPanel::Masking | RightPanel::Profiles))
-        && mat.width() >= RIGHT_WIDTH.min + 200. + crate::state::MIN_PHOTO_WIDTH + 6.
-        && (!left || mat.width() >= LEFT_WIDTH.min + RIGHT_WIDTH.clamp(app.ui.right_width) + width + crate::state::MIN_PHOTO_WIDTH + 9.);
+        && fits_browser(mat.width(), aux.is_some(), left, app.ui.right_width);
     let extra = if secondary && aux.is_some() {
-        width
+        AUXILIARY_WIDTH
     } else if secondary {
-        (mat.width() - 480. - RIGHT_WIDTH.clamp(app.ui.right_width) - 6.).clamp(200., 234.)
+        (mat.width() - PHOTO_WITH_BROWSER - RIGHT_WIDTH.clamp(app.ui.right_width) - 6.).clamp(BROWSER_MIN, BROWSER_WIDTH)
     } else {
         0.
     };
     let available = (mat.width() - 160.).max(0.);
     let rw = if secondary {
-        RIGHT_WIDTH.clamp(app.ui.right_width).min((mat.width() - extra - 480. - 6.).max(RIGHT_WIDTH.min))
+        RIGHT_WIDTH.clamp(app.ui.right_width).min((mat.width() - extra - PHOTO_WITH_BROWSER - 6.).max(RIGHT_WIDTH.min))
     } else if right {
         RIGHT_WIDTH.clamp(app.ui.right_width).min((available - if left { LEFT_WIDTH.min } else { 0. }).max(RIGHT_WIDTH.min)).min(mat.width() * 0.72)
     } else {
         0.
     };
     let lw = if secondary && left {
-        let room = mat.width() - rw - extra - 480. - 9.;
+        let room = mat.width() - rw - extra - PHOTO_WITH_BROWSER - 9.;
         LEFT_WIDTH.clamp(app.ui.left_width).min(room.max(LEFT_WIDTH.min))
     } else if left {
         LEFT_WIDTH.clamp(app.ui.left_width).min((available - rw).max(0.))

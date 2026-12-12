@@ -15,7 +15,12 @@ pub(crate) fn title(key: &str) -> &'static str {
 
 pub(crate) fn available(app: &LightcraftApp, ctx: &egui::Context) -> bool {
     super::mode(&app.ui) == Some(Mode::Develop)
-        && ctx.content_rect().width() >= 1040.
+        && super::layout::fits_browser(
+            ctx.content_rect().width(),
+            true,
+            app.ui.left_panel && app.ui.workflow.as_ref().is_some_and(|w| w.compact),
+            app.ui.right_width,
+        )
         && !super::arranging(&app.ui)
         && app.ui.docking.as_ref().is_none_or(|d| crate::docking::standard_columns(app, d))
 }
@@ -31,10 +36,7 @@ pub(super) fn prepare(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
     } else {
         app.ui.right == RightPanel::Edit
     };
-    if !valid
-        || !available(app, ctx)
-        || (app.ui.left_panel && ctx.content_rect().width() < app.ui.right_width + 960. && app.ui.workflow.as_ref().is_some_and(|w| w.compact))
-    {
+    if !valid || !available(app, ctx) {
         close(app);
         return false;
     }

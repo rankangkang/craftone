@@ -876,3 +876,28 @@ fn short_compare_keeps_scope_and_link_controls_clear_of_the_photos() {
     assert!(!review::scoped(&h.app));
     assert_eq!(h.app.canvas_rect, Some(canvas));
 }
+
+#[test]
+fn a_narrow_window_keeps_the_photo_and_mask_selection_when_the_browser_folds() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("panel.masking", Value::Null).unwrap();
+    app.run("mask.add", json!({"kind":"radial"})).unwrap();
+    let mask = app.session.active_mask.unwrap();
+    let mut h = Headless::new(app, [1000., 640.], 1.);
+    h.step();
+    h.step();
+    let row = format!("mask:{mask}");
+    assert!(workspace_rect(&h, "panel:mask_browser").contains_rect(workspace_rect(&h, &row)));
+    let width = h.app.canvas_rect.unwrap().width();
+    h.size.x = 850.;
+    h.step();
+    h.step();
+    assert!(!h.app.widgets.iter().any(|(k, _)| k == "panel:mask_browser"));
+    assert!(workspace_rect(&h, "panel:right_panel").contains_rect(workspace_rect(&h, &row)));
+    assert!(h.app.canvas_rect.unwrap().width() >= width);
+    h.size.x = 1000.;
+    h.step();
+    h.step();
+    assert!(workspace_rect(&h, "panel:mask_browser").contains_rect(workspace_rect(&h, &row)));
+    assert_eq!(h.app.session.active_mask, Some(mask));
+}
