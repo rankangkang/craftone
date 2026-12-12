@@ -160,6 +160,8 @@ pub struct Library {
     /// Settings files that were unreadable or damaged when the library opened (`library.info` →
     /// `settingsWarnings`; shown by the UI once, see [`Session::take_library_warnings`]).
     pub settings_warnings: Vec<String>,
+    /// Index of the catalog upgrade in the warning queue, separate from damaged settings.
+    upgrade_warning: Option<usize>,
     warnings_reported: usize,
     /// Settings files that couldn't be read or set aside: never overwritten this session.
     blocked: Vec<&'static str>,
@@ -264,6 +266,16 @@ struct ViewFile {
 }
 
 impl Library {
+    /// Retained catalog files belonging to this specific warning. Keep the CLI
+    /// text opaque to callers so the UI can translate the notice without parsing it.
+    pub fn upgrade_files_for(&self, warning: &str) -> Option<Vec<&str>> {
+        if self.settings_warnings.get(self.upgrade_warning?)? != warning {
+            return None;
+        }
+        let damaged = self.report.damaged.as_ref().filter(|_| self.report.upgraded_from.is_some() && self.report.kept_files);
+        Some(self.report.kept.iter().chain(damaged).map(String::as_str).collect())
+    }
+
     pub fn journal(&self) -> &Journal {
         &self.journal
     }
@@ -378,6 +390,7 @@ fn poll_compaction(lib: &mut Library) {
 fn note_upgrade_kept(lib: &mut Library) {
     let kept = lib.journal.take_kept();
     if let Some(note) = kept_note(&kept, None) {
+        lib.upgrade_warning = Some(lib.settings_warnings.len());
         lib.settings_warnings.push(note);
         lib.report.kept.extend(kept);
     }
@@ -757,6 +770,10 @@ impl Session {
         let view_written = self.view_json();
         // (a damaged log is only part of "what the library was" when opening upgraded it, and the store keeps what an upgrade replaces: a library in this format that lost its log's tail was not upgraded, and the browser's store keeps no snapshot for the log to go with)
         let kept = kept_note(&report.kept, report.damaged.as_ref().filter(|_| report.upgraded_from.is_some() && report.kept_files));
+        let mut settings_warnings: Vec<_> = unlocked_warning(lock.as_ref()).into_iter().collect();
+        let upgrade_warning = kept.as_ref().map(|_| settings_warnings.len());
+        settings_warnings.extend(kept);
+        settings_warnings.extend(settings.warnings);
         self.library = Some(Library {
             dir,
             on_disk,
@@ -771,7 +788,8 @@ impl Session {
             forgot_local: None,
             presets_saved,
             view_written,
-            settings_warnings: unlocked_warning(lock.as_ref()).into_iter().chain(kept).chain(settings.warnings).collect(),
+            settings_warnings,
+            upgrade_warning,
             warnings_reported: 0,
             blocked: settings.blocked,
             folder,

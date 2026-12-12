@@ -212,3 +212,34 @@ fn quitting_waits_for_what_the_log_thread_has_not_written_yet() {
     assert!(!closes || saved == Some(lightcraft_catalog::Flag::Reject), "closed with the flag in no file: {saved:?}");
     assert!(closes, "the closing snapshot saved it, so the window may close: {:?} {saved:?}", prompt);
 }
+
+#[test]
+fn a_library_upgrade_is_distinct_from_a_damaged_settings_file() {
+    let dir = std::env::temp_dir().join(format!("lc-upgrade-notice-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("catalog.snap"), include_str!("../../../catalog/src/fixtures/v6-catalog.snap.json")).unwrap();
+    std::fs::write(dir.join("presets.json"), b"{").unwrap();
+    let mut s = lightcraft_engine::Session::new();
+    s.open_library(&dir, false).unwrap();
+    let mut h = Headless::new(LightcraftApp::new_workspace(s, Services::default()), [1000., 640.], 1.);
+    let notice = |h: &mut Headless| {
+        h.step();
+        h.step();
+        let tree = h.request("ui.accessibility", json!({}), T);
+        let nodes = tree["result"]["nodes"].as_array().unwrap();
+        let title = nodes.iter().find(|n| n["role"] == "AlertDialog").unwrap()["label"].clone();
+        (title, tree.to_string())
+    };
+    let (title, first) = notice(&mut h);
+    assert_eq!(title, "Library upgraded");
+    assert!(first.contains("catalog.snap.v6-"));
+    click(&mut h, "button:noticeOk");
+    let (title, second) = notice(&mut h);
+    assert_eq!(title, "Settings file problem");
+    assert!(second.contains("presets.json"));
+    click(&mut h, "button:noticeOk");
+    assert!(h.app.notices.is_empty());
+    h.app.session.close_library().unwrap();
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}

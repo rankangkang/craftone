@@ -685,7 +685,16 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
             return;
         }
         let buttons = [("noticeOk", "OK", Choice::Ok)];
-        if window(ctx, "settings-notice", "Settings file problem", &text, &buttons, &mut app.notice_input).is_some() {
+        let (title, text) = if let Some(files) = app.session.library.as_ref().and_then(|lib| lib.upgrade_files_for(&text)) {
+            let message = crate::i18n::tr_format!(
+                "This library has been upgraded. Earlier versions of LightCraft can no longer open it.\n\nKeep the following files in the library folder if you might need to go back.\n{files}\n\nSee “Going back to an older version” in docs/catalog-persistence.md.",
+                files = files.join("\n")
+            );
+            ("Library upgraded", message)
+        } else {
+            ("Settings file problem", text)
+        };
+        if window(ctx, "settings-notice", title, &text, &buttons, &mut app.notice_input).is_some() {
             app.notices.remove(0);
         }
     }
