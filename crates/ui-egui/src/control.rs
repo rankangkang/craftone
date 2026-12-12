@@ -629,7 +629,7 @@ pub fn export_active(app: &mut LightcraftApp, p: &Value) -> Result<Value, String
         let items = lightcraft_engine::export::prepare_batch(&mut app.session, &ids, &opts)?;
         crate::export_task::start(app, items, opts, to, after)?
     } else {
-        let w = app.services.write.as_mut().ok_or("no writer")?;
+        let w = app.services.export_writer(to.create_new(&opts, ids.len()))?;
         let files = export_batch(&mut app.session, &ids, &opts, &to, &mut |path, bytes| w(path, bytes), &|path| std::path::Path::new(path).exists())?;
         let mut out = json!({"files": files});
         // Photos may take minutes (and waits for the permission prompt): in the desktop app on a

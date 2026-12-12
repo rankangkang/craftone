@@ -43,10 +43,10 @@ pub(crate) fn variants(app: &mut LightcraftApp, p: &Value) -> Result<Value, Stri
     }
     let plan = lightcraft_engine::export::variants::MultiBatch::prepare(&mut app.session, p)?;
     if p.get("background").and_then(Value::as_bool) != Some(true) || app.services.write_shared.is_none() {
-        let writer = app.services.write.as_mut().ok_or("No export writer")?;
+        let writer = app.services.export_writer(true)?;
         return plan.run(writer, &mut |_, _, _| true);
     }
-    let writer = app.services.write_shared.clone().ok_or("No background writer")?;
+    let writer = app.services.export_worker(true).ok_or("No background writer")?;
     let total = plan.total;
     let work = move |task: lightcraft_engine::activity::TaskHandle| {
         plan.run(&mut |path, bytes| writer(path, bytes), &mut |done, total, file| {
@@ -89,8 +89,8 @@ pub fn start(app: &mut LightcraftApp, items: Vec<PreparedExport>, opts: ExportOp
     if app.export.is_some() || app.session.activity.any_of(&["multiExport"]) {
         return Err("an export is already running".into());
     }
-    let write = app.services.write_shared.clone().ok_or("no background writer")?;
     let total = items.len();
+    let write = app.services.export_worker(to.create_new(&opts, total)).ok_or("no background writer")?;
     let progress = Arc::new(Mutex::new((0, String::new())));
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = channel();
@@ -457,6 +457,33 @@ mod contact_sheet_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_claimed_during_multi_output_delivery_is_never_replaced() {
+        let root = std::env::temp_dir().join(format!(
+            "lc-competing-export-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let mut app = LightcraftApp::new(
+            lightcraft_engine::Session::with_demo(),
+            crate::Services {
+                write: Some(Box::new(lightcraft_engine::export::write_file)),
+                write_new: Some(Box::new(|path, data| {
+                    // Simulate another app publishing a file after path selection.
+                    lightcraft_engine::export::write_file_new(path, b"other app")?;
+                    lightcraft_engine::export::write_file_new(path, data)
+                })),
+                ..Default::default()
+            },
+        );
+        let result = variants(&mut app, &json!({"dir":root,"variants":[{"subfolder":"web","longEdge":60}]})).unwrap();
+        assert_eq!(result["failed"], 1, "{result}");
+        assert_eq!(result["written"], 0);
+        let file = std::fs::read_dir(root.join("web")).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(std::fs::read(file).unwrap(), b"other app");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     /// The toast's Apple Photos part (issue #236): the count and album, a partial import's
     /// warning, an error with what to do, a cancelled export.

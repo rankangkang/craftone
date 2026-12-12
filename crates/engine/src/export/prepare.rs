@@ -330,6 +330,15 @@ pub struct Destination {
     pub exact: Option<String>,
 }
 
+impl Destination {
+    /// A path selected under Unique or Skip can stop being free between
+    /// placement and publication. Use a create-new writer for that path.
+    /// A single explicit filename retains its existing replacement semantics.
+    pub fn create_new(&self, o: &ExportOptions, total: usize) -> bool {
+        (self.exact.is_none() || total != 1) && o.conflict != super::Conflict::Overwrite
+    }
+}
+
 /// What happens after an export has written its files (Lightroom's Post-Processing): nothing, or
 /// adding them to Apple Photos ([`ExportOptions::add_to_photos`]). Made by
 /// [`crate::Session::after_export`] before the export starts, so an export asking for something

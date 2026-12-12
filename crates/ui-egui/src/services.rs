@@ -105,6 +105,8 @@ pub struct Services {
     pub write_new: Option<WriteFn>,
     /// Thread-safe writer: with it, UI-started exports run in the background (desktop only).
     pub write_shared: Option<SharedWrite>,
+    /// Atomic creation for unique folder and recovery exports from a worker.
+    pub write_new_shared: Option<SharedWrite>,
     /// PNG encoder (the host links an image encoder; the UI crate stays codec-free).
     pub png: Option<PngEncode>,
     /// Show a file in the system file manager (desktop only).
@@ -137,4 +139,21 @@ pub struct Services {
     pub restore_library: Option<HostAction>,
     /// The system appearance for Appearance Mode ▸ Auto, ahead of egui's own report.
     pub system_theme: Option<SystemThemeFn>,
+}
+
+impl Services {
+    pub(crate) fn export_writer(&mut self, create_new: bool) -> Result<&mut WriteFn, String> {
+        if create_new && let Some(write) = self.write_new.as_mut() {
+            return Ok(write);
+        }
+        // A download-only host has no local path to replace.
+        self.write.as_mut().ok_or_else(|| "No export writer".to_owned())
+    }
+
+    pub(crate) fn export_worker(&self, create_new: bool) -> Option<SharedWrite> {
+        if create_new && let Some(write) = &self.write_new_shared {
+            return Some(write.clone());
+        }
+        self.write_shared.clone()
+    }
 }

@@ -88,25 +88,19 @@ impl Headless {
             None => vec![self.photo_or_active(p)?],
         };
         let dir = p.get("dir").and_then(Value::as_str).unwrap_or("");
-        let write = &mut lightcraft_engine::export::write_file;
+        let to = Destination { dir: dir.to_string(), exact: exact.map(str::to_string) };
+        let mut write =
+            if to.create_new(&opts, ids.len()) { lightcraft_engine::export::write_file_new } else { lightcraft_engine::export::write_file };
         // Add to Apple Photos: refused before anything is written when it can't be done
         let after = self.session.after_export(&opts)?;
         let items = prepare_batch(&mut self.session, &ids, &opts)?;
         let total = items.len();
         let mut hook = self.progress.take();
         let mut cancelled = false;
-        let files = run_batch(
-            items,
-            &opts,
-            &Destination { dir: dir.to_string(), exact: exact.map(str::to_string) },
-            write,
-            &|path| Path::new(path).exists(),
-            true,
-            &mut |done, name| {
-                cancelled = hook.as_mut().is_some_and(|h| !h(done, total, name));
-                !cancelled
-            },
-        )?;
+        let files = run_batch(items, &opts, &to, &mut write, &|path| Path::new(path).exists(), true, &mut |done, name| {
+            cancelled = hook.as_mut().is_some_and(|h| !h(done, total, name));
+            !cancelled
+        })?;
         if !cancelled && let Some(hook) = hook.as_mut() {
             cancelled = !hook(total, total, "");
         }
