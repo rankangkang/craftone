@@ -81,7 +81,7 @@ pub(super) fn interface_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Toke
     let mut reduce = app.reduce_motion();
     let has_system = app.system_reduce_motion_available();
     ui.horizontal(|ui| {
-        let r = ui.checkbox(&mut reduce, crate::i18n::tr("Reduce motion"));
+        let r = crate::widgets::option_check(ui, &mut reduce, crate::i18n::tr("Reduce motion"));
         register(ui, "check:settings.reduceMotion".to_string(), r.rect);
         if r.changed() {
             app.ui.settings.reduce_motion = Some(reduce);

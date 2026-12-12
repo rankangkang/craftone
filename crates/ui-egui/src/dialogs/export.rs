@@ -166,7 +166,7 @@ pub(super) fn group_checklist(ui: &mut egui::Ui, tag: &str, groups: &mut Vec<Str
         for (i, g) in SettingsGroup::ALL.iter().enumerate() {
             let key = key_of(g);
             let mut on = groups.contains(&key);
-            let r = cols[i % 2].checkbox(&mut on, crate::i18n::tr(g.label()));
+            let r = crate::widgets::option_check(&mut cols[i % 2], &mut on, crate::i18n::tr(g.label()));
             crate::widgets::register_response(format!("{tag}:{key}"), r.rect, &r);
             if r.changed() {
                 if on {
@@ -228,7 +228,7 @@ pub(super) fn export_size(ui: &mut egui::Ui, full: &mut bool, r: &mut lightcraft
         (R::Megapixels, "Megapixels", "megapixels"),
         (R::Percent, "Percentage", "percent"),
     ];
-    let r_full = ui.checkbox(full, crate::i18n::tr("Full size"));
+    let r_full = crate::widgets::option_check(ui, full, crate::i18n::tr("Full size"));
     crate::widgets::register(ui, "check:exportFullSize", r_full.rect);
     if !*full {
         let before = r.mode;
@@ -260,7 +260,7 @@ pub(super) fn export_size(ui: &mut egui::Ui, full: &mut bool, r: &mut lightcraft
                 r.height = h as u32;
             }
         }
-        let c = ui.checkbox(&mut r.dont_enlarge, crate::i18n::tr("Don't enlarge"));
+        let c = crate::widgets::option_check(ui, &mut r.dont_enlarge, crate::i18n::tr("Don't enlarge"));
         crate::widgets::register(ui, "check:exportDontEnlarge", c.rect);
     }
     let mut p = *ppi as f64;

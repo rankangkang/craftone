@@ -390,7 +390,7 @@ fn import_options(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
         }
         if !d.move_files {
             field(ui, "Raw files", |ui| {
-                let r = ui.checkbox(&mut d.dng, crate::i18n::tr("Copy as DNG"));
+                let r = crate::widgets::option_check(ui, &mut d.dng, crate::i18n::tr("Copy as DNG"));
                 register(ui, "check:importDng", r.rect);
             });
         }

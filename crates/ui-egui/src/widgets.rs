@@ -1080,6 +1080,46 @@ pub fn flyout_row(ui: &mut Ui, id: &str, title: &str, icon: Icon, open: bool) ->
     resp
 }
 
+/// A checkbox with a full label hit area. Long translations wrap in the
+/// label column while the mark stays aligned with the first line.
+pub(crate) fn option_check(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
+    if !crate::workspace::in_workspace(ui.ctx()) {
+        return ui.checkbox(value, label);
+    }
+    let t = Tokens::get(ui.ctx());
+    let available = ui.available_width().max(24.);
+    let text = ui.painter().layout(label.to_owned(), t.font(12.5), t.text_label, (available - 27.).max(1.));
+    let size = vec2((text.size().x + 27.).min(available), (text.size().y + 5.).max(24.));
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *value = !*value;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *value, label));
+    let y = rect.top() + 12.;
+    let cap = Rect::from_center_size(pos2(rect.left() + 10., y), vec2(17., 17.));
+    let held = resp.is_pointer_button_down_on();
+    let fill = if held || *value {
+        t.tool_active
+    } else if resp.hovered() {
+        t.hover
+    } else {
+        t.button
+    };
+    let painter = ui.painter();
+    painter.add(crate::workspace::material::key_face(cap, fill, t.divider, held || *value));
+    painter.rect_stroke(cap, 2., Stroke::new(1., if resp.has_focus() { t.accent } else { t.text_dim }), egui::StrokeKind::Inside);
+    if *value {
+        crate::icons::paint(painter, cap.shrink(1.5), crate::icons::Icon::Check, t.accent);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(rect, 2., Stroke::new(1., t.text), egui::StrokeKind::Inside);
+    }
+    let ink = if *value || resp.hovered() { t.text } else { t.text_label };
+    painter.galley_with_override_text_color(pos2(rect.left() + 24., rect.center().y - text.size().y / 2.), text, ink);
+    resp
+}
+
 /// A small bordered text button (Auto, B&W, HDR…).
 pub fn text_button(ui: &mut Ui, id: &str, label: &str, active: bool) -> Response {
     let label = if id.starts_with("labelSet-") { label } else { crate::i18n::tr(label) };
