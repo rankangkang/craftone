@@ -73,7 +73,10 @@ pub(crate) fn overlay(app: &mut LightcraftApp, ui: &mut Ui) {
 
 pub(crate) fn pinned(app: &mut LightcraftApp, ui: &mut Ui, visible: bool) -> Rect {
     let full = ui.max_rect();
-    let height = if visible { Tokens::get(ui.ctx()).film_h.min(full.height()) } else { 0.0 };
+    // At high interface scales a full-size strip can take half the photo area.
+    // Reserve room for thumbnail names and marks, then give space back to the photo.
+    let max_height = if app.ui.workflow.is_some() { (full.height() * 0.30).max(92.).min(full.height()) } else { full.height() };
+    let height = if visible { Tokens::get(ui.ctx()).film_h.min(max_height) } else { 0.0 };
     let canvas = Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - height));
     app.canvas_rect = Some(canvas);
     if visible {

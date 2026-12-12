@@ -901,3 +901,26 @@ fn a_narrow_window_keeps_the_photo_and_mask_selection_when_the_browser_folds() {
     assert!(workspace_rect(&h, "panel:mask_browser").contains_rect(workspace_rect(&h, &row)));
     assert_eq!(h.app.session.active_mask, Some(mask));
 }
+
+#[test]
+fn a_pinned_strip_shrinks_before_it_crowds_out_the_comparison() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_cloned()[..4].to_vec();
+    app.run("library.select", json!({"ids":ids,"active":ids[0]})).unwrap();
+    app.run("view.compare", Value::Null).unwrap();
+    app.ui.filmstrip = true;
+    let mut h = Headless::new(app, [640., 680.], 1.);
+    h.step();
+    h.step();
+    let strip = workspace_rect(&h, "filmstrip");
+    h.size.y = 400.;
+    h.step();
+    h.step();
+    let small = workspace_rect(&h, "filmstrip");
+    let canvas = h.app.canvas_rect.unwrap();
+    assert!(small.height() < strip.height() && canvas.bottom() <= small.top());
+    let id = format!("film:{}", ids[3].0);
+    assert!(small.contains_rect(workspace_rect(&h, &id)));
+    request(&mut h, "ui.clickWidget", json!({"id":id}));
+    assert_eq!(h.app.session.active(), Some(ids[3]));
+}
