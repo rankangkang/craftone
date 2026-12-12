@@ -75,6 +75,13 @@ struct Key {
 impl Key {
     fn show(self, ui: &mut Ui, label: &str) -> egui::Response {
         let t = Tokens::get(ui.ctx());
+        let compact = match label {
+            "Paste from Previous" => Some("Paste Previous"),
+            "Copy Edit Settings" => Some("Copy Settings"),
+            "Paste Settings" => Some("Paste"),
+            "Synchronize" => Some("Sync"),
+            _ => None,
+        };
         let label = if label == "Masking" && i18n::tr(label) == label { i18n::tr("Mask") } else { i18n::tr(label) };
         let on = self.selected == Some(true);
         let ink = if !self.enabled {
@@ -89,8 +96,22 @@ impl Key {
         let font = if on || self.primary || self.selected.is_some() { t.semibold(12.) } else { t.font(12.) };
         let limit = self.width.unwrap_or(f32::INFINITY);
         let pad = if self.selected.is_some() && self.icon.is_none() && limit < 78. { 24. } else { 8. };
-        let galley = crate::widgets::one_line(ui.painter(), label, font, ink, (limit - pad).max(1.));
+        let fit = |name: &str| crate::widgets::one_line(ui.painter(), name, font.clone(), ink, (limit - pad).max(1.));
+        let mut galley = fit(label);
         let elided = galley.elided;
+        // Use the shorter wording only if the full translation actually overflows.
+        // Keep the full action on hover and identify it to screen readers.
+        let mut description = None;
+        if elided && let Some(short) = compact.map(i18n::tr) {
+            let alternate = fit(short);
+            if !alternate.elided {
+                galley = alternate;
+                if !label.starts_with(short) {
+                    description = Some(format!("{short} · {label}"));
+                }
+            }
+        }
+        let spoken = description.as_deref().unwrap_or(label);
         let led = self.selected.is_some() && self.icon.is_none() && self.width.is_none_or(|w| w < 78.);
         let natural = galley.size().x
             + if self.icon.is_some() {
@@ -103,8 +124,8 @@ impl Key {
         let width = self.width.unwrap_or(natural.max(46.));
         let (r, response) = ui.allocate_exact_size(vec2(width, 28.), if self.enabled { egui::Sense::click() } else { egui::Sense::hover() });
         response.widget_info(|| match self.selected {
-            Some(v) => egui::WidgetInfo::selected(egui::Role::Button, self.enabled, v, label),
-            None => egui::WidgetInfo::labeled(egui::Role::Button, self.enabled, label),
+            Some(v) => egui::WidgetInfo::selected(egui::Role::Button, self.enabled, v, spoken),
+            None => egui::WidgetInfo::labeled(egui::Role::Button, self.enabled, spoken),
         });
         let down = response.is_pointer_button_down_on();
         let fill = if self.primary {
