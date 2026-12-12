@@ -515,6 +515,21 @@ pub(crate) fn footer(app: &mut LightcraftApp, ui: &mut Ui, left: bool) {
         });
 }
 
+fn panel_notice(app: &LightcraftApp, ui: &mut Ui, line: egui::Rect, t: &Tokens) {
+    let Some((message, until)) = app.ui.workflow.as_ref().and_then(|w| w.panel_notice.as_ref()) else { return };
+    if app.tick_now() >= *until {
+        return;
+    }
+    let max = (ui.available_rect_before_wrap().right() - line.center().x - 38.).min(ui.available_width());
+    if max < 45. {
+        return;
+    }
+    let text = widgets::one_line(ui.painter(), message, t.font(11.5), t.text_label, max);
+    let r = ui.label(text).on_hover_text(message);
+    ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    widgets::register_response("workspace:toolStatus", r.rect, &r);
+}
+
 pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     egui::Panel::bottom("workspace-status-line").exact_size(25.).frame(Frame::NONE.fill(t.inset).inner_margin(Margin::symmetric(10, 0))).show(
@@ -568,6 +583,7 @@ pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
                             execute(app, ui, "panel.activity");
                         }
                     }
+                    panel_notice(app, ui, line, &t);
                 });
             });
             if super::mode(&app.ui) == Some(Mode::Develop) && line.width() > 680. {

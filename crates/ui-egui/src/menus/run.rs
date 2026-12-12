@@ -17,13 +17,22 @@ fn panel(app: &mut LightcraftApp, ctx: &egui::Context, p: RightPanel, name: &str
     let on = app.ui.toggle_panel(p, exposed);
     // toggled off: the panel put back brings its own tool back (Masking's Brush, Remove's Heal or Clone)
     let tool_restored = !on && app.ui.tool != tool_before;
-    if !on {
-        app.toast(ctx, crate::i18n::tr_format!("{name} Off", name = crate::i18n::tr(name)));
+    let message = if on {
+        crate::i18n::tr_format!("{name} On", name = crate::i18n::tr(name))
     } else {
-        app.toast(ctx, crate::i18n::tr_format!("{name} On", name = crate::i18n::tr(name)));
-        if p.is_edit_tool() && !matches!(app.ui.view, ViewMode::Detail) {
-            app.ui.view = ViewMode::Detail;
-        }
+        crate::i18n::tr_format!("{name} Off", name = crate::i18n::tr(name))
+    };
+    let until = app.tick_now() + crate::TOAST_SECONDS;
+    if let Some(workflow) = app.ui.workflow.as_mut().filter(|_| !app.ui.fullscreen) {
+        // Panel feedback belongs in the status line. A tool switch must neither
+        // obscure a dialog opened next nor dismiss a pending save or file error.
+        workflow.panel_notice = Some((message, until));
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(crate::TOAST_SECONDS));
+    } else {
+        app.toast(ctx, message);
+    }
+    if on && p.is_edit_tool() && !matches!(app.ui.view, ViewMode::Detail) {
+        app.ui.view = ViewMode::Detail;
     }
     if !tool_restored && p != RightPanel::Masking && app.ui.tool != "wbPicker" {
         app.ui.tool.clear();

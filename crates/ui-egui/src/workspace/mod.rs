@@ -109,6 +109,8 @@ pub struct Workflow {
     pub(crate) review: review::Review,
     #[serde(skip)]
     pub(crate) auxiliary: Option<&'static str>,
+    #[serde(skip)]
+    pub(crate) panel_notice: Option<(String, f64)>,
     other: Arrangement,
     #[serde(skip)]
     peek: bool,
@@ -159,6 +161,7 @@ impl Workflow {
             arrange: false,
             review: Default::default(),
             auxiliary: None,
+            panel_notice: None,
             other: Arrangement::initial(other),
             peek: false,
             manual_strip: false,
@@ -264,6 +267,7 @@ pub(crate) fn switch(app: &mut LightcraftApp, mode: Mode) -> Result<Value, Strin
         workflow.room_for_pair = false;
         workflow.other.exchange(&mut app.ui);
         workflow.mode = mode;
+        workflow.panel_notice = None;
         workflow.arrange = false;
         workflow.focus_photo = true;
         workflow.peek = false;

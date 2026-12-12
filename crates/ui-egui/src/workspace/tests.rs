@@ -840,3 +840,19 @@ fn preset_search_does_not_duplicate_favorites_and_can_recover_from_no_results() 
     assert!(!has(&h, "button:presetShowAll"));
     assert_eq!(original, h.app.session.develop_of(h.app.session.active().unwrap()).unwrap());
 }
+
+#[test]
+fn switching_tools_keeps_photo_and_pending_error_clear_of_panel_feedback() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1000., 640.], 1.);
+    h.step();
+    h.app.toast_error(&h.view.ctx, "Test file unavailable");
+    let prior = h.app.ui.toast.clone();
+    h.app.run("panel.masking", Value::Null).unwrap();
+    h.step();
+    assert_eq!(h.app.ui.toast, prior);
+    let label = workspace_rect(&h, "workspace:toolStatus");
+    assert!(label.top() >= h.app.canvas_rect.unwrap().bottom());
+    assert!(!label.intersects(workspace_rect(&h, "workspace:selection")));
+}
