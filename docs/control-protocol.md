@@ -441,11 +441,18 @@ Use `engine.execute` for the following registered UI commands. Inspect `ui.workf
 | `workspace.loupe` | Open Library on a single photo. |
 | `workspace.develop`, `workspace.editActive` | Open Develop on the current photo. Fails without an active photo. |
 | `workspace.previous`, `workspace.next` | Navigate a view, replace the candidate in Compare or move within Survey. |
+| `workspace.focusReview` | In Library, hide both shelves or restore the remembered arrangement. Returns `{focused}`. |
+| `workspace.compareScope` | In Compare, toggle between the selected candidates and the source. Returns `{scoped}`. The selected-only filmstrip follows the same group in sort order. |
+| `workspace.compareLink` | Toggle linked navigation in Compare. Returns `{linked}`. Relinking adopts the active side's zoom if set. |
+| `workspace.removeCandidate` | In Survey with at least two photos selected, remove the active photo from the selection. Its rating and flag are unchanged. |
 | `workspace.filmstrip` | Toggle temporary filmstrip access in Develop. Use `view.filmstrip` to reserve canvas space. |
 | `workspace.filterText`, `workspace.filterProperties`, `workspace.filterMetadata` | Open a filter row in a Library grid and restore a suspended filter. Text focuses search when opened. By default the command selects a single row. Pass `{"toggle":true}` for click behavior or `{"toggle":true,"extend":true}` for Shift-click to add or remove one row. Closing the last row suspends the filter. |
 | `workspace.filterOff` | Show the full source without losing the current criteria. Unlike `view.filterBar`, this changes which photos are visible. |
 | `section.wb` | Expand or collapse white balance in the workspace inspector. |
 | `workspace.arrange` | Toggle full dock controls. `ui.dock` remains available for scripted layout changes. |
-| `workspace.syncSelection` | Review a multi-photo synchronization. Confirmation checks the source, targets and library again. |
+| `workspace.syncSelection` | Review a multi-photo synchronization. Changing the source, targets or library invalidates both preview and confirmation. |
+| `dialog.pasteSettings` | Review the copied settings. Changing the targets, library or copied settings invalidates the dialog. Reopen it to review the new inputs. |
+
+While Export is open, use `ui.widgets` to find the available pages. On desktop, `workspace:exportPage:5` checks proposed paths and source availability without writing. `workspace:lastExport` opens the previous batch when present. In `ui.inspect`, `export.last.files` retains the original result order. A successful item has `path`, a skipped item has `skipped` with its destination, and a failed item has `error` and may include `file` and `photo`. Check `export.last.cancelled` and top-level `export.last.error` before treating a batch as complete.
 
 Headless screenshots and accessibility snapshots may contain filenames and metadata. Keep verification captures local when using private libraries.

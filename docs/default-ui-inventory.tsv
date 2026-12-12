@@ -1,4 +1,4 @@
-Command	Label	v0.22.0 menu or surface	Workspace location	v0.22.0 shortcut (macOS)	Earlier evidence	Test source reference	Workspace default shortcut (macOS)	Current command inventory
+Command	Label	v0.22.0 menu or surface	Workspace location	v0.22.0 shortcut (macOS)	Earlier evidence	Test source reference	Workspace default shortcut (macOS)	Command inventory at e54a0d88
 activity.cancel	Cancel Background Task	panels/activity	panels/activity		Registered	crates/engine/src/cmd/activity.rs::cancel_all_and_errors		Registered
 activity.list	Background Tasks	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/cmd/activity.rs::list_and_cancel_through_execute		Registered
 aiDefringe.clear	Clear AI Defringe Cache	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/aidefringe.rs::the_switch_needs_a_model_and_the_correction_is_made_in_the_background		Registered
@@ -85,6 +85,7 @@ brush.featherLess	Decrease Brush Feather	Window/Tools	Window/Tools	Shift+[	Regis
 brush.featherMore	Increase Brush Feather	Window/Tools	Window/Tools	Shift+]	Registered / menu model		Shift+]	Registered / menu
 brush.larger	Increase Brush Size	Window/Tools	Window/Tools	]	Registered / menu model		]	Registered / menu
 brush.smaller	Decrease Brush Size	Window/Tools	Window/Tools	[	Registered / menu model		[	Registered / menu
+cameraStyles.list	List Camera Styles	Added	Automation / Develop > Profiles			crates/engine/src/tests/library.rs::camera_style_changes_render_but_not_the_users_sliders_and_survives_reopen		Registered
 catalog.query	Query Photos	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/organize.rs::virtual_copies_are_independent_and_persist		Registered
 catalog.stats	Catalog Statistics	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests.rs::demo_library_loads		Registered
 compare.makeSelect	Make Candidate the Select	View	View		Registered / menu model			Registered / menu
@@ -157,7 +158,7 @@ dialog.contactSheet	Contact Sheet PDF…	File	File		Registered / menu model / op
 dialog.copySettings	Choose Edit Settings to Copy…	Edit	Edit	Cmd+Shift+C	Registered / menu model / opened in desktop	crates/ui-egui/src/tests/dialogs.rs::modal_dialogs_close_background_menus	Cmd+Shift+C	Registered / menu
 dialog.createPreset	Create Preset…	Photo	Photo	Cmd+Shift+P	Registered / menu model / opened in desktop	crates/ui-egui/src/tests/dialogs.rs::create_preset_name_box_restores_on_escape_and_keeps_its_text_on_return	Cmd+Shift+P	Registered / menu
 dialog.cull	Assisted Culling…	Photo	Photo		Registered / menu model / opened in desktop	crates/ui-egui/src/dialogs/cull.rs::the_culling_value_fields_take_values_past_the_sliders		Registered / menu
-dialog.export	Export…	File / File/Export with Preset	Library and Develop toolbar		Registered / menu model / opened in desktop	crates/ui-egui/src/tests/dialogs.rs::export_subfolder_variable_dropdown		Registered / menu
+dialog.export	Export…	File / File/Export with Preset	Library and Develop title bar / File		Registered / menu model / opened in desktop	crates/ui-egui/src/tests/dialogs.rs::export_subfolder_variable_dropdown		Registered / menu
 dialog.faceModel	Add Face Model…	dialogs/faces	dialogs/faces		Registered			Registered
 dialog.keywordShortcut	Set Keyword Shortcut…	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)	Cmd+Alt+Shift+K	Registered / opened in desktop		Cmd+Alt+Shift+K	Registered
 dialog.labelNames	Edit Color Label Names…	Photo/Set Color Label	Photo/Set Color Label		Registered / menu model / opened in desktop			Registered / menu
@@ -168,7 +169,7 @@ dialog.mergePanorama	Panorama…	Photo/Photo Merge	Photo/Photo Merge	Ctrl+M	Regi
 dialog.newAlbum	New Album…	File / Photo/Add to Album	File / Photo/Add to Album	Cmd+N	Registered / menu model / opened in desktop		Cmd+N	Registered / menu
 dialog.newFolder	New Folder…	File	File	Cmd+Shift+N	Registered / menu model / opened in desktop		Cmd+Shift+N	Registered / menu
 dialog.newSmartAlbum	New Smart Album from Filter…	File	File	Cmd+Alt+N	Registered / menu model / opened in desktop		Cmd+Alt+N	Registered / menu
-dialog.pasteSettings	Paste Selected Settings…	Edit	Edit	Cmd+Shift+V	Registered / menu model / opened in desktop		Cmd+Shift+V	Registered / menu
+dialog.pasteSettings	Paste Selected Settings…	Edit	Develop shelf / Edit	Cmd+Shift+V	Registered / menu model / opened in desktop		Cmd+Shift+V	Registered / menu
 dialog.print	Print…	File	File	Cmd+P	Registered / menu model / opened in desktop		Cmd+P	Registered / menu
 dialog.rename	Rename Photos…	Photo	Photo	F2	Registered / menu model / opened in desktop		F2	Registered / menu
 dialog.saveMaskEffect	Save Current Settings as New Effect Preset…	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)		Registered			Registered
@@ -208,7 +209,8 @@ faces.unnamed	Unnamed Faces	panels/unnamed	panels/unnamed		Registered	crates/eng
 file.addFolder	Import from Folder…	File	File		Registered / menu model	crates/ui-egui/src/pick.rs::a_cancelled_or_vanished_dialog_runs_nothing		Registered / menu
 file.addFromDevice	Import from Device	File/Import from Device	File/Import from Device		Registered / menu model			Registered / menu
 file.addPhotos	Import Photos…	File	Library and Develop toolbar	Cmd+Shift+I	Registered / menu model	crates/ui-egui/src/pick.rs::a_cancelled_or_vanished_dialog_runs_nothing	Cmd+Shift+I	Registered / menu
-file.backupLibrary	Back Up Library…	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)		Registered			Registered
+file.archiveLibrary	Archive Library with Originals…	Added	File / desktop library			crates/engine/src/library/archive/tests.rs::detached_archive_decodes_keeps_edits_shares_copies_and_disambiguates_names		Registered / menu
+file.backupLibrary	Back Up Library…	UI command (panel, shortcut or automation)	File / library backup		Registered			Registered
 file.exportCurvePresets	Export Point Curve Presets…	panels/edit	panels/edit		Registered			Registered
 file.exportKeywords	Export Keywords…	File	File		Registered / menu model			Registered / menu
 file.exportMaskEffects	Export Effect Presets…	panels/mask_effects	panels/mask_effects		Registered			Registered
@@ -218,7 +220,7 @@ file.importCurvePresets	Import Point Curve Presets…	panels/edit	panels/edit		R
 file.importKeywords	Import Keywords…	File	File		Registered / menu model			Registered / menu
 file.importLightroom	Import Lightroom Catalog…	File	File		Registered / menu model	crates/ui-egui/src/tests/lightroom_destination.rs::cancel_does_nothing		Registered / menu
 file.importPresets	Import Profiles & Presets…	File	File		Registered / menu model			Registered / menu
-file.restoreLibrary	Restore Library from Backup…	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)		Registered			Registered
+file.restoreLibrary	Restore Library from Backup…	UI command (panel, shortcut or automation)	File / restore backup		Registered			Registered
 filter.applyPreset	Apply Filter Preset	panels/filterbar	panels/filterbar		Registered	crates/engine/src/tests.rs::filter_presets_save_and_apply		Registered
 filter.deletePreset	Delete Filter Preset	panels/filterbar	panels/filterbar		Registered	crates/engine/src/tests.rs::filter_presets_save_and_apply		Registered
 filter.presets	Filter Presets	Engine command (panel or automation)	Engine command (panel or automation)		Registered			Registered
@@ -330,18 +332,24 @@ mask.adjust	Set Mask Adjustments	panels/mask_effects, panels/masking	panels/mask
 mask.applyEffect	Apply Mask Effect	panels/mask_effects	panels/mask_effects		Registered	crates/engine/src/tests/mask_effects.rs::saving_some_sliders_and_amount		Registered
 mask.brushStroke	Brush Stroke	panels/detail	panels/detail		Registered	crates/engine/src/tests.rs::masks_crop_and_render		Registered
 mask.component	Edit Mask Component	panels/masking	panels/masking		Registered	crates/engine/src/tests.rs::mask_components_invert_duplicate_rename_change_mode_and_delete		Registered
+mask.createPeople	Create People Masks	Added	Masking / Find People / Create			crates/engine/src/tests/people.rs::selected_part_is_clipped_to_one_person_and_an_empty_intersection_is_atomic		Registered
 mask.delete	Delete Mask	panels/masking	panels/masking		Registered	crates/engine/src/tests.rs::deleting_the_focus_mask_clears_the_lens_blur_focus		Registered
 mask.deleteAll	Delete All Masks	Engine command (panel or automation)	Engine command (panel or automation)		Registered			Registered
 mask.deleteEffect	Delete Mask Effect	dialogs/confirm, panels/mask_effects	dialogs/confirm, panels/mask_effects		Registered	crates/engine/src/tests/mask_effects.rs::managing_effects		Registered
+mask.dismissPeople	Dismiss People	Added	Masking / Find People / Cancel					Registered
 mask.duplicate	Duplicate Mask	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests.rs::masks_reorder_and_duplicate_and_invert		Registered
 mask.duplicateEffect	Duplicate Mask Effect	panels/mask_effects	panels/mask_effects		Registered	crates/engine/src/tests/mask_effects.rs::managing_effects		Registered
 mask.effects	Mask Effect Presets	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/mask_effects.rs::managing_effects		Registered
 mask.exportEffects	Export Mask Effects	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/prefs.rs::mask_effects_import_apply_save_export_and_persist		Registered
 mask.favoriteEffect	Favorite Mask Effect	panels/mask_effects	panels/mask_effects		Registered	crates/engine/src/tests/mask_effects.rs::managing_effects		Registered
+mask.findPeople	Find People	Added	Masking / Find People			crates/engine/src/tests/people.rs::candidates_are_scoped_and_created_together_without_reusing_a_number		Registered
 mask.importEffects	Import Mask Effects	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/mask_effects.rs::zips_and_camera_raw_xmp_presets_import		Registered
 mask.invert	Invert Mask	panels/masking	panels/masking		Registered			Registered
 mask.move	Move Mask	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests.rs::mask_move_with_extreme_deltas		Registered
+mask.objectBox	Select Object in Rectangle	Added	Masking / Object			crates/engine/src/tests/segment.rs::stored_rectangle_and_exclusions_reopen_and_invalid_boxes_do_not_edit		Registered
 mask.objectPoint	Add Object Click	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/segment.rs::object_clicks_are_capped		Registered
+mask.people	List Detected People	Added	Automation / detected people					Registered
+mask.previewHighlights	Preview Highlights	Added	Masking / Select Highlights			crates/engine/src/tests/color.rs::highlight_review_reports_coverage_and_never_edits_the_recipe		Registered
 mask.refine	Refine Mask Edges	panels/masking	panels/masking		Registered			Registered
 mask.refineDetail	Refine AI Mask Detail	Engine command (panel or automation)	Engine command (panel or automation)		Registered			Registered
 mask.rename	Rename Mask	panels/masking	panels/masking		Registered	crates/engine/src/tests/spots.rs::mask_and_spot_targets_preserve_explicit_defaults_and_selection_clearing		Registered
@@ -387,6 +395,7 @@ panel.versions	Versions	Window	Window	Shift+V	Registered / menu model / opened i
 photo.addToLibrary	Add to My Photos	Photo	Photo		Registered / menu model	crates/engine/src/tests/forget_local.rs::browsing_again_forgets_untouched_records_of_deleted_files		Registered / menu
 photo.allMetadata	All Metadata	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/xmp.rs::all_metadata_lists_exif_and_xmp		Registered
 photo.analyze	Assisted Culling	dialogs/confirm	dialogs/confirm		Registered	crates/engine/src/tests/import.rs::assisted_culling_ignores_repeated_ids		Registered
+photo.autoPair	Find RAW and JPEG Pairs	Added	Photo > RAW and JPEG / Info			crates/engine/src/cmd/pairs.rs::automatic_pair_preview_finds_a_peer_outside_selection_without_changing_it		Registered / menu
 photo.autoTagTracklog	Auto-Tag Photos from Tracklog	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/libops.rs::tracklog_auto_tag		Registered
 photo.clearLabel	Clear Color Label	Photo/Set Color Label	Photo/Set Color Label		Registered / menu model	crates/engine/src/cmd/library/tests_clear_label.rs::it_does_what_photo_label_none_does		Registered / menu
 photo.convertToDng	Convert to DNG	Photo	Photo		Registered / menu model	crates/engine/src/tests/xmp.rs::convert_to_dng_is_verified_and_atomic		Registered / menu
@@ -411,6 +420,8 @@ photo.locate	Locate Missing File…	panels/grid	panels/grid		Registered			Regist
 photo.moveToBurst	Move to Burst	panels/bursts	panels/bursts		Registered	crates/engine/src/tests/bursts.rs::photos_move_between_bursts_into_new_ones_and_out		Registered
 photo.moveToFolder	Move to Folder	panels/grid, panels/left	panels/grid, panels/left		Registered	crates/ui-egui/src/tests/folder_drop.rs::dont_ask_again_is_kept_only_when_a_photo_moved		Registered
 photo.openOriginalInExternal	Open Original in Other Editor (RAW, no copy)	Photo/Edit In	Photo/Edit In		Registered / menu model			Registered / menu
+photo.pairInfo	Check Paired Original	Added	Photo > RAW and JPEG			crates/ui-egui/src/menus/menubar/tests.rs::checking_an_unpaired_original_reports_the_result_without_editing_it		Registered / menu
+photo.pairOriginals	Pair Selected Originals	Added	Photo > RAW and JPEG / Info			crates/engine/src/cmd/pairs.rs::manual_pairs_require_review_and_unpair_does_not_touch_either_edit		Registered / menu
 photo.pasteMetadata	Paste Metadata	Photo/Metadata	Photo/Metadata	Cmd+Alt+Shift+V	Registered / menu model	crates/engine/src/tests.rs::paste_from_previous_and_copy_paste_metadata	Cmd+Alt+Shift+V	Registered / menu
 photo.pick	Flag as Pick	Engine command (panel or automation)	Engine command (panel or automation)	P	Registered	crates/engine/src/tests/xmp.rs::save_delete_library_reimport_restores_edits	P	Registered
 photo.rate	Set Rating	Photo/Set Rating	Photo/Set Rating		Registered / menu model / exercised in desktop	crates/engine/src/tests.rs::rating_flag_undo_redo		Registered / menu
@@ -434,6 +445,7 @@ photo.setRegion	Resize Face Box	panels/detail	panels/detail		Registered	crates/e
 photo.smartPreview	Smart Preview Status	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/import.rs::smart_previews_folder_is_chosen_per_library		Registered
 photo.tagFromTracklog	Auto-Tag from Tracklog…	Photo/Metadata	Photo/Metadata		Registered / menu model			Registered / menu
 photo.unflag	Unflag	Engine command (panel or automation)	Engine command (panel or automation)	U	Registered		U	Registered
+photo.unpairOriginals	Unpair Selected Originals	Added	Photo > RAW and JPEG / Info			crates/engine/src/cmd/pairs.rs::manual_pairs_require_review_and_unpair_does_not_touch_either_edit		Registered / menu
 photo.virtualCopy	Create Virtual Copy	Photo	Photo	Cmd+'	Registered / menu model	crates/engine/src/tests/recheck.rs::virtual_copies_follow_their_photo	Cmd+'	Registered / menu
 pointColor.delete	Delete Point Color Sample	panels/edit	panels/edit		Registered	crates/engine/src/tests/color.rs::point_color_pick_and_adjust		Registered
 pointColor.pick	Add Point Color Sample	panels/detail	panels/detail		Registered	crates/engine/src/tests/color.rs::point_color_pick_and_adjust		Registered
@@ -560,7 +572,7 @@ view.beforeAfterSplitTopBottom	Before/After Split Top/Bottom	View/Before/After	V
 view.beforeAfterTopBottom	Before/After Top/Bottom	View/Before/After	View/Before/After	Alt+Y	Registered / menu model		Alt+Y	Registered / menu
 view.chooseLayoutImage	Choose Layout Image…	View/Loupe Overlay	View/Loupe Overlay		Registered / menu model			Registered / menu
 view.clickZoom	Click Zoom Ratio	panels/bottombar	panels/bottombar		Registered			Registered
-view.clipping	Clipping	View	View	J	Registered / menu model		J	Registered / menu
+view.clipping	Clipping	View	Histogram corners / View	J	Registered / menu model		J	Registered / menu
 view.colorMixer	Color Mixer Layout	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)		Registered	crates/ui-egui/src/tests/docking_acceptance.rs::the_color_mixer_command_brings_tools_forward		Registered
 view.compare	Compare	View	Library toolbar / View	Shift+C	Registered / menu model / exercised in desktop	crates/ui-egui/src/tests/filmstrip_drag.rs::a_filmstrip_drag_in_compare_keeps_the_active_photo_on_screen	C	Registered / menu
 view.cropOverlay	Cycle Crop Overlay	View/Crop Overlay	View/Crop Overlay	Shift+O	Registered / menu model		Shift+O	Registered / menu
@@ -624,6 +636,8 @@ view.zoomOut	Zoom Out	View	View	Cmd+-	Registered / menu model	crates/ui-egui/src
 view.zoomToFocus	Zoom to Focus Point	View/Loupe Overlay	View/Loupe Overlay		Registered / menu model			Registered / menu
 view.zoomToggle	Toggle Zoom	View	View	Z	Registered / menu model		Z	Registered / menu
 workspace.arrange	Arrange Panels	Added	More / Window > Workspace					Registered / menu
+workspace.compareLink	Link views	Added	Compare header / View			crates/ui-egui/src/workspace/tests.rs::short_compare_keeps_scope_and_link_controls_clear_of_the_photos		Registered
+workspace.compareScope	Selected only	Added	Compare header / View			crates/ui-egui/src/workspace/tests.rs::compare_strip_and_range_clicks_never_widen_a_scoped_group		Registered
 workspace.develop	Develop	Added	Title bar / Window > Workspace				Alt+D	Registered / menu
 workspace.editActive	Develop Active Photo	Added	Photo area shortcut				D	Registered
 workspace.filmstrip	Show Filmstrip	Added	Develop toolbar / Window > Workspace					Registered / menu
@@ -631,8 +645,10 @@ workspace.filterMetadata	Metadata	Added	Library grid filter bar					Registered
 workspace.filterOff	None	Added	Library grid filter bar					Registered
 workspace.filterProperties	Properties	Added	Library grid filter bar					Registered
 workspace.filterText	Text	Added	Library grid filter bar					Registered
+workspace.focusReview	Focus review	Added	Library toolbar / View					Registered
 workspace.library	Library	Added	Title bar / Window > Workspace				Alt+L	Registered / menu
 workspace.loupe	Library Loupe	Added	View / Window > Workspace				E	Registered / menu
 workspace.next	Next Photo	Added	Photo toolbar					Registered
 workspace.previous	Previous Photo	Added	Photo toolbar					Registered
-workspace.syncSelection	Synchronize Selected Photos…	Added	Develop toolbar / Edit					Registered / menu
+workspace.removeCandidate	Remove from survey	Added	Survey / View			crates/ui-egui/src/workspace/tests.rs::a_scoped_review_preserves_the_selection_but_judges_one_frame	/ (Survey)	Registered
+workspace.syncSelection	Synchronize Selected Photos…	Added	Develop inspector footer / View / Edit					Registered / menu
