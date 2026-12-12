@@ -32,6 +32,7 @@ pub struct MergeDialog {
     pub gap_pixels: u8,
     pub trail_decay: u8,
     pub sequence: bool,
+    pub master: lightcraft_engine::merge::Master,
     pub strokes: Vec<lightcraft_engine::merge::stacking::brush::Stroke>,
     pub disabled: Vec<usize>,
     pub align: bool,
@@ -61,6 +62,7 @@ impl Default for MergeDialog {
             gap_pixels: 0,
             trail_decay: 0,
             sequence: false,
+            master: Default::default(),
             strokes: vec![],
             disabled: vec![],
             align: true,
@@ -553,6 +555,19 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
             egui::ScrollArea::vertical().max_height(402.0).id_salt("merge-options").auto_shrink([false, true]).show(ui, |ui| {
                 ui.set_width(220.0);
                 inspection::controls(app, ui, opts);
+                use lightcraft_engine::merge::Master;
+                let encodings = [(Master::Auto, "Automatic DNG"), (Master::Dng32, "32-bit float DNG"), (Master::Tiff32, "32-bit float TIFF")];
+                let label = encodings.iter().find(|(m, _)| *m == opts.master).map_or("Master", |(_, label)| *label);
+                ui.label(crate::i18n::tr("Master"));
+                let combo = crate::widgets::combo_box("mergeMaster").selected_text(crate::i18n::tr(label)).show_ui(ui, |ui| {
+                    for (value, label) in encodings {
+                        ui.selectable_value(&mut opts.master, value, crate::i18n::tr(label));
+                    }
+                });
+                crate::widgets::name_combo(&combo.response, crate::i18n::tr("Master"));
+                if opts.master == Master::Tiff32 {
+                    ui.label(crate::i18n::tr("Linear Rec. 2020 with white balance applied. Camera lens tags stay in DNG only."));
+                }
                 if opts.is_pano() {
                     ui.label(egui::RichText::new(crate::i18n::tr("Projection")).color(t.text_label));
                     for (v, l) in

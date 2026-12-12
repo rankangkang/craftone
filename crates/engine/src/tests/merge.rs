@@ -462,3 +462,29 @@ fn native_inspection_keeps_pixel_scale_and_maps_the_chosen_source_without_writin
     assert!(job.run(&|_, _| true).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn master_choice_delivers_real_float_files_and_survives_project_reopen() {
+    let dir = temp_dir("master");
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(240, 160, &[-1.0, 0.0, 1.0]).unwrap().into_iter().enumerate() {
+        let file = dir.join(format!("master{i}.dng"));
+        std::fs::write(&file, bytes).unwrap();
+        paths.push(file.to_string_lossy().to_string());
+    }
+    let mut s = Session::new().with_fs();
+    let ids = import(&mut s, paths);
+    let dng = s.execute("merge.hdr", &json!({"ids":ids,"master":"dng32","autoSettings":false})).unwrap();
+    let raw = lightcraft_raw::decode(&std::fs::read(dng["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(matches!(raw.data, lightcraft_raw::RawData::F32(_)) && raw.bits == 32);
+    let tiff = s.execute("merge.rebuild", &json!({"id":dng["id"],"changes":{"master":"tiff32"}})).unwrap();
+    assert_ne!(tiff["id"], dng["id"]);
+    let path = tiff["path"].as_str().unwrap();
+    assert!(path.ends_with(".tif"));
+    let img = lightcraft_codecs::decode(&std::fs::read(path).unwrap(), Default::default()).unwrap();
+    assert!(img.float && img.bit_depth == 32 && img.image.data.iter().any(|p| p[0] > 0.01));
+    let recipe = s.execute("merge.project", &json!({"id":tiff["id"]})).unwrap();
+    assert_eq!(recipe["params"]["master"], "tiff32");
+    assert!(s.execute("merge.hdr", &json!({"ids":ids,"master":"tif8"})).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}

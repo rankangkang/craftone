@@ -118,7 +118,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Image Stack",
             [],
             None,
-            "{ids?, mode=focus|mean|robustMean|median|add|lighten|darken|screen|starTrails, align=true (off for starTrails), darkFrame? (1-based), gapPixels=0..8, trailDecay=0..100, sequence=false, disabled?: [1-based frame numbers], strokes?: [{source: 1-based frame, action: keep|exclude, radius, points: [[x,y]]}], autoSettings=true, stack=false, preview=false, previewPath?, inspectSource?: 1-based frame, center?: [x,y]}",
+            "{ids?, master=auto|dng32|tiff32, mode=focus|mean|robustMean|median|add|lighten|darken|screen|starTrails, align=true (off for starTrails), darkFrame? (1-based), gapPixels=0..8, trailDecay=0..100, sequence=false, disabled?: [1-based frame numbers], strokes?: [{source: 1-based frame, action: keep|exclude, radius, points: [[x,y]]}], autoSettings=true, stack=false, preview=false, previewPath?, inspectSource?: 1-based frame, center?: [x,y]}",
             can_merge,
             |s, p| run(s, "merge.stack", p)
         ),
@@ -127,7 +127,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "HDR Merge",
             [],
             None,
-            "{ids?, align=true, deghost=none|low|medium|high, autoSettings=true, stack=false, preview=false, showOverlay=false, previewPath?, inspectSource?: 1-based frame, center?: [x,y]}",
+            "{ids?, master=auto|dng32|tiff32, align=true, deghost=none|low|medium|high, autoSettings=true, stack=false, preview=false, showOverlay=false, previewPath?, inspectSource?: 1-based frame, center?: [x,y]}",
             can_merge,
             |s, p| run(s, "merge.hdr", p)
         ),
@@ -136,7 +136,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Panorama Merge",
             [],
             None,
-            "{ids?, projection=auto|spherical|cylindrical|perspective, boundaryWarp=0..100, autoCrop=false, fillEdges=false, autoSettings=true, stack=false, maxMegapixels=full size (≤ 512, held to memory), preview=false, previewPath?, inspectSource?: 1-based frame, center?: [x,y]}",
+            "{ids?, master=auto|dng32|tiff32, projection=auto|spherical|cylindrical|perspective, boundaryWarp=0..100, autoCrop=false, fillEdges=false, autoSettings=true, stack=false, maxMegapixels=full size (≤ 512, held to memory), preview=false, previewPath?, inspectSource?: 1-based frame, center?: [x,y]}",
             can_merge,
             |s, p| run(s, "merge.panorama", p)
         ),
@@ -145,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "HDR Panorama Merge",
             [],
             None,
-            "{ids?, bracket=0 (auto from EXIF), align, deghost, projection, boundaryWarp, autoCrop, fillEdges, autoSettings, stack, preview, previewPath?, inspectSource?: 1-based frame, center?: [x,y]}",
+            "{ids?, master=auto|dng32|tiff32, bracket=0 (auto from EXIF), align, deghost, projection, boundaryWarp, autoCrop, fillEdges, autoSettings, stack, preview, previewPath?, inspectSource?: 1-based frame, center?: [x,y]}",
             can_merge,
             |s, p| run(s, "merge.hdrPanorama", p)
         ),
@@ -154,7 +154,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "HDR for Each Bracket Set",
             ["Photo", "Photo Merge"],
             None,
-            "{ids?, align=true, deghost=none|low|medium|high, autoSettings=true, stack=false}: an HDR merge of each bracket set among the photos (each stack, then photos taken less than a second apart at exposures ≥ ½ EV apart) → {merged: [{id, path, …}], failed: [{photos, error}]}",
+            "{ids?, master=auto|dng32|tiff32, align=true, deghost=none|low|medium|high, autoSettings=true, stack=false}: an HDR merge of each bracket set among the photos (each stack, then photos taken less than a second apart at exposures ≥ ½ EV apart) → {merged: [{id, path, …}], failed: [{photos, error}]}",
             can_merge,
             run_batch
         ),

@@ -121,9 +121,59 @@ pub fn write_linear_dng(
     lightcraft_raw::write_dng(&raw, &DngWriteOptions { compression, ..Default::default() }).map_err(|e| MergeError::Output(e.to_string()))
 }
 
+/// A scene-linear TIFF master. Convert camera samples through the recorded
+/// illuminant and color matrices. Do not apply a display curve or clamp HDR.
+pub fn write_float_tiff(mut image: Rgb32f, color: &FrameColor, orientation: Orientation, metadata: &Metadata, baseline: f64) -> Result<Vec<u8>> {
+    use lightcraft_codecs::{EncodeImage, EncodeMeta, Samples, TiffCompression, Trc, encode_tiff, icc};
+    use lightcraft_color::REC2020;
+    use rayon::prelude::*;
+    let (matrix, wb) = match color {
+        FrameColor::Linear { to_xyz_d50 } => (REC2020.from_xyz().mul(&bradford(D50, D65)).mul(to_xyz_d50), [1.0; 3]),
+        FrameColor::Camera(c) => {
+            let white = lightcraft_raw::color::as_shot_white_of(c, None);
+            let transform = lightcraft_raw::color::camera_transform_of(c, white);
+            if transform.matrix_is_fallback {
+                return Err(MergeError::Output("A calibrated camera matrix is required for a linear RGB TIFF. Choose DNG instead.".into()));
+            }
+            (transform.matrix, transform.wb)
+        }
+    };
+    let gain = 2.0f32.powf(baseline as f32);
+    image.data.par_iter_mut().for_each(|p| {
+        *p = matrix.apply_f32(std::array::from_fn(|c| p[c] * wb[c] * gain));
+    });
+    if !image.data.par_iter().all(|p| p.iter().all(|v| v.is_finite())) {
+        return Err(MergeError::Output("Color conversion exceeds the TIFF sample range".into()));
+    }
+    let image = image.into_oriented(orientation);
+    let mut metadata = metadata.clone();
+    metadata.orientation = Some(Orientation::Normal);
+    metadata.width = Some(image.width as u32);
+    metadata.height = Some(image.height as u32);
+    let xmp = lightcraft_meta::write_xmp_lc(&metadata, &[("mergeRecipe", metadata.software.as_deref().unwrap_or_default())]);
+    let profile = icc::write_matrix_trc(&REC2020, &Trc::Linear);
+    let meta = EncodeMeta { icc: Some(&profile), xmp: Some(&xmp), ..Default::default() };
+    let img = EncodeImage::new(image.width as u32, image.height as u32, 3, Samples::F32(image.data.as_flattened()));
+    encode_tiff(&img, TiffCompression::Deflate, &meta).map_err(|e| MergeError::Output(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float_tiff_bakes_orientation_and_preserves_linear_headroom_and_precision() {
+        let img = Rgb32f::from_fn(48, 24, |x, y| [1.25 + x as f32 * 0.00001, 0.5 + y as f32 * 0.01, 0.14]);
+        let frame = crate::Frame::from_linear_rec2020(img, None);
+        let data = write_float_tiff(frame.image, &frame.color, Orientation::Rotate90, &frame.metadata, 0.0).unwrap();
+        let back = lightcraft_codecs::decode(&data, Default::default()).unwrap();
+        assert!(back.float && back.bit_depth == 32);
+        assert_eq!((back.image.width, back.image.height), (24, 48));
+        let a = back.image.get(0, 0);
+        let b = back.image.get(0, 1);
+        assert!(b[0] > a[0] && a[0] > 1.0, "{a:?} {b:?}");
+        assert!(a[1] > back.image.get(23, 0)[1]);
+    }
 
     #[test]
     fn linear_dng_round_trips_through_the_raw_decoder() {

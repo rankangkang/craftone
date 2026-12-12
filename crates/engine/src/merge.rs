@@ -71,6 +71,21 @@ impl MergeKind {
     }
 }
 
+/// Automatic retains each merge type's original DNG encoding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Master {
+    #[default]
+    Auto,
+    Dng32,
+    Tiff32,
+}
+impl Master {
+    fn extension(self) -> &'static str {
+        if self == Self::Tiff32 { "tif" } else { "dng" }
+    }
+}
+
 /// Options that apply after the merge.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -82,6 +97,7 @@ pub struct MergeFinish {
     /// Preview only: tint deghosted areas red.
     pub show_overlay: bool,
     pub sequence: bool,
+    pub master: Master,
 }
 
 /// Reads a source photo's bytes (by catalog path).
@@ -103,8 +119,8 @@ pub struct MergeJob {
 
 /// What a merge produced.
 pub struct MergeOutput {
-    /// The DNG (also for previews, at preview size).
-    pub dng: Vec<u8>,
+    /// Encoded DNG or TIFF, also at preview size for ordinary previews.
+    pub master_bytes: Vec<u8>,
     /// Rendered preview (previews only).
     pub preview: Option<Rgba8>,
     pub comparison: Option<Box<Comparison>>,
@@ -303,7 +319,7 @@ impl MergeJob {
                 )
             }
         };
-        if !progress(0.9, "Writing DNG") {
+        if !progress(0.9, "Encoding master") {
             return Err("cancelled".into());
         }
         let mut metadata = metadata;
@@ -321,19 +337,35 @@ impl MergeJob {
         // and preview-only options must not bypass stale-master checks.
         let signature = lightcraft_preview::hash_bytes(&serde_json::to_vec(&(&self.kind, &self.project.sources)).map_err(err)?);
         metadata.software = Some(format!("LightCraft Photo Merge {signature}"));
-        let dng = lightcraft_merge::write_linear_dng(&image, &color, orientation, &metadata, baseline, samples, &lens).map_err(err)?;
+        let samples = if self.finish.master == Master::Dng32 { lightcraft_merge::DngSamples::Float } else { samples };
+        info["master"] = json!(self.finish.master);
+        info["encoding"] = json!(if self.finish.master == Master::Tiff32 {
+            "linearRec2020Tiff32"
+        } else {
+            match samples {
+                lightcraft_merge::DngSamples::Half => "floatDng16",
+                lightcraft_merge::DngSamples::Float => "floatDng32",
+                lightcraft_merge::DngSamples::U16 => "integerDng16",
+            }
+        });
         info["width"] = json!(image.width);
         info["height"] = json!(image.height);
         let edge = image.width.max(image.height);
         if inspect.is_some() && image.data.len().saturating_mul(88) > merge_memory(crate::memory::total_ram()) as usize {
             return Err("Not enough memory for full-size inspection".into());
         }
-        drop(image);
+        let master_bytes = if self.finish.master == Master::Tiff32 {
+            lightcraft_merge::output::write_float_tiff(image, &color, orientation, &metadata, baseline).map_err(err)?
+        } else {
+            let bytes = lightcraft_merge::write_linear_dng(&image, &color, orientation, &metadata, baseline, samples, &lens).map_err(err)?;
+            drop(image);
+            bytes
+        };
         let comparison = if let Some(i) = inspect {
             if !progress(0.93, "Rendering full-size comparison") {
                 return Err("cancelled".into());
             }
-            let master = render_preview(&dng, edge, self.finish.auto_settings, None, None)?;
+            let master = render_preview(&master_bytes, edge, self.finish.auto_settings, None, None)?;
             if !progress(0.96, "Rendering source") {
                 return Err("cancelled".into());
             }
@@ -349,14 +381,16 @@ impl MergeJob {
             Some(cmp.view([0.5, 0.5], [260, 360]))
         } else {
             match self.preview {
-                Some(edge) => Some(render_preview(&dng, edge, self.finish.auto_settings, crop, ghost.as_ref().filter(|_| self.finish.show_overlay))?),
+                Some(edge) => {
+                    Some(render_preview(&master_bytes, edge, self.finish.auto_settings, crop, ghost.as_ref().filter(|_| self.finish.show_overlay))?)
+                }
                 None => None,
             }
         };
         if !progress(1.0, "Done") {
             return Err("cancelled".into());
         }
-        Ok(MergeOutput { dng, preview, crop, info, comparison })
+        Ok(MergeOutput { master_bytes, preview, crop, info, comparison })
     }
 }
 
@@ -438,7 +472,7 @@ fn render_preview(
     ghost: Option<&lightcraft_raster::Plane>,
 ) -> std::result::Result<Rgba8, String> {
     let (src, info) = crate::files::load_bytes(dng, edge)?;
-    let mut s = DevelopSettings::for_raw(info.as_shot_temp, info.as_shot_tint);
+    let mut s = if info.raw { DevelopSettings::for_raw(info.as_shot_temp, info.as_shot_tint) } else { DevelopSettings::default() };
     if auto {
         apply_auto(&mut s, &src, &info);
     }
@@ -490,13 +524,13 @@ fn apply_auto(s: &mut DevelopSettings, src: &Rgb32f, info: &SourceInfo) {
     s.color.saturation = a.saturation;
 }
 
-/// `dir/<stem>-<suffix>.dng`, then `-2`, `-3`… (the candidates for a merge's output).
-fn output_names(first: &str, suffix: &str) -> impl Iterator<Item = std::path::PathBuf> {
+/// `dir/<stem>-<suffix>.<ext>`, then `-2`, `-3`… (the candidates for a merge's output).
+fn output_names(first: &str, suffix: &str, ext: &'static str) -> impl Iterator<Item = std::path::PathBuf> {
     let p = std::path::Path::new(first);
     let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
     let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Merge".into());
     let suffix = suffix.to_string();
-    (1u64..).map(move |k| dir.join(if k == 1 { format!("{stem}-{suffix}.dng") } else { format!("{stem}-{suffix}-{k}.dng") }))
+    (1u64..).map(move |k| dir.join(if k == 1 { format!("{stem}-{suffix}.{ext}") } else { format!("{stem}-{suffix}-{k}.{ext}") }))
 }
 
 /// Parse `merge.*` command parameters into a kind and finishing options.
@@ -536,6 +570,8 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
         _ => MergeKind::HdrPanorama { hdr, pano, bracket: p.get("bracket").and_then(Value::as_u64).unwrap_or(0) as usize },
     };
     let finish = MergeFinish {
+        master: serde_json::from_value(p.get("master").cloned().unwrap_or(json!("auto"))).map_err(|e| bad(format!("master: {e}")))?,
+
         auto_settings: p.get("autoSettings").and_then(Value::as_bool).unwrap_or(true),
         stack: p.get("stack").and_then(Value::as_bool).unwrap_or(false),
         sequence: p.get("sequence").map(|v| v.as_bool().ok_or_else(|| bad("Expected a boolean for sequence".into()))).transpose()?.unwrap_or(false),
@@ -585,7 +621,7 @@ impl Session {
             _ => 0,
         };
         let first = &job.sources.get(first_idx).ok_or_else(|| EngineError::Other("nothing merged".into()))?.1;
-        let output_hash = lightcraft_preview::hash_bytes(&out.dng).to_string();
+        let output_hash = lightcraft_preview::hash_bytes(&out.master_bytes).to_string();
         // Import deduplicates by content. Reuse an existing merge only while its live source has
         // matching bytes; stale, missing or deleted rows fail before another file is published.
         let candidates: Vec<(PhotoId, String, bool)> = self
@@ -621,10 +657,13 @@ impl Session {
             )));
         } else {
             // A new file under a free name (never replacing one), complete and synced before it appears.
-            let path = lightcraft_catalog::safe_file::write_new_unique(&mut output_names(first, job.kind.suffix()), &out.dng)
-                .map_err(|e| EngineError::Other(format!("could not write the merged DNG next to {first}: {e}")))?
-                .to_string_lossy()
-                .to_string();
+            let path = lightcraft_catalog::safe_file::write_new_unique(
+                &mut output_names(first, job.kind.suffix(), job.finish.master.extension()),
+                &out.master_bytes,
+            )
+            .map_err(|e| EngineError::Other(format!("could not write the merged master next to {first}: {e}")))?
+            .to_string_lossy()
+            .to_string();
             let report = match project::import(self, &path, &job.project) {
                 Ok(report) => report,
                 Err(e) => {
@@ -660,7 +699,7 @@ impl Session {
         let mut info = out.info;
         info["id"] = json!(id.0);
         info["path"] = json!(path);
-        info["bytes"] = json!(out.dng.len());
+        info["bytes"] = json!(out.master_bytes.len());
         info["reused"] = json!(reused);
         Ok(info)
     }
