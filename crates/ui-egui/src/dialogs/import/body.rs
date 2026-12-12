@@ -105,9 +105,10 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
     let t = Tokens::get(ui.ctx());
     let n = d.candidates.len();
     let (dups, in_source, trashed) = dup_counts(d);
-    let sel = d.selected_paths().len();
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(crate::i18n::tr_format!("{n} found · {sel} selected", n = n, sel = sel)).color(t.text));
+    let sel = d.selected_count();
+    ui.horizontal_wrapped(|ui| {
+        let total = ui.label(egui::RichText::new(crate::i18n::tr_format!("{n} found · {sel} selected", n = n, sel = sel)).color(t.text));
+        ui.ctx().accesskit_node_builder(total.id, |node| node.set_live(egui::accesskit::Live::Polite));
         if dups > 0 {
             ui.label(egui::RichText::new(crate::i18n::tr_format!("· {dups} already in the library", dups = dups)).color(t.text_dim));
         }
@@ -123,9 +124,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
                 d.checked.iter_mut().for_each(|c| *c = false);
             }
             if crate::widgets::text_button(ui, "importAll", crate::i18n::tr("Check All"), false).clicked() {
-                for i in 0..n {
-                    d.checked[i] = d.checked_by_default(i);
-                }
+                d.check_all();
             }
         });
     });
@@ -172,6 +171,48 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
     }
 }
 
+fn import_cell(i: usize) -> egui::Id {
+    egui::Id::unique(("import-cell", i))
+}
+
+// Read the last focused index, but only act if the tile still owns real focus.
+// In particular Cmd+A in a destination or keyword field must stay a text edit.
+fn grid_keys(ui: &mut egui::Ui, d: &mut ImportDialog, cols: usize) -> Option<usize> {
+    use egui::{Key, Modifiers};
+    let i = ui.data(|data| data.get_temp::<usize>(egui::Id::unique("import-grid-focus")))?;
+    if !ui.is_enabled() || i >= d.candidates.len() || !ui.memory(|m| m.has_focus(import_cell(i))) {
+        return None;
+    }
+    let end = d.candidates.len() - 1;
+    let target = ui.input_mut(|input| {
+        if input.consume_key(Modifiers::COMMAND, Key::A) {
+            d.check_all();
+            return None;
+        }
+        let mut pressed = |key| input.consume_key(Modifiers::NONE, key);
+        if pressed(Key::ArrowLeft) {
+            Some(i.saturating_sub(1))
+        } else if pressed(Key::ArrowRight) {
+            Some((i + 1).min(end))
+        } else if pressed(Key::ArrowUp) {
+            Some(i.checked_sub(cols).unwrap_or(i))
+        } else if pressed(Key::ArrowDown) {
+            Some(if i / cols < end / cols { (i + cols).min(end) } else { i })
+        } else if pressed(Key::Home) {
+            Some(0)
+        } else if pressed(Key::End) {
+            Some(end)
+        } else {
+            None
+        }
+    })?;
+    ui.memory_mut(|m| {
+        m.move_focus(egui::FocusDirection::None);
+        m.request_focus(import_cell(target));
+    });
+    Some(target)
+}
+
 fn candidate_grid(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog, height: Option<f32>) {
     // candidate grid
     let cell = thumb_size(app.ui.import_thumb_size).min(ui.available_width().max(1.0));
@@ -186,21 +227,37 @@ fn candidate_grid(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
     });
     let grid_h = height.unwrap_or_else(|| grid_height(ui.available_height(), below.unwrap_or(DEFAULT_BELOW_GRID), cell + 26.0));
     let mut visible = std::collections::HashSet::new();
-    let grid =
-        egui::ScrollArea::vertical().id_salt("import-grid").max_height(grid_h).auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
-            let (area, _) = ui.allocate_exact_size(vec2(avail, rows as f32 * (cell + 26.0)), Sense::hover());
-            for i in 0..d.candidates.len() {
-                let (c, r) = (i % cols, i / cols);
-                let local = Rect::from_min_size(pos2(c as f32 * (cell + 6.0), r as f32 * (cell + 26.0)), vec2(cell, cell + 20.0));
-                if !local.intersects(viewport.expand(cell)) {
-                    continue;
-                }
-                let Ok(slot) = u32::try_from(i) else { continue };
-                visible.insert(slot);
-                let rect = local.translate(area.min.to_vec2());
-                candidate_cell(app, ui, d, i, rect);
+    let target = grid_keys(ui, d, cols);
+    let mut scroll = egui::ScrollArea::vertical().id_salt("import-grid").max_height(grid_h).auto_shrink([false, false]);
+    let pitch = cell + 26.;
+    if let Some(i) = target {
+        let offset = (i / cols) as f32 * pitch;
+        if i == 0 || i + 1 == d.candidates.len() {
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+    }
+    let grid = scroll.show_viewport(ui, |ui, viewport| {
+        let (area, _) = ui.allocate_exact_size(vec2(avail, rows as f32 * (cell + 26.0)), Sense::hover());
+        let window = viewport.expand(cell);
+        let first = (window.top() / pitch).floor().max(0.) as usize * cols;
+        let end = (((window.bottom() / pitch).ceil() as usize) * cols).min(d.candidates.len());
+        // A keyboard jump can address a tile just outside the overscan.
+        let extra = target.filter(|i| !(first..end).contains(i));
+        for i in (first..end).chain(extra) {
+            let (c, r) = (i % cols, i / cols);
+            let local = Rect::from_min_size(pos2(c as f32 * (cell + 6.0), r as f32 * (cell + 26.0)), vec2(cell, cell + 20.0));
+            if target != Some(i) && !local.intersects(window) {
+                continue;
             }
-        });
+            let Ok(slot) = u32::try_from(i) else { continue };
+            visible.insert(slot);
+            let rect = local.translate(area.min.to_vec2());
+            candidate_cell(app, ui, d, i, rect);
+            if target == Some(i) {
+                ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
+            }
+        }
+    });
     if !ui.is_sizing_pass() {
         app.renderer.retain_imports(&visible);
         ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique(GRID_BOTTOM), grid.inner_rect.bottom()));
@@ -585,9 +642,25 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
     let Ok(slot_index) = u32::try_from(i) else { return };
     let ok = d.importable(i);
     let img = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width()));
-    let resp = ui.interact(img, egui::Id::unique(("import-cell", i)), Sense::click());
+    let resp = ui.interact(img, import_cell(i), Sense::click());
+    if resp.clicked() {
+        resp.request_focus();
+    }
+    if resp.has_focus() {
+        ui.data_mut(|data| data.insert_temp(egui::Id::unique("import-grid-focus"), i));
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() })
+        });
+    }
     let on = d.checked.get(i).copied().unwrap_or(false) && ok;
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ok, on, c.name.clone()));
+    let label = if c.error.is_some() {
+        format!("{} · {}", c.name, crate::i18n::tr("Unreadable"))
+    } else if !ok {
+        format!("{} · {}", c.name, crate::i18n::tr("Duplicate"))
+    } else {
+        c.name.clone()
+    };
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ok, on, &label));
     register(ui, format!("import:{i}"), img);
     let p = ui.painter();
     let workspace = app.ui.workflow.is_some();
