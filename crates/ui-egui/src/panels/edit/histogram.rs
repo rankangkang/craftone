@@ -184,61 +184,7 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
         }
         flow.paint_curve(p, plot, &h, workspace.then_some(ui.visuals().dark_mode));
     }
-    let mut clicked = resp.clicked().then(|| json!({}));
-    // both buttons keep clear of the panel's right edge, where its floating scroll bar widens when
-    // hovered beside the sliders, the left one too so they stay symmetric (#1640)
-    let [shadow_rect, highlight_rect] = crate::panels::histogram::clipping_rects(ui, plot);
-    for (name, rect, label, clipped) in [
-        ("shadows", shadow_rect, "Shadow clipping", clipping.map(|(lo, _)| lo > 0.003)),
-        ("highlights", highlight_rect, "Highlight clipping", clipping.map(|(_, hi)| hi > 0.003)),
-    ] {
-        let response = ui.interact(rect, ui.scope_id().with(("histogram-clipping", name)), Sense::click());
-        register(ui, format!("histogram:{name}"), rect);
-        let side = if name == "shadows" { crate::state::ClippingSide::Shadows } else { crate::state::ClippingSide::Highlights };
-        let active = app.ui.clipping_enabled(side);
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, crate::i18n::tr(label)));
-        if response.clicked() {
-            clicked = Some(if workspace { json!({"side": side}) } else { json!({}) });
-        }
-        // Keep the hit target comfortable, with a smaller box and clear space to the plot edges.
-        let box_rect = rect.shrink2(vec2(2.0, 2.0));
-        let (tile, mark) = clip_button_colors(&t, active, response.hovered(), clipped == Some(true));
-        if workspace {
-            p.add(crate::workspace::material::key_face(box_rect.expand2(vec2(3., 0.)), tile, t.divider, active));
-            let left = name == "shadows";
-            let x = if left { rect.left() - 8. } else { rect.right() + 8. };
-            crate::workspace::material::lamp(ui, &t, pos2(x, rect.center().y), clipped == Some(true));
-        } else {
-            p.rect_filled(box_rect, 3.0, tile);
-        }
-        if response.has_focus() {
-            p.rect_stroke(rect, 2., Stroke::new(1., t.text), egui::StrokeKind::Inside);
-        }
-        if active {
-            p.rect_stroke(box_rect, 3.0, Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
-        }
-        paint(p, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), if workspace { Icon::Eye } else { Icon::ChevronDown }, mark);
-        let status = match clipped {
-            Some(true) => "Clipping detected in this preview.",
-            Some(false) => "No clipping detected in this preview.",
-            None => "Histogram not yet available.",
-        };
-        response.on_hover_text(format!(
-            "{}\n{}\n{}",
-            crate::i18n::tr(label),
-            crate::i18n::tr(if workspace {
-                if active { "Hide this warning. J turns both warnings off." } else { "Show this warning. J toggles both warnings." }
-            } else if active {
-                "Click to hide clipping warnings for shadows and highlights."
-            } else {
-                "Click to show clipping warnings for shadows and highlights."
-            }),
-            crate::i18n::tr(status)
-        ));
-    }
-    if let Some(params) = clicked {
-        let _ = app.run("view.clipping", params);
-    }
+    clipping_buttons(app, ui, plot, resp.clicked(), clipping.map(|(low, high)| (low > 0.003, high > 0.003)));
     // the tonal zone the pointer is on replaces the EXIF strip while it is there
     if let Some(text) = zone.as_ref().and_then(|a| a.readout()) {
         register(ui, "histogramReadout", r);
@@ -347,6 +293,67 @@ pub(super) fn soft_proofing(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Phot
         }
     });
     divider(ui);
+}
+
+fn clipping_buttons(app: &mut LightcraftApp, ui: &egui::Ui, plot: Rect, plot_clicked: bool, clipping: Option<(bool, bool)>) {
+    let t = Tokens::get(ui.ctx());
+    let p = ui.painter();
+    let workspace = app.ui.workflow.is_some();
+    let mut clicked = plot_clicked.then(|| json!({}));
+    // both buttons keep clear of the panel's right edge, where its floating scroll bar widens when
+    // hovered beside the sliders, the left one too so they stay symmetric (#1640)
+    let [shadow_rect, highlight_rect] = crate::panels::histogram::clipping_rects(ui, plot);
+    for (name, rect, label, clipped) in [
+        ("shadows", shadow_rect, "Shadow clipping", clipping.map(|(low, _)| low)),
+        ("highlights", highlight_rect, "Highlight clipping", clipping.map(|(_, high)| high)),
+    ] {
+        let response = ui.interact(rect, ui.scope_id().with(("histogram-clipping", name)), Sense::click());
+        register(ui, format!("histogram:{name}"), rect);
+        let side = if name == "shadows" { crate::state::ClippingSide::Shadows } else { crate::state::ClippingSide::Highlights };
+        let active = app.ui.clipping_enabled(side);
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, crate::i18n::tr(label)));
+        if response.clicked() {
+            clicked = Some(if workspace { json!({"side": side}) } else { json!({}) });
+        }
+        // Keep the hit target comfortable, with a smaller box and clear space to the plot edges.
+        let box_rect = rect.shrink2(vec2(2.0, 2.0));
+        let (tile, mark) = clip_button_colors(&t, active, response.hovered(), clipped == Some(true));
+        if workspace {
+            p.add(crate::workspace::material::key_face(box_rect.expand2(vec2(3., 0.)), tile, t.divider, active));
+            let left = name == "shadows";
+            let x = if left { rect.left() - 8. } else { rect.right() + 8. };
+            crate::workspace::material::lamp(ui, &t, pos2(x, rect.center().y), clipped == Some(true));
+        } else {
+            p.rect_filled(box_rect, 3.0, tile);
+        }
+        if response.has_focus() {
+            p.rect_stroke(rect, 2., Stroke::new(1., t.text), egui::StrokeKind::Inside);
+        }
+        if active {
+            p.rect_stroke(box_rect, 3.0, Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
+        }
+        paint(p, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), if workspace { Icon::Eye } else { Icon::ChevronDown }, mark);
+        let status = match clipped {
+            Some(true) => "Clipping detected in this preview.",
+            Some(false) => "No clipping detected in this preview.",
+            None => "Histogram not yet available.",
+        };
+        response.on_hover_text(format!(
+            "{}\n{}\n{}",
+            crate::i18n::tr(label),
+            crate::i18n::tr(if workspace {
+                if active { "Hide this warning. J turns both warnings off." } else { "Show this warning. J toggles both warnings." }
+            } else if active {
+                "Click to hide clipping warnings for shadows and highlights."
+            } else {
+                "Click to show clipping warnings for shadows and highlights."
+            }),
+            crate::i18n::tr(status)
+        ));
+    }
+    if let Some(params) = clicked {
+        let _ = app.run("view.clipping", params);
+    }
 }
 
 /// The tile and chevron colours of a clipping button, from the theme's own raised fills: the tile
