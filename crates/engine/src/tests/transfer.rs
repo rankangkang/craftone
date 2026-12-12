@@ -247,3 +247,20 @@ fn a_preset_cannot_carry_a_frozen_subtraction_onto_an_unrelated_photo() {
     assert!(s.execute("preset.apply", &json!({"id":"synthetic"})).is_err());
     assert_eq!(s.develop_of(PhotoId(2)).unwrap(), before);
 }
+
+#[test]
+fn a_manual_repair_cannot_read_off_the_photo_at_the_far_end_of_the_stroke() {
+    let mut s = demo();
+    select(&mut s, &[2]);
+    s.execute("spot.add", &json!({"points":[[0.3,0.3]],"source":[0.1,0.1]})).unwrap();
+    let before = s.develop_of(PhotoId(2)).unwrap();
+    select(&mut s, &[1]);
+    s.execute("spot.add", &json!({"points":[[0.5,0.5],[0.93,0.5]],"source":[0.15,0.]})).unwrap();
+    select(&mut s, &[1, 2]);
+    for mode in ["merge", "replace"] {
+        let r = s.execute("develop.sync", &json!({"groups":["spots"],"localMode":mode})).unwrap();
+        assert_eq!(r["local"]["photos"][0]["spots"]["outside"], 1);
+        assert_eq!(r["changed"], 0);
+        assert_eq!(s.develop_of(PhotoId(2)).unwrap(), before);
+    }
+}

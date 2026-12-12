@@ -1492,6 +1492,15 @@ fn local_details(ui: &mut egui::Ui, key: egui::Id, groups: &[String], photos: &[
                     skipped = c["skipped"]
                 );
                 ui.label(text);
+                for (field, label) in [
+                    ("outside", "Repair path or manual source outside the photo."),
+                    ("unavailable", "Could not load the destination for repair source selection."),
+                    ("no_source", "No source fits the whole repair stroke."),
+                ] {
+                    if c[field].as_u64().unwrap_or_default() > 0 {
+                        ui.label(crate::i18n::tr(label));
+                    }
+                }
                 if c["incompatible"].as_u64().unwrap_or_default() > 0 {
                     ui.label(crate::i18n::tr("Smart masks skipped because the original or its decoded image differs."));
                 }

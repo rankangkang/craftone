@@ -131,6 +131,9 @@ pub(crate) struct Counts {
     unlinked: usize,
     unchanged: usize,
     incompatible: usize,
+    outside: usize,
+    unavailable: usize,
+    no_source: usize,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -158,6 +161,9 @@ impl Report {
             self.total.unlinked += c.unlinked;
             self.total.unchanged += c.unchanged;
             self.total.incompatible += c.incompatible;
+            self.total.outside += c.outside;
+            self.total.unavailable += c.unavailable;
+            self.total.no_source += c.no_source;
         }
         self.photos.push(PhotoReport { photo, masks, spots });
     }
@@ -309,9 +315,16 @@ pub(crate) fn linked(
     }
 }
 
+fn auto_pick(spot: &Spot) -> bool {
+    spot.mode != SpotMode::Fill && (spot.auto_source == Some(true) || (spot.auto_source.is_none() && spot.source_offset.is_none()))
+}
+
 fn map_spot(src: &Spot, from: &Frame, to: &Frame) -> Option<Spot> {
     let map = |point: Point| {
         let mut p = from.norm_to_mask(point);
+        if !(0.0..=1.0).contains(&p.x) || !(0.0..=1.0).contains(&p.y) {
+            return None;
+        }
         if let Some(t) = crate::orientation_change(from.orient, to.orient) {
             let (x, y) = t.map(p.x, p.y, 1., 1.);
             p = Point::new(x, y);
@@ -321,13 +334,25 @@ fn map_spot(src: &Spot, from: &Frame, to: &Frame) -> Option<Spot> {
     };
     let mut spot = src.clone();
     spot.points = src.points.iter().copied().map(map).collect::<Option<_>>()?;
-    if src.auto_source != Some(true)
-        && let Some(offset) = src.source_offset
-    {
+    if src.points.is_empty() {
+        return None;
+    }
+    if src.mode != SpotMode::Fill && !auto_pick(src) {
+        let offset = src.source_offset?;
         let p = src.points.first()?;
         let q = spot.points.first()?;
         let pin = map(Point::new(p.x + offset.x, p.y + offset.y))?;
-        spot.source_offset = Some(Point::new(pin.x - q.x, pin.y - q.y));
+        let delta = Point::new(pin.x - q.x, pin.y - q.y);
+        // The stored model has one normalized offset per stroke. Do not
+        // copy a manual pin whose remaining samples would read off-frame.
+        for t in &spot.points {
+            let source = Point::new(t.x + delta.x, t.y + delta.y);
+            let on_photo = to.norm_to_mask(source);
+            if ![source.x, source.y, on_photo.x, on_photo.y].iter().all(|v| (0.0..=1.0).contains(v)) {
+                return None;
+            }
+        }
+        spot.source_offset = Some(delta);
     }
     Some(spot)
 }
@@ -435,7 +460,7 @@ pub fn prepare_transfer(s: &mut Session, command: &str, p: &Value) -> Result<Pre
     if local && origin.is_none() {
         return Err(super::bad(cmd, "missing source geometry"));
     }
-    let pick = repairs.as_ref().is_some_and(|items| items.iter().any(|item| item.auto_source == Some(true) && item.mode != SpotMode::Fill));
+    let pick = repairs.as_ref().is_some_and(|items| items.iter().any(auto_pick));
     let mut snapshot = Snapshot {
         library: s.library_generation(),
         revision: s.catalog.revision,
@@ -521,9 +546,14 @@ impl PreparedTransfer {
                     // Load lazily, once per target. In particular, a preview must not
                     // record new RAW metadata or mutate the catalog via source_now.
                     let mut picker = None;
+                    let (mut outside, mut unavailable, mut no_source) = (0, 0, 0);
                     merge(&mut identified.spots, items, mode, &mut spot_counts, |src, _| {
-                        let mut spot = map_spot(src, &from.frame, &to.frame)?;
-                        if spot.auto_source == Some(true) && spot.mode != SpotMode::Fill {
+                        let Some(mut spot) = map_spot(src, &from.frame, &to.frame) else {
+                            outside += 1;
+                            return None;
+                        };
+                        if auto_pick(&spot) {
+                            spot.auto_source = Some(true);
                             spot.source_offset = None;
                             let prepared = picker.get_or_insert_with(|| {
                                 let (reader, fallback) = source.as_ref()?;
@@ -531,10 +561,21 @@ impl PreparedTransfer {
                                 let info = loaded.info_or(fallback.clone());
                                 Some(lightcraft_pipeline::spots::SourcePicker::new(&loaded.image, &info, &d))
                             });
-                            spot.source_offset = Some(prepared.as_ref()?.pick(&spot, None)?);
+                            let Some(prepared) = prepared else {
+                                unavailable += 1;
+                                return None;
+                            };
+                            let Some(offset) = prepared.pick(&spot, None) else {
+                                no_source += 1;
+                                return None;
+                            };
+                            spot.source_offset = Some(offset);
                         }
                         Some(spot)
                     });
+                    spot_counts.outside = outside;
+                    spot_counts.unavailable = unavailable;
+                    spot_counts.no_source = no_source;
                     if identified.spots != before {
                         d.spots = identified.spots;
                     }

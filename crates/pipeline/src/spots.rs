@@ -192,7 +192,22 @@ impl SourcePicker {
             ((b.x - a.x) as f32, (b.y - a.y) as f32)
         });
         let far = |d: &(f32, f32)| avoid.is_none_or(|a| ((d.0 - a.0).powi(2) + (d.1 - a.1).powi(2)).sqrt() > r);
-        let d = ranked_sources(&self.image, (t.x as f32, t.y as f32), r).into_iter().find(far)?;
+        // One offset moves the entire brush path. A good match at the
+        // first dab may put the other end beyond the photo. The output is
+        // rectangular, so checking its extrema also covers every segment.
+        let mut extent = [t.x, t.y, t.x, t.y];
+        for point in &spot.points {
+            let q = to_out.apply(*point);
+            if !q.x.is_finite() || !q.y.is_finite() {
+                return None;
+            }
+            extent = [extent[0].min(q.x), extent[1].min(q.y), extent[2].max(q.x), extent[3].max(q.y)];
+        }
+        let inside = |&(dx, dy): &(f32, f32)| {
+            let (x, y, r) = (dx as f64, dy as f64, r as f64);
+            extent[0] + x >= r && extent[1] + y >= r && extent[2] + x + r <= w as f64 && extent[3] + y + r <= h as f64
+        };
+        let d = ranked_sources(&self.image, (t.x as f32, t.y as f32), r).into_iter().filter(far).find(inside)?;
         let (n0, n1) = (to_norm.apply(t), to_norm.apply(Point::new(t.x + d.0 as f64, t.y + d.1 as f64)));
         Some(Point::new(n1.x - n0.x, n1.y - n0.y))
     }
@@ -686,6 +701,22 @@ mod tests {
             apply(&mut img, &[spot], &frame, frame.px_per_long(40), HealMethod::Pinned);
             assert!(img.data.iter().flatten().all(|v| v.is_finite()));
         }
+    }
+
+    #[test]
+    fn automatic_source_must_fit_the_entire_repair_stroke() -> Result<(), String> {
+        let image = Rgb32f::filled(256, 256, [0.2; 3]);
+        let picker = SourcePicker::new(&image, &crate::SourceInfo::default(), &DevelopSettings::default());
+        let mut spot = Spot { points: vec![Point::new(0.5, 0.5)], size: 0.04, ..Default::default() };
+        let delta = picker.pick(&spot, None).ok_or("missing valid offset")?;
+        let end = Point::new(0.5 + 0.47 * delta.x / delta.x.hypot(delta.y), 0.5 + 0.47 * delta.y / delta.x.hypot(delta.y));
+        spot.points.push(end);
+        let moved = picker.pick(&spot, None).ok_or("missing valid offset")?;
+        assert_ne!(delta, moved);
+        assert!((0.04..=0.96).contains(&(end.x + moved.x)) && (0.04..=0.96).contains(&(end.y + moved.y)));
+        spot.points.extend([Point::new(0.01, 0.5), Point::new(0.99, 0.5)]);
+        assert!(picker.pick(&spot, None).is_none());
+        Ok(())
     }
 
     /// Clone copies the bright source half into a spot on the dark half and leaves pixels away from
