@@ -924,3 +924,25 @@ fn a_pinned_strip_shrinks_before_it_crowds_out_the_comparison() {
     request(&mut h, "ui.clickWidget", json!({"id":id}));
     assert_eq!(h.app.session.active(), Some(ids[3]));
 }
+
+#[test]
+fn changing_the_sync_source_hides_the_old_preview_and_disarms_replacement() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_cloned()[..2].to_vec();
+    app.run("library.select", json!({"ids":ids,"active":ids[0]})).unwrap();
+    app.run("develop.copy", json!({"groups":["masks"]})).unwrap();
+    app.run("workspace.syncSelection", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    h.step();
+    h.step();
+    let has_preview = |h: &Headless| h.app.widgets.iter().any(|(k, _)| k == "previewLocalEdits");
+    assert!(has_preview(&h));
+    request(&mut h, "ui.clickWidget", json!({"id":"replaceLocalEdits"}));
+    assert!(h.app.ui.replace_local_edits);
+    h.app.run("library.select", json!({"ids":ids,"active":ids[1]})).unwrap();
+    h.step();
+    h.step();
+    assert!(!has_preview(&h));
+    assert!(!h.app.ui.replace_local_edits);
+    assert_eq!(h.request("ui.dialog.confirm", json!({}), Duration::from_secs(20))["ok"], false);
+}

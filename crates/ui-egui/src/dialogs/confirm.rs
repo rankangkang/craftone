@@ -21,6 +21,9 @@ pub(crate) fn album_entries(cat: &lightcraft_catalog::Catalog, editing: Option<u
 }
 
 pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_json::Value, String> {
+    if let Some(warning) = super::transfer_warning(app, dlg) {
+        return Err(crate::i18n::tr(warning).into());
+    }
     match dlg {
         Dialog::LightroomResult { first, .. } => {
             if let Some(first) = first {
@@ -212,20 +215,11 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
         Dialog::ContactSheet { options } => app.run("app.contactSheet", json!(options)),
         Dialog::SlideshowExport { settings } => app.run("app.slideshowExport", json!(settings)),
         Dialog::Print => app.run("app.print", json!({})),
-        Dialog::SyncSelection { groups, source, selection, generation } => {
-            if app.session.active() != Some(*source) || app.session.library_generation() != *generation || &app.session.selection.ids != selection {
-                Err(crate::i18n::tr("The selection changed. Reopen Synchronize Selected Photos.").into())
-            } else {
-                app.run("develop.sync", json!({"groups":groups, "localMode": if app.ui.replace_local_edits { "replace" } else { "merge" }}))
-            }
+        Dialog::SyncSelection { groups, .. } | Dialog::PasteSettings { groups, .. } => {
+            let command = if matches!(dlg, Dialog::SyncSelection { .. }) { "develop.sync" } else { "develop.paste" };
+            app.run(command, json!({"groups":groups, "localMode": if app.ui.replace_local_edits { "replace" } else { "merge" }}))
         }
         Dialog::CopySettings { groups } => app.run("develop.copy", json!({"groups": groups})),
-        Dialog::PasteSettings { groups, .. } => {
-            if super::stale_paste(app, dlg) {
-                return Err(crate::i18n::tr("The selection or copied settings changed. Reopen Paste Selected Settings.").into());
-            }
-            app.run("develop.paste", json!({"groups":groups, "localMode": if app.ui.replace_local_edits { "replace" } else { "merge" }}))
-        }
         Dialog::Export { opts, full_size, resize, limit_kb, dir, .. } => {
             let mut p = export_dialog_params(opts, *full_size, resize, *limit_kb);
             p["dir"] = json!(dir);

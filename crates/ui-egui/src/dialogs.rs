@@ -660,11 +660,22 @@ fn sam_ok_label(dlg: &Dialog, sam: &SamState) -> &'static str {
     }
 }
 
-fn stale_paste(app: &LightcraftApp, dlg: &Dialog) -> bool {
-    let Dialog::PasteSettings { selection, generation, clipboard, .. } = dlg else { return false };
+// Preview and confirm must refer to the same photos as the dialog header,
+// including when automation changes only the active photo in a selection.
+fn transfer_warning(app: &LightcraftApp, dlg: &Dialog) -> Option<&'static str> {
     let current = &app.session.selection;
-    let targets = if current.ids.is_empty() { current.active.as_slice() } else { current.ids.as_slice() };
-    *generation != app.session.library_generation() || *clipboard != app.session.clipboard_generation() || selection != targets
+    match dlg {
+        Dialog::SyncSelection { selection, generation, source, .. } => {
+            (app.session.active() != Some(*source) || app.session.library_generation() != *generation || &current.ids != selection)
+                .then_some("The selection changed. Reopen Synchronize Selected Photos.")
+        }
+        Dialog::PasteSettings { selection, generation, clipboard, .. } => {
+            let targets = if current.ids.is_empty() { current.active.as_slice() } else { current.ids.as_slice() };
+            (*generation != app.session.library_generation() || *clipboard != app.session.clipboard_generation() || selection != targets)
+                .then_some("The selection or copied settings changed. Reopen Paste Selected Settings.")
+        }
+        _ => None,
+    }
 }
 
 /// Whether the confirm button works: installing waits for the licence to be accepted (and Synchronize waits for the
@@ -677,7 +688,7 @@ fn can_confirm(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> bool {
         }
         _ => false,
     };
-    if stale_paste(app, dlg) {
+    if transfer_warning(app, dlg).is_some() {
         return false;
     }
     let waiting = matches!(
@@ -1511,10 +1522,6 @@ fn local_details(ui: &mut egui::Ui, key: egui::Id, groups: &[String], photos: &[
 
 /// The body of the PasteSettings dialog.
 fn paste_settings_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
-    if stale_paste(app, dlg) {
-        ui.colored_label(t.caution, crate::i18n::tr("The selection or copied settings changed. Reopen Paste Selected Settings."));
-        return;
-    }
     let Dialog::PasteSettings { groups, selection, .. } = dlg else { return };
     let n = selection.len();
     ui.label(
@@ -2380,6 +2387,12 @@ fn about_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut 
 /// The body of the open dialog: what each kind of dialog shows between its title and its buttons. `confirm` is set
 /// by a dialog that is confirmed from its body (a text field's Return).
 fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_max: f32, confirm: &mut bool, close: &mut bool, dlg: &mut Dialog) {
+    if let Some(warning) = transfer_warning(app, dlg) {
+        app.ui.replace_local_edits = false;
+        let line = ui.colored_label(t.caution, crate::i18n::tr(warning));
+        ui.ctx().accesskit_node_builder(line.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        return;
+    }
     match dlg {
         Dialog::AutoStack { .. } => auto_stack_body(app, ui, t, dlg),
         Dialog::Cull { .. } => cull_body(app, ui, t, dlg),
