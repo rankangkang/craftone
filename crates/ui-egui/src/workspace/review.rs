@@ -6,12 +6,41 @@ use serde_json::{Value, json};
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Review {
     pub(crate) scoped: bool,
+    order: Option<ReviewOrder>,
     pub(crate) saved: Vec<PhotoId>,
     pub(crate) unlocked: bool,
     pub(crate) zoom: [Option<crate::state::Zoom>; 2],
     pub(crate) offset: [(f32, f32); 2],
     pub(crate) restore_view: Option<(PhotoId, crate::state::Zoom, (f32, f32))>,
     pub(crate) shelves: Option<(bool, crate::state::RightPanel)>,
+}
+
+#[derive(Clone, Debug)]
+struct ReviewOrder {
+    library: u64,
+    generation: u64,
+    selected: Vec<PhotoId>,
+    photos: std::sync::Arc<[PhotoId]>,
+}
+
+/// Navigation, the visible position and the strip use the same source order.
+/// A pointer move should not scan a six-figure catalog again.
+pub(crate) fn candidates(app: &mut LightcraftApp) -> std::sync::Arc<[PhotoId]> {
+    let (generation, visible) = app.session.visible_shared();
+    let Some(w) = app.ui.workflow.as_mut().filter(|w| w.review.scoped) else { return visible };
+    let library = app.session.library_generation();
+    let selected = &app.session.selection.ids;
+    if let Some(order) = &w.review.order
+        && order.library == library
+        && order.generation == generation
+        && order.selected == *selected
+    {
+        return order.photos.clone();
+    }
+    let group: std::collections::HashSet<_> = selected.iter().copied().collect();
+    let photos: std::sync::Arc<[PhotoId]> = visible.iter().copied().filter(|id| group.contains(id)).collect();
+    w.review.order = Some(ReviewOrder { library, generation, selected: selected.clone(), photos: photos.clone() });
+    photos
 }
 
 pub(crate) fn grid_batch(app: &LightcraftApp) -> bool {

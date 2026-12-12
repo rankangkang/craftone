@@ -728,3 +728,30 @@ fn histogram_corners_choose_independent_warnings_and_j_clears_them() {
     assert!(h.app.run("view.clipping", json!({"side":"unknown"})).is_err());
     assert_eq!(crate::panels::detail::view_overlay(&h.app, &d), Overlay::ClipWarnings);
 }
+
+#[test]
+fn compare_strip_and_range_clicks_never_widen_a_scoped_group() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_cloned();
+    let group = [ids[0], ids[3], ids[6], ids[9]];
+    app.run("library.select", json!({"ids":group,"active":group[0]})).unwrap();
+    app.run("view.compare", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    let film = |id: lightcraft_catalog::PhotoId| format!("film:{}", id.0);
+    let shows = |h: &Headless, id| h.app.widgets.iter().any(|(widget, _)| *widget == film(id));
+    h.step();
+    h.step();
+    assert!(group.iter().all(|id| shows(&h, *id)));
+    assert!(!shows(&h, ids[1]));
+    request(&mut h, "ui.clickWidget", json!({"id":film(group[3]),"shift":true}));
+    assert_eq!(h.app.session.selection.ids, group);
+    request(&mut h, "ui.clickWidget", json!({"id":film(group[2])}));
+    assert_eq!(h.app.session.active(), Some(group[2]));
+    request(&mut h, "ui.clickWidget", json!({"id":"workspace:workspace.compareScope"}));
+    h.step();
+    assert!(shows(&h, ids[1]));
+    request(&mut h, "ui.clickWidget", json!({"id":"workspace:workspace.compareScope"}));
+    h.step();
+    assert!(!shows(&h, ids[1]));
+    assert_eq!(h.app.session.selection.ids, group);
+}

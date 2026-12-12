@@ -19,8 +19,13 @@ pub(crate) fn comparison_tools(app: &mut LightcraftApp, ui: &mut Ui) {
     ui.spacing_mut().item_spacing.x = 4.;
     key(app, ui, "workspace.compareScope", "Selected only", Some(scoped), true);
     if scoped && ui.available_width() > 322. {
-        let n = app.session.selection.ids.len();
-        ui.label(i18n::tr_format!("{n} selected", n = n));
+        let photos = super::review::candidates(app);
+        let active = app.session.active();
+        if let Some(index) = photos.iter().position(|id| Some(*id) == active) {
+            let text = i18n::tr_format!("Photo {pos} of {total}", pos = index + 1, total = photos.len());
+            let r = ui.label(text);
+            ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
     }
     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
         key(app, ui, "view.zoom100", "100%", Some(matches!(app.ui.zoom, crate::state::Zoom::Percent(100.))), true);

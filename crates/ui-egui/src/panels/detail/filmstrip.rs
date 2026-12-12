@@ -70,7 +70,8 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
         0.0,
         if workspace { t.divider } else { Color32::from_gray(0x20) },
     );
-    let (_, ids) = app.session.visible_shared();
+    let scoped = app.ui.view == crate::state::ViewMode::Compare && crate::workspace::review::scoped(app);
+    let ids = if scoped { crate::workspace::review::candidates(app) } else { app.session.visible_shared().1 };
     let active = app.session.selection.active;
     let cell_w = 120.0;
     let ppp = ui.ctx().pixels_per_point();
@@ -87,11 +88,11 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
     // a vertical mouse wheel scrolls the strip sideways (horizontal trackpad scrolls still work)
     child.style_mut().always_scroll_the_only_direction = true;
     // only a new active photo (or the strip appearing) scrolls it; see `grid::follow_active`
-    let follow = crate::panels::grid::follow_active(child.ctx(), egui::Id::unique("film-follow-active"), active, app.session.source);
+    let follow = crate::panels::grid::follow_active(child.ctx(), egui::Id::unique(("film-follow-active", scoped)), active, app.session.source);
     // a wheel notch scrolls a third of its width; see `grid::wheel_step`
     register(ui, "filmstrip", child.max_rect());
     let wheel = crate::panels::grid::wheel_step(&child, egui::Id::unique("film-wheel"), child.max_rect(), child.max_rect().width(), true);
-    egui::ScrollArea::horizontal().id_salt("filmstrip").auto_shrink([false, false]).show_viewport(&mut child, |ui, vp| {
+    egui::ScrollArea::horizontal().id_salt(("filmstrip", scoped)).auto_shrink([false, false]).show_viewport(&mut child, |ui, vp| {
         if wheel != egui::Vec2::ZERO {
             ui.scroll_with_delta_animation(wheel, egui::style::ScrollAnimation::none());
         }

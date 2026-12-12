@@ -12,6 +12,7 @@ use crate::render::Slot;
 use crate::state::{ViewMode, Zoom};
 use crate::theme::Tokens;
 use crate::widgets::register;
+use crate::workspace::review::candidates;
 
 pub mod survey;
 
@@ -75,19 +76,10 @@ fn select_pair(app: &mut LightcraftApp, a: PhotoId, b: PhotoId, active: PhotoId)
     let _ = app.run("library.select", json!({"ids":ids,"active":active}));
 }
 
-fn candidates(app: &mut LightcraftApp) -> Vec<PhotoId> {
-    let mut visible = app.session.visible_cloned();
-    if crate::workspace::review::scoped(app) {
-        let selected: std::collections::HashSet<_> = app.session.selection.ids.iter().copied().collect();
-        visible.retain(|id| selected.contains(id));
-    }
-    visible
-}
-
 /// Move the candidate `d` photos through the view (skipping the select); it becomes active.
 pub fn compare_step(app: &mut LightcraftApp, d: isize) -> Result<Value, String> {
     let (sel, cand) = compare_pair(app).ok_or("nothing to compare")?;
-    let vis: Vec<PhotoId> = candidates(app).into_iter().filter(|x| *x != sel).collect();
+    let vis: Vec<PhotoId> = candidates(app).iter().copied().filter(|x| *x != sel).collect();
     let Some(i) = vis.iter().position(|x| *x == cand).or(if vis.is_empty() { None } else { Some(0) }) else { return Ok(Value::Null) };
     let j = (i as isize + d).clamp(0, vis.len() as isize - 1) as usize;
     select_pair(app, sel, vis[j], vis[j]);
@@ -140,7 +132,7 @@ pub fn select_with_modifier(app: &mut LightcraftApp, id: PhotoId, range: bool) -
     let (sel, cand) = compare_pair(app).ok_or("nothing to compare")?;
     let mut next = app.session.selection.clone();
     if range {
-        next.extend_to(id, &app.session.visible_cloned());
+        next.extend_to(id, &candidates(app));
     } else {
         next.toggle(id);
     }
