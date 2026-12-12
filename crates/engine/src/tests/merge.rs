@@ -333,3 +333,42 @@ fn stack_registers_offset_frames_and_previews_before_publishing() {
     assert!(s.execute("merge.stack", &json!({"ids":ids,"mode":"typo"})).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn trail_sequence_is_ordered_cumulative_and_never_overwrites_a_previous_run() {
+    let dir = temp_dir("trail-sequence");
+    let mut paths = vec![];
+    // Original synthetic moving square over a plain dark sky.
+    for i in 0..3 {
+        let img = lightcraft_raster::Rgba8::from_fn(96, 64, |x, y| {
+            if x.abs_diff(16 + 30 * i) < 5 && y.abs_diff(32) < 5 { [240, 200, 180, 255] } else { [12, 12, 12, 255] }
+        });
+        let p = dir.join(format!("point-{i}.png"));
+        let bytes = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&img), &Default::default()).unwrap();
+        std::fs::write(&p, bytes).unwrap();
+        paths.push(p.to_string_lossy().to_string());
+    }
+    let mut s = Session::new().with_fs();
+    let ids = import(&mut s, paths);
+    let mut params = json!({"ids":ids,"mode":"starTrails","sequence":true,"autoSettings":false,"preview":true});
+    let preview = s.execute("merge.stack", &params).unwrap();
+    assert!(preview["sequencePath"].is_null());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+    params["preview"] = json!(false);
+    let result = s.execute("merge.stack", &params).unwrap();
+    let folder = std::path::Path::new(result["sequencePath"].as_str().unwrap());
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), ids.len());
+    for step in 1..=3 {
+        let png = std::fs::read(folder.join(format!("Trail-{step:04}.png"))).unwrap();
+        let img = lightcraft_merge::load_frame(&png, None, true).unwrap().image;
+        assert_eq!((img.width, img.height), (96, 64));
+        for i in 0..3 {
+            assert_eq!(img.get(16 + i * 30, 32)[0] > img.get(4, 4)[0] + 0.2, i < step);
+        }
+    }
+    let again = s.execute("merge.stack", &params).unwrap();
+    assert_ne!(result["sequencePath"], again["sequencePath"]);
+    params["mode"] = json!("mean");
+    assert!(s.execute("merge.stack", &params).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}

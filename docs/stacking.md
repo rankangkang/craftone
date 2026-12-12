@@ -55,3 +55,9 @@ Set `gapPixels` or `--gap-pixels` to 1–8. Zero disables interpolation. The met
 ### Fading tails
 
 `trailDecay` or `--trail-decay` gives the percentage of the previous linear signal lost at each step. Zero keeps all peaks. At 10 percent a point retains 90 percent after one frame and 81 percent after two. The latest exposure replenishes stationary lights and the sky. Interpolated gaps follow the fade. Test points move across an even background to check that the head stays bright and the tail decays in order.
+
+### Ordered PNG sequence
+
+Select **Save PNG sequence**, send `sequence: true` with `merge.stack` or add `--sequence` for star trails. The full run writes one full-size sRGB PNG per light exposure, from the first through the final accumulation. Frames use fixed default develop settings even if Auto Settings is enabled on the final master. Check available space before starting. A preview writes no sequence. This option resets when opening a new job.
+
+The result includes `sequencePath` and `sequenceFrames`. A fresh folder named after the first light source contains `Trail-0001.png`, `Trail-0002.png` and so on. Completed files remain if interrupted. A later run takes a different folder. The integration test uses original generated squares moving across a dark field, decodes each PNG and checks the earlier and later positions independently.

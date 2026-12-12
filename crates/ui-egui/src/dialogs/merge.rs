@@ -29,6 +29,7 @@ pub struct MergeDialog {
     pub dark_frame: Option<usize>,
     pub gap_pixels: u8,
     pub trail_decay: u8,
+    pub sequence: bool,
     pub align: bool,
     /// none | low | medium | high
     pub deghost: String,
@@ -52,6 +53,7 @@ impl Default for MergeDialog {
             dark_frame: None,
             gap_pixels: 0,
             trail_decay: 0,
+            sequence: false,
             align: true,
             deghost: "none".into(),
             show_overlay: false,
@@ -166,7 +168,7 @@ fn spawn(app: &LightcraftApp, options: &MergeDialog, ids: &[PhotoId], preview: b
 /// defaults; options that don't parse at all fall back to the defaults.
 pub fn last_options(app: &LightcraftApp, command: &str) -> MergeDialog {
     let saved = app.session.last_merge.get(command).and_then(|v| serde_json::from_value::<MergeDialog>(v.clone()).ok());
-    MergeDialog { command: command.into(), dark_frame: None, ..saved.unwrap_or_default() }
+    MergeDialog { command: command.into(), dark_frame: None, sequence: false, ..saved.unwrap_or_default() }
 }
 
 /// Open the merge dialog for the selection, with the options of the last merge of this kind.
@@ -367,6 +369,9 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
 /// The message for a finished merge (`what`: "Panorama", …; `info`: its result): a panorama
 /// smaller than its photos' resolution says why (issue #1455).
 fn added_message(what: &str, info: &Value) -> String {
+    if let Some(path) = info["sequencePath"].as_str() {
+        return crate::i18n::tr_format!("Image stack added · {} PNG files in {}", info["sequenceFrames"], path);
+    }
     if info["unaligned"].as_u64().unwrap_or_default() > 0 {
         return crate::i18n::tr_format!("Image stack added with {} unaligned frames", info["unaligned"]);
     }
@@ -567,6 +572,12 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                 }
                 if opts.mode == Mode::StarTrails {
                     opts.align = false;
+                    ui.checkbox(&mut opts.sequence, crate::i18n::tr("Save PNG sequence"));
+                    if opts.sequence {
+                        ui.label(crate::i18n::tr(
+                            "One full-size PNG per step in a new folder beside the first source. Completed frames remain if cancelled.",
+                        ));
+                    }
                     let mut fade = f64::from(opts.trail_decay);
                     if num(ui, &DECAY, &mut fade) {
                         opts.trail_decay = fade.round() as u8;
@@ -577,6 +588,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                     }
                     ui.label(crate::i18n::tr("Fixed camera · up to 2048 frames in grid order"));
                 } else {
+                    opts.sequence = false;
                     opts.trail_decay = 0;
                     opts.gap_pixels = 0;
                     ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));

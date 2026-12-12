@@ -9,6 +9,7 @@
 //! rendered image (with the deghost overlay when asked) instead of a file.
 
 use std::sync::Arc;
+mod sequence;
 
 use lightcraft_catalog::{PhotoId, Source};
 use lightcraft_develop::DevelopSettings;
@@ -77,6 +78,7 @@ pub struct MergeFinish {
     pub stack: bool,
     /// Preview only: tint deghosted areas red.
     pub show_overlay: bool,
+    pub sequence: bool,
 }
 
 /// Reads a source photo's bytes (by catalog path).
@@ -151,11 +153,27 @@ impl MergeJob {
                     options.mode.check_memory(self.sources.len(), f.image.data.len(), memory_budget)?;
                     Ok(f)
                 };
-                let r = lightcraft_merge::stack::combine(self.sources.len(), options, load, &sub(0.0, 0.9)).map_err(err)?;
+                let mut sequence = None;
+                let export_sequence = self.finish.sequence && self.preview.is_none();
+                let observe = |frame: &Frame| {
+                    if export_sequence {
+                        if sequence.is_none() {
+                            let first = options.light_indices(self.sources.len())?[0];
+                            sequence = Some(sequence::Sequence::create(&self.sources[first].1).map_err(lightcraft_merge::MergeError::Output)?);
+                        }
+                        if let Some(seq) = &mut sequence {
+                            seq.push(frame).map_err(lightcraft_merge::MergeError::Output)?;
+                        }
+                    }
+                    Ok(())
+                };
+                let r = stacking::combine_with(self.sources.len(), options, load, &sub(0.0, 0.9), observe).map_err(|e| {
+                    if let Some(seq) = &sequence { format!("{e}. {} PNG files written to {}", seq.written, seq.path().display()) } else { err(e) }
+                })?;
                 let f = r.frame;
                 lens = f.lens;
                 let unaligned = if options.align { r.alignments.iter().skip(1).filter(|a| a.model == "identity").count() } else { 0 };
-                let info = json!({"mode":options.mode,"trailDecay":options.trail_decay,"gapPixels":options.gap_pixels,"darkFrame":options.dark_frame,"cameraIdentityVerified":options.dark_frame.is_some() && f.metadata.serial_number.is_some(),
+                let info = json!({"sequencePath":sequence.as_ref().map(|s|s.path()),"sequenceFrames":sequence.as_ref().map(|s|s.written),"mode":options.mode,"trailDecay":options.trail_decay,"gapPixels":options.gap_pixels,"darkFrame":options.dark_frame,"cameraIdentityVerified":options.dark_frame.is_some() && f.metadata.serial_number.is_some(),
                     "used":r.used.iter().map(|&i|self.sources[i].0.0).collect::<Vec<_>>(),"reference":self.sources[r.used[0]].0.0, "frames":r.alignments.len(), "unaligned":unaligned,
                     "alignment":r.alignments.iter().map(|a|json!({"model":a.model,"inliers":a.inliers,"rmsPx":a.rms})).collect::<Vec<_>>()});
                 (f.image, f.color, f.orientation, f.metadata, f.baseline_exposure, lightcraft_merge::DngSamples::Half, None, info, None)
@@ -436,6 +454,7 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
     let finish = MergeFinish {
         auto_settings: p.get("autoSettings").and_then(Value::as_bool).unwrap_or(true),
         stack: p.get("stack").and_then(Value::as_bool).unwrap_or(false),
+        sequence: p.get("sequence").map(|v| v.as_bool().ok_or_else(|| bad("Expected a boolean for sequence".into()))).transpose()?.unwrap_or(false),
         show_overlay: p.get("showOverlay").and_then(Value::as_bool).unwrap_or(false),
     };
     Ok((kind, finish))
@@ -456,6 +475,9 @@ impl Session {
         }
         if sources.len() < kind.min_photos() {
             return Err(EngineError::Other(format!("select at least {} photos to merge", kind.min_photos())));
+        }
+        if finish.sequence && !matches!(&kind,MergeKind::Stack{options} if options.mode==stacking::Mode::StarTrails) {
+            return Err(EngineError::Other("PNG sequence export requires star trails".into()));
         }
         if let MergeKind::Stack { options } = &kind {
             if sources.len() != ids.len() {

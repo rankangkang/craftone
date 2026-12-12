@@ -207,7 +207,18 @@ impl Options {
     }
 }
 
-pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> Result<Frame>, progress: &Progress) -> Result<Stack> {
+pub fn combine(count: usize, options: &Options, load: impl FnMut(usize) -> Result<Frame>, progress: &Progress) -> Result<Stack> {
+    combine_with(count, options, load, progress, |_| Ok(()))
+}
+
+/// Observe each cumulative star-trail image, including the first exposure.
+pub fn combine_with(
+    count: usize,
+    options: &Options,
+    mut load: impl FnMut(usize) -> Result<Frame>,
+    progress: &Progress,
+    mut observe: impl FnMut(&Frame) -> Result<()>,
+) -> Result<Stack> {
     let used = options.light_indices(count)?;
     let count = used.len();
     check(progress, 0.0, "Reading reference")?;
@@ -227,6 +238,9 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
         Ok(f)
     };
     let mut frame = read(used[0])?;
+    if options.mode == Mode::StarTrails {
+        observe(&frame)?;
+    }
     let mut previous = (options.gap_pixels > 0).then(|| frame.image.clone());
     let reference = options.align.then(|| describe(&frame.image).0);
     let mut alignments = vec![align::Alignment::identity()];
@@ -270,6 +284,7 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
                 trails::bridge(&mut frame.image, prev, &img, options.gap_pixels, retention);
                 *prev = img;
             }
+            observe(&frame)?;
             continue;
         }
         if blend {

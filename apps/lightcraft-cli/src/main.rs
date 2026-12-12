@@ -87,6 +87,7 @@ USAGE:
       prints the result as JSON. hdr-batch merges each bracket set among the files (photos taken
       less than a second apart at different exposures), e.g. a whole folder. Options:
         --mode focus|mean|robustMean|median|add|lighten|darken|screen|starTrails (stack)
+        --sequence       write a numbered PNG after each star trail exposure
         --trail-decay N  fade earlier contributions by N percent per frame (0..100)
         --gap-pixels N   bridge gaps of up to N pixels in star trails (0..8)
         --dark-frame N   subtract the Nth source (1-based) before stacking
@@ -449,6 +450,9 @@ fn merge(args: &[String]) -> Result<(), String> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--sequence" if cmd == "merge.stack" => {
+                p.insert("sequence".into(), json!(true));
+            }
             "--trail-decay" if cmd == "merge.stack" => {
                 p.insert("trailDecay".into(), json!(take_value(args, &mut i, "--trail-decay")?.parse::<u8>().map_err(|e| e.to_string())?));
             }
