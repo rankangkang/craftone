@@ -85,7 +85,7 @@ fn choices(ui: &mut egui::Ui, prefix: &str, height: f32) -> Option<&'static str>
     let cols = if ui.available_width() >= 250. { 2 } else { 1 };
     let width = ((ui.available_width() - 5. * (cols - 1) as f32) / cols as f32).floor();
     let mut picked = None;
-    let order = if cols == 2 { [5, 2, 6, 3, 7, 4, 8, 0, 9, 1, 10] } else { [5, 6, 7, 8, 9, 10, 2, 3, 4, 0, 1] };
+    let order = if cols == 2 { [5, 2, 6, 3, 7, 4, 8, 0, 9, 1, 10, 11] } else { [5, 6, 7, 8, 9, 10, 2, 3, 4, 11, 0, 1] };
     for (row, pair) in order.chunks(cols).enumerate() {
         if cols == 1 && row == 6 {
             ui.add_space(4.);
@@ -95,7 +95,11 @@ fn choices(ui: &mut egui::Ui, prefix: &str, height: f32) -> Option<&'static str>
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(5., 4.);
             for &index in pair {
-                let (kind, label, icon) = TILES.get(index).copied().unwrap_or(("highlights", "Select Highlights", Icon::Sun));
+                let (kind, label, icon) = match index {
+                    10 => ("highlights", "Select Highlights", Icon::Sun),
+                    11 => ("people", "People", Icon::Subject),
+                    _ => TILES[index],
+                };
                 let width = if pair.len() == 1 { ui.available_width() } else { width };
                 let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
                 let name = tr(match (cols, kind) {

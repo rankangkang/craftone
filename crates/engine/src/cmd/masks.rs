@@ -18,6 +18,25 @@ fn cap_color_range_samples(shape: &mut MaskShape) {
 }
 
 fn requested_shape(s: &mut Session, kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
+    if kind == "people" {
+        let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+        if p.get("person").is_some() || p.get("parts").is_some() {
+            return Err(bad(c, "This selection covers all people"));
+        }
+        let seg = if p.get("seg").is_some() {
+            let stored = seg_param(p).filter(|g| g.bounds().is_some() && g.logits().is_some_and(|v| v.iter().any(|&l| l > 0.)));
+            Some(stored.ok_or_else(|| bad(c, "invalid or empty people selection"))?)
+        } else {
+            let mut info = s.source_info(id);
+            if info.raw && info.mattes.is_none() && !s.media.has_source(id, crate::media::SourceLevel::Preview) {
+                s.source_now(id, crate::media::SourceLevel::Preview).map_err(ai_err)?;
+                info = s.source_info(id);
+            }
+            let orientation = s.develop_of(id).unwrap_or_default().orientation;
+            info.mattes.as_deref().and_then(|m| m.people_selection(orientation))
+        };
+        return Ok(MaskShape::People { person: 0, parts: Vec::new(), seg });
+    }
     if kind != "highlights" {
         return shape_from(kind, p, c);
     }
@@ -72,7 +91,7 @@ fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
             return Err(bad(
                 c,
                 format!(
-                    "unknown mask kind `{other}` (brush|linear|radial|sky|subject|background|highlights|luminanceRange|colorRange|object|prompt)"
+                    "unknown mask kind `{other}` (brush|linear|radial|sky|subject|background|people|highlights|luminanceRange|colorRange|object|prompt)"
                 ),
             ));
         }
@@ -109,7 +128,15 @@ fn resolve_ai(s: &mut Session, shape: &mut MaskShape, c: &str) -> Result<Later> 
     let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
     let background = s.segmenter.background;
     match shape {
-        MaskShape::Object { seg: Some(_), .. } | MaskShape::Prompt { seg: Some(_), .. } => {}
+        MaskShape::People { seg: Some(_), .. } | MaskShape::Object { seg: Some(_), .. } | MaskShape::Prompt { seg: Some(_), .. } => {}
+        MaskShape::People { seg, .. } => {
+            if background {
+                s.segmenter.require_model()?;
+                return Ok(Later::Text("person".into()));
+            }
+            let found = segment(s, |s| s.segment_text(id, "person"))?;
+            *seg = Some(found.ok_or_else(|| ai_err("No people found in this photo."))?);
+        }
         MaskShape::Object { hint, exclude, .. } if !hint.is_empty() && background => {
             // refused here, not when the worker later fails at the model's limit after "pending"
             if hint.len() + exclude.len() > crate::segment::MAX_CLICKS {
@@ -273,7 +300,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create New Mask",
             [],
             None,
-            "{kind: brush|linear|radial|sky|subject|background|highlights|luminanceRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…]; prompt: text; object/prompt: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
+            "{kind: brush|linear|radial|sky|subject|background|people|highlights|luminanceRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…]; prompt: text; people: embedded people or model; object/prompt/people: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
             has_active,
             |s, p| {
                 let kind = str_param(p, "kind").unwrap_or("radial").to_string();
@@ -282,7 +309,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let name = str_param(p, "name").map(str::to_string);
                 if let Later::Text(text) = &later {
                     let id = s.active().ok_or_else(|| bad("mask.add", "no active photo"))?;
-                    segment(s, |s| s.segment_text_later(id, None, "add", name, text))?;
+                    segment(s, |s| s.segment_text_later(id, text, json!({"kind":kind, "name":name})))?;
                     return Ok(json!({"pending": true}));
                 }
                 let next = s.active().and_then(|id| s.develop_of(id)).map(|d| d.next_mask_id()).unwrap_or(1);
@@ -323,7 +350,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let later = resolve_ai(s, &mut shape, "mask.addComponent")?;
                 if let Later::Text(text) = &later {
                     let op = p.get("op").and_then(Value::as_str).unwrap_or("add");
-                    segment(s, |s| s.segment_text_later(id, Some(mid), op, None, text))?;
+                    segment(s, |s| s.segment_text_later(id, text, json!({"kind":kind, "id":mid, "op":op, "invert":bool_or(p,"invert",false)})))?;
                     return Ok(json!({"pending": true}));
                 }
                 let mut comp = 0;

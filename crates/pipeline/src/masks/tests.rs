@@ -624,9 +624,9 @@ fn people_and_subject_use_person_mattes() {
     assert!(subject.get(10, 50) > 0.99 && subject.get(190, 50) > 0.99 && subject.get(100, 50) < 0.01);
     let background = eval(&MaskShape::Background);
     assert!(background.get(100, 50) > 0.99 && background.get(10, 50) < 0.01);
-    let hair = eval(&MaskShape::People { person: 0, parts: vec!["Hair".into()] });
+    let hair = eval(&MaskShape::People { person: 0, seg: None, parts: vec!["Hair".into()] });
     assert!(hair.get(190, 50) > 0.99 && hair.get(10, 50) < 0.01);
-    let lips = MaskShape::People { person: 0, parts: vec!["Lips".into()] };
+    let lips = MaskShape::People { person: 0, seg: None, parts: vec!["Lips".into()] };
     assert_eq!(eval(&lips), shape_alpha(&lips, &f, w, h, &img, &l, 0.0, None));
 }
 
@@ -684,4 +684,21 @@ fn intersect_first_component_selects_its_shape() {
     let m = Mask { components: vec![MaskComponent { name: None, op: MaskOp::Intersect, invert: false, shape }], ..Default::default() };
     let a = evaluate_one(&m, &f, 100, 100, &img, &l, 0.0, None);
     assert!(a.get(50, 50) > 0.99 && a.get(5, 5) < 0.01, "intersect first: {} {}", a.get(50, 50), a.get(5, 5));
+}
+
+#[test]
+fn saved_people_follow_rotation_without_replacing_selection_with_current_mattes() {
+    let (w, h) = (96, 64);
+    let mut mattes = Mattes::default();
+    mattes.push(MatteKind::Person, left_matte(w, h, 0.4));
+    let seg = mattes.people_selection(Orientation::Rotate90).unwrap();
+    let s = lightcraft_develop::DevelopSettings { orientation: Orientation::Rotate90, ..Default::default() };
+    let f = Frame::new(w, h, &s, true);
+    let img = Rgb32f::filled(h, w, [0.2; 3]);
+    let l = img.map(crate::local::log_lum);
+    let shape = MaskShape::People { person: 0, parts: vec![], seg: Some(seg) };
+    let saved = shape_alpha(&shape, &f, h, w, &img, &l, 0., None);
+    assert!(saved.get(h / 2, 6) > 0.95 && saved.get(h / 2, w - 6) < 0.05);
+    mattes.push(MatteKind::Person, Image::filled(w, h, 255));
+    assert_eq!(saved, shape_alpha(&shape, &f, h, w, &img, &l, 0., Some(&mattes)));
 }

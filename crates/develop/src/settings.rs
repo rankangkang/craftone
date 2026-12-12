@@ -1260,6 +1260,9 @@ pub enum MaskShape {
     People {
         person: u32,
         parts: Vec<String>,
+        /// Frozen selection in oriented photo coordinates. Absent on older recipes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seg: Option<crate::SegMask>,
     },
     Landscape {
         class: String,
@@ -1366,6 +1369,7 @@ fn visit_shape(shape: &MaskShape, f: &mut impl FnMut(&crate::SegMask)) {
                 f(d);
             }
         }
+        MaskShape::People { seg: Some(seg), .. } => f(seg),
         MaskShape::Prompt { seg, detail, .. } => {
             if let Some(seg) = seg {
                 f(seg);
@@ -1388,6 +1392,7 @@ fn visit_shape_mut(shape: &mut MaskShape, f: &mut impl FnMut(&mut crate::SegMask
                 f(d);
             }
         }
+        MaskShape::People { seg: Some(seg), .. } => f(seg),
         MaskShape::Prompt { seg, detail, .. } => {
             if let Some(seg) = seg.as_mut() {
                 f(seg);

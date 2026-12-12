@@ -93,6 +93,31 @@ impl Mattes {
         self.mattes.iter().filter(|(k, _)| kinds.contains(k)).map(|(_, m)| m).collect()
     }
 
+    /// Save the union of *whole* people. Part mattes are not substitutes for a person.
+    /// The decoder already applied EXIF orientation. Apply only the user's turn here.
+    pub fn people_selection(&self, orientation: Orientation) -> Option<SegMask> {
+        let planes = self.of(&[MatteKind::Person]);
+        let side = planes.iter().map(|p| p.width.max(p.height)).max()?.min(lightcraft_develop::segmask::MAX_SIDE);
+        let mut alpha = Plane::new(side, side);
+        for plane in planes {
+            let image = plane.oriented(orientation);
+            let pixels = image.map(f32::from);
+            for (i, v) in alpha.data.iter_mut().enumerate() {
+                let x = (i % side) as f32 + 0.5;
+                let y = (i / side) as f32 + 0.5;
+                *v = v.max(bilinear(&pixels, x * image.width as f32 / side as f32, y * image.height as f32 / side as f32));
+            }
+        }
+        if !alpha.data.iter().any(|&a| a > 127.) {
+            return None;
+        }
+        for a in &mut alpha.data {
+            let p = (*a / 255.).clamp(1e-6, 1. - 1e-6);
+            *a = (p / (1. - p)).ln();
+        }
+        Some(SegMask::from_logits(side, &alpha.data))
+    }
+
     /// Whether a mask of the photo's Subject comes from these mattes (a person, or a person's
     /// parts) rather than from the saliency heuristic.
     pub fn selects_subject(&self) -> bool {
@@ -110,7 +135,7 @@ impl Mattes {
         match shape {
             MaskShape::Sky => self.of(&[Sky]),
             MaskShape::Subject => person(),
-            MaskShape::People { parts, .. } => {
+            MaskShape::People { parts, seg: None, .. } => {
                 let wanted: Vec<MatteKind> = parts
                     .iter()
                     .filter_map(|p| {
@@ -296,6 +321,7 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
                 smooth_plane(&mut out, e * 0.02 * frame_px(frame, w));
             }
         }
+        MaskShape::People { seg: Some(seg), .. } => sample_seg(Some(seg), &[], 1., frame, w, h, log_l, &mut out),
         // not computed yet (no clicks, or a build without the model): nothing selected
         MaskShape::Object { hint, .. } if hint.is_empty() => {}
         MaskShape::Prompt { .. } => {}

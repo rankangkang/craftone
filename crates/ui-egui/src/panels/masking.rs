@@ -124,6 +124,7 @@ const TILES: [(&str, &str, Icon); 10] = [
 
 fn create(app: &mut LightcraftApp, ui: &egui::Ui, kind: &str) {
     let result = match kind {
+        "people" => return start_people(app, ui, "new"),
         "object" => return start_object(app, ui.ctx(), "new"),
         "prompt" => return start_describe(app, "new"),
         "brush" => app.run("tool.brush", json!({"new":true})),
@@ -179,6 +180,11 @@ fn classic_picker(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
         }
     });
+    let people = ui.button(crate::i18n::tr("People"));
+    register(ui, "maskNew:people", people.rect);
+    if people.clicked() {
+        start_people(app, ui, "new");
+    }
     if ui.button(crate::i18n::tr("Select Highlights")).clicked() {
         create(app, ui, "highlights");
     }
@@ -897,6 +903,13 @@ pub(crate) fn start_object(app: &mut LightcraftApp, ctx: &egui::Context, op: &st
 /// after the model was installed.
 pub(crate) fn begin_ai(app: &mut LightcraftApp, kind: &str, op: &str) -> Result<serde_json::Value, String> {
     match kind {
+        "people" => {
+            if op == "new" {
+                app.run("mask.add", json!({"kind":"people"}))
+            } else {
+                app.run("mask.addComponent", json!({"kind":"people","op":op}))
+            }
+        }
         "object" => {
             let r = if op == "new" {
                 app.run("mask.add", json!({"kind": "object"}))
@@ -998,8 +1011,20 @@ fn describe_field(app: &mut LightcraftApp, ui: &mut egui::Ui, new_mask: bool) {
     }
 }
 
+fn start_people(app: &mut LightcraftApp, ui: &egui::Ui, op: &str) {
+    let result = if op == "new" {
+        app.run_typed("mask.add", json!({"kind":"people"}))
+    } else {
+        app.run_typed("mask.addComponent", json!({"kind":"people","op":op}))
+    };
+    if let Err(e) = result {
+        app.ai_error(ui.ctx(), e, Some(("people", op)));
+    }
+}
+
 fn add_component(app: &mut LightcraftApp, ui: &egui::Ui, op: &str, kind: &str) {
     match kind {
+        "people" => return start_people(app, ui, op),
         "object" => return start_object(app, ui.ctx(), op),
         "prompt" => return start_describe(app, op),
         _ => {}
@@ -1045,6 +1070,7 @@ fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str) {
         ("subject", "Subject"),
         ("background", "Background"),
         ("luminanceRange", "Luminance Range"),
+        ("people", "People"),
         ("highlights", "Select Highlights"),
     ] {
         if kind == "brush" && op == "intersect" {

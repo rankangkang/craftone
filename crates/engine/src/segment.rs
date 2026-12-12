@@ -61,7 +61,7 @@ pub(crate) enum Tag {
     /// Object clicks on component `comp` of mask `mask`.
     Clicks { photo: PhotoId, mask: u32, comp: usize, hint: Vec<Point>, exclude: Vec<Point> },
     /// A Describe selection: a new mask (`mask: None`) or a component combined by `op`.
-    NewPrompt { photo: PhotoId, mask: Option<u32>, op: String, name: Option<String>, text: String },
+    NewPrompt { photo: PhotoId, key: u64, library: u64, params: serde_json::Value, text: String },
     /// A zoomed-in pass for a component, computed from `shape` (without its detail).
     Detail { photo: PhotoId, mask: u32, comp: usize, shape: MaskShape },
     /// Find Subject for component `comp` of mask `mask` (an Object waiting for it): the people /
@@ -655,7 +655,7 @@ impl Session {
 
     /// Background mode: queue a Describe selection; the mask (or component, combined by `op`
     /// into mask `mask`) is created by [`Session::segment_poll`] when something matches.
-    pub(crate) fn segment_text_later(&mut self, id: PhotoId, mask: Option<u32>, op: &str, name: Option<String>, text: &str) -> Result<(), String> {
+    pub(crate) fn segment_text_later(&mut self, id: PhotoId, text: &str, params: serde_json::Value) -> Result<(), String> {
         self.segmenter.model_dir()?;
         let text = text.trim();
         if text.is_empty() {
@@ -663,12 +663,13 @@ impl Session {
         }
         #[cfg(feature = "sam")]
         {
-            let tag = Tag::NewPrompt { photo: id, mask, op: op.to_string(), name, text: text.to_string() };
+            let (key, _) = self.segment_key(id).ok_or("No photo")?;
+            let tag = Tag::NewPrompt { photo: id, key, library: self.library_generation(), params, text: text.to_string() };
             self.segment_queue(id, worker::Kind::Text(text.to_string()), tag, None)
         }
         #[cfg(not(feature = "sam"))]
         {
-            let _ = (id, mask, op, name);
+            let _ = (id, params);
             Err("AI masks are not available in this build".into())
         }
     }
@@ -805,35 +806,25 @@ impl Session {
                     Err(e) => polled.messages.push(e.to_string()),
                 }
             }
-            Tag::NewPrompt { photo, mask, op, name, text } => {
+            Tag::NewPrompt { photo, key, library, params: mut p, text } => {
                 let seg = match o.result {
                     Ok(Some(seg)) => seg,
                     Ok(None) => return polled.messages.push(format!("Nothing matching “{text}” was found in this photo.")),
                     Err(e) => return polled.messages.push(e),
                 };
-                if self.active() != Some(photo) {
+                if self.active() != Some(photo) || library != self.library_generation() || self.segment_key(photo).is_none_or(|(k, _)| k != key) {
                     return polled.messages.push(format!("The photo changed before “{text}” was found; try again."));
                 }
                 let Ok(seg) = serde_json::to_value(seg) else { return };
-                let mut p = serde_json::json!({"kind": "prompt", "text": text, "seg": seg});
-                if let Some(n) = name {
-                    p["name"] = serde_json::json!(n);
-                }
-                let r = match mask {
-                    None => self.execute("mask.add", &p),
-                    Some(m) => {
-                        if !self.develop_of(photo).is_some_and(|d| d.masks.iter().any(|x| x.id == m)) {
-                            return polled.messages.push("The mask was removed before the selection was found.".into());
-                        }
-                        self.active_mask = Some(m);
-                        p["op"] = serde_json::json!(op);
-                        self.execute("mask.addComponent", &p)
-                    }
-                };
+                p["seg"] = seg;
+                p["text"] = serde_json::json!(text);
+                let r = if p.get("id").is_some() { self.execute("mask.addComponent", &p) } else { self.execute("mask.add", &p) };
                 match r {
                     Ok(_) => {
                         polled.changed = true;
-                        polled.refine = self.active_mask;
+                        if p["kind"] == "prompt" {
+                            polled.refine = self.active_mask;
+                        }
                     }
                     Err(e) => polled.messages.push(e.to_string()),
                 }

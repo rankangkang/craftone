@@ -223,7 +223,14 @@ impl MediaCache {
                 .filter(|s| s.camera_profile.as_deref() == profile)
         };
         match cached().find(|s| s.info.is_some()).or_else(|| cached().next()) {
-            Some(s) => s.info_or(header),
+            Some(s) => {
+                let mut info = s.info_or(header);
+                // An embedded thumbnail may not carry the full decoder's mattes.
+                if info.mattes.is_none() {
+                    info.mattes = cached().find_map(|s| s.info.as_ref()?.mattes.clone());
+                }
+                info
+            }
             None => header,
         }
     }

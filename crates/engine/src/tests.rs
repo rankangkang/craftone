@@ -48,6 +48,7 @@ mod move_to_share;
 #[cfg(unix)]
 mod opened_folder;
 mod organize;
+mod people;
 mod persist;
 mod prefs;
 mod presets_scale;
