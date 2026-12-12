@@ -21,6 +21,7 @@ pub enum Mode {
 }
 
 pub const MAX_TRAIL_FRAMES: usize = 2048;
+mod trails;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -29,6 +30,7 @@ pub struct Options {
     pub align: bool,
     /// One-based source position. The dark frame never votes.
     pub dark_frame: Option<usize>,
+    pub gap_pixels: u8,
 }
 
 pub struct Stack {
@@ -178,6 +180,9 @@ fn calibrate(image: &mut Frame, dark: &Frame) -> Result<()> {
 
 impl Options {
     pub fn light_indices(&self, total: usize) -> Result<Vec<usize>> {
+        if self.gap_pixels > 8 || (self.gap_pixels > 0 && self.mode != Mode::StarTrails) {
+            return Err(MergeError::Mismatch("Gap filling requires star trails and a gap of 0 to 8 pixels".into()));
+        }
         if self.dark_frame.is_some_and(|i| i == 0 || i > total) {
             return Err(MergeError::Mismatch("Select a dark frame in the source list".into()));
         }
@@ -218,6 +223,7 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
         Ok(f)
     };
     let mut frame = read(used[0])?;
+    let mut previous = (options.gap_pixels > 0).then(|| frame.image.clone());
     let reference = options.align.then(|| describe(&frame.image).0);
     let mut alignments = vec![align::Alignment::identity()];
     let sample = options.mode.needs_samples();
@@ -254,6 +260,10 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
                     *out = *p;
                 }
             });
+            if let Some(prev) = previous.as_mut() {
+                trails::bridge(&mut frame.image, prev, &img, options.gap_pixels);
+                *prev = img;
+            }
             continue;
         }
         if blend {
@@ -307,6 +317,35 @@ mod tests {
         .frame
         .image
         .get(1, 1)
+    }
+
+    #[test]
+    fn trail_gap_only_connects_reciprocal_motion_within_range() {
+        let image = |gap_pixels| {
+            combine(
+                2,
+                &Options { mode: Mode::StarTrails, gap_pixels, ..Default::default() },
+                |i| {
+                    Ok(Frame::from_linear_rec2020(
+                        Rgb32f::from_fn(24, 12, |x, y| {
+                            let hit = (y == 2 && x == 3 + i * 4) || (y == 8 && x == 3 + i * 10) || (y == 2 && (x == 16 || x == 20));
+                            [if hit { 0.9 } else { 0.02 }; 3]
+                        }),
+                        None,
+                    ))
+                },
+                &crate::no_progress,
+            )
+            .unwrap()
+            .frame
+            .image
+        };
+        let plain = image(0);
+        let filled = image(3);
+        assert!(filled.get(5, 2)[0] > plain.get(5, 2)[0]);
+        for (x, y) in [(8, 8), (18, 2), (5, 1)] {
+            assert_eq!(filled.get(x, y), plain.get(x, y));
+        }
     }
 
     #[test]

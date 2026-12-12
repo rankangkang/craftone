@@ -87,6 +87,7 @@ USAGE:
       prints the result as JSON. hdr-batch merges each bracket set among the files (photos taken
       less than a second apart at different exposures), e.g. a whole folder. Options:
         --mode focus|mean|robustMean|median|add|lighten|darken|screen|starTrails (stack)
+        --gap-pixels N   bridge gaps of up to N pixels in star trails (0..8)
         --dark-frame N   subtract the Nth source (1-based) before stacking
         --deghost none|low|medium|high   --no-align   --bracket N (HDR panorama)
         --projection auto|spherical|cylindrical|perspective   --boundary-warp 0..100
@@ -447,6 +448,9 @@ fn merge(args: &[String]) -> Result<(), String> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--gap-pixels" if cmd == "merge.stack" => {
+                p.insert("gapPixels".into(), json!(take_value(args, &mut i, "--gap-pixels")?.parse::<u8>().map_err(|e| e.to_string())?));
+            }
             "--dark-frame" if cmd == "merge.stack" => {
                 p.insert("darkFrame".into(), json!(take_value(args, &mut i, "--dark-frame")?.parse::<usize>().map_err(|e| e.to_string())?));
             }

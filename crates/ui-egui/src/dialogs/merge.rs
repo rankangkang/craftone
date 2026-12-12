@@ -27,6 +27,7 @@ pub struct MergeDialog {
     pub command: String,
     pub mode: lightcraft_engine::merge::stacking::Mode,
     pub dark_frame: Option<usize>,
+    pub gap_pixels: u8,
     pub align: bool,
     /// none | low | medium | high
     pub deghost: String,
@@ -48,6 +49,7 @@ impl Default for MergeDialog {
             command: "merge.hdr".into(),
             mode: Default::default(),
             dark_frame: None,
+            gap_pixels: 0,
             align: true,
             deghost: "none".into(),
             show_overlay: false,
@@ -563,8 +565,13 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                 }
                 if opts.mode == Mode::StarTrails {
                     opts.align = false;
+                    let mut gap = f64::from(opts.gap_pixels);
+                    if num(ui, &GAP, &mut gap) {
+                        opts.gap_pixels = gap.round() as u8;
+                    }
                     ui.label(crate::i18n::tr("Fixed camera · up to 2048 frames in grid order"));
                 } else {
+                    opts.gap_pixels = 0;
                     ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));
                 }
             }
@@ -608,6 +615,7 @@ const BOUNDARY_WARP: lightcraft_develop::ControlSpec = lightcraft_develop::Contr
     decimals: 0,
     track: lightcraft_develop::Track::Plain,
 };
+const GAP: lightcraft_develop::ControlSpec = lightcraft_develop::ControlSpec { id: "merge.gapPixels", label: "Fill gaps (px)", max: 8.0, ..BRACKET };
 const BRACKET: lightcraft_develop::ControlSpec = lightcraft_develop::ControlSpec {
     id: "merge.bracket",
     label: "Photos per bracket (0 = auto)",

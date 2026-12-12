@@ -155,7 +155,7 @@ impl MergeJob {
                 let f = r.frame;
                 lens = f.lens;
                 let unaligned = if options.align { r.alignments.iter().skip(1).filter(|a| a.model == "identity").count() } else { 0 };
-                let info = json!({"mode":options.mode,"darkFrame":options.dark_frame,"cameraIdentityVerified":options.dark_frame.is_some() && f.metadata.serial_number.is_some(),
+                let info = json!({"mode":options.mode,"gapPixels":options.gap_pixels,"darkFrame":options.dark_frame,"cameraIdentityVerified":options.dark_frame.is_some() && f.metadata.serial_number.is_some(),
                     "used":r.used.iter().map(|&i|self.sources[i].0.0).collect::<Vec<_>>(),"reference":self.sources[r.used[0]].0.0, "frames":r.alignments.len(), "unaligned":unaligned,
                     "alignment":r.alignments.iter().map(|a|json!({"model":a.model,"inliers":a.inliers,"rmsPx":a.rms})).collect::<Vec<_>>()});
                 (f.image, f.color, f.orientation, f.metadata, f.baseline_exposure, lightcraft_merge::DngSamples::Half, None, info, None)
@@ -424,7 +424,8 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
                 .unwrap_or(mode != stacking::Mode::StarTrails);
             let dark_frame =
                 serde_json::from_value(p.get("darkFrame").cloned().unwrap_or(Value::Null)).map_err(|e| bad(format!("darkFrame: {e}")))?;
-            MergeKind::Stack { options: stacking::Options { mode, align, dark_frame } }
+            let gap_pixels = serde_json::from_value(p.get("gapPixels").cloned().unwrap_or(json!(0))).map_err(|e| bad(format!("gapPixels: {e}")))?;
+            MergeKind::Stack { options: stacking::Options { mode, align, dark_frame, gap_pixels } }
         }
         "merge.hdr" => MergeKind::Hdr { hdr },
         "merge.panorama" => MergeKind::Panorama { pano },

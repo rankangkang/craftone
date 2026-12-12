@@ -47,3 +47,7 @@ Include one lens-capped exposure in the selection and choose it under **Dark fra
 The dark image is subtracted in linear, unturned coordinates before alignment. It does not participate in fusion. In camera files this operates on decoded RGB after demosaicing. It is intended to suppress recurring hot pixels. Noise in a single dark propagates to the result. Use the same body at a [similar sensor temperature and exposure](https://instrumentation.tamu.edu/media/files/manuals/SBIG_STF8300_UserManual.pdf). Matching camera model, exposure time, ISO and frame geometry are required. Serial numbers must agree when recorded. Without a serial number it is up to the photographer to confirm the body. Sensor temperature and light leaks cannot be verified automatically.
 
 Tests use original synthetic linear frames with an injected hot pixel. Mismatches in sensitivity, exposure and body identity are also tested.
+
+### Short gaps
+
+Set `gapPixels` or `--gap-pixels` to 1–8. Zero disables interpolation. The method matches disappearing and arriving samples across two consecutive exposures. Endpoints must agree in brightness and color and select each other as the unique nearest match. Only the intervening pixels are filled. Fixed lights are ignored. A crowded field, aircraft or changes in cloud cover may still cause false links. The limit is measured at the resolution being processed, so check the full-size output. The generated test includes a moving point, a jump beyond the limit and stationary lights.
