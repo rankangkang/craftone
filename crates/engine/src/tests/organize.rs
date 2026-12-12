@@ -531,3 +531,34 @@ fn virtual_copy_from_a_past_step_or_version_leaves_history_and_cursor_alone() {
     assert_eq!(s.catalog.len(), count);
     assert_eq!(s.catalog.photo(id), Some(&before));
 }
+
+#[test]
+fn virtual_copy_rename_is_searchable_reversible_and_does_not_rename_the_file() {
+    use lightcraft_catalog::{Filter, PhotoId};
+    let dir = temp_dir("copy-rename");
+    let mut s = open(&dir);
+    let master = s.active().unwrap();
+    let result = s.execute("photo.virtualCopy", &json!({"id":master,"name":"Inkwash"})).unwrap();
+    let copy = PhotoId(result["ids"][0].as_u64().unwrap());
+    let old = s.catalog.photo(copy).unwrap().clone();
+    let filter = |word: &str| Filter { text: word.into(), ..Default::default() };
+    assert_eq!(s.catalog.count(&filter("inkwash")), 1);
+    for p in [json!({"id":master,"name":"original"}), json!({"id":copy,"name":"   "}), json!({"id":"bad","name":"bad"})] {
+        assert!(s.execute("photo.renameCopy", &p).is_err());
+    }
+    s.execute("photo.renameCopy", &json!({"id":copy,"name":"  蓝调  "})).unwrap();
+    assert_eq!(s.catalog.count(&filter("inkwash")), 0);
+    assert_eq!(s.catalog.count(&filter("蓝调")), 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.catalog.photo(copy), Some(&old));
+    s.execute("edit.redo", &json!({})).unwrap();
+    drop(s);
+    let s = open(&dir);
+    let after = s.catalog.photo(copy).unwrap();
+    assert_eq!(after.copy_name.as_deref(), Some("蓝调"));
+    assert_eq!(after.source, old.source);
+    assert_eq!(after.file_name, old.file_name);
+    assert_eq!(after.develop, old.develop);
+    drop(s);
+    let _ = std::fs::remove_dir_all(dir);
+}

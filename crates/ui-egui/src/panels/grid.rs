@@ -1482,6 +1482,9 @@ fn context_menu_file_actions(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             app.toast_error(ui.ctx(), e);
         }
     }
+    if let Some(id) = app.session.active() {
+        super::right::rename_copy(app, ui, id);
+    }
     if ui.button(crate::i18n::tr("Create Virtual Copy")).clicked() {
         let _ = app.run("photo.virtualCopy", json!({}));
     }

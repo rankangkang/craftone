@@ -164,6 +164,7 @@ fn single_photo(op: &Op, depth: usize) -> Option<PhotoId> {
         | Op::SetRating { id, .. }
         | Op::SetFlag { id, .. }
         | Op::SetLabel { id, .. }
+        | Op::SetCopyName { id, .. }
         | Op::SetMeta { id, .. }
         | Op::SetVersions { id, .. }
         | Op::SetHistory { id, .. }

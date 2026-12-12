@@ -265,6 +265,7 @@ fn op_variants_are_versioned() {
             Op::SetHistoryCursor { .. } => 8,
             Op::PairOriginals { .. } => 15,
             Op::SetFileModified { .. } => 17,
+            Op::SetCopyName { .. } => 18,
         }
     }
     /// v17: `Photo.file_modified`.
@@ -275,6 +276,7 @@ fn op_variants_are_versioned() {
     const NEWEST_FIELDS: u32 = 17;
     let newest = since(&Op::PairOriginals { raw: PhotoId(1), jpeg: PhotoId(2), linked: true })
         .max(since(&Op::SetFileModified { id: PhotoId(1), modified: None }))
+        .max(since(&Op::SetCopyName { id: PhotoId(1), name: None }))
         .max(since(&Op::SetHistoryCursor { id: PhotoId(1), cursor: None }));
     assert_eq!(newest.max(NEWEST_FIELDS), VERSION, "the newest op's or fields' version must be the current format version");
 }

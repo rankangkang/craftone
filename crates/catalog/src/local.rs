@@ -334,6 +334,7 @@ impl Op {
             | Op::SetHistory { id, .. }
             | Op::PushHistory { id, .. }
             | Op::SetHistoryCursor { id, .. }
+            | Op::SetCopyName { id, .. }
             | Op::SetFileModified { id, .. }
             | Op::SetCaptured { id, .. }
             | Op::SetAnalysis { id, .. }

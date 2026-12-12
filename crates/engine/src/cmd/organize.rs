@@ -197,6 +197,31 @@ pub fn specs() -> Vec<CommandSpec> {
             )
         },
         cmd!(
+            "photo.renameCopy",
+            "Rename Virtual Copy",
+            [],
+            None,
+            "{id?,name} — rename one virtual copy without touching the file",
+            always,
+            |s, p| {
+                let c = "photo.renameCopy";
+                if p.get("ids").is_some() {
+                    return Err(bad(c, "Use one photo id"));
+                }
+                let id = super::photo_id(p, c)?.or(s.active()).ok_or_else(|| bad(c, "Choose a virtual copy"))?;
+                let photo = s.catalog.photo(id).filter(|p| p.copy_of.is_some() && !p.deleted).ok_or_else(|| bad(c, "Choose a virtual copy"))?;
+                let name = str_param(p, "name")
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && !v.chars().any(char::is_control))
+                    .ok_or_else(|| bad(c, "Enter a copy name"))?;
+                let changed = photo.copy_name.as_deref() != Some(name);
+                if changed {
+                    s.commit("Rename Virtual Copy", Op::SetCopyName { id, name: Some(name.into()) })?;
+                }
+                Ok(json!({"id":id,"copyName":name,"changed":changed}))
+            }
+        ),
+        cmd!(
             "photo.virtualCopy",
             "Create Virtual Copy",
             ["Photo"],

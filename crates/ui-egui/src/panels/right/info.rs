@@ -1,5 +1,13 @@
 use super::{Icon, LightcraftApp, PhotoId, Sense, Tokens, divider, header, json, padded, register, text_button, vec2};
 
+pub(crate) fn rename_copy(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    let Some(photo) = app.session.catalog.photo(id).filter(|p| p.copy_of.is_some() && !p.deleted) else { return };
+    if ui.button(crate::i18n::tr("Rename Virtual Copy…")).clicked() {
+        let value = photo.copy_name.clone().unwrap_or_default();
+        crate::panels::dialogs::prompt(app, "Rename Virtual Copy", "Copy name", &value, "photo.renameCopy", json!({"id":id}), "name");
+    }
+}
+
 fn original_pair(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     use crate::i18n::{tr, tr_format};
     let Some(photo) = app.session.catalog.photo(id).cloned() else { return };
@@ -108,6 +116,7 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 .unwrap_or_else(|| crate::i18n::tr("a removed photo").into());
             ui.label(egui::RichText::new(crate::i18n::tr_format!("Virtual copy “{name}” of {of}", name = name, of = of)).color(t.text_label));
         }
+        rename_copy(app, ui, id);
         let compact = app.ui.workflow.is_some() && ui.available_width() >= 230.;
         if !compact {
             ui.add_space(8.);

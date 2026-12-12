@@ -228,6 +228,11 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<String>,
     },
+    /// An independent display name for a virtual copy. The shared file never moves.
+    SetCopyName {
+        id: PhotoId,
+        name: Option<String>,
+    },
     /// Modification time reported by the host's file probe.
     SetFileModified {
         id: PhotoId,
@@ -963,7 +968,7 @@ impl Catalog {
             Op::SetRating { .. } => self.changes.now = Aspects::RATING,
             Op::SetFlag { .. } => self.changes.now = Aspects::FLAG,
             Op::SetLabel { .. } => self.changes.now = Aspects::LABEL,
-            Op::SetMeta { .. } => self.changes.now = Aspects::META,
+            Op::SetCopyName { .. } | Op::SetMeta { .. } => self.changes.now = Aspects::META,
             Op::SetCaptured { .. } => self.changes.now = Aspects::CAPTURED,
             Op::SetFileModified { .. } | Op::SetFile { .. } | Op::Relink { .. } => self.changes.now = Aspects::FILE,
             Op::SetAnalysis { .. } => self.changes.now = Aspects::ANALYSIS,
@@ -1039,6 +1044,15 @@ impl Catalog {
                 let old = std::mem::replace(&mut p.develop, shared::settings(settings));
                 let old_edit = std::mem::replace(&mut p.edited, edited);
                 Op::SetDevelop { id, settings: old, label, edited: old_edit }
+            }
+            Op::SetCopyName { id, name } => {
+                let p = self.photo_mut(id)?;
+                if p.copy_of.is_none() {
+                    return Err(CatalogError::Invalid("Choose a virtual copy".into()));
+                }
+                let old = std::mem::replace(&mut p.copy_name, name);
+                self.index.text_changed(id, self.photos.get(&id).map(|p| &**p));
+                Op::SetCopyName { id, name: old }
             }
             Op::SetMeta { id, meta } => {
                 let p = self.photo_mut(id)?;
@@ -1587,6 +1601,7 @@ fn changes_what_albums_test(op: &Op) -> bool {
         | Op::SetRating { .. }
         | Op::SetFlag { .. }
         | Op::SetLabel { .. }
+        | Op::SetCopyName { .. }
         | Op::SetMeta { .. }
         | Op::SetCaptured { .. }
         | Op::SetFileModified { .. }
