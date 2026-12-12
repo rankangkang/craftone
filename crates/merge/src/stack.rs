@@ -11,6 +11,7 @@ pub enum Mode {
     #[default]
     Focus,
     Mean,
+    RobustMean,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -81,25 +82,87 @@ fn focus(image: &Rgb32f, valid: &[bool]) -> Plane {
     pooled
 }
 
+impl Mode {
+    pub fn needs_samples(self) -> bool {
+        matches!(self, Self::RobustMean)
+    }
+
+    pub fn check_memory(self, count: usize, pixels: usize, budget: usize) -> Result<()> {
+        // Includes the current frame, an alignment warp and scratch for decoding/encoding.
+        let stride = if self.needs_samples() { count.saturating_mul(13).saturating_add(72) } else { 84 };
+        if pixels.saturating_mul(stride) > budget {
+            return Err(MergeError::Mismatch("This stack exceeds available merge memory. Use smaller images or fewer frames.".into()));
+        }
+        Ok(())
+    }
+}
+
+fn median(v: &mut [f32]) -> f32 {
+    v.sort_unstable_by(f32::total_cmp);
+    let high = v.len() / 2;
+    0.5 * v[high] + 0.5 * v[(v.len() - 1) / 2]
+}
+
+// One pass of symmetric rejection about the median. Only valid pixels
+// participate, including for the count at a partially covered border.
+fn robust_mean(values: &mut [f32], scratch: &mut Vec<f32>) -> f32 {
+    let center = median(values);
+    if values.len() < 3 {
+        return center;
+    }
+    scratch.clear();
+    scratch.extend(values.iter().map(|x| (x - center).abs()));
+    let threshold = (3.0 * 1.4826 * median(scratch)).max(1e-6);
+    let (sum, n) = values.iter().filter(|&&x| (x - center).abs() <= threshold).fold((0.0f64, 0usize), |(s, n), &v| (s + f64::from(v), n + 1));
+    if n == 0 { center } else { (sum / n as f64) as f32 }
+}
+
+fn reduce(image: &mut Rgb32f, frames: &[(Rgb32f, Vec<bool>)], progress: &Progress) -> Result<()> {
+    let n = image.data.len();
+    // Keep the source order statistic buffers on each worker and check
+    // cancellation between bands. Do not allocate scratch for each pixel.
+    let band = image.width * 64;
+    for (k, rows) in image.data.chunks_mut(band).enumerate() {
+        check(progress, 0.55 + 0.45 * ((k * band) as f32 / n as f32), "Rejecting outliers")?;
+        rows.par_iter_mut().enumerate().for_each_init(
+            || (Vec::new(), Vec::new()),
+            |(v, scratch), (j, p)| {
+                let i = k * band + j;
+                for (c, out) in p.iter_mut().enumerate() {
+                    v.clear();
+                    v.push(*out);
+                    v.extend(frames.iter().filter(|(_, valid)| valid[i]).map(|(img, _)| img.data[i][c]));
+                    *out = robust_mean(v, scratch);
+                }
+            },
+        );
+    }
+    Ok(())
+}
+
 fn contribution(mode: Mode, image: &Rgb32f, valid: &[bool]) -> Plane {
     match mode {
         Mode::Focus => focus(image, valid),
-        Mode::Mean => Plane::from_fn(image.width, image.height, |x, y| if valid[y * image.width + x] { 1.0 } else { 0.0 }),
+        Mode::Mean | Mode::RobustMean => Plane::from_fn(image.width, image.height, |x, y| if valid[y * image.width + x] { 1.0 } else { 0.0 }),
     }
 }
 
 pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> Result<Frame>, progress: &Progress) -> Result<Stack> {
-    if count < 2 {
-        return Err(MergeError::TooFew(count, 2));
+    let minimum = if options.mode == Mode::RobustMean { 3 } else { 2 };
+    if count < minimum {
+        return Err(MergeError::TooFew(count, minimum));
     }
     check(progress, 0.0, "Reading reference")?;
     let mut frame = load(0)?;
     validate(&frame)?;
     let reference = options.align.then(|| describe(&frame.image).0);
     let mut alignments = vec![align::Alignment::identity()];
-    let mut weights = contribution(options.mode, &frame.image, &vec![true; frame.image.data.len()]);
+    let sample = options.mode.needs_samples();
+    let mut frames = Vec::new();
+    let span = if sample { 0.55 } else { 1.0 };
+    let mut weights = if sample { Plane::new(0, 0) } else { contribution(options.mode, &frame.image, &vec![true; frame.image.data.len()]) };
     for i in 1..count {
-        check(progress, i as f32 / count as f32, "Reading stack")?;
+        check(progress, span * i as f32 / count as f32, "Reading stack")?;
         let next = load(i)?;
         validate(&next)?;
         if !compatible(&frame, &next) {
@@ -113,7 +176,11 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
         };
         let (img, valid) = if a.model == "identity" { (next.image, vec![true; frame.image.data.len()]) } else { align::warp(&next.image, &a.h) };
         alignments.push(a);
-        check(progress, (i as f32 + 0.5) / count as f32, "Combining stack")?;
+        check(progress, span * (i as f32 + 0.5) / count as f32, "Combining stack")?;
+        if sample {
+            frames.push((img, valid));
+            continue;
+        }
         let scores = contribution(options.mode, &img, &valid);
         frame.image.data.par_iter_mut().zip(&mut weights.data).enumerate().for_each(|(j, (p, total))| {
             let score = scores.data[j];
@@ -123,6 +190,9 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
                 *a += (b - *a) * mix;
             }
         });
+    }
+    if sample {
+        reduce(&mut frame.image, &frames, progress)?;
     }
     if let Some(wb) = frame.wb_multipliers {
         frame.color.set_as_shot_multipliers(wb);
@@ -134,6 +204,23 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn robust_mean_excludes_impulses_on_either_side_and_averages_the_rest() {
+        let levels = [0.58, 0.50, 0.50, 0.55, 0.52, 0.51, 0.01, 5.0];
+        let result = combine(
+            levels.len(),
+            &Options { mode: Mode::RobustMean, align: false },
+            |i| Ok(Frame::from_linear_rec2020(Rgb32f::from_fn(8, 8, |_, _| [levels[i], if i == 3 { 10.0 } else { 0.25 }, 0.0]), None)),
+            &crate::no_progress,
+        )
+        .unwrap();
+        let p = result.frame.image.get(0, 0);
+        let clean = levels[..6].iter().sum::<f32>() / 6.0;
+        assert!((p[0] - clean).abs() < 1e-5 && (p[1] - 0.25).abs() < 1e-5);
+        assert!(Mode::RobustMean.check_memory(100, 32_000_000, 4_000_000_000).is_err());
+        assert!(Mode::Mean.check_memory(100, 32_000_000, 4_000_000_000).is_ok());
+    }
 
     #[test]
     fn mean_reduces_zero_mean_noise_without_clipping_highlights() {

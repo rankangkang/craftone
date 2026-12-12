@@ -15,3 +15,9 @@ Tests use original procedural stripe patterns and shifted views generated with L
 ## Mean
 
 Use `mean` with frames at the same exposure to reduce independent noise. A running linear-light average counts only valid contributions at each pixel, so a warped edge does not introduce a black border. Signed values and highlights above source white survive the calculation. The noise test rotates four complementary offsets over alternating dark and bright patches.
+
+## Robust mean
+
+Use `robustMean` with at least three frames. For each channel and pixel, find the median, estimate the noise scale from the [median absolute deviation](https://docs.astropy.org/en/latest/api/astropy.stats.mad_std.html) and average samples within three estimated standard deviations. A small tolerance handles repeated values. With fewer than three valid samples along the edge, use their midpoint. This works best when outliers are rare. Tests add high and low impulses to an asymmetric sample and one isolated channel spike.
+
+This mode retains aligned samples. The engine checks estimated working memory against the merge budget after decoding the reference, before loading the rest. A preview may fit where a full-size stack cannot.

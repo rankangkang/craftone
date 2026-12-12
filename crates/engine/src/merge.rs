@@ -60,6 +60,7 @@ impl MergeKind {
     }
     fn min_photos(&self) -> usize {
         match self {
+            MergeKind::Stack { options } if options.mode == stacking::Mode::RobustMean => 3,
             MergeKind::HdrPanorama { .. } => 4,
             _ => 2,
         }
@@ -145,7 +146,11 @@ impl MergeJob {
                 let load = |i: usize| {
                     let path = &self.sources[i].1;
                     let bytes = (self.read)(path).map_err(lightcraft_merge::MergeError::Decode)?;
-                    lightcraft_merge::load_frame_with(&bytes, self.preview, false, &crate::camera_preview::starting_colour_tags)
+                    let f = lightcraft_merge::load_frame_with(&bytes, self.preview, false, &crate::camera_preview::starting_colour_tags)?;
+                    if i == 0 {
+                        options.mode.check_memory(self.sources.len(), f.image.data.len(), merge_memory(crate::memory::total_ram()) as usize)?;
+                    }
+                    Ok(f)
                 };
                 let r = lightcraft_merge::stack::combine(self.sources.len(), options, load, &sub(0.0, 0.9)).map_err(err)?;
                 let f = r.frame;
