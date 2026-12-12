@@ -42,6 +42,10 @@ Choose **Masking** and a tool. The column next to the photo holds the mask list,
 
 ## Tools, settings and recovery
 
+The Photo menu groups paired-original commands under **RAW and JPEG**. Check the active photo's partner, find matches for the selection, or select a RAW and JPEG to pair or unpair them. In Info, compare the two captures before confirming a mismatch. See [Original pairs](original-pairs.md).
+
+**Archive Library with Originals** copies the library and its originals. **Back Up Library** saves the catalog and settings without the original images. Restoring a backup creates a new library that still points to the saved original locations.
+
 The ordinary menus retain file management, stacking, metadata, assisted culling, merges, print, contact sheets, slideshows, secondary display and library recovery. More opens keyboard shortcuts, settings and activity. Wide settings windows put the categories down the left of a searchable page. Narrow windows use wrapping category controls. Click the activity counter on the status line to inspect progress and cancel eligible tasks. In full screen, the task stack is movable. Web uses the browser file picker, downloadable outputs and a local database. [Web guide](web.md)
 
 ## Arrange the window
@@ -52,4 +56,4 @@ Drag the seam next to either shelf to resize it, or focus the seam and use the a
 
 All three hosts select `LightcraftApp::new_workspace`. The headless host can run the same commands and inspect the [accessibility tree](control-protocol.md#default-photo-workspace). The UI keeps the return view, strip focus, draft ownership and panel geometry. No second catalog, edit stack, image cache or export implementation is created. Selection, ratings, adjustments, history and export continue through registered commands. The original tool surfaces share the inspector, canvas and controlled widgets. Neither an alternative UI picker nor a plug-in loader is exposed.
 
-The new shell and its UI preferences are in `crates/ui-egui/src/workspace/`. The dock, preview scheduling, engine commands and catalog formats are shared with the original editor. [Command inventory](default-ui-inventory.tsv) · [Verification record](default-workspace-verification.md)
+The new shell and its UI preferences are in `crates/ui-egui/src/workspace/`. The dock, preview scheduling, engine commands and catalog formats are shared with the original editor. [Command inventory](default-ui-inventory.tsv) · [Verification record](default-workspace-verification.md) · [December 13 workspace checks](workspace-review-2026-12-13.md)
