@@ -33,3 +33,9 @@ Moving the history cursor keeps the forward steps available as before. Editing f
 Select a stacked photo and choose **Compare Stack** in View or the grid menu. Stepping through candidates stays within that stack. Use **Next Stack** and **Previous Stack** to visit stacks in grid order. Only groups with at least two members in the current view qualify. The compare controls include members hidden by collapsing a stack while respecting the album and filters. **Finish Stack Comparison** or Escape returns to the grid, selecting the active member if visible or the stack's visible representative. No stack is permanently expanded.
 
 The headless query `stack.review` accepts an optional photo ID and a direction of `current`, `previous` or `next`. It returns the matching IDs in stack order and reports available neighbors. UI commands are `view.compareStack`, `compare.previousStack`, `compare.nextStack` and `compare.finishStack`.
+
+## Review rejected photos
+
+**Photo → Remove Rejected Photos…** lists rejected library records in the current source and filter, including eligible members of collapsed stacks. Check the names, copy names and collapsed indicators before confirming. The whole operation moves the records to Recently Deleted in one undoable step. It never moves or deletes physical files. Local browsing records and records already deleted are excluded.
+
+Automation first calls `library.reviewRejected` and presents its `photos`, `count` and `hidden` values for review. Pass the returned `token` and complete `ids` array with `confirm` set to true to `library.removeRejected`. A change to the view or flags invalidates the review. Recheck before retrying.

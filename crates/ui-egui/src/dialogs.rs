@@ -498,6 +498,7 @@ fn dialog_title(app: &LightcraftApp, dlg: &Dialog) -> String {
         Dialog::Print => "Print",
         Dialog::Merge { opts } => opts.title(),
         Dialog::Settings { .. } => "Settings",
+        Dialog::ConfirmRejected { .. } => "Review Rejected Photos",
         Dialog::ConfirmDelete { .. } => "Delete Photos",
         Dialog::MovePhotos { .. } => "Move Photos",
         Dialog::LightroomCatalog { .. } => "Lightroom Classic Catalog",
@@ -603,6 +604,7 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
         Dialog::DenoiseModel { .. } if !informational => "Install",
         Dialog::FaceModel { info, .. } if !informational && info["download"].is_string() => "Download",
         Dialog::FaceModel { .. } if !informational => "Install",
+        Dialog::ConfirmRejected { .. } => "Move to Recently Deleted",
         Dialog::ConfirmDelete { .. } | Dialog::DeleteKeyword { .. } | Dialog::DeleteEffects { .. } => "Delete",
         Dialog::SaveEffect { .. }
         | Dialog::NewAlbum { .. }
@@ -2515,6 +2517,32 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
             crate::panels::mask_effects::manage_body(app, ui, search, selected, rename, confirm_delete, new_group)
         }
         Dialog::DeleteEffects { .. } => delete_effects_body(ui, t, dlg),
+        Dialog::ConfirmRejected { review } => {
+            use crate::i18n::{tr, tr_format};
+            ui.label(tr_format!(
+                "Move {count} rejected photos in this view to Recently Deleted? {hidden} are inside collapsed stacks.",
+                count = review["count"],
+                hidden = review["hidden"]
+            ));
+            ui.label(tr("This removes the listed photos from the library, including photos in albums. Files stay on disk."));
+            if let Some(rows) = review["photos"].as_array() {
+                let height = ui.text_style_height(&egui::TextStyle::Body);
+                egui::ScrollArea::vertical().max_height(245.).show_rows(ui, height, rows.len(), |ui, range| {
+                    for row in &rows[range] {
+                        let mut name = row["fileName"].as_str().unwrap_or_default().to_string();
+                        if let Some(copy) = row["copyName"].as_str() {
+                            name.push_str(" · ");
+                            name.push_str(copy);
+                        }
+                        if row["collapsed"] == true {
+                            name.push_str(" · ");
+                            name.push_str(tr("Collapsed stack"));
+                        }
+                        ui.add(egui::Label::new(&name).truncate()).on_hover_text(name);
+                    }
+                });
+            }
+        }
         Dialog::ConfirmDelete { count } => {
             let what =
                 if *count == 1 { crate::i18n::tr("this photo").to_string() } else { crate::i18n::tr_format!("these {count} photos", count = count) };

@@ -102,6 +102,7 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         "dialog.saveMaskEffect" => app.session.active().is_some() && app.session.active_mask.is_some(),
         "file.exportCurvePresets" => !app.session.curve_presets.is_empty(),
         "view.compare" => app.session.catalog.len() > 1,
+        "dialog.removeRejected" => app.session.source != lightcraft_engine::LibrarySource::RecentlyDeleted,
         "view.compareStack" => app.session.active().is_some_and(|id| app.session.catalog.stack_of(id).is_some()),
         "compare.previousStack" => crate::panels::compare::tour(app).is_some_and(|t| t.group.previous),
         "compare.nextStack" => crate::panels::compare::tour(app).is_some_and(|t| t.group.next),

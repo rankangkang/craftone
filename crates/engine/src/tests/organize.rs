@@ -578,3 +578,36 @@ fn stack_review_respects_album_boundaries_while_looking_inside_a_collapsed_stack
     assert_eq!(s.visible(), &[group[0]]);
     assert!(s.execute("stack.review", &json!({"id":group[0],"direction":"next"})).is_err());
 }
+
+#[test]
+fn review_rejected_includes_hidden_members_but_never_another_album_and_undo_restores_the_stack() {
+    let mut s = Session::with_demo();
+    let ids = s.visible_cloned();
+    let (keep, hidden, other, visible) = (ids[0], ids[1], ids[2], ids[3]);
+    let album = s.execute("album.create", &json!({"name":"Check","addSelected":false})).unwrap()["id"].clone();
+    s.execute("album.addPhotos", &json!({"id":album,"ids":[keep,hidden,visible]})).unwrap();
+    s.execute("stack.group", &json!({"ids":[keep,hidden,other],"top":keep,"collapsed":true})).unwrap();
+    s.execute("photo.flag", &json!({"ids":[keep],"flag":"pick"})).unwrap();
+    s.execute("photo.flag", &json!({"ids":[hidden,other,visible],"flag":"reject"})).unwrap();
+    s.execute("library.source", &json!({"kind":"album","id":album})).unwrap();
+    let review = s.execute("library.reviewRejected", &json!({})).unwrap();
+    assert_eq!(review["hidden"], 1);
+    assert_eq!(review["count"], 2);
+    assert!(s.execute("library.removeRejected", &review).is_err());
+    let mut args = json!({"token":review["token"],"ids":review["ids"],"confirm":true});
+    s.execute("photo.flag", &json!({"ids":[hidden],"flag":"pick"})).unwrap();
+    assert!(s.execute("library.removeRejected", &args).is_err());
+    assert!(!s.catalog.photo(visible).unwrap().deleted);
+    s.execute("photo.flag", &json!({"ids":[hidden],"flag":"reject"})).unwrap();
+    let reviewed = s.execute("library.reviewRejected", &json!({})).unwrap();
+    args["token"] = reviewed["token"].clone();
+    args["ids"] = reviewed["ids"].clone();
+    let changed = s.execute("library.removeRejected", &args).unwrap();
+    assert_eq!(changed["changed"], 2);
+    assert!(s.catalog.photo(visible).unwrap().deleted && s.catalog.photo(hidden).unwrap().deleted);
+    assert!(!s.catalog.photo(keep).unwrap().deleted && !s.catalog.photo(other).unwrap().deleted);
+    assert!(s.catalog.stack_of(hidden).is_none());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.catalog.stack_of(hidden).unwrap().collapsed);
+    assert!(!s.catalog.photo(visible).unwrap().deleted && !s.catalog.photo(hidden).unwrap().deleted);
+}

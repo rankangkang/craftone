@@ -287,6 +287,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "---",
             "album.removePhotos",
             "photo.delete",
+            "dialog.removeRejected",
             "photo.restore",
             "photo.deletePermanently",
             "library.emptyRecentlyDeleted",

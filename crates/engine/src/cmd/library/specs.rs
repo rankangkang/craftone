@@ -776,6 +776,16 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         // ---- delete / restore
+        cmd!(query "library.reviewRejected","Review Rejected Photos",[],None,"{} → {token, ids, count, hidden, photos} — includes collapsed stack members matching the current source and filters",always,super::selection::rejected),
+        cmd!(
+            "library.removeRejected",
+            "Move Rejected Photos to Recently Deleted",
+            [],
+            None,
+            "{token,ids,confirm:true} — exact reviewed set, one undo step, no files removed",
+            always,
+            super::selection::remove_rejected
+        ),
         cmd!("photo.delete", "Delete Photo", ["Photo"], Some("Delete"), "{ids?} — moves to Recently Deleted", has_selection, |s, p| {
             let before = s.visible_cloned();
             let targets = s.targets(p)?;

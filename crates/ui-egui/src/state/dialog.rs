@@ -346,6 +346,10 @@ pub enum Dialog {
     DeleteEffects {
         names: Vec<String>,
     },
+    /// Immutable review of all matching rejected originals and copies, including hidden stack members.
+    ConfirmRejected {
+        review: serde_json::Value,
+    },
     /// Confirm moving photos to Recently Deleted.
     ConfirmDelete {
         count: usize,

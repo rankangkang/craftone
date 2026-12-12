@@ -1273,7 +1273,7 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
 }
 
 /// Part 8 of 12 of the UI commands; `None` means the id is not one of this part's.
-fn ui_commands_8(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Value) -> Option<Result<Value, String>> {
+fn ui_commands_8(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Value) -> Option<Result<Value, String>> {
     let r: Result<Value, String> = match id {
         s if s.starts_with("section.") => bool_param(s, p, "solo").and_then(|solo| {
             // only the Edit sections listed above: an unknown one would close the real ones
@@ -1381,6 +1381,14 @@ fn ui_commands_8(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             app.ui.dialog = Some(Dialog::AutoStack { gap: p.get("gap").and_then(Value::as_f64).unwrap_or(60.0) as f32 });
             Ok(Value::Null)
         }
+        "dialog.removeRejected" => app.run("library.reviewRejected", json!({})).map(|review| {
+            if review["count"] == 0 {
+                app.toast(ctx, crate::i18n::tr("No rejected photos in this view"));
+            } else {
+                app.ui.dialog = Some(Dialog::ConfirmRejected { review: review.clone() });
+            }
+            review
+        }),
         "dialog.cameraCheck" => camera_check(app, p),
         "dialog.allMetadata" => {
             let r = match app.session.execute("photo.allMetadata", p) {
