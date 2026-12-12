@@ -291,7 +291,9 @@ pub(crate) fn develop_shelf(app: &mut LightcraftApp, ui: &mut Ui) {
             if heading(ui, "Versions", true, 0.).0 {
                 super::bar::command_key(app, ui, "version.create", "Create Version", None, true, Some(ui.available_width()));
                 for (i, v) in photo.versions.iter().enumerate().rev() {
-                    if saved_row(ui, &v.name, *v.settings == *photo.develop, crate::icons::Icon::Single).clicked()
+                    let response = saved_row(ui, &v.name, *v.settings == *photo.develop, crate::icons::Icon::Single);
+                    crate::widgets::context_menu(&response, |ui| crate::panels::right::copy_saved(app, ui, photo.id, i, false));
+                    if response.clicked()
                         && let Err(e) = app.run("version.restore", serde_json::json!({"index":i}))
                     {
                         app.toast_error(ui.ctx(), e);
@@ -305,13 +307,14 @@ pub(crate) fn develop_shelf(app: &mut LightcraftApp, ui: &mut Ui) {
                 }
                 egui::ScrollArea::vertical().id_salt("shelf-history").max_height(154.).show(ui, |ui| {
                     for (i, h) in photo.history.iter().enumerate().rev() {
-                        if saved_row(
+                        let response = saved_row(
                             ui,
                             &i18n::history_label(&h.label, &app.session.presets),
                             photo.history_index() == Some(i),
                             crate::icons::Icon::Clock,
-                        )
-                        .clicked()
+                        );
+                        crate::widgets::context_menu(&response, |ui| crate::panels::right::copy_saved(app, ui, photo.id, i, true));
+                        if response.clicked()
                             && let Err(e) = app.run("history.restore", serde_json::json!({"index":i}))
                         {
                             app.toast_error(ui.ctx(), e);

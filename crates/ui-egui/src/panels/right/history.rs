@@ -1,5 +1,16 @@
 use super::{Align2, Icon, LightcraftApp, PhotoId, Rect, Sense, Tokens, header, json, padded, paint, pos2, register, text_button, vec2};
 
+pub(crate) fn copy_saved(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, index: usize, history: bool) {
+    let label = if history { "Create Virtual Copy from Step" } else { "Create Virtual Copy from Version" };
+    if ui.button(crate::i18n::tr(label)).clicked() {
+        let key = if history { "historyIndex" } else { "versionIndex" };
+        match app.run("photo.virtualCopy", json!({"id":id,(key):index})) {
+            Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Virtual copy created. The source remains selected.")),
+            Err(e) => app.toast_error(ui.ctx(), e),
+        }
+    }
+}
+
 pub(super) fn versions(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let Some(p) = app.session.catalog.photo(id).cloned() else { return };
     header(ui, "Versions");
@@ -76,6 +87,7 @@ pub(super) fn versions(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
                 if ui.button(crate::i18n::tr("Restore")).clicked() {
                     let _ = app.run("version.restore", json!({"index": i}));
                 }
+                copy_saved(app, ui, id, i, false);
                 if ui.button(crate::i18n::tr("Update with Current Settings")).clicked() {
                     let _ = app.run("version.update", json!({"index": i}));
                 }
@@ -165,6 +177,7 @@ pub(super) fn activity(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
                 if ui.button(crate::i18n::tr("Copy History Step Settings to Before")).clicked() {
                     let _ = app.run("beforeAfter.setBefore", json!({"source": "history", "index": i}));
                 }
+                copy_saved(app, ui, id, i, true);
                 if ui.button(crate::i18n::tr("Create Version from Step")).clicked() {
                     let _ = app.run("history.restore", json!({"index": i}));
                     let _ = app.run("version.create", json!({"name": h.label}));

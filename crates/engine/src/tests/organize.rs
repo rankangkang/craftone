@@ -500,3 +500,34 @@ fn stack_toggle_by_ids_leaves_the_selection_alone() {
     // without `ids` the selection still decides (a loose photo selected: not available)
     assert!(matches!(s.execute("stack.toggle", &json!({})), Err(crate::EngineError::Disabled(..))));
 }
+
+#[test]
+fn virtual_copy_from_a_past_step_or_version_leaves_history_and_cursor_alone() {
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":0.75})).unwrap();
+    let step = s.catalog.photo(id).unwrap().history.len() - 1;
+    let saved = s.develop_of(id).unwrap();
+    s.execute("version.create", &json!({"name":"Proof"})).unwrap();
+    let version = s.catalog.photo(id).unwrap().versions.len() - 1;
+    s.execute("develop.set", &json!({"control":"light.exposure","value":-0.25})).unwrap();
+    let before = s.catalog.photo(id).unwrap().clone();
+    for key in ["historyIndex", "versionIndex"] {
+        let result = s.execute("photo.virtualCopy", &json!({"id":id,(key):if key=="historyIndex"{step}else{version}})).unwrap();
+        let copy = lightcraft_catalog::PhotoId(result["ids"][0].as_u64().unwrap());
+        let p = s.catalog.photo(copy).unwrap();
+        assert_eq!(p.develop, saved);
+        assert_eq!(p.history_index(), Some(0));
+        assert_eq!(s.active(), Some(id));
+        assert_eq!(s.catalog.photo(id), Some(&before));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.catalog.photo(copy).is_none());
+        s.execute("library.select", &json!({"ids":[id]})).unwrap();
+    }
+    let count = s.catalog.len();
+    for args in [json!({"historyIndex":99999}), json!({"versionIndex":version,"historyIndex":step}), json!({"historyIndex":-1})] {
+        assert!(s.execute("photo.virtualCopy", &args).is_err());
+    }
+    assert_eq!(s.catalog.len(), count);
+    assert_eq!(s.catalog.photo(id), Some(&before));
+}

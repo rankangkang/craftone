@@ -100,10 +100,33 @@ fn virtual_copy_names(s: &Session, targets: &[PhotoId], name: Option<&str>) -> R
         .collect()
 }
 
+/// Resolve a named source before creating anything. Indices refer to the same order
+/// as history.list, even when a panel displays newest first.
+fn copy_source(s: &Session, targets: &[PhotoId], p: &Value) -> Result<Option<std::sync::Arc<lightcraft_develop::DevelopSettings>>> {
+    let c = "photo.virtualCopy";
+    let history = match (p.get("historyIndex"), p.get("versionIndex")) {
+        (None, None) => return Ok(None),
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        _ => return Err(bad(c, "Choose either a history step or a version")),
+    };
+    let [id] = targets else { return Err(bad(c, "Choose one source photo")) };
+    let photo = s.catalog.photo(*id).ok_or_else(|| bad(c, "Unknown source photo"))?;
+    let key = if history { "historyIndex" } else { "versionIndex" };
+    let index = super::index_req(p, key, c)?;
+    let value = if history { photo.history.get(index).map(|h| h.settings.clone()) } else { photo.versions.get(index).map(|v| v.settings.clone()) };
+    value.map(Some).ok_or_else(|| bad(c, format!("No saved settings at {key} {index}")))
+}
+
 /// Create one virtual copy of `src`: a new photo sharing its file, with the same settings and
 /// metadata, added to the same albums and stacked right after it (the stack is expanded so the
 /// copy is visible). `name` is resolved by the command before any copies are created.
-fn virtual_copy(s: &mut Session, src: PhotoId, name: &str) -> Result<Option<PhotoId>> {
+fn virtual_copy(
+    s: &mut Session,
+    src: PhotoId,
+    name: &str,
+    from: Option<&std::sync::Arc<lightcraft_develop::DevelopSettings>>,
+) -> Result<Option<PhotoId>> {
     let Some(orig) = s.catalog.photo(src).cloned() else { return Ok(None) };
     let master = orig.copy_of.unwrap_or(src);
     let id = s.catalog.alloc_photo_id();
@@ -112,6 +135,10 @@ fn virtual_copy(s: &mut Session, src: PhotoId, name: &str) -> Result<Option<Phot
     c.copy_of = Some(master);
     c.copy_name = Some(name.to_string());
     c.versions.clear();
+    c.history_cursor = None;
+    if let Some(settings) = from {
+        c.develop = settings.clone();
+    }
     c.history = vec![HistoryStep { label: "Virtual Copy".into(), settings: c.develop.clone() }];
     c.deleted = false;
     let mut ops = vec![Op::AddPhoto { photo: Box::new(c) }];
@@ -174,22 +201,27 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create Virtual Copy",
             ["Photo"],
             Some("Cmd+'"),
-            "{ids?, name?} → {ids: [new photo ids]} — a new catalog entry sharing the original file, with independent settings; stacked with its original and named `name` or \"Copy N\"",
+            "{ids?, name?, historyIndex? | versionIndex?} → {ids: [new photo ids]} — a new catalog entry sharing the original file, with independent settings; stacked with its original and named `name` or \"Copy N\"",
             has_selection,
             |s, p| {
                 let targets = s.targets(p)?;
                 let name = str_param(p, "name").filter(|n| !n.trim().is_empty()).map(str::to_string);
+                let from = copy_source(s, &targets, p)?;
                 let names = virtual_copy_names(s, &targets, name.as_deref())?;
                 let mut made = Vec::new();
                 for (t, name) in targets.into_iter().zip(names) {
                     if let Some(name) = name
-                        && let Some(id) = virtual_copy(s, t, &name)?
+                        && let Some(id) = virtual_copy(s, t, &name, from.as_ref())?
                     {
                         made.push(id);
                     }
                 }
                 s.merge_undo(made.len(), "Create Virtual Copy");
-                if let Some(last) = made.last() {
+                // Keep the source active when duplicating a saved state. Leaving an edited
+                // photo creates an automatic version and would change the list being browsed.
+                if from.is_none()
+                    && let Some(last) = made.last()
+                {
                     s.selection = Selection { ids: made.clone(), active: Some(*last) };
                 }
                 Ok(json!({"ids": made.iter().map(|i| i.0).collect::<Vec<_>>()}))

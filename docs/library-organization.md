@@ -17,3 +17,5 @@ Both the View menu and the bottom toolbar send the same keys to `library.sort`. 
 ## Virtual copies
 
 Plain text search includes virtual copy names. Use `copyname:"proof print"` to match only copy names. `copy:true` still selects virtual copies and `file:` still searches the physical filename.
+
+Open a version or history row's context menu to create a virtual copy at that point. `photo.virtualCopy` takes a single source photo with either `historyIndex` or `versionIndex` from `history.list` (zero-based). The new copy starts a fresh history with the saved settings. The source remains selected, keeping its edit, versions and history cursor untouched.

@@ -20,6 +20,7 @@ mod keywords;
 use crop::aspect_label;
 pub(crate) use crop::tool_overlay_options;
 use crop::{crop, red_eye, remove};
+pub(crate) use history::copy_saved;
 #[cfg(test)]
 use history::{HistoryRow, history_row, short_time};
 use history::{activity, versions};
