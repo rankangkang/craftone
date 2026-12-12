@@ -1,4 +1,7 @@
 {
+  "Restored a new library at {path}. Originals remain at their saved paths.": "已恢复到新图库 {path}。原片仍在原来的位置。",
+  "Library backup saved to {path}. Originals are excluded.": "已将图库备份保存到 {path}，不含原片。",
+  "Archived {count} originals and {files} attachments to {path}. Local browsing files excluded: {local}.": "已将 {count} 张原片和 {files} 个附件归档到 {path}。另有 {local} 项仅在本地浏览，未归档。",
   "This library has been upgraded. Earlier versions of LightCraft can no longer open it.\n\nKeep the following files in the library folder if you might need to go back.\n{files}\n\nSee “Going back to an older version” in docs/catalog-persistence.md.": "图库已升级，旧版 LightCraft 无法再打开它。\n\n如果以后可能用回旧版，请保留图库文件夹中的以下文件。\n{files}\n\n恢复步骤见 docs/catalog-persistence.md 中的“Going back to an older version”。",
   "Original pairs created · {count}": "已配对 {count} 组原片",
   "Paired original · {name}": "配对原片 · {name}",

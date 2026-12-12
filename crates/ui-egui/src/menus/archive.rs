@@ -9,23 +9,23 @@ use std::path::Path;
 
 pub(super) fn start(app: &mut LightcraftApp, cmd: &str) -> Result<Value, String> {
     if cmd != "file.restoreLibrary" && !super::desktop_library(app) {
-        return Err("Open a desktop library first".into());
+        return Err(tr("Open a desktop library first").into());
     }
     if app.session.activity.any_of(&["archive"]) {
-        return Err("A library copy is already running".into());
+        return Err(tr("A library copy is already running").into());
     }
     crate::panels::settings::can_switch_library(app)?;
     let context = json!({"generation":app.session.library_generation(),"command":cmd});
     ask(app, &context)
 }
 fn ask(app: &mut LightcraftApp, context: &Value) -> Result<Value, String> {
-    let cmd = context["command"].as_str().ok_or("Unknown library action")?;
+    let cmd = context["command"].as_str().ok_or_else(|| tr("Unknown library action"))?;
     let title = match cmd {
         "file.archiveLibrary" => tr("Choose a destination for the library and originals"),
         "file.backupLibrary" => tr("Back up the catalog and settings without originals"),
         "file.restoreLibrary" if context.get("source").is_none() => tr("Choose the Backup folder to restore"),
         "file.restoreLibrary" => tr("Choose a destination for a new restored library"),
-        _ => return Err("Unknown library action".into()),
+        _ => return Err(tr("Unknown library action").into()),
     };
     let request = crate::pick::PickRequest::folder(title);
     match crate::pick::ask(app, cmd, context, "folder", request, |s| s.pick_folder.as_mut().and_then(|f| f()).map(|p| vec![p])) {
@@ -36,10 +36,10 @@ fn ask(app: &mut LightcraftApp, context: &Value) -> Result<Value, String> {
 pub(crate) fn chosen(app: &mut LightcraftApp, context: &Value, paths: &[String]) -> Result<Value, String> {
     let Some(folder) = paths.first().cloned() else { return Ok(Value::Null) };
     if context["generation"].as_u64() != Some(app.session.library_generation()) || app.session.activity.any_of(&["archive"]) {
-        return Err("The library changed. Choose the destination again.".into());
+        return Err(tr("The library changed. Choose the destination again.").into());
     }
     crate::panels::settings::can_switch_library(app)?;
-    let command = context["command"].as_str().ok_or("Unknown library action")?;
+    let command = context["command"].as_str().ok_or_else(|| tr("Unknown library action"))?;
     let source = context["source"].as_str().map(str::to_owned);
     if command == "file.restoreLibrary" && source.is_none() {
         let mut next = context.clone();
