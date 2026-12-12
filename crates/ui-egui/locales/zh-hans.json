@@ -1,4 +1,10 @@
 {
+  "Auto Sync · Only linked masks without individual edits": "自动同步 · 仅更新已关联且未单独修改的蒙版",
+  "Auto Sync · Repairs stay on this photo": "自动同步 · 修复仅应用于当前照片",
+  "Replace selected masks or repairs": "替换所选类别的蒙版或修复点",
+  "An empty source clears the corresponding edits on the selected photos.": "若来源中该类别为空，将清空目标照片中对应的编辑。",
+  "Merge keeps existing edits and skips local changes to linked items.": "合并会保留已有编辑，并跳过已单独修改的关联项目。",
+  "Preview local changes": "预览局部改动",
   "The selection or copied settings changed. Reopen Paste Selected Settings.": "所选照片或复制的设置已变更，请重新打开“粘贴所选设置”。",
   "Exposure Zones": "曝光分区",
   "Reset Zones": "重置分区",

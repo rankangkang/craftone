@@ -1,4 +1,6 @@
 {
+  "Add {add} · Update {update} · Remove {remove} · Conflicts {conflicts} · Skip {skip}": "新增 {add} · 更新 {update} · 移除 {remove} · 冲突 {conflicts} · 跳过 {skip}",
+  "Local edits skipped: {skipped} unavailable, {conflicts} changed on target": "已跳过局部编辑，其中 {skipped} 项不可用，{conflicts} 项已在目标照片中修改",
   " · {skipped} skipped (file exists)": " · 已跳过 {skipped} 个（文件已存在）",
   " · {} duplicate{} skipped": " · 已跳过 {0} 个重复项{1:.0}",
   " · {} failed: {}": " · {0} 个失败：{1}",

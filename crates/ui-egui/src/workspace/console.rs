@@ -493,8 +493,10 @@ pub(crate) fn footer(app: &mut LightcraftApp, ui: &mut Ui, left: bool) {
                         let w = ui.available_width().min(158.);
                         if w >= 48. {
                             if multi && app.session.auto_sync {
-                                let n = app.session.selection.ids.len();
-                                let title = i18n::tr_format!("Auto Sync · {n}", n = n);
+                                let title = match app.ui.right {
+                                    RightPanel::Masking | RightPanel::Remove | RightPanel::RedEye => i18n::tr("Auto Sync").to_string(),
+                                    _ => i18n::tr_format!("Auto Sync · {n}", n = app.session.selection.ids.len()),
+                                };
                                 super::bar::command_key(app, ui, "develop.autoSync", &title, Some(true), true, Some(w));
                                 return;
                             }
@@ -524,20 +526,29 @@ pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
                     counted = crate::panels::chips::count_text(count, app.session.source_total(), app.session.filter != Default::default())
                 );
                 let text = if selected > 1 && app.session.auto_sync {
-                    i18n::tr_format!("Auto Sync: edits apply to {n} photos", n = selected)
+                    match app.ui.right {
+                        RightPanel::Masking => i18n::tr("Auto Sync · Only linked masks without individual edits").to_owned(),
+                        RightPanel::Remove | RightPanel::RedEye => i18n::tr("Auto Sync · Repairs stay on this photo").to_owned(),
+                        _ => i18n::tr_format!("Auto Sync: edits apply to {n} photos", n = selected),
+                    }
                 } else {
                     summary
                 };
-                let rr = ui.label(RichText::new(text).font(t.font(11.5)).color(if selected > 1 && app.session.auto_sync {
-                    t.accent
-                } else {
-                    t.text_label
-                }));
+                let color = if selected > 1 && app.session.auto_sync { t.accent } else { t.text_label };
+                let limit = if line.width() > 680. { line.width() / 2. - 40. } else { (line.width() - 70.).max(1.) };
+                let rr = ui
+                    .add_sized(
+                        vec2(limit.min(ui.painter().layout_no_wrap(text.clone(), t.font(11.5), color).size().x + 2.), 21.),
+                        egui::Label::new(RichText::new(&text).font(t.font(11.5)).color(color)).truncate(),
+                    )
+                    .on_hover_text(text);
+                ui.ctx().accesskit_node_builder(rr.id, |node| node.set_live(egui::accesskit::Live::Polite));
                 widgets::register_response("workspace:selection", rr.rect, &rr);
                 if super::mode(&app.ui) == Some(Mode::Library) {
                     widgets::register_response("grid:count", rr.rect, &rr);
                 }
                 if line.width() > 800.
+                    && rr.rect.right() + 135. < line.center().x
                     && let Some(ph) = app.session.active().and_then(|id| app.session.catalog.photo(id))
                 {
                     let dimensions = format!("{} × {}", ph.width, ph.height);

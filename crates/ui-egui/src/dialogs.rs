@@ -1411,8 +1411,7 @@ fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], com
     } else {
         "Merge keeps existing edits and skips local changes to linked items."
     }));
-    let review = ui.button(crate::i18n::tr("Preview local changes"));
-    crate::widgets::register(ui, "previewLocalEdits", review.rect);
+    let review = crate::widgets::button::Button::new(crate::i18n::tr("Preview local changes")).small().widget("previewLocalEdits").show(ui);
     let key = ui.make_persistent_id((
         command,
         groups,
@@ -1442,7 +1441,8 @@ fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], com
         }
     }
     if let Some(summary) = ui.data(|data| data.get_temp::<String>(key)) {
-        ui.label(summary);
+        let line = ui.label(summary);
+        ui.ctx().accesskit_node_builder(line.id, |node| node.set_live(egui::accesskit::Live::Polite));
     }
 }
 
