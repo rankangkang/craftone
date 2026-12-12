@@ -1,4 +1,8 @@
 {
+  "Preview Highlights": "预览高光",
+  "Lower limit": "高光下限",
+  "Highlight coverage in this crop": "当前裁剪范围内的高光选区",
+  "Selection changed. Preview highlights again.": "选区已更改，请重新预览高光。",
   "Written": "已写入",
   "Last export": "上次导出",
   "Skipped": "已跳过",

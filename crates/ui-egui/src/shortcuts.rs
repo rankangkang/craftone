@@ -397,6 +397,13 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
         return;
     }
     if app.ui.workflow.is_some() && !egui::Popup::is_any_open(ctx) && !app.ui.fullscreen {
+        // Escape belongs to a pending coverage preview before it closes Masking.
+        if app.ui.right == crate::state::RightPanel::Masking
+            && ctx.input(|i| i.key_pressed(Key::Escape))
+            && crate::panels::masking::reviewing_highlights(ctx)
+        {
+            return;
+        }
         let action = match app.ui.view {
             crate::state::ViewMode::Compare if !over_slider(app, ctx) => Some((Key::ArrowUp, "compare.makeSelect")),
             crate::state::ViewMode::Survey if app.session.selection.ids.len() > 1 => Some((Key::Slash, "workspace.removeCandidate")),

@@ -976,3 +976,33 @@ fn the_export_report_opens_on_errors_and_keeps_skips_separate_from_writes() {
     assert!(visible(&h, 0) && !visible(&h, 1));
     assert!(h.app.widgets.iter().any(|(k, _)| k == "button:exportResult:1"));
 }
+
+#[test]
+fn highlight_review_stays_visible_and_escape_discards_only_the_preview() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let photo = app.session.active().unwrap();
+    app.run("panel.masking", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1000., 640.], 1.);
+    assert!(h.settle(Duration::from_secs(15)));
+    let original = h.app.session.develop_of(photo).unwrap();
+    request(&mut h, "ui.clickWidget", json!({"id":"maskNew:highlights"}));
+    assert!(crate::tasks::wait_for(&mut h.app, &h.view.ctx, "Preview Highlights", Duration::from_secs(30)));
+    h.step();
+    h.step();
+    let bounds = workspace_rect(&h, "panel:mask_browser");
+    for key in
+        ["slider:highlightLimit", "sliderValue:highlightFeather", "mask:highlightCoverage", "button:applyHighlights", "button:cancelHighlights"]
+    {
+        assert!(bounds.contains_rect(workspace_rect(&h, key)), "{key}");
+    }
+    request(&mut h, "ui.clickWidget", json!({"id":"slider:highlightLimit","fx":0.64}));
+    request(&mut h, "ui.key", json!({"key":"Escape"}));
+    h.step();
+    assert!(h.app.widgets.iter().any(|(k, _)| k == "maskNew:highlights"));
+    request(&mut h, "ui.key", json!({"key":"Enter"}));
+    assert!(crate::tasks::wait_for(&mut h.app, &h.view.ctx, "Preview Highlights", Duration::from_secs(30)));
+    h.step();
+    assert!(h.app.widgets.iter().any(|(k, _)| k == "button:cancelHighlights"));
+    assert_eq!(h.app.ui.right, RightPanel::Masking);
+    assert_eq!(h.app.session.develop_of(photo).unwrap(), original);
+}

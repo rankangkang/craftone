@@ -1,4 +1,5 @@
 {
+  "Estimated coverage {percent}%": "预计覆盖 {percent}%",
   "The lens database is not installed (about {size} MB).": "尚未安装镜头数据库（约 {size} MB）。",
   "Faces are found by {detector} ({size}, included).": "使用内置的 {detector} 查找人脸（{size}）。",
   "{faces} faces learned.": "已学习 {faces} 张人脸。",

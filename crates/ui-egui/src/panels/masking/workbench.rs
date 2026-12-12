@@ -19,6 +19,11 @@ fn run(app: &mut LightcraftApp, ui: &egui::Ui, cmd: &str, p: serde_json::Value) 
 
 fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui, count: usize) {
     let t = Tokens::get(ui.ctx());
+    if super::reviewing_highlights(ui.ctx()) {
+        super::highlights::show(app, ui);
+        return;
+    }
+    let restore = ui.data_mut(|d| d.remove_temp::<bool>(ui.make_persistent_id("return-to-mask-picker"))).unwrap_or(false);
     let id = ui.make_persistent_id("create-mask");
     let mut open = count == 0 || ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     ui.horizontal(|ui| {
@@ -28,6 +33,9 @@ fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui, count: usize) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let new = instrument_key(ui, "newMask", Icon::Plus, vec2(30., 24.), open, true, "Create New Mask");
                 register_response("button:maskCreate", new.rect, &new);
+                if restore {
+                    new.request_focus();
+                }
                 if new.clicked() {
                     open = !open;
                     ui.data_mut(|d| d.insert_temp(id, open));
@@ -54,7 +62,7 @@ fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui, count: usize) {
         });
     } else {
         ui.add_space(6.);
-        if let Some(kind) = choices(ui, "maskNew", if count == 0 { 33. } else { 27. }) {
+        if let Some(kind) = choices(ui, "maskNew", if count == 0 { 33. } else { 27. }, restore && count == 0) {
             ui.data_mut(|d| d.insert_temp(id, false));
             create(app, ui, kind);
         }
@@ -72,13 +80,13 @@ pub(super) fn component_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &
     ui.label(egui::RichText::new(tr(title)).font(Tokens::get(ui.ctx()).semibold(12.)));
     ui.spacing_mut().item_spacing.y = 0.;
     ui.add_space(4.);
-    if let Some(kind) = choices(ui, &format!("maskComp:{op}"), 30.) {
+    if let Some(kind) = choices(ui, &format!("maskComp:{op}"), 30., false) {
         super::add_component(app, ui, op, kind);
         ui.close();
     }
 }
 
-fn choices(ui: &mut egui::Ui, prefix: &str, height: f32) -> Option<&'static str> {
+fn choices(ui: &mut egui::Ui, prefix: &str, height: f32, restore_highlights: bool) -> Option<&'static str> {
     let t = Tokens::get(ui.ctx());
     // The empty state has room for names. Keep the five semantic pairs aligned
     // even with wider translations (the compact shortcuts never move the stack).
@@ -111,6 +119,10 @@ fn choices(ui: &mut egui::Ui, prefix: &str, height: f32) -> Option<&'static str>
                 });
                 crate::widgets::announce(&resp, name);
                 register_response(format!("{prefix}:{kind}"), r, &resp);
+                if restore_highlights && kind == "highlights" {
+                    resp.request_focus();
+                    resp.scroll_to_me(None);
+                }
                 let center = material::bank_key(ui, &t, &resp, Join::at(0, 1), false);
                 paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 19., center.y), vec2(17., 17.)), icon, t.text_label);
                 let g = one_line(ui.painter(), name, t.font(12.), t.text_label, width - 39.);
