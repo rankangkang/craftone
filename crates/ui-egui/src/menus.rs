@@ -11,10 +11,12 @@ use crate::state::{BeforeAfter, Dialog, RightPanel, ViewMode, Zoom};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod archive;
 mod files;
+fn desktop_picker(app: &LightcraftApp) -> bool {
+    cfg!(not(target_arch = "wasm32")) && (app.services.picker.is_some() || app.services.pick_folder.is_some())
+}
+
 fn desktop_library(app: &LightcraftApp) -> bool {
-    cfg!(not(target_arch = "wasm32"))
-        && (app.services.picker.is_some() || app.services.pick_folder.is_some())
-        && app.session.library.as_ref().is_some_and(|l| l.on_disk)
+    desktop_picker(app) && app.session.library.as_ref().is_some_and(|l| l.on_disk)
 }
 
 mod run;
@@ -85,9 +87,9 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         "app.openLibrary" | "app.newLibrary" => app.services.pick_folder.is_some() && crate::panels::settings::can_switch_library(app).is_ok(),
         "file.addFolder" => app.services.pick_folder.is_some() && !crate::lightroom_import::is_running(app),
         "file.archiveLibrary" => desktop_library(app) && !app.session.activity.any_of(&["archive"]),
-        "file.backupLibrary" => app.services.backup_library.is_some(),
+        "file.backupLibrary" => app.services.backup_library.is_some() || (desktop_library(app) && !app.session.activity.any_of(&["archive"])),
         "app.openLogFolder" => app.services.reveal.is_some() && app.services.log_file.is_some(),
-        "file.restoreLibrary" => app.services.restore_library.is_some(),
+        "file.restoreLibrary" => app.services.restore_library.is_some() || (desktop_picker(app) && !app.session.activity.any_of(&["archive"])),
         "app.clearRecentLibraries" => !app.ui.settings.recent_libraries.is_empty(),
         "compare.swap" | "compare.makeSelect" | "compare.set" => app.ui.view == ViewMode::Compare,
         "slideshow.togglePause" | "slideshow.next" | "slideshow.previous" | "slideshow.end" => app.ui.slideshow.is_some(),

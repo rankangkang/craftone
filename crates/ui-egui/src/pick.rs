@@ -152,7 +152,7 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     app.pending_picks = waiting;
     for (p, paths) in answered {
         #[cfg(not(target_arch = "wasm32"))]
-        if p.command == "file.archiveLibrary" {
+        if matches!(p.command.as_str(), "file.archiveLibrary" | "file.backupLibrary" | "file.restoreLibrary") {
             if let Err(e) = crate::menus::archive::chosen(app, &p.params, &paths) {
                 app.toast_error(ctx, e);
             }

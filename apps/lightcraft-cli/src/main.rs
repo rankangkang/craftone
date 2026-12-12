@@ -121,6 +121,10 @@ USAGE:
   lightcraft-cli archive LIBRARY DESTINATION_FOLDER
       Create and verify an independent library with originals, XMP files and imported profiles.
       Print a JSON report with the new library path. The source library must be closed.
+  lightcraft-cli backup LIBRARY DESTINATION_FOLDER
+      Save a verified copy of a closed catalog, settings and imported profiles without originals.
+  lightcraft-cli restore BACKUP DESTINATION_FOLDER
+      Verify and restore a desktop backup into a new library. Originals stay at their saved paths.
   lightcraft-cli --version | --help
 ";
 
@@ -197,7 +201,7 @@ fn main() -> ExitCode {
         }
     }
     let r = match args.first().map(String::as_str) {
-        Some("archive") => archive_library(&args[1..]),
+        Some(mode @ ("archive" | "backup" | "restore")) => archive_library(mode, &args[1..]),
         Some("run") => run(&args[1..]),
         Some("mcp") => mcp(&args[1..]),
         Some("render") => render(&args[1..]),
@@ -572,16 +576,23 @@ fn run_step(b: &mut dyn Backend, s: &Step) -> Result<Value, String> {
     if direct { b.call(&s.id, s.params.clone()) } else { b.call("engine.execute", json!({"command": s.id, "params": s.params})) }
 }
 
-fn archive_library(args: &[String]) -> Result<(), String> {
+fn archive_library(mode: &str, args: &[String]) -> Result<(), String> {
     use lightcraft_engine::{
         activity::{Activity, Cancel},
-        library::archive::Archive,
+        library::archive::{Archive, restore},
     };
-    let [source, folder] = args else { return Err("Usage: lightcraft-cli archive LIBRARY DESTINATION_FOLDER".into()) };
-    let plan = Archive::from_disk(std::path::Path::new(source)).map_err(|e| e.to_string())?;
+    use std::path::Path;
+    let [source, folder] = args else { return Err(format!("Usage: lightcraft-cli {mode} SOURCE DESTINATION_FOLDER")) };
     let activity = Activity::default();
-    let guard = activity.start("archive", "Archiving library", Cancel::No);
-    let report = plan.run(std::path::Path::new(folder), &guard.handle()).map_err(|e| e.to_string())?;
+    let guard = activity.start("archive", "Copying library", Cancel::No);
+    let task = guard.handle();
+    let (path, out) = (Path::new(source), Path::new(folder));
+    let report = match mode {
+        "restore" => restore(path, out, &task),
+        "backup" => Archive::from_disk(path).and_then(|copy| copy.backup(out, &task)),
+        _ => Archive::from_disk(path).and_then(|copy| copy.run(out, &task)),
+    }
+    .map_err(|e| e.to_string())?;
     println!("{}", serde_json::to_string(&report).map_err(|e| e.to_string())?);
     Ok(())
 }

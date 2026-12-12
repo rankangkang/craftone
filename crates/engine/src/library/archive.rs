@@ -342,21 +342,35 @@ impl Archive {
         Ok(Self { catalog: s.catalog.clone(), prefs: s.prefs_file(), presets, view, library: lib.dir.clone() })
     }
 
-    pub fn run(mut self, parent: &Path, task: &TaskHandle) -> Result<ArchiveReport> {
+    /// An independent, immediately editable library.
+    pub fn run(self, parent: &Path, task: &TaskHandle) -> Result<ArchiveReport> {
+        self.write(parent, task, true)
+    }
+
+    /// The catalog and its settings only. External originals may be offline.
+    pub fn backup(self, parent: &Path, task: &TaskHandle) -> Result<ArchiveReport> {
+        self.write(parent, task, false)
+    }
+
+    fn write(mut self, parent: &Path, task: &TaskHandle, with_originals: bool) -> Result<ArchiveReport> {
         check(task)?;
         if parent.canonicalize()?.starts_with(self.library.canonicalize()?) {
             return Err(io::Error::other("Choose a destination outside the current library"));
         }
-        let mut stage = Stage::new(parent, "Archive", "Library")?;
+        let (label, leaf, format) =
+            if with_originals { ("Archive", "Library", "lightcraft-archive-v1") } else { ("Backup", "Backup", "lightcraft-backup-v1") };
+        let mut stage = Stage::new(parent, label, leaf)?;
         let mut files = Files::default();
-        files.originals(&mut self.catalog, &stage.destination, task)?;
-        self.prefs.smart_previews_dir = None;
-        let mut view: super::ViewFile = serde_json::from_slice(&self.view)?;
-        if matches!(view.source, crate::LibrarySource::Folder | crate::LibrarySource::LibraryFolder) {
-            view.source = crate::LibrarySource::All;
-            view.library_folder = None;
-            view.browse = None;
-            self.view = serde_json::to_vec_pretty(&view)?;
+        if with_originals {
+            files.originals(&mut self.catalog, &stage.destination, task)?;
+            self.prefs.smart_previews_dir = None;
+            let mut view: super::ViewFile = serde_json::from_slice(&self.view)?;
+            if matches!(view.source, crate::LibrarySource::Folder | crate::LibrarySource::LibraryFolder) {
+                view.source = crate::LibrarySource::All;
+                view.library_folder = None;
+                view.browse = None;
+                self.view = serde_json::to_vec_pretty(&view)?;
+            }
         }
         files.profiles(&mut self.prefs, &stage.destination)?;
         let originals = files.items.values().filter(|item| item.original).count();
@@ -369,8 +383,11 @@ impl Archive {
             entries.insert(name.into(), write_checked(&dir.join(name), bytes, task)?);
         }
         save_catalog(&self.catalog, dir, task, &mut entries)?;
+        if !with_originals {
+            restore::seal(dir, &mut entries)?;
+        }
         let bytes = entries.values().map(|e| e.size).sum();
-        let manifest = Manifest { format: "lightcraft-archive-v1".into(), files: entries };
+        let manifest = Manifest { format: format.into(), files: entries };
         write_checked(&dir.join("manifest.json"), &serde_json::to_vec_pretty(&manifest)?, task)?;
         stage.publish(task)?;
         Ok(ArchiveReport {
@@ -382,6 +399,9 @@ impl Archive {
         })
     }
 }
+
+mod restore;
+pub use restore::restore;
 
 #[cfg(test)]
 mod tests;

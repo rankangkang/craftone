@@ -122,3 +122,70 @@ fn cancelling_leaves_existing_destination_files_alone() {
     assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
     assert_eq!(fs::read_to_string(out.join("notes")).unwrap(), "keep");
 }
+
+#[test]
+fn backup_and_restore_work_offline_and_keep_the_source_editable() {
+    let sandbox = Sandbox::new("backup");
+    let mut s = sandbox.session();
+    let original_path = sandbox.photo("a", 73);
+    let id = import(&mut s, &original_path);
+    s.selection = Selection::single(id);
+    s.execute("develop.set", &json!({"control":"light.exposure","value":0.75})).unwrap();
+    let first = s.catalog.photo(id).unwrap().develop.clone();
+    let lut = sandbox.0.join("identity.cube");
+    let mut table = String::from("LUT_3D_SIZE 2\n");
+    for n in 0..8 {
+        table += &format!("{} {} {}\n", n & 1, (n >> 1) & 1, n >> 2);
+    }
+    fs::write(&lut, &table).unwrap();
+    s.lut_profiles.push(crate::cmd::lut_profiles::LutProfile {
+        id: "lut:temp-archive".into(),
+        name: "Identity".into(),
+        group: "Test".into(),
+        file: utf8(&lut).unwrap().into(),
+    });
+    let offline = sandbox.0.join("offline");
+    fs::rename(original_path.parent().unwrap(), &offline).unwrap();
+    let out = sandbox.0.join("output");
+    let guard = s.activity.start("archive", "Backup", Cancel::Yes);
+    let captured = Archive::capture(&s).unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":-1.25})).unwrap();
+    let backup = captured.backup(&out, &guard.handle()).unwrap();
+    assert!(!backup.path.join("Originals").exists() && !super::super::is_library(&backup.path));
+    fs::remove_file(lut).unwrap();
+    let moved = sandbox.0.join("moved");
+    fs::rename(&backup.path, &moved).unwrap();
+    let restored = restore(&moved, &out, &guard.handle()).unwrap();
+    let mut new = Session::new().with_fs();
+    new.open_library(&restored.path, false).unwrap();
+    assert_eq!(original(&new, id), original_path);
+    assert_eq!(new.catalog.photo(id).unwrap().develop, first);
+    assert_ne!(s.catalog.photo(id).unwrap().develop, first);
+    let profile = Path::new(&new.lut_profiles[0].file);
+    assert!(profile.starts_with(&restored.path));
+    assert_eq!(fs::read_to_string(profile).unwrap(), table);
+    assert!(moved.join("catalog.backup").is_file());
+}
+
+#[test]
+fn restore_rejects_altered_payloads_and_unlisted_paths_without_publishing() {
+    let sandbox = Sandbox::new("damaged");
+    let mut s = sandbox.session();
+    import(&mut s, &sandbox.photo("a", 11));
+    let guard = s.activity.start("archive", "Backup", Cancel::Yes);
+    let out = sandbox.0.join("output");
+    let backup = Archive::capture(&s).unwrap().backup(&out, &guard.handle()).unwrap().path;
+    let manifest = backup.join("manifest.json");
+    let mut files: Manifest = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let orig = fs::read(&manifest).unwrap();
+    files.files.insert("Profiles/../outside.cube".into(), Entry { size: 0, digest: String::new() });
+    fs::write(&manifest, serde_json::to_vec(&files).unwrap()).unwrap();
+    assert!(restore(&backup, &out, &guard.handle()).is_err());
+    fs::write(manifest, orig).unwrap();
+    let payload = backup.join("catalog.backup");
+    let mut bytes = fs::read(&payload).unwrap();
+    bytes.rotate_left(1);
+    fs::write(payload, bytes).unwrap();
+    assert!(restore(&backup, &out, &guard.handle()).is_err());
+    assert_eq!(fs::read_dir(out).unwrap().count(), 1);
+}

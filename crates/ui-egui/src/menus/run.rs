@@ -738,12 +738,16 @@ fn ui_commands_4(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
         "app.clearRecentLibraries" => crate::panels::settings::recent_libraries(app, &json!({"clear": true})),
         "app.displayProfile" => crate::panels::settings::display_profile(app, p),
         #[cfg(not(target_arch = "wasm32"))]
-        "file.archiveLibrary" => super::archive::start(app),
+        "file.archiveLibrary" => super::archive::start(app, id),
+        #[cfg(not(target_arch = "wasm32"))]
+        "file.backupLibrary" if app.services.backup_library.is_none() => super::archive::start(app, id),
+        #[cfg(not(target_arch = "wasm32"))]
+        "file.restoreLibrary" if app.services.restore_library.is_none() => super::archive::start(app, id),
         "file.backupLibrary" | "file.restoreLibrary" => {
             let action = if id == "file.backupLibrary" { app.services.backup_library.as_mut() } else { app.services.restore_library.as_mut() };
             match action {
                 Some(f) => f(&mut app.session),
-                None => Err("not available here: on the desktop the library is a folder; back it up with your other files".into()),
+                None => Err("No library backup service is available".into()),
             }
         }
         "view.filmstrip" => {
