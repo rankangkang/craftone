@@ -514,6 +514,9 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                     (Mode::RobustMean, "Robust mean"),
                     (Mode::Median, "Median"),
                     (Mode::Add, "Add"),
+                    (Mode::Lighten, "Lighten"),
+                    (Mode::Darken, "Darken"),
+                    (Mode::Screen, "Screen"),
                 ];
                 let label = methods.iter().find(|(mode, _)| *mode == opts.mode).map_or("Method", |(_, label)| *label);
                 let caption = ui.label(crate::i18n::tr("Method"));

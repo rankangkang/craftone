@@ -29,3 +29,7 @@ Use `median` to suppress moving objects when the background is visible in a majo
 ## Add
 
 Use `add` for additive multiple exposures. Each valid frame adds its linear values without averaging or clamping at white. The DNG encoder records its normalizing scale in the exposure metadata. Disable Auto Settings to assess the original brightness. Tests compare summed energy against the mean on signed and above-white channels.
+
+## Other blend modes
+
+`lighten` keeps each channel maximum, `darken` keeps the minimum and `screen` multiplies the remaining headroom of each input. Screen bounds the channels to the unit interval. The equations follow [W3C separable blend modes](https://www.w3.org/TR/compositing-1/#blendingseparable) applied here in linear light. Tests vary which frame supplies each channel and reverse the input order.

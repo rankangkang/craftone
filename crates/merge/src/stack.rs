@@ -14,6 +14,9 @@ pub enum Mode {
     RobustMean,
     Median,
     Add,
+    Lighten,
+    Darken,
+    Screen,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -162,7 +165,7 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
     let sample = options.mode.needs_samples();
     let mut frames = Vec::new();
     let span = if sample { 0.55 } else { 1.0 };
-    let blend = options.mode == Mode::Add;
+    let blend = matches!(options.mode, Mode::Add | Mode::Lighten | Mode::Darken | Mode::Screen);
     let mut weights = if sample || blend { Plane::new(0, 0) } else { contribution(options.mode, &frame.image, &vec![true; frame.image.data.len()]) };
     for i in 1..count {
         check(progress, span * i as f32 / count as f32, "Reading stack")?;
@@ -188,7 +191,12 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
             frame.image.data.par_iter_mut().enumerate().for_each(|(j, p)| {
                 if valid[j] {
                     for (a, b) in p.iter_mut().zip(img.data[j]) {
-                        *a += b;
+                        *a = match options.mode {
+                            Mode::Lighten => a.max(b),
+                            Mode::Darken => a.min(b),
+                            Mode::Screen => 1.0 - (1.0 - a.clamp(0.0, 1.0)) * (1.0 - b.clamp(0.0, 1.0)),
+                            _ => *a + b,
+                        };
                     }
                 }
             });
@@ -230,6 +238,23 @@ mod tests {
         .frame
         .image
         .get(1, 1)
+    }
+
+    #[test]
+    fn extrema_and_screen_are_channelwise_and_preserve_frame_order_independence() {
+        let mut colors = [[0.7, 0.5, 0.1], [0.0, 0.8, 0.6], [0.1, 0.0, 0.2]];
+        let upper = solid(Mode::Lighten, &colors);
+        let lower = solid(Mode::Darken, &colors);
+        let screened = solid(Mode::Screen, &colors);
+        colors.reverse();
+        let reversed = solid(Mode::Screen, &colors);
+        for c in 0..3 {
+            assert!(colors.iter().all(|p| lower[c] <= p[c] && upper[c] >= p[c]));
+            assert!(colors.iter().any(|p| p[c] == upper[c]) && colors.iter().any(|p| p[c] == lower[c]));
+            assert!(screened[c] > upper[c] && screened[c] < 1.0);
+            assert!((screened[c] - reversed[c]).abs() < 1e-6);
+        }
+        assert!(solid(Mode::Screen, &[[0.0; 3], colors[0]]).iter().zip(colors[0]).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 
     #[test]
