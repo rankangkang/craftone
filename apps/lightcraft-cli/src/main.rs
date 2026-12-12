@@ -87,6 +87,7 @@ USAGE:
       prints the result as JSON. hdr-batch merges each bracket set among the files (photos taken
       less than a second apart at different exposures), e.g. a whole folder. Options:
         --mode focus|mean|robustMean|median|add|lighten|darken|screen|starTrails (stack)
+        --dark-frame N   subtract the Nth source (1-based) before stacking
         --deghost none|low|medium|high   --no-align   --bracket N (HDR panorama)
         --projection auto|spherical|cylindrical|perspective   --boundary-warp 0..100
         --auto-crop   --fill-edges   --no-auto-settings
@@ -446,6 +447,9 @@ fn merge(args: &[String]) -> Result<(), String> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--dark-frame" if cmd == "merge.stack" => {
+                p.insert("darkFrame".into(), json!(take_value(args, &mut i, "--dark-frame")?.parse::<usize>().map_err(|e| e.to_string())?));
+            }
             "--mode" if cmd == "merge.stack" => {
                 p.insert("mode".into(), json!(take_value(args, &mut i, "--mode")?));
             }
@@ -487,6 +491,9 @@ fn merge(args: &[String]) -> Result<(), String> {
     let paths = expand_paths(&files);
     let r = s.execute("library.import", &json!({"paths": paths})).map_err(|e| e.to_string())?;
     let mut ids: Vec<u64> = r["imported"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+    if cmd == "merge.stack" && ids.len() != paths.len() {
+        return Err("A source is missing, invalid or duplicated. Verify the source order before stacking.".into());
+    }
     // keep the command line's order
     ids.sort_by_key(|id| {
         paths.iter().position(|f| {

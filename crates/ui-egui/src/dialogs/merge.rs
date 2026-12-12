@@ -26,6 +26,7 @@ pub struct MergeDialog {
     /// "merge.hdr" | "merge.panorama" | "merge.hdrPanorama".
     pub command: String,
     pub mode: lightcraft_engine::merge::stacking::Mode,
+    pub dark_frame: Option<usize>,
     pub align: bool,
     /// none | low | medium | high
     pub deghost: String,
@@ -46,6 +47,7 @@ impl Default for MergeDialog {
         MergeDialog {
             command: "merge.hdr".into(),
             mode: Default::default(),
+            dark_frame: None,
             align: true,
             deghost: "none".into(),
             show_overlay: false,
@@ -160,7 +162,7 @@ fn spawn(app: &LightcraftApp, options: &MergeDialog, ids: &[PhotoId], preview: b
 /// defaults; options that don't parse at all fall back to the defaults.
 pub fn last_options(app: &LightcraftApp, command: &str) -> MergeDialog {
     let saved = app.session.last_merge.get(command).and_then(|v| serde_json::from_value::<MergeDialog>(v.clone()).ok());
-    MergeDialog { command: command.into(), ..saved.unwrap_or_default() }
+    MergeDialog { command: command.into(), dark_frame: None, ..saved.unwrap_or_default() }
 }
 
 /// Open the merge dialog for the selection, with the options of the last merge of this kind.
@@ -534,6 +536,31 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                     })
                     .response
                     .labelled_by(caption.id);
+                let name = |i: usize| {
+                    app.merge
+                        .ids
+                        .get(i.saturating_sub(1))
+                        .and_then(|id| app.session.catalog.photo(*id))
+                        .map(|p| format!("{i} · {}", p.file_name))
+                        .unwrap_or_else(|| crate::i18n::tr("Missing source").to_string())
+                };
+                let caption = ui.label(crate::i18n::tr("Dark frame"));
+                crate::widgets::combo_box("darkFrame")
+                    .width(190.0)
+                    .selected_text(opts.dark_frame.map(name).unwrap_or_else(|| crate::i18n::tr("None").to_string()))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut opts.dark_frame, None, crate::i18n::tr("None"));
+                        for i in 1..=app.merge.ids.len() {
+                            ui.selectable_value(&mut opts.dark_frame, Some(i), name(i));
+                        }
+                    })
+                    .response
+                    .labelled_by(caption.id);
+                if opts.dark_frame.is_some() {
+                    ui.label(crate::i18n::tr(
+                        "Use the same camera, exposure time, ISO and sensor temperature. Serial numbers are checked when present.",
+                    ));
+                }
                 if opts.mode == Mode::StarTrails {
                     opts.align = false;
                     ui.label(crate::i18n::tr("Fixed camera · up to 2048 frames in grid order"));

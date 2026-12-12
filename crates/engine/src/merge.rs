@@ -143,20 +143,20 @@ impl MergeJob {
         let mut lens = Vec::new();
         let (image, color, orientation, metadata, baseline, samples, crop, mut info, ghost) = match &self.kind {
             MergeKind::Stack { options } => {
+                let memory_budget = merge_memory(crate::memory::total_ram()) as usize;
                 let load = |i: usize| {
                     let path = &self.sources[i].1;
                     let bytes = (self.read)(path).map_err(lightcraft_merge::MergeError::Decode)?;
                     let f = lightcraft_merge::load_frame_with(&bytes, self.preview, false, &crate::camera_preview::starting_colour_tags)?;
-                    if i == 0 {
-                        options.mode.check_memory(self.sources.len(), f.image.data.len(), merge_memory(crate::memory::total_ram()) as usize)?;
-                    }
+                    options.mode.check_memory(self.sources.len(), f.image.data.len(), memory_budget)?;
                     Ok(f)
                 };
                 let r = lightcraft_merge::stack::combine(self.sources.len(), options, load, &sub(0.0, 0.9)).map_err(err)?;
                 let f = r.frame;
                 lens = f.lens;
                 let unaligned = if options.align { r.alignments.iter().skip(1).filter(|a| a.model == "identity").count() } else { 0 };
-                let info = json!({"mode":options.mode, "reference":self.sources[0].0.0, "frames":r.alignments.len(), "unaligned":unaligned,
+                let info = json!({"mode":options.mode,"darkFrame":options.dark_frame,"cameraIdentityVerified":options.dark_frame.is_some() && f.metadata.serial_number.is_some(),
+                    "used":r.used.iter().map(|&i|self.sources[i].0.0).collect::<Vec<_>>(),"reference":self.sources[r.used[0]].0.0, "frames":r.alignments.len(), "unaligned":unaligned,
                     "alignment":r.alignments.iter().map(|a|json!({"model":a.model,"inliers":a.inliers,"rmsPx":a.rms})).collect::<Vec<_>>()});
                 (f.image, f.color, f.orientation, f.metadata, f.baseline_exposure, lightcraft_merge::DngSamples::Half, None, info, None)
             }
@@ -422,7 +422,9 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
                 .map(|a| a.as_bool().ok_or_else(|| bad("Expected a boolean for align".into())))
                 .transpose()?
                 .unwrap_or(mode != stacking::Mode::StarTrails);
-            MergeKind::Stack { options: lightcraft_merge::stack::Options { mode, align } }
+            let dark_frame =
+                serde_json::from_value(p.get("darkFrame").cloned().unwrap_or(Value::Null)).map_err(|e| bad(format!("darkFrame: {e}")))?;
+            MergeKind::Stack { options: stacking::Options { mode, align, dark_frame } }
         }
         "merge.hdr" => MergeKind::Hdr { hdr },
         "merge.panorama" => MergeKind::Panorama { pano },
@@ -452,6 +454,12 @@ impl Session {
         if sources.len() < kind.min_photos() {
             return Err(EngineError::Other(format!("select at least {} photos to merge", kind.min_photos())));
         }
+        if let MergeKind::Stack { options } = &kind {
+            if sources.len() != ids.len() {
+                return Err(EngineError::Other("Remove duplicate source IDs before stacking".into()));
+            }
+            options.light_indices(sources.len()).map_err(|e| EngineError::Other(e.to_string()))?;
+        }
         let read: ByteReader = match &self.media.file_bytes {
             Some(r) => r.clone(),
             None => Arc::new(|path: &str| std::fs::read(path).map_err(|e| format!("{path}: {e}"))),
@@ -462,7 +470,11 @@ impl Session {
     /// Write a finished (non-preview) merge next to its first source, import it, select it and
     /// apply Auto Settings / the auto crop. Returns `{id, path, …info}`.
     pub fn finish_merge(&mut self, job: &MergeJob, out: MergeOutput) -> Result<Value> {
-        let first = &job.sources.first().ok_or_else(|| EngineError::Other("nothing merged".into()))?.1;
+        let first_idx = match &job.kind {
+            MergeKind::Stack { options } => options.light_indices(job.sources.len()).map_err(|e| EngineError::Other(e.to_string()))?[0],
+            _ => 0,
+        };
+        let first = &job.sources.get(first_idx).ok_or_else(|| EngineError::Other("nothing merged".into()))?.1;
         let output_hash = lightcraft_preview::hash_bytes(&out.dng).to_string();
         // Import deduplicates by content. Reuse an existing merge only while its live source has
         // matching bytes; stale, missing or deleted rows fail before another file is published.

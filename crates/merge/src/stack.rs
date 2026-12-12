@@ -27,11 +27,14 @@ pub const MAX_TRAIL_FRAMES: usize = 2048;
 pub struct Options {
     pub mode: Mode,
     pub align: bool,
+    /// One-based source position. The dark frame never votes.
+    pub dark_frame: Option<usize>,
 }
 
 pub struct Stack {
     pub frame: Frame,
     pub alignments: Vec<align::Alignment>,
+    pub used: Vec<usize>,
 }
 
 fn validate(frame: &Frame) -> Result<()> {
@@ -155,22 +158,66 @@ fn contribution(mode: Mode, image: &Rgb32f, valid: &[bool]) -> Plane {
     }
 }
 
+fn calibrate(image: &mut Frame, dark: &Frame) -> Result<()> {
+    let m = &image.metadata;
+    let d = &dark.metadata;
+    let model = m.model.as_deref().is_some_and(|s| !s.trim().is_empty()) && m.model == d.model && m.make == d.make;
+    let shutter = m.exposure_time.zip(d.exposure_time).is_some_and(|(x, y)| x > 0.0 && y > 0.0 && (x / y - 1.0).abs() < 0.001);
+    if !compatible(image, dark) || !model || m.serial_number != d.serial_number || !shutter || m.iso.unwrap_or(0) == 0 || m.iso != d.iso {
+        return Err(MergeError::Mismatch(
+            "Dark calibration requires matching camera, size, orientation, color, ISO and exposure time with metadata".into(),
+        ));
+    }
+    image.image.data.par_iter_mut().zip(&dark.image.data).for_each(|(light, black)| {
+        for (p, b) in light.iter_mut().zip(black) {
+            *p -= b.max(0.0);
+        }
+    });
+    Ok(())
+}
+
+impl Options {
+    pub fn light_indices(&self, total: usize) -> Result<Vec<usize>> {
+        if self.dark_frame.is_some_and(|i| i == 0 || i > total) {
+            return Err(MergeError::Mismatch("Select a dark frame in the source list".into()));
+        }
+        let count = total - usize::from(self.dark_frame.is_some());
+        if self.mode == Mode::StarTrails {
+            if self.align {
+                return Err(MergeError::Mismatch("Turn off alignment to preserve star motion".into()));
+            }
+            if count > MAX_TRAIL_FRAMES {
+                return Err(MergeError::Mismatch(format!("Use at most {MAX_TRAIL_FRAMES} star trail frames")));
+            }
+        }
+        let minimum = if self.mode == Mode::RobustMean { 3 } else { 2 };
+        if count < minimum {
+            return Err(MergeError::TooFew(count, minimum));
+        }
+        Ok((0..total).filter(|i| self.dark_frame != Some(i + 1)).collect())
+    }
+}
+
 pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> Result<Frame>, progress: &Progress) -> Result<Stack> {
-    if options.mode == Mode::StarTrails {
-        if options.align {
-            return Err(MergeError::Mismatch("Turn off alignment to preserve star motion".into()));
-        }
-        if count > MAX_TRAIL_FRAMES {
-            return Err(MergeError::Mismatch(format!("Use at most {MAX_TRAIL_FRAMES} star trail frames")));
-        }
-    }
-    let minimum = if options.mode == Mode::RobustMean { 3 } else { 2 };
-    if count < minimum {
-        return Err(MergeError::TooFew(count, minimum));
-    }
+    let used = options.light_indices(count)?;
+    let count = used.len();
     check(progress, 0.0, "Reading reference")?;
-    let mut frame = load(0)?;
-    validate(&frame)?;
+    let dark = if let Some(n) = options.dark_frame {
+        let d = load(n - 1)?;
+        validate(&d)?;
+        Some(d)
+    } else {
+        None
+    };
+    let mut read = |index| -> Result<Frame> {
+        let mut f = load(index)?;
+        validate(&f)?;
+        if let Some(d) = &dark {
+            calibrate(&mut f, d)?;
+        }
+        Ok(f)
+    };
+    let mut frame = read(used[0])?;
     let reference = options.align.then(|| describe(&frame.image).0);
     let mut alignments = vec![align::Alignment::identity()];
     let sample = options.mode.needs_samples();
@@ -182,12 +229,11 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
     } else {
         contribution(options.mode, &frame.image, &vec![true; frame.image.data.len()])
     };
-    for i in 1..count {
+    for (i, &index) in used.iter().enumerate().skip(1) {
         check(progress, span * i as f32 / count as f32, "Reading stack")?;
-        let next = load(i)?;
-        validate(&next)?;
+        let next = read(index)?;
         if !compatible(&frame, &next) {
-            return Err(MergeError::Mismatch(format!("Photo {} differs in size, orientation or color space", i + 1)));
+            return Err(MergeError::Mismatch(format!("Photo {} differs in size, orientation or color space", index + 1)));
         }
         let a = if let Some(r) = &reference {
             let (f, s) = describe(&next.image);
@@ -243,7 +289,7 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
         frame.color.set_as_shot_multipliers(wb);
     }
     check(progress, 1.0, "Finishing stack")?;
-    Ok(Stack { frame, alignments })
+    Ok(Stack { frame, alignments, used })
 }
 
 #[cfg(test)]
@@ -253,7 +299,7 @@ mod tests {
     fn solid(mode: Mode, colors: &[[f32; 3]]) -> [f32; 3] {
         combine(
             colors.len(),
-            &Options { mode, align: false },
+            &Options { mode, align: false, ..Default::default() },
             |i| Ok(Frame::from_linear_rec2020(Rgb32f::from_fn(4, 4, |_, _| colors[i]), None)),
             &crate::no_progress,
         )
@@ -264,9 +310,53 @@ mod tests {
     }
 
     #[test]
+    fn subtracts_dark_in_sensor_coordinates_and_refuses_mismatched_or_unknown_capture() {
+        let options = Options { mode: Mode::Mean, dark_frame: Some(1), ..Default::default() };
+        let source = |i: usize| {
+            let mut frame = Frame::from_linear_rec2020(
+                Rgb32f::from_fn(8, 8, |x, y| {
+                    let hot = if (x, y) == (3, 4) { 0.6 } else { 0.0 };
+                    [hot + 0.1 * i as f32; 3]
+                }),
+                None,
+            );
+            frame.metadata.model = Some("Test sensor".into());
+            frame.metadata.serial_number = Some("synthetic".into());
+            frame.metadata.iso = Some(800);
+            frame.metadata.exposure_time = Some(30.0);
+            frame
+        };
+        let calibrated = combine(3, &options, |i| Ok(source(i)), &crate::no_progress).unwrap();
+        let img = &calibrated.frame.image;
+        assert_eq!(calibrated.used, [1, 2]);
+        assert!((img.get(3, 4)[1] - img.get(4, 4)[1]).abs() < 1e-6);
+        assert!((img.get(3, 4)[1] - 0.15).abs() < 1e-6);
+        for kind in 0..4 {
+            let invalid = combine(
+                3,
+                &options,
+                |i| {
+                    let mut f = source(i);
+                    if i == 2 {
+                        match kind {
+                            0 => f.metadata.iso = None,
+                            1 => f.metadata.serial_number = Some("second test sensor".into()),
+                            2 => f.metadata.exposure_time = Some(2.0),
+                            _ => f.metadata.iso = Some(100),
+                        }
+                    }
+                    Ok(f)
+                },
+                &crate::no_progress,
+            );
+            assert!(matches!(invalid, Err(MergeError::Mismatch(_))));
+        }
+    }
+
+    #[test]
     fn trails_retain_the_brightest_color_across_a_long_ordered_series() {
         let mut loaded = 0;
-        let trails = Options { mode: Mode::StarTrails, align: false };
+        let trails = Options { mode: Mode::StarTrails, align: false, ..Default::default() };
         let star = [0.4, 0.9, 0.6];
         let background = [0.6, 0.01, 0.02];
         let image = combine(
@@ -324,7 +414,7 @@ mod tests {
         let stack = |n| {
             combine(
                 n,
-                &Options { mode: Mode::Median, align: false },
+                &Options { mode: Mode::Median, align: false, ..Default::default() },
                 |i| {
                     Ok(Frame::from_linear_rec2020(
                         Rgb32f::from_fn(12, 8, |x, y| [if x == i { 1.0 } else { 0.1 * y as f32 }, [0.9, 0.3, 0.4, 0.1][i], 0.0]),
@@ -350,7 +440,7 @@ mod tests {
         let levels = [0.58, 0.50, 0.50, 0.55, 0.52, 0.51, 0.01, 5.0];
         let result = combine(
             levels.len(),
-            &Options { mode: Mode::RobustMean, align: false },
+            &Options { mode: Mode::RobustMean, align: false, ..Default::default() },
             |i| Ok(Frame::from_linear_rec2020(Rgb32f::from_fn(8, 8, |_, _| [levels[i], if i == 3 { 10.0 } else { 0.25 }, 0.0]), None)),
             &crate::no_progress,
         )
@@ -367,7 +457,7 @@ mod tests {
         let base = |x: usize| if x.is_multiple_of(2) { 0.1 } else { 1.5 };
         let result = combine(
             4,
-            &Options { mode: Mode::Mean, align: false },
+            &Options { mode: Mode::Mean, align: false, ..Default::default() },
             |i| Ok(Frame::from_linear_rec2020(Rgb32f::from_fn(24, 16, |x, y| [base(x) + [-0.2, 0.4, 0.1, -0.3][(x + y + i) % 4]; 3]), None)),
             &crate::no_progress,
         )

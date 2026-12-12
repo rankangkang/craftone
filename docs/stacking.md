@@ -39,3 +39,11 @@ Use `add` for additive multiple exposures. Each valid frame adds its linear valu
 Use `starTrails` for 2 to 2048 exposures from a fixed camera. The desktop starts in grid order, with any hidden selections at the end. The CLI follows its argument order. Sort chronologically first. Alignment is off because [apparent movement across the sky](https://www.nikonusa.com/learn-and-explore/c/tips-and-techniques/photographing-the-night-sky-star-trails) is the desired signal. The brightest sample at each position supplies all three channels together. Foreground lights and aircraft also accumulate.
 
 A generated 2048-frame series checks sequential reading through the last frame, preservation of star color and a stationary background. The resolution is deliberately small. This exercises the frame limit, without establishing throughput for full-size files.
+
+## Dark calibration
+
+Include one lens-capped exposure in the selection and choose it under **Dark frame**. For automation, `darkFrame` is its one-based position in the source list. The CLI takes `--dark-frame N`. This selection is cleared when starting a new stack. Use at least two additional light frames, or three for robust mean.
+
+The dark image is subtracted in linear, unturned coordinates before alignment. It does not participate in fusion. In camera files this operates on decoded RGB after demosaicing. It is intended to suppress recurring hot pixels. Noise in a single dark propagates to the result. Use the same body at a [similar sensor temperature and exposure](https://instrumentation.tamu.edu/media/files/manuals/SBIG_STF8300_UserManual.pdf). Matching camera model, exposure time, ISO and frame geometry are required. Serial numbers must agree when recorded. Without a serial number it is up to the photographer to confirm the body. Sensor temperature and light leaks cannot be verified automatically.
+
+Tests use original synthetic linear frames with an injected hot pixel. Mismatches in sensitivity, exposure and body identity are also tested.
