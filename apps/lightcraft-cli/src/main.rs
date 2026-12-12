@@ -5,7 +5,7 @@
 //! lightcraft-cli mcp [--connect [ADDR]] [--demo] [--compact] [FILES/FOLDERS…]
 //! lightcraft-cli render <in> -o <out> [--set control=value]… [--settings FILE.json|FILE.lcpreset] [--preset ID] [--size N] [--quality Q]
 //! lightcraft-cli snapshot [--library DIR | --demo] [--script FILE.jsonl] [-o OUT.png] [--size WxH] [--scale S] [FILES…]
-//! lightcraft-cli merge hdr|panorama|hdr-panorama|hdr-batch [OPTIONS] FILES…
+//! lightcraft-cli merge stack|hdr|panorama|hdr-panorama|hdr-batch [OPTIONS] FILES…
 //! lightcraft-cli synth-merge hdr|panorama -o DIR
 //! lightcraft-cli denoise-serve [--model ID] [--models DIR] [--listen ADDR] [--token-env VAR] [--run-on auto|gpu|cpu]
 //! lightcraft-cli commands [--json]
@@ -82,10 +82,11 @@ USAGE:
         -o, --output OUT  PNG path (a final screenshot is written here if the script took none)
         --size WxH        window size in points (default 1600x1000)
         --scale S         pixels per point (default 1)
-  lightcraft-cli merge hdr|panorama|hdr-panorama|hdr-batch [OPTIONS] FILES…
-      Photo Merge: writes <first>-HDR.dng / -Pano.dng / -HDR-Pano.dng next to the first file and
+  lightcraft-cli merge stack|hdr|panorama|hdr-panorama|hdr-batch [OPTIONS] FILES…
+      Photo Merge: writes <first>-Stack.dng / -HDR.dng / -Pano.dng / -HDR-Pano.dng next to the first file and
       prints the result as JSON. hdr-batch merges each bracket set among the files (photos taken
       less than a second apart at different exposures), e.g. a whole folder. Options:
+        --mode focus (stack)
         --deghost none|low|medium|high   --no-align   --bracket N (HDR panorama)
         --projection auto|spherical|cylindrical|perspective   --boundary-warp 0..100
         --auto-crop   --fill-edges   --no-auto-settings
@@ -433,17 +434,21 @@ fn mcp(args: &[String]) -> Result<(), String> {
 
 fn merge(args: &[String]) -> Result<(), String> {
     let cmd = match args.first().map(String::as_str) {
+        Some("stack") => "merge.stack",
         Some("hdr") => "merge.hdr",
         Some("panorama" | "pano") => "merge.panorama",
         Some("hdr-panorama") => "merge.hdrPanorama",
         Some("hdr-batch") => "merge.hdrBatch",
-        _ => return Err("merge: expected hdr, panorama, hdr-panorama or hdr-batch".into()),
+        _ => return Err("merge: expected stack, hdr, panorama, hdr-panorama or hdr-batch".into()),
     };
     let mut p = serde_json::Map::new();
     let mut files = Vec::new();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--mode" if cmd == "merge.stack" => {
+                p.insert("mode".into(), json!(take_value(args, &mut i, "--mode")?));
+            }
             "--deghost" => {
                 p.insert("deghost".into(), json!(take_value(args, &mut i, "--deghost")?));
             }

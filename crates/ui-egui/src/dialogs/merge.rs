@@ -25,6 +25,7 @@ use crate::LightcraftApp;
 pub struct MergeDialog {
     /// "merge.hdr" | "merge.panorama" | "merge.hdrPanorama".
     pub command: String,
+    pub mode: lightcraft_engine::merge::stacking::Mode,
     pub align: bool,
     /// none | low | medium | high
     pub deghost: String,
@@ -44,6 +45,7 @@ impl Default for MergeDialog {
     fn default() -> Self {
         MergeDialog {
             command: "merge.hdr".into(),
+            mode: Default::default(),
             align: true,
             deghost: "none".into(),
             show_overlay: false,
@@ -64,16 +66,17 @@ impl MergeDialog {
     }
     pub fn title(&self) -> &'static str {
         match self.command.as_str() {
+            "merge.stack" => "Image Stack Preview",
             "merge.panorama" => "Panorama Merge Preview",
             "merge.hdrPanorama" => "HDR Panorama Merge Preview",
             _ => "HDR Merge Preview",
         }
     }
     pub fn is_hdr(&self) -> bool {
-        self.command != "merge.panorama"
+        matches!(self.command.as_str(), "merge.hdr" | "merge.hdrPanorama")
     }
     pub fn is_pano(&self) -> bool {
-        self.command != "merge.hdr"
+        matches!(self.command.as_str(), "merge.panorama" | "merge.hdrPanorama")
     }
     pub fn params(&self) -> Value {
         serde_json::to_value(self).unwrap_or_default()
@@ -305,7 +308,9 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
         match t.rx.try_recv() {
             Ok(r) => {
                 let Some(t) = app.merge.final_task.take() else { return };
-                let what = crate::i18n::tr(if t.options.command == "merge.panorama" {
+                let what = crate::i18n::tr(if t.options.command == "merge.stack" {
+                    "Image stack"
+                } else if t.options.command == "merge.panorama" {
                     "Panorama"
                 } else if t.options.command == "merge.hdrPanorama" {
                     "HDR panorama"
@@ -352,6 +357,9 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
 /// The message for a finished merge (`what`: "Panorama", …; `info`: its result): a panorama
 /// smaller than its photos' resolution says why (issue #1455).
 fn added_message(what: &str, info: &Value) -> String {
+    if info["unaligned"].as_u64().unwrap_or_default() > 0 {
+        return crate::i18n::tr_format!("Image stack added with {} unaligned frames", info["unaligned"]);
+    }
     let size = |k: &str| info[k].as_f64().map(|mp| format!("{mp:.0} MP"));
     match (info["limit"].as_str(), size("megapixels"), size("nativeMegapixels")) {
         (Some("memory"), Some(mp), Some(full)) => crate::i18n::tr_format!(
@@ -456,7 +464,13 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
             }
             let info = app.merge.preview.as_ref().map(|p| p.3.clone());
             if let Some(info) = info {
-                let txt = if opts.is_pano() {
+                let txt = if opts.command == "merge.stack" {
+                    if info["unaligned"].as_u64().unwrap_or_default() > 0 {
+                        crate::i18n::tr_format!("{} frames kept at their original position because alignment failed", info["unaligned"])
+                    } else {
+                        crate::i18n::tr_format!("{} frames", info["frames"])
+                    }
+                } else if opts.is_pano() {
                     crate::i18n::tr_format!(
                         "{} photos · {} · {:.0}° × {:.0}°",
                         info["used"].as_array().map_or(0, Vec::len),
@@ -491,6 +505,10 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                 ui.checkbox(&mut opts.fill_edges, crate::i18n::tr("Fill Edges"));
                 ui.checkbox(&mut opts.auto_crop, crate::i18n::tr("Auto Crop"));
                 ui.add_space(4.0);
+            }
+            if opts.command == "merge.stack" {
+                ui.label(crate::i18n::tr("Focus stacking"));
+                ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));
             }
             if opts.is_hdr() {
                 ui.checkbox(&mut opts.align, crate::i18n::tr("Auto Align"));

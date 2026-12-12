@@ -13,6 +13,7 @@ use std::sync::Arc;
 use lightcraft_catalog::{PhotoId, Source};
 use lightcraft_develop::DevelopSettings;
 use lightcraft_merge::pano::MAX_MEGAPIXELS;
+pub use lightcraft_merge::stack as stacking;
 use lightcraft_merge::{Deghost, Frame, HdrOptions, PanoOptions, Projection};
 use lightcraft_pipeline::{Quality, RenderRequest, SourceInfo};
 use lightcraft_raster::{Rgb32f, Rgba8};
@@ -31,6 +32,9 @@ pub const PREVIEW_EDGE: usize = 1024;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum MergeKind {
+    Stack {
+        options: lightcraft_merge::stack::Options,
+    },
     Hdr {
         hdr: HdrOptions,
     },
@@ -48,6 +52,7 @@ pub enum MergeKind {
 impl MergeKind {
     fn suffix(&self) -> &'static str {
         match self {
+            MergeKind::Stack { .. } => "Stack",
             MergeKind::Hdr { .. } => "HDR",
             MergeKind::Panorama { .. } => "Pano",
             MergeKind::HdrPanorama { .. } => "HDR-Pano",
@@ -136,6 +141,20 @@ impl MergeJob {
         // the reference frame's lens corrections (HDR); panoramas carry none
         let mut lens = Vec::new();
         let (image, color, orientation, metadata, baseline, samples, crop, mut info, ghost) = match &self.kind {
+            MergeKind::Stack { options } => {
+                let load = |i: usize| {
+                    let path = &self.sources[i].1;
+                    let bytes = (self.read)(path).map_err(lightcraft_merge::MergeError::Decode)?;
+                    lightcraft_merge::load_frame_with(&bytes, self.preview, false, &crate::camera_preview::starting_colour_tags)
+                };
+                let r = lightcraft_merge::stack::combine(self.sources.len(), options, load, &sub(0.0, 0.9)).map_err(err)?;
+                let f = r.frame;
+                lens = f.lens;
+                let unaligned = if options.align { r.alignments.iter().skip(1).filter(|a| a.model == "identity").count() } else { 0 };
+                let info = json!({"mode":options.mode, "reference":self.sources[0].0.0, "frames":r.alignments.len(), "unaligned":unaligned,
+                    "alignment":r.alignments.iter().map(|a|json!({"model":a.model,"inliers":a.inliers,"rmsPx":a.rms})).collect::<Vec<_>>()});
+                (f.image, f.color, f.orientation, f.metadata, f.baseline_exposure, lightcraft_merge::DngSamples::Half, None, info, None)
+            }
             MergeKind::Hdr { hdr } => {
                 let frames = self.load(false, progress, (0.0, 0.3))?;
                 let p = sub(0.3, 0.9);
@@ -391,6 +410,11 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
         max_megapixels: p.get("maxMegapixels").and_then(Value::as_f64).filter(|v| *v > 0.0).unwrap_or(MAX_MEGAPIXELS).min(MAX_MEGAPIXELS),
     };
     let kind = match id {
+        "merge.stack" => {
+            let mode = serde_json::from_value(p.get("mode").cloned().unwrap_or(json!("focus"))).map_err(|e| bad(format!("mode: {e}")))?;
+            let align = p.get("align").map(|a| a.as_bool().ok_or_else(|| bad("Expected a boolean for align".into()))).transpose()?.unwrap_or(true);
+            MergeKind::Stack { options: lightcraft_merge::stack::Options { mode, align } }
+        }
         "merge.hdr" => MergeKind::Hdr { hdr },
         "merge.panorama" => MergeKind::Panorama { pano },
         _ => MergeKind::HdrPanorama { hdr, pano, bracket: p.get("bracket").and_then(Value::as_u64).unwrap_or(0) as usize },

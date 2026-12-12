@@ -1,0 +1,13 @@
+# Image stacking
+
+Select photos in the library, then choose **Photo → Photo Merge → Image Stack…**. Use matching image dimensions, orientation and color space. For raw photos, use the same camera. Starting from source files avoids applying nonlinear develop settings before fusion. Order matters. The first frame establishes the geometry, lens tags and color metadata. The application reports frames it could not register and retains those at their original position. Turn off **Auto Align** for fixed framing.
+
+Run `lightcraft-cli merge stack --mode focus --preview check.png near.dng far.dng` for a preview. Omit `--preview check.png` to write and import the master next to the first source. Automation uses `merge.stack` with an ordered `ids` array, `mode`, optional `align`, `preview`, `previewPath`, `autoSettings` and `stack` (grouping in the catalog). The normal preview uses frames up to 1024 pixels on the long edge. Inspect the full result before delivery.
+
+## Focus
+
+Use a sequence of the same scene focused at different depths with matching exposure. Feature matching and a robust fit select a translation, similarity or projective transform. The warp is evaluated at output resolution. The method can correct moderate scale changes. Parallax, subject movement, noise and transparency can still cause doubled edges.
+
+The local focus measure follows the [modified Laplacian](https://www1.cs.columbia.edu/CAVE/publications/pdfs/Nayar_CVPR92.pdf). We pool horizontal and vertical responses on square-root luminance at two scales, smooth the evidence and apply a steep continuous weight to the original linear samples. Warped-out pixels never vote. Flat areas blend across frames. Only the running image, weights, descriptor and current frame with scratch buffers are needed.
+
+Tests use original procedural stripe patterns and shifted views generated with LightCraft's own scene generator. These establish behavior on controlled inputs. Real focus series with fine foreground strands and focus breathing still need visual review.

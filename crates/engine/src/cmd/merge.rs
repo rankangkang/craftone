@@ -63,6 +63,15 @@ fn run_batch(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
+            "merge.stack",
+            "Image Stack",
+            [],
+            None,
+            "{ids?, mode=focus, align=true, autoSettings=true, stack=false, preview=false, previewPath?}",
+            can_merge,
+            |s, p| run(s, "merge.stack", p)
+        ),
+        cmd!(
             "merge.hdr",
             "HDR Merge",
             [],

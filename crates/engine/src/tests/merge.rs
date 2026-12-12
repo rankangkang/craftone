@@ -310,3 +310,26 @@ fn a_photo_named_twice_is_merged_once() {
     assert_eq!(job.sources.iter().map(|(p, _)| p.0).collect::<Vec<_>>(), vec![a, b]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stack_registers_offset_frames_and_previews_before_publishing() {
+    let dir = temp_dir("focus");
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(480, 320, &[0.0, 0.0]).unwrap().into_iter().enumerate() {
+        let p = dir.join(format!("stack-{i}.dng"));
+        std::fs::write(&p, bytes).unwrap();
+        paths.push(p.to_string_lossy().to_string());
+    }
+    let mut s = Session::new().with_fs();
+    let ids = import(&mut s, paths);
+    let preview = s.execute("merge.stack", &json!({"ids":ids,"preview":true})).unwrap();
+    assert!(preview["alignment"][1]["inliers"].as_u64().unwrap() > 0, "{preview}");
+    assert_eq!(s.catalog.photos().count(), ids.len());
+    let result = s.execute("merge.stack", &json!({"ids":ids,"mode":"focus","autoSettings":false})).unwrap();
+    let bytes = std::fs::read(result["path"].as_str().unwrap()).unwrap();
+    let image = lightcraft_merge::load_frame(&bytes, None, false).unwrap();
+    assert_eq!((image.width(), image.height()), (480, 320));
+    assert!(image.image.data.iter().all(|p| p.iter().all(|c| c.is_finite())));
+    assert!(s.execute("merge.stack", &json!({"ids":ids,"mode":"typo"})).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
