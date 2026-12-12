@@ -86,7 +86,7 @@ USAGE:
       Photo Merge: writes <first>-Stack.dng / -HDR.dng / -Pano.dng / -HDR-Pano.dng next to the first file and
       prints the result as JSON. hdr-batch merges each bracket set among the files (photos taken
       less than a second apart at different exposures), e.g. a whole folder. Options:
-        --mode focus|mean|robustMean (stack)
+        --mode focus|mean|robustMean|median (stack)
         --deghost none|low|medium|high   --no-align   --bracket N (HDR panorama)
         --projection auto|spherical|cylindrical|perspective   --boundary-warp 0..100
         --auto-crop   --fill-edges   --no-auto-settings

@@ -12,6 +12,7 @@ pub enum Mode {
     Focus,
     Mean,
     RobustMean,
+    Median,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -84,7 +85,7 @@ fn focus(image: &Rgb32f, valid: &[bool]) -> Plane {
 
 impl Mode {
     pub fn needs_samples(self) -> bool {
-        matches!(self, Self::RobustMean)
+        matches!(self, Self::RobustMean | Self::Median)
     }
 
     pub fn check_memory(self, count: usize, pixels: usize, budget: usize) -> Result<()> {
@@ -117,13 +118,13 @@ fn robust_mean(values: &mut [f32], scratch: &mut Vec<f32>) -> f32 {
     if n == 0 { center } else { (sum / n as f64) as f32 }
 }
 
-fn reduce(image: &mut Rgb32f, frames: &[(Rgb32f, Vec<bool>)], progress: &Progress) -> Result<()> {
+fn reduce(mode: Mode, image: &mut Rgb32f, frames: &[(Rgb32f, Vec<bool>)], progress: &Progress) -> Result<()> {
     let n = image.data.len();
     // Keep the source order statistic buffers on each worker and check
     // cancellation between bands. Do not allocate scratch for each pixel.
     let band = image.width * 64;
     for (k, rows) in image.data.chunks_mut(band).enumerate() {
-        check(progress, 0.55 + 0.45 * ((k * band) as f32 / n as f32), "Rejecting outliers")?;
+        check(progress, 0.55 + 0.45 * ((k * band) as f32 / n as f32), if mode == Mode::Median { "Finding median" } else { "Rejecting outliers" })?;
         rows.par_iter_mut().enumerate().for_each_init(
             || (Vec::new(), Vec::new()),
             |(v, scratch), (j, p)| {
@@ -132,7 +133,7 @@ fn reduce(image: &mut Rgb32f, frames: &[(Rgb32f, Vec<bool>)], progress: &Progres
                     v.clear();
                     v.push(*out);
                     v.extend(frames.iter().filter(|(_, valid)| valid[i]).map(|(img, _)| img.data[i][c]));
-                    *out = robust_mean(v, scratch);
+                    *out = if mode == Mode::Median { median(v) } else { robust_mean(v, scratch) };
                 }
             },
         );
@@ -143,7 +144,9 @@ fn reduce(image: &mut Rgb32f, frames: &[(Rgb32f, Vec<bool>)], progress: &Progres
 fn contribution(mode: Mode, image: &Rgb32f, valid: &[bool]) -> Plane {
     match mode {
         Mode::Focus => focus(image, valid),
-        Mode::Mean | Mode::RobustMean => Plane::from_fn(image.width, image.height, |x, y| if valid[y * image.width + x] { 1.0 } else { 0.0 }),
+        Mode::Mean | Mode::RobustMean | Mode::Median => {
+            Plane::from_fn(image.width, image.height, |x, y| if valid[y * image.width + x] { 1.0 } else { 0.0 })
+        }
     }
 }
 
@@ -192,7 +195,7 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
         });
     }
     if sample {
-        reduce(&mut frame.image, &frames, progress)?;
+        reduce(options.mode, &mut frame.image, &frames, progress)?;
     }
     if let Some(wb) = frame.wb_multipliers {
         frame.color.set_as_shot_multipliers(wb);
@@ -204,6 +207,32 @@ pub fn combine(count: usize, options: &Options, mut load: impl FnMut(usize) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn median_removes_a_moving_object_and_centers_an_even_sample() {
+        let stack = |n| {
+            combine(
+                n,
+                &Options { mode: Mode::Median, align: false },
+                |i| {
+                    Ok(Frame::from_linear_rec2020(
+                        Rgb32f::from_fn(12, 8, |x, y| [if x == i { 1.0 } else { 0.1 * y as f32 }, [0.9, 0.3, 0.4, 0.1][i], 0.0]),
+                        None,
+                    ))
+                },
+                &crate::no_progress,
+            )
+            .unwrap()
+            .frame
+            .image
+        };
+        let odd = stack(3);
+        let even = stack(4);
+        for x in 0..4 {
+            assert!((odd.get(x, 2)[0] - 0.2).abs() < 1e-6);
+            assert!((even.get(x, 3)[1] - (0.3 + 0.4) * 0.5).abs() < 1e-6);
+        }
+    }
 
     #[test]
     fn robust_mean_excludes_impulses_on_either_side_and_averages_the_rest() {

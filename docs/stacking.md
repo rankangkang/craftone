@@ -21,3 +21,7 @@ Use `mean` with frames at the same exposure to reduce independent noise. A runni
 Use `robustMean` with at least three frames. For each channel and pixel, find the median, estimate the noise scale from the [median absolute deviation](https://docs.astropy.org/en/latest/api/astropy.stats.mad_std.html) and average samples within three estimated standard deviations. A small tolerance handles repeated values. With fewer than three valid samples along the edge, use their midpoint. This works best when outliers are rare. Tests add high and low impulses to an asymmetric sample and one isolated channel spike.
 
 This mode retains aligned samples. The engine checks estimated working memory against the merge budget after decoding the reference, before loading the rest. A preview may fit where a full-size stack cannot.
+
+## Median
+
+Use `median` to suppress moving objects when the background is visible in a majority of frames. Each pixel and channel uses the middle value among valid samples, averaging the central pair for even counts. This mode has the same memory check as robust mean. Tests move a bright column across a stationary gradient and check odd and even input counts.
