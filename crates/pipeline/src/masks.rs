@@ -173,6 +173,11 @@ fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Shared between the luminance-range renderer and the highlight preview.
+pub(crate) fn luminance_alpha(level: f32, lo: f32, hi: f32, lf: f32, hf: f32) -> f32 {
+    smooth(lo - lf.max(1e-3), lo, level) * (1. - smooth(hi, hi + hf.max(1e-3), level))
+}
+
 /// The visible masks with components, evaluated in order (`mattes`: the source's, see [`Mattes`]).
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate(masks: &[Mask], frame: &Frame, w: usize, h: usize, img: &Rgb32f, log_l: &Plane, ev: f32, mattes: Option<&Mattes>) -> Vec<Evaluated> {
@@ -283,7 +288,7 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
             for (v, l) in out.data.iter_mut().zip(&log_l.data) {
                 // map log luminance to a 0..1 perceptual scale (−8..+4 EV)
                 let y = ((l + ev + 8.0) / 12.0).clamp(0.0, 1.0);
-                *v = smooth(lo - lf, lo, y) * (1.0 - smooth(hi, hi + hf, y));
+                *v = luminance_alpha(y, lo, hi, lf, hf);
             }
         }
         MaskShape::ColorRange { samples, refine } => {

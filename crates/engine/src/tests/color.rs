@@ -728,3 +728,30 @@ fn tight_crop_auto_and_white_balance_ignore_a_misleading_thumbnail() {
     s.execute("develop.wb", &serde_json::json!({"mode":"auto"})).unwrap();
     assert_eq!(s.develop_of(id).unwrap().wb.mode, lightcraft_develop::WbMode::Auto);
 }
+
+#[test]
+fn highlight_review_reports_coverage_and_never_edits_the_recipe() {
+    use crate::media::SourceLevel;
+    let mut s = crate::Session::with_demo();
+    let id = s.active().unwrap();
+    let scene = lightcraft_raster::Rgb32f::from_fn(128, 64, |x, _| [if x < 96 { 0.05 } else { 0.95 }; 3]);
+    s.media.insert(id, SourceLevel::Thumb, std::sync::Arc::new(scene));
+    let before = s.develop_of(id).unwrap();
+    let count = s.commits();
+    let read = crate::cmd::HighlightJob::prepare(&mut s).unwrap().read().unwrap();
+    let p = s.execute("mask.previewHighlights", &serde_json::json!({})).unwrap();
+    let fraction = p["coverage"].as_f64().unwrap();
+    assert!(fraction > 0.20 && fraction < 0.30);
+    let relaxed = s.execute("mask.previewHighlights", &serde_json::json!({"lo":0.3})).unwrap();
+    assert!(relaxed["coverage"].as_f64().unwrap() > fraction);
+    assert!(s.execute("mask.previewHighlights", &serde_json::json!({"loFeather":-1})).is_err());
+    assert!(read.current(&s));
+    assert_eq!(s.commits(), count);
+    assert_eq!(s.develop_of(id).unwrap(), before);
+    s.execute("mask.add", &serde_json::json!({"kind":"highlights"})).unwrap();
+    let d = s.develop_of(id).unwrap();
+    assert_eq!(p["shape"], serde_json::json!(d.masks[0].components[0].shape));
+    assert!(!read.current(&s));
+    s.execute("edit.undo", &serde_json::json!({})).unwrap();
+    assert_eq!(s.develop_of(id).unwrap(), before);
+}

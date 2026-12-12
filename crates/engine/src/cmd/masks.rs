@@ -330,10 +330,14 @@ fn find(masks: &mut [Mask], id: u32, c: &str) -> Result<usize> {
     masks.iter().position(|m| m.id == id).ok_or_else(|| bad(c, format!("no mask {id}")))
 }
 
+pub(super) mod highlights;
 pub(super) mod people;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(query "mask.previewHighlights", "Preview Highlights", [], None,
+            "{lo?, loFeather?: 0..1} → {photo, coverage, shape, preview:{width,height,alpha}} — crop estimate, no edit",has_active,highlights::preview
+        ),
         cmd!(query "mask.findPeople", "Find People", [], None,
             "{} → {batch, source, pending, candidates:[{person,bounds}]} — detect without editing", has_active, |s, _| {
                 s.find_people()?;

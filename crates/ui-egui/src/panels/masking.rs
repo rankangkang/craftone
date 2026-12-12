@@ -97,6 +97,7 @@ fn tile_layout(width: f32, label: impl Fn(f32) -> f32) -> (usize, f32, f32) {
     (2, room(2).max(24.0), 9.5)
 }
 
+mod highlights;
 mod people;
 mod workbench;
 
@@ -131,6 +132,7 @@ const TILES: [(&str, &str, Icon); 10] = [
 
 fn create(app: &mut LightcraftApp, ui: &egui::Ui, kind: &str) {
     let result = match kind {
+        "highlights" => return highlights::start(app, ui, "new"),
         "findPeople" => return people::start(app, ui),
         "people" => return start_people(app, ui, "new"),
         "object" => return start_object(app, ui.ctx(), "new"),
@@ -189,7 +191,9 @@ fn classic_picker(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
         }
     });
-    if ui.button(crate::i18n::tr("Select Highlights")).clicked() {
+    let highlights = ui.button(crate::i18n::tr("Select Highlights"));
+    register(ui, "maskNew:highlights", highlights.rect);
+    if highlights.clicked() {
         create(app, ui, "highlights");
     }
 }
@@ -412,6 +416,7 @@ fn creation_status(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     describe_field(app, ui, true);
     people::picker(app, ui);
+    highlights::show(app, ui);
     let seg = &app.session.segmenter;
     let status = if seg.analyzing() {
         Some("Analyzing the photo for AI masks…")
@@ -1061,6 +1066,7 @@ fn start_people(app: &mut LightcraftApp, ui: &egui::Ui, op: &str) {
 
 fn add_component(app: &mut LightcraftApp, ui: &egui::Ui, op: &str, kind: &str) {
     match kind {
+        "highlights" => return highlights::start(app, ui, op),
         "people" => return start_people(app, ui, op),
         "object" => return start_object(app, ui.ctx(), op),
         "prompt" => return start_describe(app, op),

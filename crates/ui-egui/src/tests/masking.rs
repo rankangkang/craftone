@@ -2895,3 +2895,24 @@ fn mask_curves_edit_one_channel_and_exposure_zones_have_independent_resets() {
     click(&mut h, "button:resetMaskChannel");
     assert!(develop(&h).masks[0].adjust.curves.is_none());
 }
+
+#[test]
+fn highlight_selection_needs_confirmation_and_cancel_keeps_history() {
+    use lightcraft_engine::media::SourceLevel;
+    let mut h = detail("panel.masking");
+    let photo = h.app.session.active().unwrap();
+    let img = lightcraft_raster::Rgb32f::from_fn(128, 72, |x, _| [if x < 96 { 0.08 } else { 1. }; 3]);
+    h.app.session.media.insert(photo, SourceLevel::Thumb, std::sync::Arc::new(img));
+    let before = h.app.session.commits();
+    for action in ["button:cancelHighlights", "button:applyHighlights"] {
+        click(&mut h, "maskNew:highlights");
+        assert!(crate::tasks::wait_for(&mut h.app, &h.view.ctx, "Preview Highlights", T));
+        h.step();
+        assert_eq!(h.app.session.commits(), before);
+        assert!(develop(&h).masks.is_empty());
+        click(&mut h, action);
+    }
+    assert!(matches!(develop(&h).masks[0].components[0].shape, MaskShape::LuminanceRange { .. }));
+    exec(&mut h, "edit.undo", json!({}));
+    assert!(develop(&h).masks.is_empty());
+}

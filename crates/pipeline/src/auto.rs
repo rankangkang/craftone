@@ -164,7 +164,52 @@ pub fn apply_tone(d: &mut DevelopSettings, tone: AutoTone) {
 
 /// A normal editable luminance range, in precisely the EV scale of masks::evaluate.
 pub fn highlights(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> Option<lightcraft_develop::MaskShape> {
-    let dist = Distribution::measure(&crop(src, info, s), info, s)?;
+    let sample = highlight_analysis(src, info, s)?;
+    Some(sample.shape())
+}
+
+/// A bounded grid of pre-local luminance values in the current crop. Only
+/// derived coverage, never the image itself, crosses the command interface.
+pub struct HighlightAnalysis {
+    pub lo: f64,
+    pub feather: f64,
+    width: usize,
+    height: usize,
+    levels: Vec<f32>,
+}
+
+impl HighlightAnalysis {
+    pub fn shape(&self) -> lightcraft_develop::MaskShape {
+        lightcraft_develop::MaskShape::LuminanceRange { lo: self.lo, hi: 1., lo_feather: self.feather, hi_feather: 0. }
+    }
+
+    /// Mean weighted coverage over valid samples and an area-averaged preview.
+    pub fn preview(&self, lo: f64, feather: f64) -> (f64, lightcraft_raster::Image<u8>) {
+        let k = (self.width.max(self.height) as f64 / 128.).max(1.);
+        let (w, h) = ((self.width as f64 / k).round().max(1.) as usize, (self.height as f64 / k).round().max(1.) as usize);
+        let mut cells = vec![(0f32, 0u32); w * h];
+        let mut sum = 0.;
+        let mut valid = 0usize;
+        for (i, &level) in self.levels.iter().enumerate() {
+            if !level.is_finite() {
+                continue;
+            }
+            let v = crate::masks::luminance_alpha(level, lo as f32, 1., feather as f32, 0.);
+            let x = (i % self.width) * w / self.width;
+            let y = (i / self.width) * h / self.height;
+            cells[y * w + x].0 += v;
+            cells[y * w + x].1 += 1;
+            valid += 1;
+            sum += v as f64;
+        }
+        let data = cells.into_iter().map(|(v, n)| (255. * v / n.max(1) as f32).round() as u8).collect();
+        (sum / valid.max(1) as f64, lightcraft_raster::Image { width: w, height: h, data })
+    }
+}
+
+pub fn highlight_analysis(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> Option<HighlightAnalysis> {
+    let mut image = crop(src, info, s);
+    let dist = Distribution::measure(&image, info, s)?;
     let ev = s.effective().light.exposure;
     let mid = dist.at(0.5) + ev;
     let bright = dist.at(0.995) + ev;
@@ -173,7 +218,15 @@ pub fn highlights(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings) -> Optio
     }
     let start = (mid + (bright - mid) * 0.65).clamp(0.5, 4.);
     let width = ((start - mid) * 0.6).clamp(0.1, 1.25);
-    Some(lightcraft_develop::MaskShape::LuminanceRange { lo: (start + 8.) / 12., hi: 1., lo_feather: width / 12., hi_feather: 0. })
+    let valid: Vec<_> = image.data.iter().map(|c| c[0].is_finite()).collect();
+    crate::local::white_balance(&mut image, info, &s.effective());
+    let levels = image
+        .data
+        .into_iter()
+        .zip(valid)
+        .map(|(rgb, valid)| if valid { ((crate::local::log_lum(rgb) + ev as f32 + 8.) / 12.).clamp(0., 1.) } else { f32::NAN })
+        .collect();
+    Some(HighlightAnalysis { lo: (start + 8.) / 12., feather: width / 12., width: image.width, height: image.height, levels })
 }
 
 /// Give each spatial block a vote. Dark, clipped and strongly coloured samples
