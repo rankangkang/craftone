@@ -199,10 +199,6 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "view.squareGrid",
             "view.detail",
             "view.compare",
-            "view.compareStack",
-            "compare.previousStack",
-            "compare.nextStack",
-            "compare.finishStack",
             "view.survey",
             "view.reference",
             "view.people",
@@ -223,10 +219,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "view.zoom100",
             "---",
             "view.clipping",
-            "view.visualizeHdr",
-            "view.p3Display",
-            "view.hdrDisplay",
-            "view.softProof",
+            "@Photo Display",
             "view.visualizeSpots",
             "---",
             "@Loupe Overlay",
@@ -358,6 +351,12 @@ const LAYOUT: &[(&str, &[&str])] = &[
 /// entries with that submenu path, `---`, `@Nested` submenus), plus `*` for the parameterized
 /// items [`expanded`] builds. A submenu without a row here lists those first, then its entries.
 const SUBMENUS: &[(&str, &str, &[&str])] = &[
+    (
+        "View",
+        "Stacks",
+        &["view.compareStack", "compare.previousStack", "compare.nextStack", "compare.finishStack", "---", "stack.expandAll", "stack.collapseAll"],
+    ),
+    ("View", "Photo Display", &["view.hdrDisplay", "view.p3Display", "---", "view.visualizeHdr", "view.softProof"]),
     ("Photo", "RAW and JPEG", &["photo.pairInfo", "photo.autoPair", "---", "photo.pairOriginals", "photo.unpairOriginals"]),
     ("View", "Sort", &["*", "---", "library.refresh", "library.holdView"]),
     ("View", "Loupe Overlay", &["view.infoOverlay", "view.viewOptions", "view.focusPoint", "view.zoomToFocus", "view.faceBoxes", "---", "*"]),

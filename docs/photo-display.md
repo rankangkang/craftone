@@ -2,7 +2,7 @@
 
 ## HDR on macOS
 
-Enable HDR editing for the current photo, open Detail View and choose **View → HDR Photo Display**. The option applies to the current session. The regular interface and preview remain available throughout. On other platforms this option reports that the native layer is unavailable. Set `LIGHTCRAFT_HDR_DISPLAY=0` to disable HDR presentation.
+Enable HDR editing for the current photo, open Detail View and choose **View → Photo Display → HDR Photo Display**. The option applies to the current session. The regular interface and preview remain available throughout. On other platforms this option reports that the native layer is unavailable. Set `LIGHTCRAFT_HDR_DISPLAY=0` to disable HDR presentation.
 
 The desktop asks the same develop pipeline used for HDR output for a linear Display P3 rendition. A dedicated Metal layer receives RGBA16Float pixels with extended linear P3 color management. The screen's current headroom sets the limit. When a highlight exceeds that limit, all three channels scale together to keep its hue. The implementation follows Apple's [EDR presentation guidance](https://developer.apple.com/documentation/metal/performing-your-own-tone-mapping) and [supported surface formats](https://developer.apple.com/documentation/quartzcore/cametallayer/pixelformat).
 
@@ -14,7 +14,7 @@ Tests use the library's own generated scene and procedural pixel rows. They chec
 
 ## 10-bit Display P3 on macOS
 
-Choose **View → 10-bit P3 Photo Display** or send `view.p3Display` with `enabled` set to true. The standard-range rendition is computed with encoded 16-bit Display P3 channels. They are rounded directly to the 10-bit RGB fields of a Metal RGB10A2Unorm texture, labeled with the system Display P3 color space. This option and the extended linear HDR layer are mutually exclusive. The HDR opt-out does not disable the P3 option.
+Choose **View → Photo Display → 10-bit P3 Photo Display** or send `view.p3Display` with `enabled` set to true. The standard-range rendition is computed with encoded 16-bit Display P3 channels. They are rounded directly to the 10-bit RGB fields of a Metal RGB10A2Unorm texture, labeled with the system Display P3 color space. This option and the extended linear HDR layer are mutually exclusive. The HDR opt-out does not disable the P3 option.
 
 `view.displayStatus` reports `p3` under `presented` when the frame was delivered through this layer. Core Animation converts it for the actual monitor. A ten-bit application surface cannot certify the panel, cable or compositor bit depth.
 
