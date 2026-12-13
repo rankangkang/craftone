@@ -24,7 +24,7 @@ pub(super) fn command_key(app: &mut LightcraftApp, ui: &mut Ui, id: &str, label:
         "workspace.library" if slot.is_none() => Some(Icon::GridSquare),
         "workspace.library" if slot.is_some_and(|w| w < 44.) => Some(Icon::GridSquare),
         "workspace.develop" if slot.is_some_and(|w| w < 44.) => Some(Icon::Sliders),
-        "dialog.export" if slot.is_some_and(|w| w < 44.) => Some(Icon::Share),
+        "dialog.export" => Some(Icon::Share),
         _ => None,
     };
     let style = Key { icon, selected, enabled, primary: id == "dialog.export" && enabled, width: slot };
@@ -173,99 +173,112 @@ pub(super) fn tool_key(app: &mut LightcraftApp, ui: &mut Ui, id: &str, label: &s
 pub(crate) fn title(app: &mut LightcraftApp, ui: &mut Ui, mode: Mode) {
     let t = Tokens::get(ui.ctx());
     let rect = ui.max_rect();
-    let width = rect.width();
     let has_photo = app.session.active().is_some();
     let mut end = ui.new_child(egui::UiBuilder::new().id_salt("workspace-actions").max_rect(rect).layout(Layout::right_to_left(Align::Center)));
     end.spacing_mut().item_spacing.x = 0.;
-    let compact = width < 550.;
-    let size = if compact {
-        34.
-    } else {
-        [i18n::tr("Library"), i18n::tr("Develop")]
-            .into_iter()
-            .map(|text| ui.painter().layout_no_wrap(text.to_string(), t.semibold(12.), t.text).size().x.ceil() + 28.)
-            .fold(56f32, f32::max)
-    };
-    command_key(app, &mut end, "dialog.export", "Export", None, has_photo, Some(if compact { 34. } else { 68. }));
+    let center = ui.ctx().content_rect().center().x;
+    let mut size = [i18n::tr("Library"), i18n::tr("Develop")]
+        .into_iter()
+        .map(|text| ui.painter().layout_no_wrap(text.to_string(), t.semibold(12.), t.text).size().x.ceil() + 28.)
+        .fold(64f32, f32::max);
+    let mut export = (ui.painter().layout_no_wrap(i18n::tr("Export").to_string(), t.semibold(12.), t.text).size().x + 44.).max(74.);
+    let available = rect.right() - center - 36.;
+    if 2. * size + export + 50. > available {
+        size = 34.;
+        export = 34.;
+    }
+    command_key(app, &mut end, "dialog.export", "Export", None, has_photo, Some(export));
     end.add_space(10.);
     command_key(app, &mut end, "workspace.develop", "Develop", Some(mode == Mode::Develop), has_photo, Some(size));
     command_key(app, &mut end, "workspace.library", "Library", Some(mode == Mode::Library), true, Some(size));
     end.add_space(10.);
-    more(app, &mut end);
-    if super::arranging(&app.ui) {
+    let (_, focus) = end.allocate_space(vec2(30., 28.));
+    super::edges::focus(app, &mut end, focus, false);
+    if super::arranging(&app.ui) && end.available_rect_before_wrap().right() - center > 132. {
         key(app, &mut end, "workspace.arrange", "Done", None, true);
     }
-    let left = egui::Rect::from_min_max(rect.min, egui::pos2(end.available_rect_before_wrap().right() - 5., rect.bottom()));
+    let left = egui::Rect::from_min_max(rect.min, egui::pos2(center - 36., rect.bottom()));
     let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("workspace-identity").max_rect(left).layout(Layout::left_to_right(Align::Center)));
     ui.set_clip_rect(ui.clip_rect().intersect(left));
-    ui.spacing_mut().item_spacing.x = 9.;
-    if !app.native_menu {
+    ui.spacing_mut().item_spacing.x = 8.;
+    if app.native_menu {
+        let r = menu_key(&mut ui);
+        egui::Popup::menu(&r).show(|ui| {
+            panel_menu(app, ui);
+            ui.separator();
+            more(app, ui);
+        });
+    } else {
         crate::menubar::show_in_window(app, &mut ui, 50.);
-        ui.separator();
     }
-    if ui.available_width() > 205. {
-        ui.label(RichText::new("LightCraft").font(t.semibold(16.)).color(t.text));
-        ui.add_space(4.);
-    }
-    if widgets::instrument_key(&mut ui, "sidebar", Icon::Sidebar, vec2(28., 28.), app.ui.left_panel, true, "Show/hide My Photos panel").clicked() {
-        execute(app, &ui, "view.leftPanel");
+    if mode == Mode::Library {
+        let (divider, _) = ui.allocate_exact_size(vec2(1., 15.), egui::Sense::hover());
+        ui.painter().vline(divider.center().x, divider.y_range(), egui::Stroke::new(1., t.button));
     }
     if mode == Mode::Library && !app.ui.left_panel && ui.available_width() > 45. {
         let compact = ui.available_width() < 152.;
         command_key(app, &mut ui, "file.addPhotos", "Import Photos…", None, crate::menus::ui_enabled(app, "file.addPhotos"), compact.then_some(34.));
     }
-    if mode == Mode::Develop
-        && let Some(photo) = app.session.active().and_then(|id| app.session.catalog.photo(id))
-    {
-        if let Some(reason) = &photo.preview_only {
-            ui.colored_label(t.caution, i18n::tr("Preview only")).on_hover_text(reason);
-        }
-        let available = ui.available_width() - if app.session.unsaved().is_some() { 110. } else { 0. };
-        if available > 85. {
-            let mut info = format!("{}   ·   {}", photo.file_name, photo.format);
-            if let Some(camera) = photo.meta.camera_name() {
-                info.push_str("   ·   ");
-                info.push_str(&camera);
-            }
-            let text = widgets::one_line(ui.painter(), &info, t.font(12.), t.text_label, available.min(490.));
-            let resp = ui.label(text).on_hover_text(info);
-            widgets::register_response("edit:camera", resp.rect, &resp);
-        }
-    }
     if let Some((_, reason)) = app.session.unsaved() {
         ui.colored_label(t.caution, i18n::tr("Not saved")).on_hover_text(reason);
-    } else if ui.available_width() > 80.
-        && let Some(name) = crate::panels::settings::open_library_name(app)
-    {
-        ui.add_space(5.);
-        ui.add(egui::Label::new(RichText::new(&name).font(t.font(12.)).color(t.text_dim)).truncate()).on_hover_text(&name);
+    }
+    if mode == Mode::Develop {
+        if let Some(reason) = app.session.active().and_then(|id| app.session.catalog.photo(id)).and_then(|photo| photo.preview_only.as_ref()) {
+            ui.colored_label(t.caution, i18n::tr("Preview only")).on_hover_text(reason);
+        }
+    } else if ui.available_width() > 70. {
+        let name = crate::panels::settings::open_library_name(app).unwrap_or_else(|| i18n::tr("Library").into());
+        ui.add(egui::Label::new(RichText::new(&name).font(t.semibold(13.)).color(t.text)).truncate()).on_hover_text(&name);
+    }
+}
+
+pub(crate) fn menu_key(ui: &mut Ui) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let (r, resp) = ui.allocate_exact_size(vec2(28., 28.), egui::Sense::click());
+    widgets::announce(&resp, i18n::tr("Menu"));
+    let expanded = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(expanded));
+    widgets::register_response("workspace:more", r, &resp);
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 4., t.hover);
+    }
+    paint(ui.painter(), r.shrink(5.), Icon::Menu, t.text_label);
+    super::material::key_edges(ui, &t, &resp, false);
+    resp.on_hover_text(i18n::tr("Menu"))
+}
+
+pub(crate) fn panel_menu(app: &mut LightcraftApp, ui: &mut Ui) {
+    ui.set_min_width(160.);
+    for (id, name) in [
+        ("workspace.topBar", "Top bar"),
+        ("view.leftPanel", "My Photos Panel"),
+        ("view.rightPanel", "Tools"),
+        ("workspace.bottomBar", "Bottom bar"),
+        ("workspace.arrange", "Arrange Panel"),
+    ] {
+        let mut on = crate::menubar::checked(app, id).unwrap_or(false);
+        if ui.checkbox(&mut on, i18n::tr(name)).changed() {
+            execute(app, ui, id);
+            ui.close();
+        }
     }
 }
 
 fn more(app: &mut LightcraftApp, ui: &mut Ui) {
-    ui.spacing_mut().interact_size.y = 28.;
-    ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
-    ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
-    let menu = ui
-        .menu_button(RichText::new(i18n::tr("More")).font(Tokens::get(ui.ctx()).font(12.)), |ui| {
-            for (id, name) in [
-                ("file.addPhotos", "Import Photos…"),
-                ("view.back", "Back"),
-                ("workspace.arrange", "Arrange Panels"),
-                ("ui.dock.reset", "Reset Panel Layout"),
-                ("panel.activity", "History & Activity"),
-                ("app.settings", "Settings"),
-                ("app.shortcuts", "Keyboard shortcuts"),
-                ("app.about", "About LightCraft"),
-            ] {
-                if ui.button(i18n::tr(name)).clicked() {
-                    execute(app, ui, id);
-                    ui.close();
-                }
-            }
-        })
-        .response;
-    widgets::register_response("workspace:more", menu.rect, &menu);
+    for (id, name) in [
+        ("file.addPhotos", "Import Photos…"),
+        ("view.back", "Back"),
+        ("ui.dock.reset", "Reset Panel Layout"),
+        ("panel.activity", "Activity"),
+        ("app.settings", "Settings"),
+        ("app.shortcuts", "Keyboard shortcuts"),
+        ("app.about", "About LightCraft"),
+    ] {
+        if ui.button(i18n::tr(name)).clicked() {
+            execute(app, ui, id);
+            ui.close();
+        }
+    }
 }
 
 /// Keep the photograph and its readout clear while previews are built. The popover

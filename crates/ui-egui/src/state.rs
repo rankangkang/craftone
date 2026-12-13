@@ -741,6 +741,7 @@ impl Default for UiState {
 /// The panels Hide All Panels (Shift+Tab) hid, to bring back exactly those.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HiddenPanels {
+    pub(crate) bars: crate::workspace::edges::Bars,
     pub left_panel: bool,
     pub right: RightPanel,
     pub presets: bool,
@@ -748,9 +749,12 @@ pub struct HiddenPanels {
 }
 
 impl UiState {
-    /// The side panels, the Presets column and the filmstrip are all hidden.
+    /// All panels, including the optional workspace bars, are hidden.
     pub fn no_panel_shown(&self) -> bool {
-        !self.left_panel && self.right == RightPanel::None && !self.presets && !self.filmstrip
+        !self.left_panel
+            && self.right == RightPanel::None
+            && !self.presets
+            && self.workflow.as_ref().map_or(!self.filmstrip, |w| w.bars.top_hidden && w.bars.bottom_hidden)
     }
 
     /// Hide All Panels is in effect: its snapshot is kept and nothing has been shown since. (Showing

@@ -383,6 +383,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     }
     if !fullscreen {
         photo.preview_only.as_deref().inspect(|why| preview_only_pill(ui, canvas, why));
+        info::canvas_readout(app, ui, &over, badge_top_inset);
     }
     let unobstructed = single
         && !navigating

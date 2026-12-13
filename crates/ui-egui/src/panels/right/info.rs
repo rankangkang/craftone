@@ -344,7 +344,7 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 
 /// The camera card at the top of Info: camera, lens, size · file size and format, then the
 /// capture settings.
-fn camera_card(ui: &mut egui::Ui, p: &lightcraft_catalog::Photo, histogram: bool) {
+pub(crate) fn camera_card(ui: &mut egui::Ui, p: &lightcraft_catalog::Photo, histogram: bool) {
     let t = Tokens::get(ui.ctx());
     let m = &p.meta;
     let workspace = crate::workspace::in_workspace(ui.ctx());

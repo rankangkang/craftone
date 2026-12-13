@@ -450,6 +450,9 @@ Use `engine.execute` for the following registered UI commands. Inspect `ui.workf
 | `workspace.filterOff` | Show the full source without losing the current criteria. Unlike `view.filterBar`, this changes which photos are visible. |
 | `section.wb` | Expand or collapse white balance in the workspace inspector. |
 | `workspace.arrange` | Toggle full dock controls. `ui.dock` remains available for scripted layout changes. |
+| `workspace.topBar`, `workspace.bottomBar` | Toggle a bar in the current workspace and return `{open}`. Folding the bottom bar also hides the strip without changing its pin setting. |
+| `view.leftPanel`, `view.rightPanel` | Toggle the corresponding side panel. The four edge controls are `workspace:edge:top`, `workspace:edge:bottom`, `workspace:edge:left` and `workspace:edge:right`. |
+| `view.allPanels` | Toggle all panels together, or specify `{"hide":true}` or `{"hide":false}`. In the photo workspace this includes the top and bottom bars. Escape restores the previous layout after hiding all panels. |
 | `workspace.syncSelection` | Review a multi-photo synchronization. Changing the source, targets or library invalidates both preview and confirmation. |
 | `dialog.pasteSettings` | Review the copied settings. Changing the targets, library or copied settings invalidates the dialog. Reopen it to review the new inputs. |
 

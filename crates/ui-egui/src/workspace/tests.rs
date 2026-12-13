@@ -476,6 +476,162 @@ fn workspace_rect(h: &Headless, key: &str) -> egui::Rect {
 }
 
 #[test]
+fn folding_each_outer_edge_returns_space_and_keeps_the_handle_reachable() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.run("view.filmstrip", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    assert!(h.settle(Duration::from_secs(15)));
+    let original = h.app.canvas_rect.unwrap();
+    let photo = h.app.session.active();
+    for edge in ["left", "right", "top", "bottom"] {
+        let id = format!("workspace:edge:{edge}");
+        let hit = workspace_rect(&h, &id);
+        assert!(!hit.intersects(original));
+        request(&mut h, "ui.clickWidget", json!({"id":id}));
+        h.step();
+        h.step();
+        let bigger = h.app.canvas_rect.unwrap();
+        assert!(bigger.area() > original.area(), "{edge}: {bigger:?} vs {original:?}");
+        assert!(workspace_rect(&h, &id).intersects(hit));
+        if edge == "bottom" {
+            assert!(!h.app.widgets.iter().any(|(name, _)| name == "filmstrip"));
+        }
+        request(&mut h, "ui.clickWidget", json!({"id":id}));
+        h.step();
+        h.step();
+        assert_eq!(h.app.canvas_rect, Some(original), "{edge}");
+        assert_eq!(h.app.session.active(), photo);
+    }
+}
+
+#[test]
+fn escape_restores_hidden_panels_while_the_photo_has_keyboard_focus() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    assert!(h.settle(Duration::from_secs(15)));
+    assert!(photo_has_focus(&h.app, &h.view.ctx));
+    h.app.run("view.allPanels", json!({"hide":true})).unwrap();
+    h.step();
+    h.step();
+    assert!(h.app.ui.all_panels_hidden());
+    request(&mut h, "ui.key", json!({"key":"Escape"}));
+    h.step();
+    assert!(!edges::top_hidden(&h.app.ui) && !edges::bottom_hidden(&h.app.ui));
+    assert!(h.app.ui.left_panel && h.app.ui.right == RightPanel::Edit);
+}
+
+#[test]
+fn escape_restores_only_the_panels_that_were_visible_before_focus() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.run("workspace.bottomBar", Value::Null).unwrap();
+    app.run("view.leftPanel", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    assert!(h.settle(Duration::from_secs(15)));
+    let original = h.app.canvas_rect.unwrap();
+    request(&mut h, "ui.clickWidget", json!({"id":"workspace:allPanels"}));
+    h.step();
+    h.step();
+    assert!(h.app.ui.all_panels_hidden());
+    assert!(h.app.canvas_rect.unwrap().width() > original.width());
+    request(&mut h, "ui.key", json!({"key":"Escape"}));
+    h.step();
+    h.step();
+    assert_eq!(h.app.canvas_rect, Some(original));
+    assert!(h.app.widgets.iter().any(|(id, _)| id == "workspace:rightWidth"), "the standard inspector still uses its own resize seam");
+    assert!(!h.app.ui.left_panel && edges::bottom_hidden(&h.app.ui));
+    assert_eq!(h.app.ui.right, RightPanel::Edit);
+    assert!(!edges::top_hidden(&h.app.ui));
+}
+
+#[test]
+fn folding_bars_keeps_the_other_workspace_and_narrow_library_grid_intact() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.topBar", Value::Null).unwrap();
+    app.run("workspace.develop", Value::Null).unwrap();
+    assert!(!edges::top_hidden(&app.ui));
+    app.run("workspace.bottomBar", Value::Null).unwrap();
+    app.run("workspace.library", Value::Null).unwrap();
+    let mut h = Headless::new(app, [950., 680.], 1.);
+    h.step();
+    h.step();
+    assert!(edges::top_hidden(&h.app.ui) && !edges::bottom_hidden(&h.app.ui));
+    assert_eq!(h.app.ui.right, RightPanel::None);
+    request(&mut h, "ui.clickWidget", json!({"id":"workspace:edge:right"}));
+    h.step();
+    assert_eq!(h.app.ui.right, RightPanel::Info);
+    assert_eq!(h.app.ui.view, ViewMode::PhotoGrid);
+    assert_eq!(mode(&h.app.ui), Some(Mode::Library));
+}
+
+#[test]
+fn integrated_titlebar_keeps_window_controls_clear_when_folded() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.integrated_titlebar = true;
+    app.native_menu = true;
+    app.run("workspace.develop", Value::Null).unwrap();
+    let mut h = Headless::new(app, [820., 600.], 1.);
+    h.step();
+    h.step();
+    let bar = workspace_rect(&h, "region:titlebar");
+    let edge = workspace_rect(&h, "workspace:edge:top");
+    let menu = workspace_rect(&h, "workspace:more");
+    assert!(bar.contains_rect(menu) && menu.right() < edge.left() && edge.right() < workspace_rect(&h, "workspace:allPanels").left());
+    let file = workspace_rect(&h, "edit:camera");
+    assert!(h.app.canvas_rect.unwrap().contains_rect(file) && !file.intersects(bar));
+    request(&mut h, "ui.clickWidget", json!({"id":"workspace:edge:top"}));
+    h.step();
+    let slim = workspace_rect(&h, "region:titlebar");
+    assert!(slim.height() < bar.height() && slim.bottom() <= h.app.canvas_rect.unwrap().top());
+    assert!(slim.contains_rect(workspace_rect(&h, "workspace:edge:top")));
+    let moved = workspace_rect(&h, "edit:camera");
+    assert!(h.app.canvas_rect.unwrap().contains_rect(moved) && moved.top() < file.top());
+    request(&mut h, "ui.clickWidget", json!({"id":"workspace:edge:top"}));
+    h.step();
+    assert_eq!(workspace_rect(&h, "edit:camera"), file);
+    assert_eq!(workspace_rect(&h, "workspace:more"), menu);
+}
+
+#[test]
+fn canvas_filename_opens_details_without_zooming_and_yields_to_unobstructed_views() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    assert!(h.settle(Duration::from_secs(15)));
+    let image = h.app.image_rect.unwrap();
+    let file = workspace_rect(&h, "edit:camera");
+    let capture = workspace_rect(&h, "canvas:capture");
+    assert!(h.app.canvas_rect.unwrap().contains_rect(file));
+    assert!(!file.intersects(image));
+    assert!(file.bottom() <= image.top() && image.bottom() <= capture.top());
+    assert!(h.app.canvas_rect.unwrap().contains_rect(capture));
+    request(&mut h, "ui.clickWidget", json!({"id":"edit:camera"}));
+    h.step();
+    assert!(egui::Popup::is_any_open(&h.view.ctx));
+    assert_eq!(h.app.image_rect, Some(image));
+    request(&mut h, "ui.key", json!({"key":"Escape"}));
+    h.step();
+    assert!(!egui::Popup::is_any_open(&h.view.ctx));
+    let has_title = |h: &Headless| h.app.widgets.iter().any(|(name, _)| name == "edit:camera");
+    h.app.run("view.allPanels", json!({"hide":true})).unwrap();
+    h.step();
+    assert!(!has_title(&h));
+    assert!(!h.app.widgets.iter().any(|(name, _)| name == "canvas:capture"));
+    h.app.run("view.allPanels", json!({"hide":false})).unwrap();
+    h.step();
+    assert!(has_title(&h));
+    h.app.ui.info_overlay = crate::state::InfoOverlay::Basic;
+    h.step();
+    assert!(!has_title(&h));
+    h.app.ui.info_overlay = crate::state::InfoOverlay::Off;
+    h.app.ui.fullscreen = true;
+    h.step();
+    assert!(!has_title(&h));
+}
+
+#[test]
 fn mask_browser_keeps_flat_rows_beside_the_photo_and_a_stable_inspector() {
     let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
     app.run("panel.masking", json!({})).unwrap();

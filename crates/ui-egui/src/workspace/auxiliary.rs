@@ -16,7 +16,7 @@ pub(crate) fn title(key: &str) -> &'static str {
 pub(crate) fn available(app: &LightcraftApp, ctx: &egui::Context) -> bool {
     super::mode(&app.ui) == Some(Mode::Develop)
         && super::layout::fits_browser(
-            ctx.content_rect().width(),
+            super::edges::body_width(ctx),
             true,
             app.ui.left_panel && app.ui.workflow.as_ref().is_some_and(|w| w.compact),
             app.ui.right_width,

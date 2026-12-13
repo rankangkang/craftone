@@ -244,13 +244,22 @@ pub(crate) fn standard_columns(app: &crate::LightcraftApp, workspace: &Workspace
     if app.ui.presets || workspace.locked || !workspace.layout.floating.is_empty() {
         return false;
     }
-    let mut standard = from_ui(app);
-    // After switching modes the preference flags already describe the incoming
-    // window width, while the dock still describes its previous frame.
-    [Panel::Library, Panel::Tools, Panel::Presets]
-        .into_iter()
-        .all(|panel| set_visible(&mut standard, panel, workspace.layout.contains(&panel)).is_ok())
-        && standard.layout == workspace.layout
+    // Reopening a column rebuilds the split with the visible width (without
+    // hidden presets) and can reverse the nesting order. Match the actual
+    // columns around the canvas, independent of those split bookkeeping details.
+    let left = Node::Dock { side: Side::Start, columns: vec![column(Panel::Library, crate::state::LEFT_WIDTH.clamp(app.ui.left_width))] };
+    let right = Node::Dock { side: Side::End, columns: vec![column(Panel::Tools, crate::state::RIGHT_WIDTH.clamp(app.ui.right_width))] };
+    let Some(mut node) = workspace.layout.root.as_ref() else { return false };
+    while let Node::Split { axis: SplitAxis::Horizontal, first, second, .. } = node {
+        if **first == left {
+            node = second;
+        } else if **second == right {
+            node = first;
+        } else {
+            return false;
+        }
+    }
+    *node == tabs(Panel::Canvas)
 }
 
 fn publish_visibility(app: &mut crate::LightcraftApp, workspace: &Workspace) {

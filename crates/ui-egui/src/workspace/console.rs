@@ -460,19 +460,23 @@ pub(crate) fn console(app: &mut LightcraftApp, ui: &mut Ui, mode: Mode) {
         && matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid)
         && ui.available_height() > 400.
         && ui.available_width() > 430.;
-    egui::Panel::bottom("bottom_bar")
-        .exact_size(if grid { 72. } else { 46. })
-        .frame(Frame::NONE.fill(t.chrome).inner_margin(Margin::symmetric(8, 0)))
-        .show(ui, |ui| {
-            super::material::rail(ui, ui.max_rect().expand2(vec2(8., 0.)), &t);
-            widgets::announce_region(ui, egui::accesskit::Role::Toolbar, i18n::tr("Photo controls"));
-            if grid {
-                grid_controls(app, ui);
-            } else {
-                ui.horizontal_centered(|ui| toolbar(app, ui, lib));
-            }
-        });
-    if !app.ui.fullscreen {
+    if !super::edges::bottom_hidden(&app.ui) {
+        egui::Panel::bottom("bottom_bar")
+            .exact_size(if grid { 72. } else { 46. })
+            .frame(Frame::NONE.fill(t.chrome).inner_margin(Margin::symmetric(8, 0)))
+            .show(ui, |ui| {
+                super::material::rail(ui, ui.max_rect().expand2(vec2(8., 0.)), &t);
+                widgets::announce_region(ui, egui::accesskit::Role::Toolbar, i18n::tr("Photo controls"));
+                if grid {
+                    grid_controls(app, ui);
+                } else {
+                    ui.horizontal_centered(|ui| toolbar(app, ui, lib));
+                }
+            });
+    }
+    if !app.ui.fullscreen
+        && (!super::edges::top_hidden(&app.ui) || app.ui.focus_search || ui.memory(|m| m.has_focus(crate::text_field::id("field:search"))))
+    {
         super::readout::show(app, ui, lib);
     }
 }
@@ -558,6 +562,12 @@ fn panel_notice(app: &LightcraftApp, ui: &mut Ui, line: egui::Rect, t: &Tokens) 
 
 pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
+    if super::edges::bottom_hidden(&app.ui) {
+        egui::Panel::bottom("workspace-bottom-edge").exact_size(super::edges::RAIL).frame(Frame::NONE.fill(t.inset)).show(ui, |ui| {
+            super::edges::bottom(app, ui);
+        });
+        return;
+    }
     egui::Panel::bottom("workspace-status-line").exact_size(25.).frame(Frame::NONE.fill(t.inset).inner_margin(Margin::symmetric(10, 0))).show(
         ui,
         |ui| {
@@ -581,7 +591,7 @@ pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
                     summary
                 };
                 let color = if selected > 1 && app.session.auto_sync { t.accent } else { t.text_label };
-                let limit = if line.width() > 680. { line.width() / 2. - 40. } else { (line.width() - 70.).max(1.) };
+                let limit = (line.width() / 2. - 40.).max(1.);
                 let rr = ui
                     .add_sized(
                         vec2(limit.min(ui.painter().layout_no_wrap(text.clone(), t.font(11.5), color).size().x + 2.), 21.),
@@ -612,22 +622,7 @@ pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
                     panel_notice(app, ui, line, &t);
                 });
             });
-            if super::mode(&app.ui) == Some(Mode::Develop) && line.width() > 680. {
-                let r = egui::Rect::from_center_size(line.center(), vec2(52., 22.));
-                let resp = ui.interact(r, ui.make_persistent_id("strip-handle"), egui::Sense::click());
-                let on = app.ui.filmstrip || app.ui.workflow.as_ref().is_some_and(|w| w.manual_strip);
-                widgets::announce_selected(&resp, i18n::tr("Filmstrip"), on);
-                crate::icons::paint(
-                    ui.painter(),
-                    egui::Rect::from_center_size(r.center(), vec2(13., 13.)),
-                    if on { Icon::ChevronDown } else { Icon::ChevronUp },
-                    if resp.hovered() { t.text } else { t.text_dim },
-                );
-                super::material::key_edges(ui, &t, &resp, false);
-                if resp.on_hover_text(i18n::tr("Filmstrip")).clicked() {
-                    execute(app, ui, "workspace.filmstrip");
-                }
-            }
+            super::edges::bottom(app, ui);
         },
     );
 }

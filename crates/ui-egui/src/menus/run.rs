@@ -760,7 +760,12 @@ fn ui_commands_4(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             }
         }
         "view.filmstrip" => {
-            app.ui.filmstrip = !app.ui.filmstrip;
+            if let Some(w) = app.ui.workflow.as_mut().filter(|w| w.bars.bottom_hidden) {
+                w.bars.bottom_hidden = false;
+                app.ui.filmstrip = true;
+            } else {
+                app.ui.filmstrip = !app.ui.filmstrip;
+            }
             Ok(Value::Null)
         }
         "view.frameRate" => {
@@ -801,8 +806,14 @@ fn ui_commands_4(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             if hide {
                 if !app.ui.no_panel_shown() {
                     let u = &mut app.ui;
-                    u.hidden_panels =
-                        Some(crate::state::HiddenPanels { left_panel: u.left_panel, right: u.right, presets: u.presets, filmstrip: u.filmstrip });
+                    let bars = u.workflow.as_mut().map(|w| std::mem::replace(&mut w.bars, crate::workspace::edges::Bars::HIDDEN)).unwrap_or_default();
+                    u.hidden_panels = Some(crate::state::HiddenPanels {
+                        bars,
+                        left_panel: u.left_panel,
+                        right: u.right,
+                        presets: u.presets,
+                        filmstrip: u.filmstrip,
+                    });
                     u.left_panel = false;
                     u.presets = false;
                     u.filmstrip = false;
@@ -813,6 +824,9 @@ fn ui_commands_4(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             } else {
                 match app.ui.hidden_panels.take() {
                     Some(was) if app.ui.no_panel_shown() => {
+                        if let Some(w) = &mut app.ui.workflow {
+                            w.bars = was.bars;
+                        }
                         app.ui.left_panel = was.left_panel;
                         app.ui.presets = was.presets;
                         app.ui.filmstrip = was.filmstrip;
@@ -821,6 +835,9 @@ fn ui_commands_4(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
                         }
                     }
                     _ => {
+                        if let Some(w) = &mut app.ui.workflow {
+                            w.bars = Default::default();
+                        }
                         app.ui.left_panel = true;
                         app.ui.filmstrip = true;
                         if app.ui.right == RightPanel::None {
@@ -2596,6 +2613,7 @@ fn hide_right_panel(app: &mut LightcraftApp) {
 /// tool in the loupe (`to_detail`); Hide All Panels brings the panels back without changing the view.
 fn show_right_panel(app: &mut LightcraftApp, to_detail: bool) {
     let p = match std::mem::take(&mut app.ui.right_hidden) {
+        RightPanel::None if crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Library) => RightPanel::Info,
         RightPanel::None => RightPanel::Edit,
         p => p,
     };

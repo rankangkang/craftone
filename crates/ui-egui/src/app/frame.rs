@@ -484,6 +484,7 @@ impl LightcraftApp {
         // Order matters: earlier panels take the full edge (top bar spans the window; the tool strip,
         // right panels and left panel run to the bottom; the bottom bar sits between them).
         crate::workspace::prepare_frame(self, &ctx);
+        let restore_panels = self.ui.no_panel_shown();
         panels::topbar::show(self, ui);
         panels::library_problem::banner(self, ui);
         if self.ui.workflow.is_some() && !self.ui.fullscreen {
@@ -494,7 +495,13 @@ impl LightcraftApp {
         }
         // filled: the gaps the dock leaves between its panes show chrome, not the dark clear colour
         let chrome = theme::Tokens::get(&ctx).chrome;
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(chrome)).show(ui, |ui| docking::show(self, ui));
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(chrome)).show(ui, |ui| {
+            if self.ui.workflow.is_some() {
+                crate::workspace::edges::body(self, ui, restore_panels);
+            } else {
+                docking::show(self, ui);
+            }
+        });
         self.lights_out(&ctx);
         panels::second::show(self, &ctx);
         if notice_blocks {

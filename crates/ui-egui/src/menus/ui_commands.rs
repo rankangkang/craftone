@@ -72,6 +72,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("workspace.compareLink", "Link views", None, ""),
     ("workspace.removeCandidate", "Remove from survey", None, ""),
     ("workspace.arrange", "Arrange Panels", None, "Window>Workspace"),
+    ("workspace.topBar", "Top bar", None, "Window>Workspace"),
+    ("workspace.bottomBar", "Bottom bar", None, "Window>Workspace"),
     ("workspace.syncSelection", "Synchronize Selected Photos…", None, "Edit"),
     ("workspace.editActive", "Develop Active Photo", None, ""),
     ("workspace.loupe", "Library Loupe", None, "Window>Workspace"),

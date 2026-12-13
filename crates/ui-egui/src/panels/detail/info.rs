@@ -1,6 +1,100 @@
 use super::geometry::focus_box;
 use super::{Color32, LightcraftApp, PhotoId, Pos2, Rect, Sense, Stroke, Tokens, json, pos2, register, register_geometry, vec2};
 
+/// Draw on the mat, leaving the photo fit and tool coordinates unchanged.
+/// When space is tight use the existing margin instead of shrinking the image.
+pub(super) fn canvas_readout(app: &LightcraftApp, ui: &mut egui::Ui, view: &super::OverPhoto<'_>, occupied: f32) {
+    use crate::{state::BeforeAfter, workspace};
+    if workspace::mode(&app.ui) != Some(workspace::Mode::Develop)
+        || app.ui.no_panel_shown()
+        || occupied > 0.
+        || view.photo.preview_only.is_some()
+        || matches!(app.ui.before_after, BeforeAfter::SideBySide | BeforeAfter::TopBottom)
+    {
+        return;
+    }
+    let image = view.img_rect.intersect(view.canvas);
+    if image.width() < 60. || !image.is_positive() {
+        return;
+    }
+    let ink = if app.ui.soft_proof { Color32::from_gray(60) } else { workspace::material::mat_ink(ui) };
+    let above = (image.top() - view.canvas.top()).min(30.);
+    let below = (view.canvas.bottom() - image.bottom()).min(30.);
+    if above >= 23. && (!app.ui.soft_proof || image.top() - view.canvas.top() >= 60.) {
+        let row = Rect::from_min_max(image.left_top() - vec2(0., above), image.right_top());
+        canvas_filename(ui, view.photo, row, ink);
+    }
+    if below >= 23. && !app.ui.right.is_tool() && app.ui.tool.is_empty() {
+        let row = Rect::from_min_max(image.left_bottom(), image.right_bottom() + vec2(0., below));
+        canvas_capture(ui, view.photo, row, ink);
+    }
+}
+
+fn canvas_filename(ui: &mut egui::Ui, photo: &lightcraft_catalog::Photo, row: Rect, ink: Color32) {
+    use crate::{i18n, icons, widgets, workspace};
+    let t = Tokens::get(ui.ctx());
+    let p = ui.painter_at(row);
+    let name = &photo.file_name;
+    let format = photo.format.trim();
+    let mut available = row.width();
+    if !format.is_empty() && available > 144. {
+        let label = widgets::one_line(&p, format, t.font(11.5), ink, available * 0.26);
+        let size = label.size();
+        let at = row.right_center() - vec2(size.x, size.y / 2.);
+        p.galley(at, label, ink);
+        available -= size.x + 12.;
+    }
+    let text = widgets::one_line(&p, name, t.semibold(12.), ink, (available - 22.).min(360.));
+    let r = Rect::from_min_size(row.left_center() - vec2(0., 11.), vec2(text.size().x + 22., 22.));
+    let resp = ui.interact(r, egui::Id::unique("canvas-filename"), Sense::click());
+    let expanded = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    widgets::announce(&resp, format!("{name} · {format} · {}", i18n::tr("Camera Info")));
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_expanded(expanded);
+        node.set_live(egui::accesskit::Live::Polite);
+    });
+    widgets::register_response("edit:camera", r, &resp);
+    if resp.hovered() || expanded {
+        p.rect_filled(r, 3., ink.gamma_multiply(0.09));
+    }
+    p.galley(r.left_center() - vec2(0., text.size().y / 2.), text, ink);
+    icons::paint(&p, Rect::from_center_size(r.right_center() - vec2(11., 0.), vec2(14., 14.)), icons::Icon::ChevronDown, ink);
+    workspace::material::key_edges(ui, &t, &resp, false);
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.set_width((ui.ctx().content_rect().width() - 36.).clamp(160., 284.));
+        ui.add(egui::Label::new(egui::RichText::new(name).strong()).wrap());
+        crate::panels::right::camera_card(ui, photo, false);
+    });
+    resp.on_hover_text(name);
+}
+
+fn canvas_capture(ui: &mut egui::Ui, photo: &lightcraft_catalog::Photo, row: Rect, ink: Color32) {
+    let camera = photo.meta.camera_name().unwrap_or_default();
+    let exposure = exposure_parts(photo).join("    ");
+    if exposure.is_empty() && camera.is_empty() {
+        return;
+    }
+    let t = Tokens::get(ui.ctx());
+    let p = ui.painter_at(row);
+    let mut available = row.width();
+    if !exposure.is_empty() {
+        let g = p.layout_no_wrap(exposure.clone(), t.font(11.5), ink);
+        if g.size().x + if camera.is_empty() { 0. } else { 90. } <= available {
+            available -= g.size().x + 12.;
+            p.galley(row.right_center() - vec2(g.size().x, g.size().y / 2.), g, ink);
+        }
+    }
+    if !camera.is_empty() {
+        let g = crate::widgets::one_line(&p, &camera, t.font(11.5), ink, available);
+        p.galley(row.left_center() - vec2(0., g.size().y / 2.), g, ink);
+    }
+    let resp = ui.interact(row, egui::Id::unique("canvas-capture"), Sense::hover());
+    let label = format!("{camera}    {exposure}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label.trim()));
+    register(ui, "canvas:capture", row);
+    resp.on_hover_text(label.trim());
+}
+
 /// Draw the camera's focus box over a photo drawn in `img` (View ▸ Loupe Overlay ▸ Focus Point): green corner
 /// brackets with a dark keyline, the way cameras show their AF frame, never smaller than 14 pt.
 /// `key` names it for tests and the control channel (`canvas:focusPoint`, `compare:focusPoint:<id>`).
@@ -246,6 +340,19 @@ pub(super) fn preview_only_pill(ui: &mut egui::Ui, canvas: Rect, reason: &str) {
     ui.interact(r, egui::Id::unique("preview-only-pill"), Sense::hover()).on_hover_text(crate::widgets::preview_only_explanation(reason));
 }
 
+fn exposure_parts(photo: &lightcraft_catalog::Photo) -> Vec<String> {
+    let m = &photo.meta;
+    [
+        (!m.shutter.is_empty()).then(|| format!("{} s", m.shutter)),
+        m.aperture.map(|a| format!("f/{a:.1}")),
+        m.iso.map(|i| format!("ISO {i}")),
+        m.focal_mm.map(|f| format!("{f:.0} mm")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// One line of the info overlay for `photo`; `None` when the field is None or the photo has
 /// nothing to show for it.
 fn info_line(field: crate::state::LoupeInfoField, photo: &lightcraft_catalog::Photo) -> Option<String> {
@@ -257,19 +364,7 @@ fn info_line(field: crate::state::LoupeInfoField, photo: &lightcraft_catalog::Ph
         F::CaptureDate => pretty_date(photo.captured.as_deref().unwrap_or(&photo.imported)),
         F::Dimensions => format!("{} × {}", photo.width, photo.height),
         F::Exposure => {
-            let mut exp = Vec::new();
-            if !m.shutter.is_empty() {
-                exp.push(format!("{} s", m.shutter));
-            }
-            if let Some(a) = m.aperture {
-                exp.push(format!("f/{a:.1}"));
-            }
-            if let Some(i) = m.iso {
-                exp.push(format!("ISO {i}"));
-            }
-            if let Some(f) = m.focal_mm {
-                exp.push(format!("{f:.0} mm"));
-            }
+            let exp = exposure_parts(photo);
             if exp.is_empty() { "No exposure information".into() } else { exp.join("  ") }
         }
         F::Camera => m.camera.clone(),

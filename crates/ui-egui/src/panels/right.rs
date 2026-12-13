@@ -14,7 +14,7 @@ use crate::widgets::{divider, register, slider, text_button};
 mod crop;
 mod history;
 mod info;
-pub(crate) use info::rename_copy;
+pub(crate) use info::{camera_card, rename_copy};
 mod keywords;
 
 #[cfg(test)]

@@ -477,6 +477,8 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         "view.photoCounts" => Some(u.show_counts),
         "view.secondWindow" => Some(u.second_window),
         "workspace.arrange" => Some(crate::workspace::arranging(u)),
+        "workspace.topBar" => u.workflow.as_ref().map(|w| !w.bars.top_hidden),
+        "workspace.bottomBar" => u.workflow.as_ref().map(|w| !w.bars.bottom_hidden),
         "workspace.library" => Some(crate::workspace::mode(u) == Some(crate::workspace::Mode::Library)),
         "workspace.develop" => Some(crate::workspace::mode(u) == Some(crate::workspace::Mode::Develop)),
         "view.photoGrid" => Some(u.view == ViewMode::PhotoGrid),
@@ -492,7 +494,7 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         "view.faceBoxes" => Some(u.face_boxes),
         "view.focusPoint" => Some(u.settings.focus_point),
         "view.zoomToFocus" => Some(u.settings.zoom_to_focus),
-        "view.filmstrip" => Some(u.filmstrip),
+        "view.filmstrip" => Some(u.filmstrip && !crate::workspace::edges::bottom_hidden(u)),
         "view.frameRate" => Some(u.frame_rate),
         "view.histogram" => Some(u.histogram),
         "view.clipping" => Some(u.show_clipping),
@@ -1300,12 +1302,20 @@ pub fn show_in_window(app: &mut LightcraftApp, ui: &mut egui::Ui, max_width: f32
         }
         ui.spacing_mut().item_spacing.x = saved;
     } else {
-        let r = ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr("Menu")).font(font.clone()).color(t.text_label)).frame(false));
-        crate::widgets::register(ui, "menu:all", r.rect);
+        let r = if app.ui.workflow.is_some() {
+            crate::workspace::menu_key(ui)
+        } else {
+            ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr("Menu")).font(font.clone()).color(t.text_label)).frame(false))
+        };
+        crate::widgets::register_response("menu:all", r.rect, &r);
         egui::Popup::menu(&r).show(|ui| {
             crate::menu_level::level(ui, 1, bar_bottom, |ui| {
                 for (title, items) in &bar {
                     submenu(ui, title, crate::i18n::tr(title).to_string(), 1, bar_bottom, |ui| nodes_ui(ui, items, mac, &mut clicked, 2, bar_bottom));
+                }
+                if app.ui.workflow.is_some() {
+                    ui.separator();
+                    crate::workspace::panel_menu(app, ui);
                 }
             });
         });

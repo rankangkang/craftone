@@ -15,6 +15,7 @@ pub(crate) fn toggle(app: &mut LightcraftApp) -> Result<Value, String> {
     let Some(w) = app.ui.workflow.as_mut().filter(|w| w.mode == Mode::Develop) else {
         return Err(i18n::tr("Open Develop to show the filmstrip").into());
     };
+    w.bars.bottom_hidden = false;
     if app.ui.filmstrip {
         app.ui.filmstrip = false;
         w.manual_strip = false;
@@ -29,6 +30,15 @@ pub(crate) fn toggle(app: &mut LightcraftApp) -> Result<Value, String> {
 pub(crate) fn escape(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
     if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) || app.ui.dialog.is_some() || egui::Popup::is_any_open(ctx) {
         return false;
+    }
+    // Escape clears egui focus before shortcuts run. The prior keyboard owner
+    // can be a photo or a disclosure button, not necessarily a text editor.
+    if !app.ui.fullscreen && app.ui.workflow.is_some() && app.ui.no_panel_shown() && !crate::text_field::was_editing(ctx, "field:search") {
+        if let Err(err) = app.run("view.allPanels", json!({"hide":false})) {
+            app.toast_error(ctx, err);
+        }
+        widgets::take_escape(ctx);
+        return true;
     }
     let Some(w) = app.ui.workflow.as_mut().filter(|w| w.peek && !app.ui.filmstrip && (!app.text_focus || w.strip_had_focus)) else { return false };
     w.manual_strip = false;
@@ -45,7 +55,12 @@ pub(crate) fn escape(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
 /// space when pinned. This one is painted after the photo and keeps its fit.
 pub(crate) fn overlay(app: &mut LightcraftApp, ui: &mut Ui) {
     let Some(workflow) = app.ui.workflow.as_mut() else { return };
-    if workflow.mode != Mode::Develop || !matches!(app.ui.view, ViewMode::Detail | ViewMode::Reference) || app.ui.filmstrip || app.ui.fullscreen {
+    if workflow.bars.bottom_hidden
+        || workflow.mode != Mode::Develop
+        || !matches!(app.ui.view, ViewMode::Detail | ViewMode::Reference)
+        || app.ui.filmstrip
+        || app.ui.fullscreen
+    {
         workflow.peek = false;
         workflow.manual_strip = false;
         workflow.strip_had_focus = false;
@@ -72,6 +87,7 @@ pub(crate) fn overlay(app: &mut LightcraftApp, ui: &mut Ui) {
 }
 
 pub(crate) fn pinned(app: &mut LightcraftApp, ui: &mut Ui, visible: bool) -> Rect {
+    let visible = visible && !super::edges::bottom_hidden(&app.ui);
     let full = ui.max_rect();
     // At high interface scales a full-size strip can take half the photo area.
     // Reserve room for thumbnail names and marks, then give space back to the photo.

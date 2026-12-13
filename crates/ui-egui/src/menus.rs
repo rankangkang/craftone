@@ -59,6 +59,7 @@ fn thumb_size_view(app: &LightcraftApp) -> bool {
 
 pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
     match id {
+        "workspace.topBar" | "workspace.bottomBar" => app.ui.workflow.is_some(),
         "workspace.syncSelection" => app.session.selection.ids.len() > 1,
         "workspace.filmstrip" => crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop),
         "workspace.develop" | "workspace.editActive" | "workspace.loupe" => app.session.active().is_some(),

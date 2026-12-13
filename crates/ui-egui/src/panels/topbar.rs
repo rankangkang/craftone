@@ -21,6 +21,18 @@ fn window_handle(ui: &mut egui::Ui, bar: Rect) {
 /// active count, and the right-side action icons.
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
+    if crate::workspace::edges::top_hidden(&app.ui) {
+        // Keep the traffic lights and a draggable region clear of the first shelf row.
+        let native = app.integrated_titlebar && !app.window_is_fullscreen;
+        let height = if native { 28. } else { crate::workspace::edges::RAIL };
+        egui::Panel::top("workspace-top-edge").exact_size(height).frame(egui::Frame::NONE.fill(t.inset)).show(ui, |ui| {
+            if app.integrated_titlebar {
+                window_handle(ui, ui.max_rect());
+            }
+            crate::workspace::edges::top(app, ui, ui.max_rect());
+        });
+        return;
+    }
     // room for the traffic lights; in full screen they are gone, and the sidebar button sits as far
     // from the left edge as the Discord button from the right (12 margin + 4)
     let left = match (app.integrated_titlebar, app.window_is_fullscreen) {
@@ -67,6 +79,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             if let Some(mode) = crate::workspace::mode(&app.ui) {
                 crate::workspace::material::rail(ui, bar, &t);
                 crate::workspace::title(app, ui, mode);
+                crate::workspace::edges::top(app, ui, bar);
                 return;
             }
             nav_buttons(app, ui, search_left);

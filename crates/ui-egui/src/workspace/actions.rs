@@ -64,6 +64,12 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
         "workspace.filterText" | "workspace.filterProperties" | "workspace.filterMetadata" | "workspace.filterOff" => {
             select_filter_page(app, id, params["extend"] == true, params["toggle"] == true)
         }
+        "workspace.topBar" | "workspace.bottomBar" => {
+            let w = app.ui.workflow.as_mut()?;
+            let hidden = if id == "workspace.topBar" { &mut w.bars.top_hidden } else { &mut w.bars.bottom_hidden };
+            *hidden = !*hidden;
+            Ok(json!({"open":!*hidden}))
+        }
         "workspace.filmstrip" => crate::workspace::toggle_strip(app),
         "workspace.library" => switch(app, Mode::Library),
         "workspace.loupe" => switch(app, Mode::Library).and_then(|_| app.run("view.detail", json!({}))),

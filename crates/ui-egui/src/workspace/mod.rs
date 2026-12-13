@@ -10,6 +10,7 @@ mod bar;
 mod console;
 pub(crate) mod contact;
 mod controls;
+pub(crate) mod edges;
 mod export;
 pub(crate) mod material;
 mod navigator;
@@ -31,7 +32,7 @@ pub(crate) fn expanded(ui: &UiState, page: FilterPage) -> bool {
 }
 mod strip;
 
-pub(crate) use bar::title;
+pub(crate) use bar::{menu_key, panel_menu, title};
 pub(crate) use console::{console, footer, inspector, status};
 pub(crate) use controls::{in_workspace, parameter_row, set_photo};
 #[cfg(not(target_arch = "wasm32"))]
@@ -56,9 +57,13 @@ pub enum Mode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Arrangement {
+    #[serde(default)]
+    bars: edges::Bars,
     view: ViewMode,
     left: bool,
     right: RightPanel,
+    #[serde(skip)]
+    right_hidden: RightPanel,
     presets: bool,
     filmstrip: bool,
     #[serde(default)]
@@ -70,9 +75,11 @@ impl Arrangement {
     fn initial(mode: Mode) -> Self {
         let library = mode == Mode::Library;
         Self {
+            bars: Default::default(),
             view: if library { ViewMode::PhotoGrid } else { ViewMode::Detail },
             left: true,
             right: if library { RightPanel::Info } else { RightPanel::Edit },
+            right_hidden: RightPanel::None,
             presets: false,
             filmstrip: library,
             tool: String::new(),
@@ -90,7 +97,7 @@ impl Arrangement {
         swap(&mut self.filmstrip, &mut ui.filmstrip);
         swap(&mut self.docking, &mut ui.docking);
         ui.right_seen = ui.right;
-        ui.right_hidden = RightPanel::None;
+        swap(&mut self.right_hidden, &mut ui.right_hidden);
         ui.hidden_panels = None;
         ui.toggle_return.clear();
         ui.tool_return = None;
@@ -103,6 +110,8 @@ impl Arrangement {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workflow {
     mode: Mode,
+    #[serde(default)]
+    pub(crate) bars: edges::Bars,
     #[serde(skip)]
     arrange: bool,
     #[serde(skip)]
@@ -158,6 +167,7 @@ impl Workflow {
         let other = if mode == Mode::Library { Mode::Develop } else { Mode::Library };
         Self {
             mode,
+            bars: Default::default(),
             arrange: false,
             review: Default::default(),
             auxiliary: None,
@@ -255,6 +265,9 @@ pub(crate) fn switch(app: &mut LightcraftApp, mode: Mode) -> Result<Value, Strin
     if mode == Mode::Library && self::mode(&app.ui) == Some(Mode::Develop) {
         auxiliary::close(app);
     }
+    if self::mode(&app.ui).is_some_and(|current| current != mode) && app.ui.all_panels_hidden() {
+        app.run("view.allPanels", json!({"hide":false}))?;
+    }
     let mut workflow = app.ui.workflow.take().unwrap_or_else(|| Workflow::new(Mode::Library));
     if workflow.mode != mode {
         if mode == Mode::Develop && matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid) {
@@ -265,6 +278,7 @@ pub(crate) fn switch(app: &mut LightcraftApp, mode: Mode) -> Result<Value, Strin
             app.ui.right = RightPanel::Info;
         }
         workflow.room_for_pair = false;
+        std::mem::swap(&mut workflow.bars, &mut workflow.other.bars);
         workflow.other.exchange(&mut app.ui);
         workflow.mode = mode;
         workflow.panel_notice = None;
@@ -329,7 +343,8 @@ pub(crate) fn prepare_frame(app: &mut LightcraftApp, ctx: &egui::Context) {
         && app.session.active().is_some()
         && !arranging(&app.ui)
         && app.ui.docking.as_ref().is_none_or(|d| crate::docking::standard_columns(app, d))
-        && ctx.content_rect().width() < app.ui.right_width + app.ui.left_width + if extra { 880. } else { 790. };
+        && edges::body_width(ctx) < app.ui.right_width + app.ui.left_width + if extra { 880. } else { 790. };
+    let hidden = app.ui.all_panels_hidden();
     if let Some(w) = app.ui.workflow.as_mut() {
         if w.filter_groups.is_empty() && app.session.filter != Default::default() {
             w.filter_groups.push(FilterPage::Text);
@@ -347,7 +362,7 @@ pub(crate) fn prepare_frame(app: &mut LightcraftApp, ctx: &egui::Context) {
         let fold_info = w.mode == Mode::Library
             && !w.arrange
             && (wide_view || ctx.content_rect().width() < 1100. || crate::panels::empty_library::shown(&app.session));
-        if fold_info != w.room_for_pair || (!fold_info && w.folded_info) {
+        if !hidden && (fold_info != w.room_for_pair || (!fold_info && w.folded_info)) {
             w.room_for_pair = fold_info;
             if fold_info && can_fold {
                 w.folded_info = true;
@@ -356,16 +371,19 @@ pub(crate) fn prepare_frame(app: &mut LightcraftApp, ctx: &egui::Context) {
                 app.ui.right = RightPanel::Info;
             }
         }
-        if narrow && !w.compact {
-            w.shelf_was_open |= app.ui.left_panel;
-            app.ui.left_panel = false;
-        } else if !narrow && std::mem::take(&mut w.shelf_was_open) {
-            app.ui.left_panel = true;
-        } else if narrow && app.ui.left_panel {
-            // Opening the sidebar explicitly at this width returns it to the user's control.
-            w.shelf_was_open = false;
+        // Defer automatic shelf changes until the saved layout is visible again.
+        if !hidden {
+            if narrow && !w.compact {
+                w.shelf_was_open |= app.ui.left_panel;
+                app.ui.left_panel = false;
+            } else if !narrow && std::mem::take(&mut w.shelf_was_open) {
+                app.ui.left_panel = true;
+            } else if narrow && app.ui.left_panel {
+                // Opening the sidebar explicitly at this width returns it to the user's control.
+                w.shelf_was_open = false;
+            }
+            w.compact = narrow;
         }
-        w.compact = narrow;
         if std::mem::take(&mut w.focus_photo)
             && let Some(id) = app.session.active()
         {
