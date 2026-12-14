@@ -32,7 +32,7 @@ pub(crate) fn expanded(ui: &UiState, page: FilterPage) -> bool {
 }
 mod strip;
 
-pub(crate) use bar::{menu_key, panel_menu, title};
+pub(crate) use bar::title;
 pub(crate) use console::{console, footer, inspector, status};
 pub(crate) use controls::{in_workspace, parameter_row, set_photo};
 #[cfg(not(target_arch = "wasm32"))]
@@ -68,7 +68,7 @@ struct Arrangement {
     filmstrip: bool,
     #[serde(default)]
     tool: String,
-    docking: Option<crate::docking::Workspace>,
+    docking: Option<crate::docking::Docked>,
 }
 
 impl Arrangement {
@@ -435,3 +435,5 @@ pub(crate) fn photo_has_focus(app: &LightcraftApp, ctx: &egui::Context) -> bool 
         || ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("workspace-tile-focus"))) == Some(focus)
         || app.session.active().is_some_and(|id| focus == egui::Id::unique(("cell", id.0)) || focus == egui::Id::unique(("film", id.0)))
 }
+
+pub(crate) use readout::filter_has_focus;

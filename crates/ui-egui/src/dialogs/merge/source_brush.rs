@@ -40,14 +40,14 @@ impl Brush {
         let on = ui.checkbox(&mut self.enabled, tr("Source brush"));
         crate::widgets::register(ui, "merge.sourceBrush", on.rect);
         if self.enabled {
-            let combo = crate::widgets::combo_box("brushSource").width(190.0).selected_text(name(self.source)).show_ui(ui, |ui| {
+            crate::widgets::dropdown_menu(ui, "combo:brushSource", tr("Brush source"), &name(self.source), Some(190.), |ui| {
                 for i in 1..=n {
-                    ui.add_enabled_ui(Some(i) != opts.dark_frame && !opts.disabled.contains(&i), |ui| {
-                        ui.selectable_value(&mut self.source, i, name(i))
-                    });
+                    let enabled = Some(i) != opts.dark_frame && !opts.disabled.contains(&i);
+                    if crate::widgets::menu_row(ui, i, None, &name(i), None, self.source == i, enabled) {
+                        self.source = i;
+                    }
                 }
             });
-            crate::widgets::name_combo(&combo.response, tr("Brush source"));
             ui.horizontal(|ui| {
                 ui.radio_value(&mut self.action, Action::Keep, tr("Keep"));
                 ui.radio_value(&mut self.action, Action::Exclude, tr("Exclude"));

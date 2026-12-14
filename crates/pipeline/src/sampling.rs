@@ -72,20 +72,14 @@ pub fn sample(src: &Rgb32f, info: &SourceInfo, edit: &DevelopSettings, pos: Poin
             u >= 0 && v >= 0 && u < w as isize && v < h as isize && valid(u as usize, v as usize)
         });
     }
-    crate::lin_cpu(&mut img, info, &plan);
+    crate::lin_cpu(&mut img, info, &plan, crate::black_noise(src, info, &plan));
     let noise = crate::colour_noise(src, info, &plan);
     local::denoise(&mut img, settings, plan.detail_scale, noise.as_ref());
+    if plan.signed_nr {
+        local::clamp_after_nr(&mut img);
+    }
     lens_blur::apply_with(&mut img, settings, &plan.frame, plan.px_per_long, plan.mattes.as_deref(), plan.lens_subject.as_deref());
-    let mut prep = local::prepare(
-        Arc::new(img),
-        settings,
-        &plan.frame,
-        plan.px_per_long,
-        plan.native_long as f64,
-        req.quality,
-        &mut local::Planes::default(),
-        plan.mattes.as_deref(),
-    );
+    let mut prep = local::prepare(Arc::new(img), &plan, req.quality, &mut local::Planes::default());
     if let Some(a) = plan.fixed_air {
         prep.air = a;
     }

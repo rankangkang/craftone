@@ -53,7 +53,7 @@ pub(crate) fn comparison_tools(app: &mut LightcraftApp, ui: &mut Ui) {
 
 fn tools_menu(app: &mut LightcraftApp, ui: &mut Ui) {
     if app.ui.right != RightPanel::None {
-        let floating = app.ui.docking.as_ref().is_some_and(|w| w.layout.floating.iter().any(|g| g.contains(&crate::docking::Panel::Tools)));
+        let floating = app.ui.docking.as_ref().is_some_and(|w| w.layout().floating.iter().any(|g| g.contains(&crate::docking::Panel::Tools)));
         let label = if floating { "Dock panel" } else { "Float panel" };
         if ui.button(i18n::tr(label)).clicked() {
             let rect = ui.ctx().content_rect();
@@ -233,7 +233,7 @@ fn change_view(app: &mut LightcraftApp, ui: &mut Ui) {
 
 fn sort(app: &mut LightcraftApp, ui: &mut Ui) {
     ui.menu_button(i18n::tr("Sort"), |ui| {
-        crate::panels::bottombar::sort_menu(app, ui);
+        crate::panels::bottombar::workspace_sort_menu(app, ui);
         ui.separator();
         let r = ui.add(
             egui::Slider::new(&mut app.ui.thumb_size, crate::state::THUMB_SIZE_MIN..=crate::state::THUMB_SIZE_MAX).text(i18n::tr("Thumbnail size")),

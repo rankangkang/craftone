@@ -258,7 +258,7 @@ impl Delivery<'_> {
         &self,
         items: Vec<PreparedExport>,
         write: &mut dyn FnMut(&str, &[u8]) -> Result<()>,
-        exists: &dyn Fn(&str) -> bool,
+        disk: super::Disk<'_>,
         stop: bool,
         progress: &mut dyn FnMut(usize, &str) -> bool,
     ) -> Result<Vec<Value>> {
@@ -296,7 +296,7 @@ impl Delivery<'_> {
             self.job.record(self.variant, current.get(), path, bytes)?;
             write(path, bytes)
         };
-        let results = super::batch::run_unrecorded(pending, self.options, self.destination, &mut save, exists, stop, &mut next)?;
+        let results = super::batch::run_unrecorded(pending, self.options, self.destination, &mut save, disk, stop, &mut next)?;
         for (index, row) in positions.into_iter().zip(results) {
             outcomes[index] = Some(row);
         }

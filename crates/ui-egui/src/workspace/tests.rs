@@ -43,7 +43,7 @@ fn a_numeric_draft_owns_digits_and_cannot_move_to_the_next_photo() {
     let field = "sliderField:light.exposure";
     let edit = json!({"id":"sliderValue:light.exposure"});
     request(&mut h, "ui.clickWidget", edit.clone());
-    assert!(h.view.ctx.memory(|m| m.has_focus(crate::text_field::id(field))));
+    assert!(h.view.ctx.memory(|m| m.has_focus(crate::text_field::text_id(crate::text_field::id(field)))));
     request(&mut h, "ui.key", json!({"key":"4"}));
     request(&mut h, "ui.text", json!({"text":"4"}));
     request(&mut h, "ui.key", json!({"key":"Escape"}));
@@ -847,11 +847,11 @@ fn invalid_readouts_cannot_clamp_a_batch_or_steal_focus_on_tab() {
         h.step();
         assert_eq!(values(&h), before);
         assert_eq!(h.app.session.undo.len(), undo);
-        assert!(h.view.ctx.memory(|m| m.has_focus(field)));
+        assert!(crate::text_field::has_focus_id(&h.view.ctx, field));
         assert!(h.app.widgets.iter().any(|(id, _)| id == "sliderError:light.exposure"));
         request(&mut h, "ui.key", json!({"key":if bad=="xx" {"Tab"} else {"Escape"}}));
         h.step();
-        assert!(!h.view.ctx.memory(|m| m.has_focus(field)));
+        assert!(!crate::text_field::has_focus_id(&h.view.ctx, field), "focus stayed on {bad}");
         assert_eq!(values(&h), before);
     }
     request(&mut h, "ui.clickWidget", json!({"id":"sliderValue:light.exposure"}));

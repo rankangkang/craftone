@@ -2,8 +2,9 @@
 //! while the photo overlay and the adjustments still belong to the whole mask.
 use super::{
     ControlSpec, DevelopSettings, Icon, LightcraftApp, Mask, MaskShape, PhotoId, Rect, Sense, Stroke, TILES, Tokens, Track, apply_slider_out,
-    component_menu, component_row_menu, create, delete_mask, describe_field, divider, focus, focused, icon_button, intersect_mark, json, kind_label,
-    local_controls, mask_menu, menu_label, one_line, overlay_options, paint, pos2, range_controls, register, slider, spec, text_button, vec2,
+    component_menu, create, delete_mask, describe_field, divider, focus, focused, icon_button, intersect_mark, json, kind_label, local_controls,
+    mask_menu, menu_label, one_line, overlay_options, paint, pos2, range_controls, register, slider, spec, text_button, vec2,
+    workspace_component_row_menu,
 };
 use crate::i18n::tr;
 use crate::widgets::{announce_selected, instrument_key, register_response};
@@ -419,7 +420,7 @@ fn component(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, wid
     if resp.double_clicked() {
         app.ui.renaming_component = Some((m.id, i, label.clone()));
     }
-    crate::widgets::context_menu(&resp, |ui| component_row_menu(app, ui, m.id, i, &label, m.components.len()));
+    crate::widgets::context_menu(&resp, |ui| workspace_component_row_menu(app, ui, m.id, i, &label, m.components.len()));
     resp.on_hover_text(name);
 }
 
@@ -469,7 +470,7 @@ fn component_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
             let label = c.name.as_deref().unwrap_or_else(|| tr(kind_label(&c.shape).0));
             let more = icon_button(ui, "componentOpts", Icon::More, vec2(26., 24.), false, true, "Component options");
             register_response(format!("button:componentMenu{i}"), more.rect, &more);
-            egui::Popup::menu(&more).show(|ui| component_row_menu(app, ui, m.id, i, label, n));
+            egui::Popup::menu(&more).show(|ui| workspace_component_row_menu(app, ui, m.id, i, label, n));
         }
     });
     if wide {
@@ -507,7 +508,7 @@ fn actions(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
             let center = material::bank_key(ui, &t, &resp, Join::at(i, 3), false);
             let g = one_line(ui.painter(), tr(label), t.font(12.), t.text_label, w - 5.);
             ui.painter().galley(center - g.size() / 2., g, t.text_label);
-            egui::Popup::menu(&resp.on_hover_text(tr(label))).show(|ui| component_menu(app, ui, op));
+            egui::Popup::menu(&resp.on_hover_text(tr(label))).show(|ui| component_menu(app, ui, op, ("workspace-comp", op)));
         }
     });
     describe_field(app, ui, false);

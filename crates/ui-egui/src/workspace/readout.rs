@@ -174,3 +174,11 @@ fn grid_header(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) {
         }
     });
 }
+
+pub(crate) fn filter_has_focus(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused()).is_some_and(|id| {
+        ["workspace.filterText", "workspace.filterProperties", "workspace.filterMetadata", "workspace.filterOff"]
+            .iter()
+            .any(|key| id == filter_id(key))
+    })
+}

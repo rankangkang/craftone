@@ -300,7 +300,7 @@ pub(super) fn activity(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) {
             ui.set_min_width(activity::WIDTH);
             egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.6).show(ui, |ui| {
                 for task in &tasks {
-                    if activity::row(ui, t, task, activity::WIDTH).0 {
+                    if activity::row_with_hover(ui, t, task, activity::WIDTH).0 {
                         activity::cancel(app, task.id);
                     }
                     ui.separator();

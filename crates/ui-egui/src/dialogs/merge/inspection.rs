@@ -34,14 +34,14 @@ pub(super) fn controls(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut Me
                 .map(|p| format!("{i} · {}", p.file_name))
                 .unwrap_or_else(|| tr("Missing source").to_owned())
         };
-        let combo = crate::widgets::combo_box("inspect-source").width(190.0).selected_text(name(current)).show_ui(ui, |ui| {
+        crate::widgets::dropdown_menu(ui, "combo:inspect-source", tr("Comparison source"), &name(current), Some(190.), |ui| {
             for i in 1..=app.merge.ids.len() {
-                ui.add_enabled_ui(Some(i) != opts.dark_frame && !opts.disabled.contains(&i), |ui| {
-                    ui.selectable_value(&mut opts.inspect_source, Some(i), name(i))
-                });
+                let enabled = Some(i) != opts.dark_frame && !opts.disabled.contains(&i);
+                if crate::widgets::menu_row(ui, i, None, &name(i), None, opts.inspect_source == Some(i), enabled) {
+                    opts.inspect_source = Some(i);
+                }
             }
         });
-        crate::widgets::name_combo(&combo.response, tr("Comparison source"));
         ui.label(tr("Source on the left, result on the right. Drag either pane or use the arrow keys to pan."));
     }
 }

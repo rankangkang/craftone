@@ -80,6 +80,10 @@ pub(crate) fn decode(bytes: &[u8], opts: &DecodeOptions) -> Result<Decoded> {
 
 #[cfg(feature = "heif")]
 fn finish_heif(decoded: craft_heif::Decoded, source_dims: (u32, u32), opts: &DecodeOptions) -> Result<Decoded> {
+    let c = decoded.colour;
+    // A Rec. 2020 HLG stream may be accompanied by a conflicting SDR
+    // preview profile. Honor its explicit HDR transfer before resampling.
+    let cicp = craft_image_codecs::cicp::Cicp { primaries: c.primaries, transfer: c.transfer, matrix: c.matrix, full_range: c.full_range };
     let raw = Raw {
         width: decoded.width as usize,
         height: decoded.height as usize,
@@ -89,14 +93,13 @@ fn finish_heif(decoded: craft_heif::Decoded, source_dims: (u32, u32), opts: &Dec
         buf: Buf::U16(decoded.data),
         bit_depth: decoded.bit_depth,
     };
-    let c = decoded.colour;
     let meta = Meta {
-        icc: decoded.icc,
+        icc: if cicp.transfer == craft_image_codecs::cicp::Cicp::TRANSFER_HLG && c.primaries == 9 { None } else { decoded.icc },
         exif: decoded.exif,
         xmp: decoded.xmp,
         orientation: Some(1),
         // Used when there is no (usable) ICC profile.
-        hdr: Some(craft_image_codecs::cicp::Cicp { primaries: c.primaries, transfer: c.transfer, matrix: c.matrix, full_range: c.full_range }),
+        hdr: Some(cicp),
         hint: crate::space::SourceSpace::from_cicp(c.primaries, c.transfer),
         ..Default::default()
     };

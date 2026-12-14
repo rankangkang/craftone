@@ -582,7 +582,9 @@ impl PreparedTransfer {
                 }
                 report.add(id, mask_counts, spot_counts);
             }
-            if d != *old {
+            // An ordinary Paste is a history step even when the requested
+            // settings already match. Repeating linked local edits stays idempotent.
+            if d != *old || (command == "develop.paste" && incoming.is_none() && repairs.is_none()) {
                 changes.push((id, d));
             }
             if let Some(progress) = progress {

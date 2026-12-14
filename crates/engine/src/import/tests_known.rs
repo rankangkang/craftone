@@ -139,6 +139,7 @@ fn original_pairs_span_import_batches_and_undo_with_the_second_file() {
     let mut s = Session::new();
     let mut add = |name: &str, kind: MediaKind, format: &str| {
         let ready = ReadyFile {
+            backup: None,
             path: name.into(),
             stored: name.into(),
             info: ProbeInfo { format: format.into(), kind, width: 8, height: 6, ..Default::default() },

@@ -174,17 +174,17 @@ impl MultiBatch {
                 cancelled = !progress(offset + index, self.total, name);
                 !cancelled
             };
-            let exists = |path: &str| Path::new(path).exists();
+            let disk = super::Disk::native();
             let results = if let Some(job) = &job {
                 super::history::Delivery { job, variant: i, destination: &self.destination, options: &opt }.run(
                     items,
                     &mut guarded,
-                    &exists,
+                    disk,
                     false,
                     &mut step,
                 )?
             } else {
-                super::batch::run_unrecorded(items, &opt, &self.destination, &mut guarded, &exists, false, &mut step)?
+                super::batch::run_unrecorded(items, &opt, &self.destination, &mut guarded, disk, false, &mut step)?
             };
             for (index, mut result) in results.into_iter().enumerate() {
                 let position = result["position"].as_u64().and_then(|n| usize::try_from(n).ok()).map(|n| n % photos.len()).unwrap_or(index);

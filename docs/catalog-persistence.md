@@ -8,6 +8,19 @@ wait: it writes and syncs its snapshot before it returns, and the first snapshot
 it keeps on the caller's thread. Now and then the log is
 compacted into a new snapshot. This page covers what happens to a library's files when a newer version opens it.
 
+## Workspace fork
+
+This build combines the upstream v17 schema with workspace revision 1. New snapshots use
+`1_000_000 + 1_000 × upstream + workspace` (1017001), so stock builds and previous workspace
+builds refuse them. The reader accepts that exact stamp, stock formats through v17, and the
+old workspace formats through v20. The old formats share a name and some numbers. Do not
+open libraries from later stock releases with this build, since a future stock v18–20 would
+be indistinguishable from the old workspace by its stamp alone.
+
+Upgrade a separate copy. Keep the original library for rollback. If the snapshot upgrade
+is deferred, log records carrying workspace settings are tagged so older readers reject
+them instead of silently dropping adjustments.
+
 ## Going back to an older version
 
 Opening a library saved in an older catalog format with a newer LightCraft rewrites it in that version's format, and

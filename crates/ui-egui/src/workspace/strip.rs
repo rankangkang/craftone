@@ -28,7 +28,17 @@ pub(crate) fn toggle(app: &mut LightcraftApp) -> Result<Value, String> {
 }
 
 pub(crate) fn escape(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
-    if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) || app.ui.dialog.is_some() || egui::Popup::is_any_open(ctx) {
+    if app.ui.workflow.is_none()
+        || app.ui.dialog.is_some()
+        || egui::Popup::is_any_open(ctx)
+        || craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys)
+    {
+        return false;
+    }
+    let restoring = app.ui.no_panel_shown() || app.ui.workflow.as_ref().is_some_and(|w| w.manual_strip);
+    if !ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        && !(restoring && craft::ui::runtime::keys::with_window_intents(ctx, false, |w| w.take(craft::ui::runtime::keys::Intent::Cancel)))
+    {
         return false;
     }
     // Escape clears egui focus before shortcuts run. The prior keyboard owner
