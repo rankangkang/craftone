@@ -541,7 +541,7 @@ pub struct RecentChecks {
     /// Paths being checked, and since when.
     pending: std::collections::HashMap<String, web_time::Instant>,
     /// How one path is checked ([`unavailable`]; tests put a slow one here).
-    check: std::sync::Arc<dyn Fn(&str) -> Option<Unavailable> + Send + Sync>,
+    check: CheckPath,
     /// [`RECHECK_AFTER`] (shorter in tests).
     recheck_after: std::time::Duration,
     /// Whether the window had the focus on the last frame: answers are refreshed when it comes back.
@@ -627,9 +627,16 @@ impl RecentChecks {
     }
 }
 
-/// Check each of `paths` on a worker of its own (one that is being checked already is left to
-/// finish). The activity stack lists each check while it runs (a quick one doesn't show: rows
-/// appear after half a second); none can be stopped, as a stat that hangs can't be.
+pub(crate) type CheckPath = std::sync::Arc<dyn Fn(&str) -> Option<Unavailable> + Send + Sync>;
+pub(crate) fn checked(app: &mut LightcraftApp, ctx: &egui::Context, path: String, why: Option<Unavailable>) {
+    app.recent_checks.pending.remove(&path);
+    let delivered_frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    app.recent_checks.known.insert(path, Answer::from_check(why, delivered_frame));
+    apply_answers(app);
+    ctx.request_repaint();
+}
+
+/// A stalled volume must not block the other recent libraries.
 fn start_checks(app: &mut LightcraftApp, paths: Vec<String>) {
     for path in paths {
         if app.recent_checks.pending.contains_key(&path) {
@@ -639,17 +646,7 @@ fn start_checks(app: &mut LightcraftApp, paths: Vec<String>) {
         // on its row)
         let recheck = app.recent_checks.known.contains_key(&path);
         let check = app.recent_checks.check.clone();
-        let p = path.clone();
-        let started = crate::tasks::spawn(app, CHECK_LABEL, Some("library"), move || check(&p), {
-            let path = path.clone();
-            move |app, ctx, why| {
-                app.recent_checks.pending.remove(&path);
-                let delivered_frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-                app.recent_checks.known.insert(path, Answer::from_check(why, delivered_frame));
-                apply_answers(app);
-                ctx.request_repaint();
-            }
-        });
+        let started = crate::tasks::system(app, CHECK_LABEL, crate::tasks::System::Recent(check, path.clone()));
         match started {
             Ok(()) => {
                 // a row of the launch list waits for this answer again (a library not found looked for

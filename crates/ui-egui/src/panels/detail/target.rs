@@ -80,33 +80,33 @@ fn begin(app: &mut LightcraftApp, at: lightcraft_geom::Point, y: f32, target: &s
         pick: target == "defringe",
     }));
     let job = TargetJob::prepare(&mut app.session, &params).map_err(|e| e.to_string())?;
-    crate::tasks::spawn_tracked(
-        app,
-        "Sample Original",
-        "sample",
-        token.clone(),
-        move |progress| if progress.is_cancelled() { Err("Sampling cancelled".to_owned()) } else { job.read() },
-        move |app, ctx, result| {
-            let Some(Gesture::Targeted(d)) = &mut app.gesture else { return };
-            if !Arc::ptr_eq(&token, &d.token) {
-                return;
-            }
-            if token.load(Ordering::Relaxed) || d.tool != app.ui.tool {
-                finish(app, ctx, true);
-                return;
-            }
-            match result.and_then(|read| read.lock(&mut app.session).map_err(|e| e.to_string())) {
-                Ok(()) => {
-                    d.ready = true;
-                    flush(app, ctx);
-                }
-                Err(e) => {
-                    finish(app, ctx, true);
-                    app.toast_error(ctx, crate::i18n::tr(&e).to_owned());
-                }
-            }
-        },
-    )
+    crate::tasks::submit(app, "Sample Original", crate::tasks::Work::Target(Box::new(job), token), Default::default())
+}
+
+pub(crate) fn sampled(
+    app: &mut LightcraftApp,
+    ctx: &egui::Context,
+    token: Arc<AtomicBool>,
+    result: Result<lightcraft_engine::cmd::color::TargetRead, String>,
+) {
+    let Some(Gesture::Targeted(d)) = &mut app.gesture else { return };
+    if !Arc::ptr_eq(&token, &d.token) {
+        return;
+    }
+    if token.load(Ordering::Relaxed) || d.tool != app.ui.tool {
+        finish(app, ctx, true);
+        return;
+    }
+    match result.and_then(|read| read.lock(&mut app.session).map_err(|e| e.to_string())) {
+        Ok(()) => {
+            d.ready = true;
+            flush(app, ctx);
+        }
+        Err(e) => {
+            finish(app, ctx, true);
+            app.toast_error(ctx, crate::i18n::tr(&e).to_owned());
+        }
+    }
 }
 
 pub(super) fn drag(app: &mut LightcraftApp, resp: &egui::Response, map: &CanvasMap, target: &str) {

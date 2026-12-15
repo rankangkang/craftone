@@ -2315,21 +2315,7 @@ fn camera_check(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
     }
     let ids = app.session.targets(p).map_err(|e| e.to_string())?;
     let plan = lightcraft_engine::camera_check::Check::selected(&app.session, &ids)?;
-    let library = app.session.library_generation();
-    crate::tasks::spawn_tracked(
-        app,
-        "Checking RAW compatibility",
-        "cameraCheck",
-        Default::default(),
-        move |task| plan.run(&task),
-        move |app, ctx, report| {
-            if app.session.library_generation() == library {
-                app.ui.camera_report = Some(report);
-            } else {
-                app.toast(ctx, crate::i18n::tr("Library changed. Camera report discarded."));
-            }
-        },
-    )?;
+    crate::tasks::submit(app, "Checking RAW compatibility", crate::tasks::Work::Camera(plan), Default::default())?;
     Ok(json!({"started":true}))
 }
 
@@ -2406,10 +2392,22 @@ fn find_missing_timeout(p: &Value) -> Result<std::time::Duration, String> {
 }
 
 /// The toast for a finished search, and the result it leaves for a caller that waits.
-fn find_missing_done(app: &mut LightcraftApp, ctx: &egui::Context, plan: Result<lightcraft_engine::cmd::missing::FindPlan, String>) {
+pub(crate) fn find_missing_done(
+    app: &mut LightcraftApp,
+    ctx: &egui::Context,
+    plan: Result<lightcraft_engine::cmd::missing::FindPlan, String>,
+    reply: Option<std::sync::mpsc::Sender<Value>>,
+) {
     // relinked under the session as it is now: photos relinked meanwhile and files
     // now in use are skipped
     let r = plan.and_then(|plan| app.run("library.findMissing", plan.to_json()));
+    if let Some(reply) = &reply {
+        let answer = match &r {
+            Ok(v) => crate::control::success(v.clone()),
+            Err(e) => crate::control::failure(e),
+        };
+        let _ = reply.send(answer);
+    }
     match r {
         Ok(v) => {
             let n = v["found"].as_array().map_or(0, Vec::len);
@@ -2431,11 +2429,15 @@ fn find_missing_done(app: &mut LightcraftApp, ctx: &egui::Context, plan: Result<
                 ),
             );
             app.ui.last_find_missing = Some(v.clone());
-            app.ui.last_find_missing_result = Some(Ok(v));
+            if reply.is_none() {
+                app.ui.last_find_missing_result = Some(Ok(v));
+            }
         }
         Err(e) => {
             app.toast(ctx, e.clone());
-            app.ui.last_find_missing_result = Some(Err(e));
+            if reply.is_none() {
+                app.ui.last_find_missing_result = Some(Err(e));
+            }
         }
     }
 }
@@ -2443,37 +2445,13 @@ fn find_missing_done(app: &mut LightcraftApp, ctx: &egui::Context, plan: Result<
 /// `library.findMissing {folder}` from the control channel, searched the way the menu searches: the
 /// engine's command would hold the UI thread for minutes on a network share.
 pub(crate) fn find_missing_for_control(app: &mut LightcraftApp, folder: String, reply: std::sync::mpsc::Sender<Value>) -> crate::control::Outcome {
-    use crate::control::{Outcome, failure, success};
+    use crate::control::{Outcome, failure};
     const LABEL: &str = "Find Missing Photos";
     if app.tasks.is_running(LABEL) {
         return Outcome::Done(failure("Find Missing Photos is already searching"));
     }
-    let candidates = lightcraft_engine::cmd::missing::find_candidates(&app.session);
-    let library = app.session.library_generation();
-    #[cfg(test)]
-    let test_delay = app.ui.find_missing_test_delay;
-    let work = move || {
-        #[cfg(test)]
-        if let Some(d) = test_delay {
-            std::thread::sleep(d);
-        }
-        lightcraft_engine::cmd::missing::plan_find_missing(&candidates, &folder)
-    };
-    let answer = reply.clone();
-    let done = move |app: &mut LightcraftApp, ctx: &egui::Context, plan| {
-        let result = if app.session.library_generation() == library {
-            find_missing_done(app, ctx, plan);
-            app.ui.last_find_missing_result.take().unwrap_or_else(|| Err("Find Missing Photos: no result".into()))
-        } else {
-            Err("Find Missing Photos: another library was opened before the search ended".into())
-        };
-        // (a caller that gave up waiting has no one to send to; the relink is done all the same)
-        let _ = answer.send(match result {
-            Ok(v) => success(v),
-            Err(e) => failure(e),
-        });
-    };
-    match crate::tasks::spawn(app, LABEL, Some("findMissing"), work, done) {
+    let work = lightcraft_workspace_runtime::maintenance::Check::find(&app.session, folder, None);
+    match crate::tasks::submit(app, LABEL, work, crate::tasks::Presentation { reply: Some(reply), ..Default::default() }) {
         Ok(()) => Outcome::Later,
         Err(e) => Outcome::Done(failure(e)),
     }
@@ -2520,22 +2498,10 @@ fn file_find_missing_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Re
     if app.tasks.is_running(LABEL) {
         return Err("Find Missing Photos is already searching".into());
     }
-    let mut candidates = lightcraft_engine::cmd::missing::find_candidates(&app.session);
-    if let Some(within) = within {
-        candidates.retain(|candidate| lightcraft_catalog::query::folder_within(&candidate.path, &within));
-    }
-    #[cfg(test)]
-    let test_delay = app.ui.find_missing_test_delay;
-    let work = move || {
-        #[cfg(test)]
-        if let Some(d) = test_delay {
-            std::thread::sleep(d);
-        }
-        lightcraft_engine::cmd::missing::plan_find_missing(&candidates, &folder)
-    };
+    let work = lightcraft_workspace_runtime::maintenance::Check::find(&app.session, folder, within.as_deref());
     app.ui.last_find_missing = None;
     app.ui.last_find_missing_result = None;
-    crate::tasks::spawn(app, LABEL, Some("findMissing"), work, find_missing_done)?;
+    crate::tasks::submit(app, LABEL, work, Default::default())?;
     if !wait {
         return Ok(json!({"background": true}));
     }

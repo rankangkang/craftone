@@ -82,6 +82,7 @@ pub mod folders;
 pub mod host;
 pub mod intake;
 pub mod jobs;
+pub mod maintenance;
 pub mod menu;
 pub mod merge;
 pub mod metadata;

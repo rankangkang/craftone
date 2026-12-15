@@ -190,3 +190,33 @@ fn a_stopped_scan_does_not_return_probes_to_a_replacement_library() {
     assert!(!stopping.collect(&mut next));
     assert!(next.import_probes.is_empty());
 }
+
+#[test]
+fn relink_and_watched_folder_results_do_not_cross_an_open_library() {
+    use lightcraft_workspace_runtime::{
+        maintenance::{Check, Report},
+        worker::Running,
+    };
+    let root = Library::new("queued-folders");
+    let mut first = root.session();
+    let shared = root.0.to_string_lossy().into_owned();
+    first.import_defaults.auto_folder = Some(shared.clone());
+    let mut watch = Running::watch(&first, "Auto Import", shared.clone(), None).unwrap();
+    assert!(first.activity.list().is_empty());
+    let mut find = Check::find(&first, shared.clone(), None).start(&first, "Find Missing Photos", None).unwrap();
+    let mut next = Session::with_demo();
+    next.import_defaults.auto_folder = Some(shared);
+    let mut drain = |job: &mut Running| {
+        let start = std::time::Instant::now();
+        loop {
+            match job.poll(&mut next) {
+                Ok(result) => break result,
+                Err(std::sync::mpsc::TryRecvError::Empty) if start.elapsed() < Duration::from_secs(30) => std::thread::yield_now(),
+                Err(e) => panic!("{e}"),
+            }
+        }
+    };
+    assert!(matches!(drain(&mut watch), Update::Obsolete));
+    assert!(matches!(drain(&mut find), Update::Check(Report::Find(Err(message))) if message.contains("another library")));
+    assert!(first.activity.list().is_empty());
+}

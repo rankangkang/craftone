@@ -6,7 +6,7 @@
 //! library's raws that have none are looked up again on a worker thread (`lightcraft_engine::cmd::lens_refresh`);
 //! when its files were replaced, so are those whose profile came from the database and those that named no lens.
 
-use lightcraft_engine::cmd::{lens_refresh, recheck};
+use lightcraft_engine::cmd::lens_refresh;
 use lightcraft_engine::{lens_profiles, lensfun_download};
 
 use crate::LightcraftApp;
@@ -110,7 +110,7 @@ pub fn to_look_up(session: &lightcraft_engine::Session, id: lightcraft_catalog::
 /// What a lookup's results belong to: the library, the lens database in use and how often its files were replaced.
 /// Results for another key are stale.
 pub(crate) fn lookup_key(app: &LightcraftApp) -> (u64, u64, u64) {
-    (app.session.library_generation(), lens_profiles::generation(), lens_profiles::replacements())
+    lightcraft_workspace_runtime::maintenance::lens_key(&app.session)
 }
 
 /// Whether this lookup also reads the photos that have a database profile or no lens name
@@ -135,29 +135,18 @@ fn refresh(app: &mut LightcraftApp) {
     let ids = (app.ui.lens_refreshed == Some(key)).then_some(asked);
     let again = ids.is_none() && look_up_again(app.ui.lens_refreshed, key);
     app.ui.lens_refreshed = Some(key);
-    let Some(probe) = recheck::file_probe(&app.session) else { return };
-    let Some(db) = lens_profiles::database() else { return };
-    let listed = lens_refresh::missing(&app.session.catalog, &db, ids.as_deref(), again);
-    if listed.is_empty() {
-        return;
-    }
-    let work = move || lens_refresh::probe(&probe, listed);
-    let done = move |app: &mut LightcraftApp, ctx: &egui::Context, results| {
-        // another library, or a database reloaded while the files were read (the probe may have used either): the
-        // next frame looks them up again with the database in use now (asked for here: an idle window draws none)
-        if lookup_key(app) != key {
-            ctx.request_repaint();
-            return;
-        }
-        match lens_refresh::apply(&mut app.session, results) {
-            Ok(found) if found.len() == 1 => app.toast(ctx, crate::i18n::tr("1 photo got its lens profile")),
-            Ok(found) if found.len() > 1 => app.toast(ctx, crate::i18n::tr_format!("{n} photos got their lens profile", n = found.len())),
-            Ok(_) => {}
-            Err(e) => log::warn!("lens profile lookup: {e}"),
-        }
-    };
-    if let Err(e) = crate::tasks::spawn(app, LABEL, Some("lensLookup"), work, done) {
+    let Some(work) = lightcraft_workspace_runtime::maintenance::Check::lenses(&app.session, key, ids.as_deref(), again) else { return };
+    if let Err(e) = crate::tasks::submit(app, LABEL, work, Default::default()) {
         log::warn!("{e}");
+    }
+}
+pub(crate) fn finish(app: &mut LightcraftApp, ctx: &egui::Context, result: Option<Result<usize, String>>) {
+    match result {
+        None => ctx.request_repaint(),
+        Some(Ok(1)) => app.toast(ctx, crate::i18n::tr("1 photo got its lens profile")),
+        Some(Ok(n)) if n > 1 => app.toast(ctx, crate::i18n::tr_format!("{n} photos got their lens profile", n = n)),
+        Some(Ok(_)) => {}
+        Some(Err(e)) => log::warn!("lens profile lookup: {e}"),
     }
 }
 

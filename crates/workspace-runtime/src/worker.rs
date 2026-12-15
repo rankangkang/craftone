@@ -3,11 +3,17 @@
 use crate::{
     delivery::{SharedWrite, Variants},
     jobs::{End, Measurements, Probed, Reload, Search},
+    maintenance::{Check, Checked, Report},
 };
 use lightcraft_engine::{
     EngineError, Session,
     activity::{Cancel, TaskGuard, TaskHandle},
-    cmd::{CompletedTransfer, PreparedTransfer, auto, similar},
+    camera_check,
+    cmd::{
+        CompletedTransfer, HighlightJob, HighlightPreview, PreparedTransfer, auto,
+        color::{TargetJob, TargetRead},
+        similar,
+    },
 };
 use serde_json::Value;
 use std::{
@@ -20,6 +26,10 @@ use std::{
 };
 
 pub enum Work {
+    Check(Check),
+    Camera(camera_check::Check),
+    Highlights(Box<HighlightJob>, Option<(u32, String)>),
+    Target(Box<TargetJob>, Arc<AtomicBool>),
     Auto(Box<auto::Prepared>),
     Transfer(Box<PreparedTransfer>),
     Similar(Search),
@@ -30,6 +40,12 @@ pub enum Work {
 }
 
 enum Done {
+    Check(Checked),
+    Camera(camera_check::Report),
+    Highlights(Box<Result<HighlightPreview, String>>, Option<(u32, String)>),
+    Target(Box<Result<TargetRead, String>>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Folder(crate::maintenance::Listing),
     Auto(Box<lightcraft_engine::Result<auto::Completed>>),
     Transfer(Box<lightcraft_engine::Result<CompletedTransfer>>),
     Similar(Measurements),
@@ -40,6 +56,12 @@ enum Done {
 }
 
 pub enum Update {
+    Check(Report),
+    Camera(Option<camera_check::Report>),
+    Highlights(Box<Result<HighlightPreview, String>>, Option<(u32, String)>),
+    Target(Arc<AtomicBool>, Box<Result<TargetRead, String>>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Folder(crate::maintenance::Listing),
     Obsolete,
     Auto(lightcraft_engine::Result<Value>),
     Transfer(Option<lightcraft_engine::Result<Value>>),
@@ -59,6 +81,13 @@ pub struct Running {
 impl Work {
     pub fn start(self, session: &Session, label: &str, repaint: Option<Waker>) -> Result<Running, String> {
         let (kind, cancel) = match &self {
+            Self::Check(Check::Raw(..)) => ("recheck", Default::default()),
+            Self::Check(Check::Lenses(..)) => ("lensLookup", Default::default()),
+            Self::Check(Check::Find(..)) => ("findMissing", Default::default()),
+            Self::Check(Check::Missing(_, _, flag)) => ("missing", flag.clone()),
+            Self::Camera(_) => ("cameraCheck", Default::default()),
+            Self::Highlights(..) => ("highlights", Default::default()),
+            Self::Target(_, token) => ("sample", token.clone()),
             Self::Auto(_) => ("auto", Default::default()),
             Self::Transfer(_) => ("transfer", Default::default()),
             Self::Similar(job) => (similar::KIND, job.cancel.clone()),
@@ -67,23 +96,20 @@ impl Work {
             #[cfg(not(target_arch = "wasm32"))]
             Self::Copy(_) => ("archive", Default::default()),
         };
-        let guard = session.activity.start(kind, label, Cancel::Flag(cancel.clone()));
-        let handle = guard.handle();
-        let (tx, rx) = mpsc::channel();
-        let run = move || {
-            let _ = tx.send(self.perform(handle));
-            if let Some(w) = repaint {
-                w.wake()
-            }
+        let action = match &self {
+            Self::Check(Check::Raw(..) | Check::Lenses(..) | Check::Find(..)) => Cancel::No,
+            _ => Cancel::Flag(cancel.clone()),
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::Builder::new().name(format!("lc-task-{label}")).spawn(run).map_err(|e| format!("{label}: could not start: {e}"))?;
-        #[cfg(target_arch = "wasm32")]
-        run();
-        Ok(Running { library: session.library_generation(), guard: Some(guard), cancel, rx })
+        let guard = session.activity.start(kind, label, action);
+        let handle = guard.handle();
+        Running::launch(session, label, Some(guard), cancel, repaint, move || self.perform(handle))
     }
     fn perform(self, handle: TaskHandle) -> Done {
         match self {
+            Self::Check(check) => Done::Check(check.run(handle)),
+            Self::Camera(job) => Done::Camera(job.run(&handle)),
+            Self::Highlights(job, target) => Done::Highlights(Box::new(job.read()), target),
+            Self::Target(job, _) => Done::Target(Box::new(if handle.is_cancelled() { Err("Sampling cancelled".to_owned()) } else { job.read() })),
             Self::Auto(job) => Done::Auto(Box::new(
                 lightcraft_engine::guard::catch("Auto Settings", || job.run(Some(handle))).map_err(EngineError::Other).and_then(|r| r),
             )),
@@ -97,6 +123,37 @@ impl Work {
     }
 }
 impl Running {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn watch(session: &Session, label: &str, folder: String, repaint: Option<Waker>) -> Result<Self, String> {
+        Self::launch(session, label, None, Default::default(), repaint, move || {
+            let files = lightcraft_engine::cmd::library::list_auto_import_folder(&folder);
+            Done::Folder(crate::maintenance::Listing { folder, files })
+        })
+    }
+    fn launch(
+        session: &Session,
+        label: &str,
+        guard: Option<TaskGuard>,
+        cancel: Arc<AtomicBool>,
+        repaint: Option<Waker>,
+        job: impl FnOnce() -> Done + Send + 'static,
+    ) -> Result<Self, String> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = label;
+        let (tx, rx) = mpsc::channel();
+        let run = move || {
+            let _ = tx.send(job());
+            if let Some(w) = repaint {
+                w.wake()
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::Builder::new().name(format!("lc-task-{label}")).spawn(run).map_err(|e| format!("{label}: could not start: {e}"))?;
+        #[cfg(target_arch = "wasm32")]
+        run();
+        Ok(Running { library: session.library_generation(), guard, cancel, rx })
+    }
+
     pub fn poll(&mut self, session: &mut Session) -> Result<Update, TryRecvError> {
         let stale = self.library != session.library_generation();
         if stale {
@@ -105,8 +162,15 @@ impl Running {
         let done = self.rx.try_recv()?;
         self.guard.take();
         Ok(match done {
+            Done::Check(result) => result.finish(session, self.library).map_or(Update::Obsolete, Update::Check),
+            Done::Camera(report) => Update::Camera((!stale).then_some(report)),
+            Done::Target(read) => Update::Target(self.cancel.clone(), read),
+            Done::Highlights(..) if self.cancel.load(Ordering::Relaxed) => Update::Obsolete,
+            Done::Highlights(read, target) => Update::Highlights(read, target),
             Done::Similar(result) => Update::Similar(result.finish(session)),
             _ if stale => Update::Obsolete,
+            #[cfg(not(target_arch = "wasm32"))]
+            Done::Folder(listing) => Update::Folder(listing),
             Done::Transfer(result) => Update::Transfer((!self.cancel.load(Ordering::Relaxed)).then(|| result.and_then(|done| done.submit(session)))),
             Done::Auto(result) => Update::Auto(result.and_then(|done| done.finish(session))),
             Done::Reload(count, result) => Update::Reload(count, result.finish(session)),

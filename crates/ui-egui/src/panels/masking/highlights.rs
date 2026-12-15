@@ -2,10 +2,7 @@
 use crate::{LightcraftApp, i18n::tr, widgets::register};
 use lightcraft_engine::cmd::{HighlightJob, HighlightPreview};
 use serde_json::json;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 const LABEL: &str = "Preview Highlights";
 
@@ -41,36 +38,25 @@ pub(super) fn start(app: &mut LightcraftApp, ui: &egui::Ui, op: &str) {
         Ok(job) => job,
         Err(e) => return app.toast_error(ui.ctx(), e),
     };
-    let cancel = Arc::new(AtomicBool::new(false));
     ui.ctx().data_mut(|d| d.remove::<Review>(egui::Id::unique(LABEL)));
-    let result = crate::tasks::spawn_tracked(
-        app,
-        LABEL,
-        "highlights",
-        cancel.clone(),
-        move |_| job.read(),
-        move |app, ctx, result| {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            let sample = match result {
-                Ok(v) => v,
-                Err(e) => return app.toast_error(ctx, e),
-            };
-            if !sample.current(&app.session) || target.as_ref().is_some_and(|(mid, _)| Some(*mid) != app.session.active_mask) {
-                return app.toast(ctx, tr("Selection changed. Preview highlights again.").to_owned());
-            }
-            let (lo, feather) = (sample.analysis.lo, sample.analysis.feather);
-            let (coverage, texture) = image(ctx, &sample, lo, feather);
-            let review = Review { sample: Arc::new(sample), target, lo, feather, texture, coverage, first_frame: true };
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LABEL), review));
-        },
-    );
-    if let Err(e) = result {
+    if let Err(e) = crate::tasks::submit(app, LABEL, crate::tasks::Work::Highlights(Box::new(job), target), Default::default()) {
         app.toast_error(ui.ctx(), e);
     }
 }
 
+pub(crate) fn sampled(app: &mut LightcraftApp, ctx: &egui::Context, result: Result<HighlightPreview, String>, target: Option<(u32, String)>) {
+    let sample = match result {
+        Ok(v) => v,
+        Err(e) => return app.toast_error(ctx, e),
+    };
+    if !sample.current(&app.session) || target.as_ref().is_some_and(|(mid, _)| Some(*mid) != app.session.active_mask) {
+        return app.toast(ctx, tr("Selection changed. Preview highlights again.").to_owned());
+    }
+    let (lo, feather) = (sample.analysis.lo, sample.analysis.feather);
+    let (coverage, texture) = image(ctx, &sample, lo, feather);
+    let review = Review { sample: Arc::new(sample), target, lo, feather, texture, coverage, first_frame: true };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LABEL), review));
+}
 pub(crate) fn reviewing_highlights(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<Review>(egui::Id::unique(LABEL)).is_some())
 }

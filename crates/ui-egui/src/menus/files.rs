@@ -81,21 +81,11 @@ pub fn reveal_path(app: &mut LightcraftApp, path: &str) -> Result<bool, String> 
 /// opened one folder while other paths are elsewhere. The command's own result only means the
 /// reveal was started.
 fn reveal_in_background(app: &mut LightcraftApp, reveal: crate::services::RevealManyFn, paths: Vec<String>) -> Result<(), String> {
-    crate::tasks::spawn(
-        app,
-        "Show in File Manager",
-        Some("revealFiles"),
-        move || reveal(&paths),
-        |app, ctx, result| match result {
-            Ok(crate::services::Revealed::All) => {}
-            Ok(crate::services::Revealed::OneFolder { folder, missed }) => app.toast(ctx, partial_reveal_text(&folder, missed)),
-            Err(e) => app.toast_error(ctx, e),
-        },
-    )
+    crate::tasks::system(app, "Show in File Manager", crate::tasks::System::Reveal(reveal, paths))
 }
 
 /// The toast for a reveal that opened only `folder`, with `missed` paths in other folders.
-fn partial_reveal_text(folder: &str, missed: usize) -> String {
+pub(crate) fn partial_reveal_text(folder: &str, missed: usize) -> String {
     if missed == 1 {
         crate::i18n::tr_format!(
             "The file manager couldn't select the photos, so only {folder} opened; 1 photo in another folder isn't shown",

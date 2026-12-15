@@ -3,7 +3,7 @@
 //! `lightcraft_engine::cmd::recheck`). The probe runs on a worker thread, so opening never waits
 //! for it; the result is applied back here, unless another library was opened meanwhile.
 
-use lightcraft_engine::cmd::recheck;
+use lightcraft_workspace_runtime::maintenance::Check;
 
 use crate::LightcraftApp;
 
@@ -17,30 +17,17 @@ pub fn tick(app: &mut LightcraftApp) {
         return;
     }
     app.ui.rechecked_library = Some(library);
-    // a demo or browser session has no files to read
-    let Some(probe) = recheck::file_probe(&app.session) else { return };
-    let stale = recheck::stale(&app.session.catalog, false);
-    if stale.is_empty() {
-        return;
-    }
-    let work = move || recheck::probe(&probe, stale);
-    let done = move |app: &mut LightcraftApp, ctx: &egui::Context, results| {
-        if app.session.library_generation() != library {
-            return;
-        }
-        match recheck::apply(&mut app.session, results) {
-            Ok(r) => {
-                let n = r.cleared.len();
-                if n == 1 {
-                    app.toast(ctx, crate::i18n::tr("1 raw can now be developed from its raw data"));
-                } else if n > 1 {
-                    app.toast(ctx, crate::i18n::tr_format!("{n} raws can now be developed from their raw data", n = n));
-                }
-            }
-            Err(e) => log::warn!("recheck of preview-only raws: {e}"),
-        }
-    };
-    if let Err(e) = crate::tasks::spawn(app, LABEL, Some("recheck"), work, done) {
+    let Some(work) = Check::raw(&app.session) else { return };
+    if let Err(e) = crate::tasks::submit(app, LABEL, work, Default::default()) {
         log::warn!("{e}");
+    }
+}
+
+pub(crate) fn finish(app: &mut LightcraftApp, ctx: &egui::Context, result: Result<usize, String>) {
+    match result {
+        Ok(1) => app.toast(ctx, crate::i18n::tr("1 raw can now be developed from its raw data")),
+        Ok(n) if n > 1 => app.toast(ctx, crate::i18n::tr_format!("{n} raws can now be developed from their raw data", n = n)),
+        Ok(_) => {}
+        Err(e) => log::warn!("recheck of preview-only raws: {e}"),
     }
 }

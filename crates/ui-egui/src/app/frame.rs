@@ -141,52 +141,7 @@ impl LightcraftApp {
                 && !self.tasks.is_running(LABEL)
             {
                 self.ui.auto_import_at = now;
-                let listed = folder.clone();
-                let work = move || lightcraft_engine::cmd::library::list_auto_import_folder(&listed);
-                let done = move |app: &mut LightcraftApp, _ctx: &egui::Context, listing: Result<Vec<(String, u64)>, String>| {
-                    // the watched folder changed while this one was listed: its result is for nothing on screen
-                    if app.session.import_defaults.auto_folder.as_ref() != Some(&folder) {
-                        return;
-                    }
-                    let listing = match listing {
-                        Ok(l) => {
-                            if app.ui.auto_import_error.as_ref().is_some_and(|(f, _)| *f == folder) {
-                                app.ui.auto_import_error = None;
-                                log::info!("auto import: the watched folder can be read again: {folder}");
-                            }
-                            l
-                        }
-                        // removed, renamed, unmounted or not allowed: said once, not every few seconds
-                        Err(e) => {
-                            let error = Some((folder, e));
-                            if app.ui.auto_import_error != error {
-                                if let Some((_, e)) = &error {
-                                    log::warn!("auto import: can't read the watched folder {e}");
-                                }
-                                app.ui.auto_import_error = error;
-                            }
-                            return;
-                        }
-                    };
-                    // an import, a scan (a finished Local browse replaces `app.import`), a Synchronize Folder (its scan
-                    // or its run) or a Lightroom migration that started while the folder was listed: scanning now would
-                    // mark the new files as tried without importing them; the next listing picks them up
-                    if import::running(app) || app.sync.is_some() || app.sync_run.is_some() || app.lightroom.is_some() {
-                        return;
-                    }
-                    let p = serde_json::json!({"listing": listing, "start": false});
-                    let Ok(r) = app.session.execute("library.autoImportScan", &p) else { return };
-                    let Some(mut params) = r.get("import").cloned().filter(|_| app.import.is_none()) else { return };
-                    let paths: Vec<String> =
-                        params["paths"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-                    if let Some(o) = params.as_object_mut() {
-                        o.remove("paths");
-                    }
-                    let undo0 = app.session.undo.len();
-                    app.import = Some(import::ImportTask::new(&app.session, paths, params, undo0, false).auto());
-                };
-                // listed every few seconds: quiet, no row in the activity stack
-                if let Err(e) = tasks::spawn(self, LABEL, None, work, done) {
+                if let Err(e) = tasks::watch(self, LABEL, folder) {
                     log::warn!("{e}");
                 }
             }
@@ -610,4 +565,45 @@ impl LightcraftApp {
 /// wall-clock gate cannot express that (a slow first pass could re-run it within one frame).
 pub(crate) fn import_tick_allowed(ctx: &egui::Context) -> bool {
     ctx.current_pass_index() == 0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LightcraftApp {
+    pub(crate) fn listed_folder(&mut self, listing: lightcraft_workspace_runtime::maintenance::Listing) {
+        let app = self;
+        let folder = &listing.folder;
+        // the watched folder changed while this one was listed: its result is for nothing on screen
+        if app.session.import_defaults.auto_folder.as_ref() != Some(folder) {
+            return;
+        }
+        match &listing.files {
+            Ok(_) => {
+                if app.ui.auto_import_error.as_ref().is_some_and(|(f, _)| f == folder) {
+                    app.ui.auto_import_error = None;
+                    log::info!("auto import: the watched folder can be read again: {folder}");
+                }
+            }
+            // removed, renamed, unmounted or not allowed: said once, not every few seconds
+            Err(e) => {
+                let error = Some((folder.clone(), e.clone()));
+                if app.ui.auto_import_error != error {
+                    if let Some((_, e)) = &error {
+                        log::warn!("auto import: can't read the watched folder {e}");
+                    }
+                    app.ui.auto_import_error = error;
+                }
+                return;
+            }
+        };
+        // an import, a scan (a finished Local browse replaces `app.import`), a Synchronize Folder (its scan
+        // or its run) or a Lightroom migration that started while the folder was listed: scanning now would
+        // mark the new files as tried without importing them; the next listing picks them up
+        if import::running(app) || app.sync.is_some() || app.sync_run.is_some() || app.lightroom.is_some() {
+            return;
+        }
+
+        if app.import.is_none() {
+            app.import = listing.import(&mut app.session);
+        }
+    }
 }

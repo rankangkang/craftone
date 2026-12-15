@@ -23,8 +23,27 @@ pub(crate) fn waker(ctx: &egui::Context) -> std::task::Waker {
     std::sync::Arc::new(Repaint(ctx.clone())).into()
 }
 
-/// Applies a task's result to the app (on the UI thread).
-type Finish = Box<dyn FnOnce(&mut LightcraftApp, &egui::Context) + Send>;
+use crate::panels::library_problem;
+use lightcraft_workspace_runtime::maintenance::Report;
+
+// Only these platform operations can run outside the session adapter.
+// Their results carry no executable code or access to the application.
+pub(crate) enum System {
+    Recent(library_problem::CheckPath, String),
+    Reveal(crate::RevealManyFn, Vec<String>),
+    #[cfg(target_os = "linux")]
+    Open(crate::OpenModelFolderFn, String),
+    #[cfg(test)]
+    Blocked(Receiver<()>),
+}
+enum Finish {
+    Recent(String, Option<library_problem::Unavailable>),
+    Reveal(Result<crate::Revealed, String>),
+    #[cfg(target_os = "linux")]
+    Open(Result<(), String>),
+    #[cfg(test)]
+    Unblocked,
+}
 
 pub(crate) use lightcraft_workspace_runtime::worker::Work;
 use lightcraft_workspace_runtime::worker::{Running, Update};
@@ -41,19 +60,53 @@ enum Receipt {
     Workspace(Running, Presentation),
 }
 struct Task {
+    #[cfg(test)]
+    ready_at: Option<web_time::Instant>,
     label: String,
     receipt: Receipt,
 }
 
 pub(crate) fn submit(app: &mut LightcraftApp, label: &str, work: Work, presentation: Presentation) -> Result<(), String> {
+    #[cfg(test)]
+    let delay =
+        if matches!(&work, Work::Check(lightcraft_workspace_runtime::maintenance::Check::Find(..))) { app.ui.find_missing_test_delay } else { None };
     let running = work.start(&app.session, label, app.tasks.repaint.as_ref().map(waker))?;
-    app.tasks.running.push(Task { label: label.to_owned(), receipt: Receipt::Workspace(running, presentation) });
+    app.tasks.running.push(Task {
+        #[cfg(test)]
+        ready_at: delay.map(|duration| web_time::Instant::now() + duration),
+        label: label.to_owned(),
+        receipt: Receipt::Workspace(running, presentation),
+    });
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn watch(app: &mut LightcraftApp, label: &str, folder: String) -> Result<(), String> {
+    let running = Running::watch(&app.session, label, folder, app.tasks.repaint.as_ref().map(waker))?;
+    app.tasks.running.push(Task {
+        #[cfg(test)]
+        ready_at: None,
+        label: label.to_owned(),
+        receipt: Receipt::Workspace(running, Presentation::default()),
+    });
     Ok(())
 }
 
 fn present(app: &mut LightcraftApp, ctx: &egui::Context, update: Update, route: Presentation) {
     match update {
         Update::Obsolete => {}
+        Update::Check(result) => match result {
+            Report::Raw(r) => crate::recheck::finish(app, ctx, r),
+            Report::Lenses(r) => crate::lens_db::finish(app, ctx, r),
+            Report::Find(plan) => crate::menus::find_missing_done(app, ctx, plan, route.reply),
+            Report::Missing { library, snapshot, complete, result } => crate::missing_sweep::finish(app, library, snapshot, complete, result),
+        },
+        Update::Target(token, read) => crate::panels::detail::target::sampled(app, ctx, token, *read),
+        Update::Highlights(sample, target) => crate::panels::masking::sampled(app, ctx, *sample, target),
+        Update::Camera(Some(report)) => app.ui.camera_report = Some(report),
+        Update::Camera(None) => app.toast(ctx, crate::i18n::tr("Library changed. Camera report discarded.")),
+        #[cfg(not(target_arch = "wasm32"))]
+        Update::Folder(listing) => app.listed_folder(listing),
         Update::Transfer(result) => crate::transfer::present(app, ctx, result, route.preview),
         Update::Reload(count, result) => crate::reload::present(app, ctx, count, result),
         Update::Similar(end) => crate::find_similar::present(app, ctx, end, route.reply),
@@ -87,49 +140,34 @@ impl Tasks {
     }
 }
 
-/// Run `work` on a worker thread, then `done(app, ctx, result)` on the UI thread (in the browser
-/// build, which has no threads, `work` runs at once and `done` on the next frame). With `kind`, the
-/// activity stack shows `label` meanwhile, without a count and without ✕ (the work can't be stopped).
-pub fn spawn<T: Send + 'static>(
-    app: &mut LightcraftApp,
-    label: &str,
-    kind: Option<&'static str>,
-    work: impl FnOnce() -> T + Send + 'static,
-    done: impl FnOnce(&mut LightcraftApp, &egui::Context, T) + Send + 'static,
-) -> Result<(), String> {
+pub(crate) fn system(app: &mut LightcraftApp, label: &str, work: System) -> Result<(), String> {
+    let kind = match &work {
+        System::Recent(..) => Some("library"),
+        System::Reveal(..) => Some("revealFiles"),
+        #[cfg(target_os = "linux")]
+        System::Open(..) => Some("openModelFolder"),
+        #[cfg(test)]
+        System::Blocked(..) => None,
+    };
     let guard = kind.map(|k| app.session.activity.start(k, label, lightcraft_engine::activity::Cancel::No));
-    start(app, label, guard, work, done)
-}
-
-/// [`spawn`] for a task with progress that can stop: its row (`kind`, `label`) adopts `cancel`,
-/// the flag `work` checks, so the row's ✕ and `activity.cancel` stop it; `work` reports progress
-/// through the handle it is given.
-pub fn spawn_tracked<T: Send + 'static>(
-    app: &mut LightcraftApp,
-    label: &str,
-    kind: &'static str,
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    work: impl FnOnce(lightcraft_engine::activity::TaskHandle) -> T + Send + 'static,
-    done: impl FnOnce(&mut LightcraftApp, &egui::Context, T) + Send + 'static,
-) -> Result<(), String> {
-    let guard = app.session.activity.start(kind, label, lightcraft_engine::activity::Cancel::Flag(cancel));
-    let handle = guard.handle();
-    start(app, label, Some(guard), move || work(handle), done)
-}
-
-/// Run `work` on a worker thread and list it in `app.tasks` with its activity row (if any).
-fn start<T: Send + 'static>(
-    app: &mut LightcraftApp,
-    label: &str,
-    guard: Option<lightcraft_engine::activity::TaskGuard>,
-    work: impl FnOnce() -> T + Send + 'static,
-    done: impl FnOnce(&mut LightcraftApp, &egui::Context, T) + Send + 'static,
-) -> Result<(), String> {
     let (tx, rx) = channel::<Finish>();
     let repaint = app.tasks.repaint.clone();
     let job = move || {
-        let t = work();
-        let _ = tx.send(Box::new(move |app: &mut LightcraftApp, ctx: &egui::Context| done(app, ctx, t)));
+        let result = match work {
+            System::Recent(check, path) => {
+                let why = check(&path);
+                Finish::Recent(path, why)
+            }
+            System::Reveal(reveal, paths) => Finish::Reveal(reveal(&paths)),
+            #[cfg(target_os = "linux")]
+            System::Open(open, path) => Finish::Open(open(&path)),
+            #[cfg(test)]
+            System::Blocked(rx) => {
+                let _ = rx.recv();
+                Finish::Unblocked
+            }
+        };
+        let _ = tx.send(result);
         if let Some(c) = repaint {
             c.request_repaint();
         }
@@ -138,7 +176,12 @@ fn start<T: Send + 'static>(
     std::thread::Builder::new().name(format!("lc-task-{label}")).spawn(job).map_err(|e| format!("{label}: could not start: {e}"))?;
     #[cfg(target_arch = "wasm32")]
     job();
-    app.tasks.running.push(Task { label: label.to_string(), receipt: Receipt::Host(rx, guard) });
+    app.tasks.running.push(Task {
+        #[cfg(test)]
+        ready_at: None,
+        label: label.to_string(),
+        receipt: Receipt::Host(rx, guard),
+    });
     Ok(())
 }
 
@@ -147,6 +190,11 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     app.tasks.repaint = Some(ctx.clone());
     let mut i = 0;
     while i < app.tasks.running.len() {
+        #[cfg(test)]
+        if app.tasks.running[i].ready_at.is_some_and(|when| when > web_time::Instant::now()) {
+            i += 1;
+            continue;
+        }
         enum Ready {
             Host(Finish),
             Workspace(Update, Presentation),
@@ -159,7 +207,22 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
             Ok(ready) => {
                 app.tasks.running.remove(i);
                 match ready {
-                    Ready::Host(finish) => finish(app, ctx),
+                    Ready::Host(finish) => match finish {
+                        Finish::Recent(path, why) => library_problem::checked(app, ctx, path, why),
+                        Finish::Reveal(Ok(crate::Revealed::All)) => {}
+                        Finish::Reveal(Ok(crate::Revealed::OneFolder { folder, missed })) => {
+                            app.toast(ctx, crate::menus::partial_reveal_text(&folder, missed))
+                        }
+                        Finish::Reveal(Err(e)) => app.toast_error(ctx, e),
+                        #[cfg(target_os = "linux")]
+                        Finish::Open(r) => {
+                            if let Err(e) = r {
+                                app.toast_error(ctx, e)
+                            }
+                        }
+                        #[cfg(test)]
+                        Finish::Unblocked => {}
+                    },
                     Ready::Workspace(update, route) => present(app, ctx, update, route),
                 }
             }

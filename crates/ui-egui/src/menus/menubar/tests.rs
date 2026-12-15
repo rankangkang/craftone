@@ -787,16 +787,7 @@ fn find_missing_waited_completes_while_unrelated_task_remains_active() {
 
     // Spawn an unrelated background task that blocks on a channel until released
     let (tx_unblock, rx_unblock) = std::sync::mpsc::channel::<()>();
-    crate::tasks::spawn(
-        &mut app,
-        "Unrelated Long Background Task",
-        None,
-        move || {
-            let _ = rx_unblock.recv();
-        },
-        |_app, _ctx, _| {},
-    )
-    .unwrap();
+    crate::tasks::system(&mut app, "Unrelated Long Background Task", crate::tasks::System::Blocked(rx_unblock)).unwrap();
     assert!(app.tasks.is_running("Unrelated Long Background Task"));
 
     // Run file.findMissing with wait: true: must complete without waiting for the unrelated task

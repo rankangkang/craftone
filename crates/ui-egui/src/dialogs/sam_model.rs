@@ -68,18 +68,7 @@ pub(crate) fn show_model_folder(app: &mut LightcraftApp) -> Result<serde_json::V
     #[cfg(target_os = "linux")]
     if let Some(open_folder) = app.services.open_model_folder.clone() {
         let path = path.to_string();
-        let folder = path.clone();
-        crate::tasks::spawn(
-            app,
-            "Show in File Manager",
-            Some("openModelFolder"),
-            move || open_folder(&folder),
-            |app, ctx, result| {
-                if let Err(e) = result {
-                    app.toast_error(ctx, e);
-                }
-            },
-        )?;
+        crate::tasks::system(app, "Show in File Manager", crate::tasks::System::Open(open_folder, path.clone()))?;
         return Ok(json!({"path": path, "background": true}));
     }
     open(path, "")?;

@@ -105,7 +105,7 @@ fn tile_layout(width: f32, label: impl Fn(f32) -> f32) -> (usize, f32, f32) {
 }
 
 mod highlights;
-pub(crate) use highlights::reviewing_highlights;
+pub(crate) use highlights::{reviewing_highlights, sampled};
 mod people;
 mod workbench;
 
