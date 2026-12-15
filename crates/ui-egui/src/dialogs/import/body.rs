@@ -176,13 +176,14 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
 fn preset_entries(app: &mut LightcraftApp, ui: &egui::Ui) -> std::sync::Arc<Vec<craft::ui::contract::Entry<String>>> {
     use craft::ui::contract::Entry;
     use std::sync::Arc;
-    type Cached = (u64, crate::i18n::Locale, Arc<Vec<Entry<String>>>);
+    type Cached = (u64, u64, crate::i18n::Locale, Arc<Vec<Entry<String>>>);
     let presets = app.import_presets();
     let generation = presets.generation;
+    let library = presets.library;
     let language = crate::i18n::language();
     let cache = egui::Id::unique("import-preset-entries");
-    if let Some((_, _, entries)) =
-        ui.data(|data| data.get_temp::<Cached>(cache)).filter(|(old, locale, _)| *old == generation && *locale == language)
+    if let Some((_, _, _, entries)) =
+        ui.data(|data| data.get_temp::<Cached>(cache)).filter(|(lib, old, locale, _)| *lib == library && *old == generation && *locale == language)
     {
         return entries;
     }
@@ -196,7 +197,7 @@ fn preset_entries(app: &mut LightcraftApp, ui: &egui::Ui) -> std::sync::Arc<Vec<
         entries.push(Entry::new(preset.id.clone(), crate::i18n::builtin_label(&preset.name, preset.builtin).to_owned()));
     }
     let entries = Arc::new(entries);
-    ui.data_mut(|data| data.insert_temp(cache, (generation, language, Arc::clone(&entries))));
+    ui.data_mut(|data| data.insert_temp(cache, (library, generation, language, Arc::clone(&entries))));
     entries
 }
 
