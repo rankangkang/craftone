@@ -6,6 +6,7 @@
 
 mod activity;
 mod aidefringe;
+pub mod auto;
 mod before;
 pub(crate) mod browse;
 pub mod color;

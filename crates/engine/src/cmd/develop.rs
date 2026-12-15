@@ -683,65 +683,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         CommandSpec {
             explicit_targets: true,
-            ..cmd!("develop.auto", "Auto Settings", ["Photo"], Some("Shift+A"), "{ids?}", has_selection, |s, p| {
-                const C: &str = "develop.auto";
-                let ids = s.targets(p)?;
-                if ids.is_empty() {
-                    return Err(bad(C, "`ids` names no photos"));
-                }
-                // a wrong id is a bad request, unlike a photo that can't be read just now
-                if let Some(id) = ids.iter().find(|id| s.catalog.photo(**id).is_none()) {
-                    return Err(bad(C, format!("no such photo: {}", id.0)));
-                }
-                let mut first = None;
-                let mut ops = vec![];
-                let mut skipped = Vec::new();
-                let mut failure = None;
-                for id in ids {
-                    let (src, info) = match s.analysis_source(id) {
-                        Ok(src) => src,
-                        Err(e) => {
-                            failure.get_or_insert(e);
-                            skipped.push(json!({"photo":id,"reason":"unavailable"}));
-                            continue;
-                        }
-                    };
-                    let d = s.develop_of(id).unwrap_or_default();
-                    let Some(a) = lightcraft_pipeline::auto::estimate_tone(&src, &info, &d) else {
-                        failure.get_or_insert_with(|| "No measurable light in this crop. Settings unchanged.".into());
-                        skipped.push(json!({"photo":id,"reason":"noLight"}));
-                        continue;
-                    };
-                    first.get_or_insert(a);
-                    let mut next = (*d).clone();
-                    lightcraft_pipeline::auto::apply_tone(&mut next, a);
-                    // Explicit automation targets use the upstream color suggestion.
-                    // UI Auto (the selection) retains the user's color settings.
-                    if p.get("ids").is_some() || p.get("id").is_some() {
-                        next.color.saturation = a.saturation;
-                        next.color.vibrance = a.vibrance;
-                    }
-                    if next != *d
-                        && let Some(op) = s.develop_op(id, next, "Auto")
-                    {
-                        ops.push(op);
-                    }
-                }
-                if first.is_none()
-                    && let Some(error) = failure
-                {
-                    return Err(bad(C, error));
-                }
-                let mut result = json!(first);
-                if result.is_object() {
-                    result["changed"] = json!(ops.len());
-                    result["skipped"] = json!(skipped);
-                }
-                if !ops.is_empty() {
-                    s.commit("Auto", Op::Batch { ops })?;
-                }
-                Ok(result)
-            })
+            ..cmd!(
+                "develop.auto",
+                "Auto Settings",
+                ["Photo"],
+                Some("Shift+A"),
+                "{id? | ids?, colorPolicy?: preserve|suggest} — keep color for the selection, suggest it for named photos unless overridden",
+                has_selection,
+                super::auto::execute
+            )
         },
         cmd!(
             "develop.wb",

@@ -9,6 +9,7 @@ mod album_missing;
 mod album_order;
 mod album_remove;
 mod albums_local;
+mod auto;
 mod autosync_wb;
 mod batch_sidebar;
 mod bursts;
