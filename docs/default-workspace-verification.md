@@ -1,4 +1,7 @@
 # 默认工作区验收记录
+
+Craftone 0.1.0 的[体验版更新入口](#本机开发与图库隔离)和[首批架构验证](workspace-engine-separation.md#8-首批交付和仍待迁移的边界)见对应章节。以下日期标记的是各次验证时的产品名和版本。
+
 ## 导航、筛片与局部调整 · 2026-12-13
 
 - 演示图库中，点击导航图放大、拖动定位、折叠导航器后在画布上接续导航，再切回适合窗口。测试核对当前照片、显影参数和工作区保持不变。
@@ -84,9 +87,19 @@
 
 ### 本机开发与图库隔离
 
-[本机试用脚本](../packaging/macos/review.sh)默认在当前用户的临时目录更新样例应用。应用、偏好、样例图库及相机检测目录都在内置盘，系统可能清理临时目录。日常使用的测试数据不应替代长期图库。加 `--from-package` 可复用解压的包。输入和签名未变时不会重新安装，也不会自动启动。用样例配置检查设备发现，添加与移除本地模拟 DCIM 目录时，结果数依次为 0、1、0。
+日常试用固定使用 `~/Applications/Craftone Preview.app`，Bundle ID 为 `io.github.rankangkang.craftone.review.demo`，独立于官方版。先正常退出要更新的体验版，然后在仓库根目录运行以下命令。
 
-只有显式指定 `--photos` 才更新使用已有真实图库副本的本地试用版。该模式与普通发行包均保留移动卷检测。当前没有可用的开发证书，临时签名在代码改变后可能导致 macOS 再次询问访问权限。
+```sh
+./packaging/macos/review.sh --debug && open "$HOME/Applications/Craftone Preview.app" --args --no-update-check
+```
+
+[本机试用脚本](../packaging/macos/review.sh)只负责构建和安装。`--debug` 增量构建本机开发版，`--from-debug` 直接使用已核实的 `target/debug/craftone`，不指定来源时构建 Release，`--from-package` 使用已解压的本地包。更新按原路径交换 `Contents`，保留应用目录的文件 ID。输入与已装内容相同就不签名、不替换。有变化时拒绝覆盖运行中的应用。
+
+偏好、样例图库和设备检测目录分别位于 `~/Library/Application Support/LightCraft Preview/` 下的 `config`、`Review.lclib` 和 `devices`。首次启动生成演示照片。配置目录沿用旧名称，方便保留现有设置和签名指纹。旧的固定版 LightCraft Preview 也指向该图库，切换前先正常退出另一版，避免图库被占用。旧临时目录不自动复制或删除。仅显式指定 `--photos` 才使用原有真实图库副本的独立试用路径和标识。该模式与普通发行包保留移动卷检测。
+
+本机可在上述持久目录的 `.development-identity` 文件中保存一行由用户选定的 Apple Development 证书 SHA-1 指纹，来自 `security find-identity -v -p codesigning`。私钥由系统钥匙串管理，指纹和个人证书信息不入库。固定后不允许 `LIGHTCRAFT_REVIEW_IDENTITY` 指向其他身份。证书不可用时停止更新。两份有证书的应用在替换前须通过彼此的指定要求（Designated Requirement），安装后再做严格签名校验。无固定配置且没有已签名安装的机器仍可使用临时签名。
+
+首次从临时签名切换到开发签名，或切换到 Craftone 的新 Bundle ID 时，系统可能再询问权限。后续从固定路径启动，避免把旧临时包或裸可执行文件当作体验版。macOS 的识别规则见 [Apple TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)。安装回归使用 `python3 packaging/macos/review_tests.py`，只在临时目录构建测试程序，不需要个人证书。
 
 ### 原生复验步骤（导航预览修正前）
 
