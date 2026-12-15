@@ -41,6 +41,7 @@ const EMBEDDED: &[(&str, &[&str])] = &[
     ("docs/brand/craftone-wordmark-graphite.png", &["lightcraft-ui-egui"]),
     ("docs/brand/craftone-wordmark-white.png", &["lightcraft-ui-egui"]),
     ("docs/whats-new.md", &["lightcraft-ui-egui"]),
+    ("docs/default-ui-inventory.tsv", &["lightcraft-ui-egui"]),
     ("packaging/linux/flatpak/", &["lightcraft-ui-egui"]),
     ("docs/raw/coverage-sweep.tsv", &["lightcraft-raw"]),
     ("docs/raf-corpus.sha256", &["lightcraft-raw"]),

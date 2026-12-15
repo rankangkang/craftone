@@ -350,7 +350,28 @@ fn check_host_sources(dir: &std::path::Path) -> Result<(), String> {
 pub(crate) fn cmd_layers() -> Result<(), String> {
     let meta = metadata()?;
     check_headless(&meta)?;
-    check_host_sources(&super::root().join("crates/ui-egui/src"))?;
+    let root = super::root();
+    check_host_sources(&root.join("crates/ui-egui/src"))?;
+    // The executable may construct a session, but must not reach inside
+    // the live application after attaching it to the workspace.
+    for file in [
+        "apps/lightcraft/src/main.rs",
+        "apps/lightcraft/src/metal_photo.rs",
+        "apps/lightcraft-web/src/web.rs",
+        "apps/lightcraft-web/src/bench.rs",
+        "apps/lightcraft-cli/src/snapshot.rs",
+    ] {
+        let code = std::fs::read_to_string(root.join(file)).map_err(|e| e.to_string())?;
+        for receiver in ["app.session", "self.0.session"] {
+            if code.contains(receiver) {
+                return Err(format!("{file}: use a dedicated workspace host operation instead of {receiver}"));
+            }
+        }
+    }
+    let tasks = std::fs::read_to_string(root.join("crates/ui-egui/src/tasks.rs")).map_err(|e| e.to_string())?;
+    if tasks.contains("FnOnce") || tasks.contains("FnMut") {
+        return Err("Return a typed task result instead of a host completion callback".into());
+    }
     let crates = layers::from_metadata(&meta)?;
     println!("Dependency layering (plan/architecture.md §3)\n");
     println!("{:<28} {:<14} workspace deps", "crate", "layer");

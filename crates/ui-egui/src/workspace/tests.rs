@@ -1478,3 +1478,48 @@ fn escape_cancels_the_held_slider_without_back_navigation_or_a_late_commit() {
     assert_eq!(h.app.session.develop_of(id).unwrap(), before);
     assert_eq!(h.app.session.undo.len(), undo);
 }
+
+/// The product inventory is a release contract. Check both directions so
+/// a new upstream action cannot silently bypass shortcut and menu review.
+#[cfg(target_os = "macos")]
+#[test]
+fn inventory_covers_the_active_registry_and_menus() {
+    use std::collections::BTreeMap;
+    let app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let commands = crate::control::all_commands(&app);
+    let mut registry = BTreeMap::new();
+    for entry in commands.as_array().unwrap() {
+        let id = entry["id"].as_str().unwrap();
+        assert!(registry.insert(id, entry).is_none(), "duplicate command {id}");
+    }
+    let mut menus = BTreeMap::new();
+    for entry in crate::menus::menu_entries(&app) {
+        assert!(menus.insert(entry.id, entry.menu.join(" > ")).is_none());
+    }
+    let inventory = include_str!("../../../../docs/default-ui-inventory.tsv");
+    for row in inventory.lines().skip(1) {
+        let columns: Vec<_> = row.split('\t').collect();
+        assert_eq!(columns.len(), 11, "{row}");
+        let id = columns[0];
+        let entry = registry.remove(id).unwrap_or_else(|| panic!("stale or duplicate inventory entry {id}"));
+        assert_eq!(entry["label"], columns[1], "{id}");
+        let kind = if entry["ui"] == true {
+            if id == "app.export" { "host export" } else { "UI" }
+        } else if entry["read_only"] == true {
+            "Engine read-only"
+        } else {
+            "Engine"
+        };
+        assert_eq!(kind, columns[8], "{id}");
+        let shortcut = entry["shortcut"].as_str().unwrap_or_default();
+        if id == "workspace.removeCandidate" {
+            assert!(shortcut.is_empty(), "Survey owns / locally");
+            assert_eq!(columns[7], "/ (Survey)");
+        } else {
+            assert_eq!(shortcut, columns[7], "{id}");
+        }
+        assert_eq!(menus.remove(id).as_deref().unwrap_or("—"), columns[9], "{id}");
+    }
+    assert!(registry.is_empty(), "unreviewed commands: {:?}", registry.keys());
+    assert!(menus.is_empty(), "unreviewed menu items: {:?}", menus.keys());
+}

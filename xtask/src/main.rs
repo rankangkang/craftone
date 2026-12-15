@@ -16,6 +16,7 @@ mod parity;
 mod roots;
 mod shard;
 mod stats;
+mod upstream;
 mod version;
 mod web;
 
@@ -42,6 +43,8 @@ commands:
                   the previous run (default input: corpus/raw/arw-sony-a7m3-compressed.arw)
   ico <out.ico> <in.png>...
                   pack square PNGs (<= 256 px) into a Windows .ico (see packaging/icons.sh)
+  upstream [--candidate REV] [--json]
+                  check the reviewed fork against the local upstream tag and report paths changed on both sides
   layers          enforce the crate dependency layering (plan/architecture.md §3)
   roots           every production crate root carries #![forbid(unsafe_code)] and the six-lint
                   deny list (AGENTS.md; crates/sysmem is exempt from the forbid only)
@@ -89,6 +92,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("ico") => ico::run(&rest),
         Some("version") => version::run(&root(), &rest),
+        Some("upstream") => upstream::run(&root(), &rest),
         Some("layers") => cmd_layers(),
         Some("roots") => roots::run(),
         Some("assets") => assets::run(&root()),
