@@ -280,6 +280,7 @@ M	panel	crates/ui-egui/src/dialogs/faces.rs
 M	panel	crates/ui-egui/src/dialogs/frame.rs
 M	panel	crates/ui-egui/src/dialogs/import.rs
 M	panel	crates/ui-egui/src/dialogs/import/body.rs
+M	panel	crates/ui-egui/src/dialogs/import/controls.rs
 M	panel	crates/ui-egui/src/dialogs/import/scan.rs
 M	panel	crates/ui-egui/src/dialogs/import/task.rs
 M	product	crates/ui-egui/src/dialogs/lightroom_destination.rs
