@@ -8,35 +8,22 @@ use crate::{
     theme::Tokens,
     widgets,
 };
-use egui::{Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Rect, Stroke, Ui, UiBuilder};
+use lightcraft_workspace_ui::layout::{self, Width};
 use serde_json::json;
 
-// Leave the same space for the photo when deciding whether to split and
-// when actually sizing both inspectors. The ordinary docking minimum is
-// for a single column and makes the photo too small beside two of them.
-const PHOTO_WITH_BROWSER: f32 = 480.;
-const BROWSER_MIN: f32 = 200.;
-const BROWSER_WIDTH: f32 = 234.;
-const AUXILIARY_WIDTH: f32 = 334.;
-
+fn limits() -> [Width; 2] {
+    [LEFT_WIDTH, RIGHT_WIDTH].map(|w| Width { min: w.min, max: w.max, default: w.default })
+}
 pub(super) fn fits_browser(width: f32, auxiliary: bool, left: bool, right_width: f32) -> bool {
-    let browser = if auxiliary {
-        AUXILIARY_WIDTH
-    } else if left {
-        BROWSER_WIDTH
-    } else {
-        BROWSER_MIN
-    };
-    let panels = if left { LEFT_WIDTH.min + RIGHT_WIDTH.clamp(right_width) + 9. } else { RIGHT_WIDTH.min + 6. };
-    width >= PHOTO_WITH_BROWSER + browser + panels
+    layout::fits_browser(width, auxiliary, left, right_width, limits())
 }
-
 pub(crate) fn arranging(ui: &UiState) -> bool {
-    ui.workflow.as_ref().is_some_and(|w| w.arrange)
+    ui.workflow.as_ref().is_some_and(|w| w.navigation.arrange)
 }
 
-pub(crate) fn standard_layout(app: &mut LightcraftApp, ui: &mut Ui, mut draw: impl FnMut(&mut LightcraftApp, &mut Ui, Panel, bool)) {
-    let mut mat = ui.max_rect();
+pub(crate) fn standard_layout(app: &mut LightcraftApp, ui: &mut Ui, canvas: &mut Option<Ui>) {
+    let mat = ui.max_rect();
     let left = app.ui.left_panel;
     let right = app.ui.right != RightPanel::None;
     // Keep one stable photo rect for the whole tool session. Neither the
@@ -46,47 +33,18 @@ pub(crate) fn standard_layout(app: &mut LightcraftApp, ui: &mut Ui, mut draw: im
         && app.session.active().is_some()
         && (aux.is_some() || matches!(app.ui.right, RightPanel::Masking | RightPanel::Profiles))
         && fits_browser(mat.width(), aux.is_some(), left, app.ui.right_width);
-    let extra = if secondary && aux.is_some() {
-        AUXILIARY_WIDTH
-    } else if secondary {
-        (mat.width() - PHOTO_WITH_BROWSER - RIGHT_WIDTH.clamp(app.ui.right_width) - 6.).clamp(BROWSER_MIN, BROWSER_WIDTH)
-    } else {
-        0.
-    };
-    let available = (mat.width() - 160.).max(0.);
-    let rw = if secondary {
-        RIGHT_WIDTH.clamp(app.ui.right_width).min((mat.width() - extra - PHOTO_WITH_BROWSER - 6.).max(RIGHT_WIDTH.min))
-    } else if right {
-        RIGHT_WIDTH.clamp(app.ui.right_width).min((available - if left { LEFT_WIDTH.min } else { 0. }).max(RIGHT_WIDTH.min)).min(mat.width() * 0.72)
-    } else {
-        0.
-    };
-    let lw = if secondary && left {
-        let room = mat.width() - rw - extra - PHOTO_WITH_BROWSER - 9.;
-        LEFT_WIDTH.clamp(app.ui.left_width).min(room.max(LEFT_WIDTH.min))
-    } else if left {
-        LEFT_WIDTH.clamp(app.ui.left_width).min((available - rw).max(0.))
-    } else {
-        0.
-    };
+    let widths = [app.ui.left_width, app.ui.right_width];
+    let panes = layout::columns(mat, left, right, widths, limits(), secondary, aux.is_some());
     let mut region = |app: &mut LightcraftApp, ui: &mut Ui, panel, rect: Rect| {
         let mut child = ui.new_child(UiBuilder::new().id_salt(("workspace-pane", panel)).max_rect(rect));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
-        draw(app, &mut child, panel, secondary);
+        crate::docking::draw_panel(app, &mut child, panel, canvas, secondary);
     };
-    if lw > 0. {
-        let mut rect = mat;
-        rect.max.x = rect.left() + lw;
+    if let Some(rect) = panes.left {
         region(app, ui, Panel::Library, rect);
-        mat.min.x = rect.right() + 3.;
     }
-    if rw > 0. {
-        let mut rect = mat;
-        rect.min.x = rect.right() - rw;
-        mat.max.x = rect.left() - 3.;
-        if secondary {
-            let mut browser = mat;
-            browser.min.x = browser.right() - extra;
+    if let Some(rect) = panes.right {
+        if let Some(browser) = panes.browser {
             let mut side = ui.new_child(UiBuilder::new().id_salt(("tool-browser", app.ui.right)).max_rect(browser));
             side.set_clip_rect(browser.intersect(ui.clip_rect()));
             widgets::announce_region(
@@ -115,51 +73,19 @@ pub(crate) fn standard_layout(app: &mut LightcraftApp, ui: &mut Ui, mut draw: im
                     crate::panels::profiles::browser(app, &mut side, id);
                 }
             }
-            mat.max.x = browser.left() - 2.;
         }
         region(app, ui, Panel::Tools, rect);
     }
-    region(app, ui, Panel::Canvas, mat);
-    if lw > 0. {
-        seam(app, ui, mat, true);
-    }
-    if rw > 0. {
-        seam(app, ui, mat.translate(vec2(if secondary { extra + 2. } else { 0. }, 0.)), false);
-    }
-}
-
-fn seam(app: &mut LightcraftApp, ui: &mut Ui, mat: Rect, left: bool) {
-    let x = if left { mat.left() - 1.5 } else { mat.right() + 1.5 };
-    let r = Rect::from_center_size(pos2(x, mat.center().y), vec2(7., mat.height()));
-    let id = if left { "leftWidth" } else { "rightWidth" };
-    let t = Tokens::get(ui.ctx());
-    let grip = ui.interact(r, ui.make_persistent_id(id), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-    let (limits, width, name) = if left { (LEFT_WIDTH, app.ui.left_width, "Library") } else { (RIGHT_WIDTH, app.ui.right_width, "Tools") };
-    let label = format!("{} · {}", i18n::tr(name), i18n::tr("Resize panels"));
-    grip.widget_info(|| egui::WidgetInfo::slider(true, width.into(), label.clone()));
-    widgets::register_response(format!("workspace:{id}"), r, &grip);
-    let active = grip.hovered() || grip.dragged() || grip.has_focus();
-    ui.painter().vline(x, mat.y_range(), Stroke::new(2., if active { t.accent } else { t.divider }));
-    let direction = if left { 1. } else { -1. };
-    ui.painter().vline(x - direction, mat.y_range(), Stroke::new(1., t.button));
-    let (inc, dec) = widgets::accessibility_nudge(ui, &grip);
-    let keys = if grip.has_focus() {
-        ui.input_mut(|i| {
-            let axis = |i: &mut egui::InputState, key| if i.consume_key(egui::Modifiers::NONE, key) { 10. } else { 0. };
-            axis(i, egui::Key::ArrowRight) - axis(i, egui::Key::ArrowLeft)
-        })
-    } else {
-        0.
-    };
-    let delta = if inc {
-        10.
-    } else if dec {
-        -10.
-    } else {
-        (grip.drag_delta().x + keys) * direction
-    };
-    if delta != 0. || grip.double_clicked() {
-        let new = if grip.double_clicked() { limits.default } else { limits.clamp(width + delta) };
+    region(app, ui, Panel::Canvas, panes.canvas);
+    let style = super::sheet::palette(ui, &Tokens::get(ui.ctx()));
+    for (index, left) in [true, false].into_iter().enumerate() {
+        let Some(rect) = panes.seam(left) else { continue };
+        let name = if left { "Library" } else { "Tools" };
+        let id = if left { "leftWidth" } else { "rightWidth" };
+        let label = format!("{} · {}", i18n::tr(name), i18n::tr("Resize panels"));
+        let (grip, new) = layout::resize(ui, &style, rect, left, limits()[index], widths[index], &label);
+        widgets::register_response(format!("workspace:{id}"), rect, &grip);
+        let Some(new) = new else { continue };
         if left {
             app.ui.left_width = new;
         } else {

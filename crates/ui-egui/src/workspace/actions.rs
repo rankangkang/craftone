@@ -15,8 +15,8 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
             if let Some((left, right)) = w.review.shelves.take() {
                 app.ui.left_panel = left;
                 app.ui.right = right;
-                w.room_for_pair = false;
-                w.compact = false;
+                w.navigation.room_for_pair = false;
+                w.navigation.compact = false;
             } else {
                 let left = app.ui.left_panel || w.shelf_was_open;
                 let right = if w.folded_info { crate::state::RightPanel::Info } else { app.ui.right };
@@ -77,8 +77,8 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
 
         "workspace.arrange" => {
             let w = app.ui.workflow.as_mut()?;
-            w.arrange = !w.arrange;
-            Ok(json!({"arrange":w.arrange}))
+            w.navigation.arrange = !w.navigation.arrange;
+            Ok(json!({"arrange":w.navigation.arrange}))
         }
         "workspace.next" | "workspace.previous" => {
             let forward = id == "workspace.next";
@@ -87,7 +87,11 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
                 ViewMode::Compare => compare::compare_step(app, step),
                 ViewMode::Survey => compare::survey_step(app, step),
                 _ if super::review::developing_group(app) => compare::survey_step(app, step),
-                _ => app.run(if forward { "library.next" } else { "library.previous" }, json!({})),
+                _ => {
+                    let order = super::review::view(app, false).model;
+                    lightcraft_workspace_runtime::photos::command(&mut app.session, order, lightcraft_workspace_api::Request::Step { forward })
+                        .and_then(|(cmd, p)| app.run(cmd, p))
+                }
             }
         }
         _ => return None,

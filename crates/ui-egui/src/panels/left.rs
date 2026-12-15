@@ -60,7 +60,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let frame = egui::Frame::NONE.fill(t.chrome).stroke(egui::Stroke::new(1.0, t.divider)).inner_margin(egui::Margin::same(8));
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        if app.ui.workflow.is_some() {
+        if app.ui.presentation().workspace_controls {
             let r = crate::workspace::sources(app, ui);
             crate::widgets::context_menu(&r, |ui| sections::sections_menu(app, ui, None));
         } else {

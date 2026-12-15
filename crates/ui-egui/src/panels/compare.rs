@@ -4,7 +4,7 @@
 
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::menu::MenuItem;
-use egui::{Align2, Color32, Rect, Stroke, pos2, vec2};
+use egui::{Align2, Color32, Rect, pos2, vec2};
 use lightcraft_catalog::{Flag, PhotoId};
 use serde_json::{Value, json};
 
@@ -14,7 +14,8 @@ use crate::render::Slot;
 use crate::state::{ViewMode, Zoom};
 use crate::theme::Tokens;
 use crate::widgets::register;
-use crate::workspace::review::candidates;
+use crate::workspace::review::{candidates, select};
+use lightcraft_workspace_runtime::review;
 
 pub mod survey;
 
@@ -38,31 +39,19 @@ pub fn live(app: &LightcraftApp, id: PhotoId) -> bool {
 }
 
 pub fn compare_pair(app: &mut LightcraftApp) -> Option<(PhotoId, PhotoId)> {
-    if let Some((a, b)) = app.ui.compare {
-        let (a, b) = (PhotoId(a), PhotoId(b));
-        if a != b && live(app, a) && live(app, b) {
-            return Some((a, b));
-        }
-    }
-    let vis = app.session.visible_shared().1;
-    let sel = app.session.active().or(vis.first().copied())?;
-    let cand = app.session.selection.ids.iter().copied().find(|x| *x != sel).or_else(|| {
-        let i = vis.iter().position(|x| *x == sel)?;
-        vis.get(i + 1).or(i.checked_sub(1).and_then(|j| vis.get(j))).copied()
-    })?;
-    app.ui.compare = Some((sel.0, cand.0));
-    Some((sel, cand))
+    let (a, b) = review::pair(&mut app.session, app.ui.compare)?;
+    app.ui.compare = Some((a.0, b.0));
+    Some((a, b))
 }
 
 #[derive(Clone, Debug)]
 pub struct StackTour {
-    library: u64,
     grid: ViewMode,
-    pub(crate) group: lightcraft_engine::stack_review::StackReview,
+    pub(crate) group: review::Stack,
 }
 
 pub(crate) fn tour(app: &LightcraftApp) -> Option<&StackTour> {
-    app.ui.stack_review.as_ref().filter(|t| app.ui.view == ViewMode::Compare && t.library == app.session.library_generation())
+    app.ui.stack_review.as_ref().filter(|t| app.ui.view == ViewMode::Compare && t.group.library == app.session.library_generation())
 }
 
 pub(crate) fn stack(app: &mut LightcraftApp, direction: i8) -> Result<Value, String> {
@@ -72,85 +61,91 @@ pub(crate) fn stack(app: &mut LightcraftApp, direction: i8) -> Result<Value, Str
     }
     let grid = current.map(|t| t.grid).unwrap_or(if app.ui.view == ViewMode::SquareGrid { ViewMode::SquareGrid } else { ViewMode::PhotoGrid });
     let from = current.and_then(|t| t.group.members.first().copied()).or_else(|| app.session.active()).ok_or("Choose a stack")?;
-    let group = app.session.stack_review(from, direction)?;
-    let [a, b, ..] = group.members.as_slice() else { return Err("Choose a stack with at least two members".into()) };
+    let group = review::Stack::load(&mut app.session, from, direction)?;
+    let [a, b, ..] = group.members.as_ref() else { return Err("Choose a stack with at least two members".into()) };
     let (a, b) = (*a, *b);
     app.run("library.select", json!({"ids":[a,b],"active":b}))?;
     if let Some(w) = app.ui.workflow.as_mut() {
         w.review.scoped = false;
-        w.review.saved.clear();
+        w.review.saved = Default::default();
         w.review.offset = Default::default();
         w.review.zoom = [None, None];
         w.review.unlocked = false;
     }
     app.ui.view = ViewMode::Compare;
     app.ui.compare = Some((a.0, b.0));
-    let result = json!({"select":a,"candidate":b,"stack":group.stack,"members":group.members,"next":group.next,"previous":group.previous});
-    app.ui.stack_review = Some(StackTour { library: app.session.library_generation(), grid, group });
+    let result = json!({"select":a,"candidate":b,"stack":group.stack,"members":group.members.as_ref(),"next":group.next,"previous":group.previous});
+    app.ui.stack_review = Some(StackTour { grid, group });
     Ok(result)
 }
 
 pub(crate) fn refresh_stack(app: &mut LightcraftApp) -> Result<(), String> {
-    let Some(current) = tour(app) else { return Ok(()) };
-    let stack = current.group.stack;
-    let Some(id) = app.session.catalog.stack(stack).map(|s| s.top()) else {
+    let Some(current) = crate::workspace::review::stack(app) else { return Ok(()) };
+    let group = current.group.clone();
+    let Some((a, b)) = app.ui.compare else { return Ok(()) };
+    let Some((group, (left, right))) = group.refresh(&mut app.session, (PhotoId(a), PhotoId(b))) else {
         return finish_stack(app).map(|_| ());
     };
-    let Ok(group) = app.session.stack_review(id, 0) else { return finish_stack(app).map(|_| ()) };
-    let Some((a, b)) = app.ui.compare else { return Ok(()) };
-    let mut left = PhotoId(a);
-    let mut right = PhotoId(b);
-    if !group.members.contains(&left) {
-        left = group.members.iter().copied().find(|&p| p != right).ok_or("Missing stack member")?;
-    }
-    if !group.members.contains(&right) {
-        right = group.members.iter().copied().find(|&p| p != left).ok_or("Missing stack member")?;
-    }
     if let Some(t) = app.ui.stack_review.as_mut() {
         t.group = group;
     }
-    if (a, b) != (left.0, right.0) {
+    if (a, b) != (left.0, right.0) || !app.session.selection.contains(left) || !app.session.selection.contains(right) {
         let active = app.session.active().filter(|&x| x == left || x == right).unwrap_or(right);
-        select_pair(app, left, right, active);
+        select_pair(app, left, right, active)?;
     }
     Ok(())
 }
 
 pub(crate) fn finish_stack(app: &mut LightcraftApp) -> Result<Value, String> {
-    let current = tour(app).ok_or("No stack comparison in progress")?;
-    let (grid, stack) = (current.grid, current.group.stack);
-    let visible = app.session.visible_cloned();
-    let target = app
-        .session
-        .active()
-        .filter(|id| visible.contains(id) && app.session.catalog.stack_of(*id).is_some_and(|s| s.id == stack))
-        .or_else(|| visible.iter().copied().find(|p| app.session.catalog.stack_of(*p).is_some_and(|s| s.id == stack)))
-        .or_else(|| visible.first().copied());
+    let current = crate::workspace::review::stack(app).ok_or("No stack comparison in progress")?;
+    let grid = current.grid;
+    let target = current.group.clone().finish(&mut app.session);
     app.run("library.select", json!({"ids":target.into_iter().collect::<Vec<_>>()}))?;
     app.ui.stack_review = None;
     app.ui.compare = None;
-    app.ui.view = grid;
+    crate::workspace::review::return_to_grid(app, grid);
     Ok(json!({"active":target}))
 }
 
 fn stack_controls(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    let Some(current) = tour(app) else {
-        return;
-    };
-    let (previous, next) = (current.group.previous, current.group.next);
-    ui.horizontal_wrapped(|ui| {
-        for (cmd, label, enabled) in [
-            ("compare.previousStack", "Previous Stack", previous),
-            ("compare.nextStack", "Next Stack", next),
-            ("compare.finishStack", "Finish Stack Comparison", true),
-        ] {
-            if ui.add_enabled(enabled, egui::Button::new(crate::i18n::tr(label))).clicked()
-                && let Err(e) = app.run(cmd, json!({}))
-            {
-                app.toast_error(ui.ctx(), e);
+    let Some(current) = tour(app) else { return };
+    let labels = ["Previous Stack", "Next Stack", "Finish Stack Comparison"].map(crate::i18n::tr);
+    if let Some(action) = paired::stack_controls(ui, labels, current.group.previous, current.group.next)
+        && let Err(e) = apply(app, action)
+    {
+        app.toast_error(ui.ctx(), e);
+    }
+}
+
+use lightcraft_workspace_api::ReviewAction;
+use lightcraft_workspace_ui::compare::{self as paired, Transform};
+pub(crate) fn apply(app: &mut LightcraftApp, action: ReviewAction) -> Result<(), String> {
+    match action {
+        ReviewAction::Activate(photo) => {
+            let id = lightcraft_workspace_runtime::photos::resolve(&app.session, photo)?;
+            let (left, right) = compare_pair(app).ok_or("No pair")?;
+            if id != left && id != right {
+                return Err("Choose a photo in this pair".into());
             }
+            select_pair(app, left, right, id)
         }
-    });
+        _ => app.run(command_id(action), json!({})).map(|_| ()),
+    }
+}
+pub(crate) fn command_id(action: ReviewAction) -> &'static str {
+    use ReviewAction::*;
+    match action {
+        PreviousStack => "compare.previousStack",
+        NextStack => "compare.nextStack",
+        FinishStack => "compare.finishStack",
+        Scope => "workspace.compareScope",
+        Link => "workspace.compareLink",
+        Fit => "view.zoomFit",
+        ActualSize => "view.zoom100",
+        Swap => "compare.swap",
+        Promote => "compare.makeSelect",
+        Activate(_) => "compare.set",
+    }
 }
 
 /// Enter Compare with the current selection (the active photo becomes the select).
@@ -158,7 +153,7 @@ pub fn enter_compare(app: &mut LightcraftApp) -> Result<Value, String> {
     app.ui.stack_review = None;
     if let Some(w) = app.ui.workflow.as_mut() {
         w.review.scoped = app.session.selection.ids.len() > 1;
-        w.review.saved.clear();
+        w.review.saved = Default::default();
         w.review.offset = Default::default();
         w.review.zoom = [None, None];
         w.review.unlocked = false;
@@ -167,29 +162,23 @@ pub fn enter_compare(app: &mut LightcraftApp) -> Result<Value, String> {
     let (a, b) = compare_pair(app).ok_or("Compare needs at least two photos")?;
     app.ui.view = ViewMode::Compare;
     // the candidate is active: rating/flag keys judge it against the select
-    select_pair(app, a, b, b);
+    select_pair(app, a, b, b)?;
     Ok(json!({"select": a.0, "candidate": b.0}))
 }
 
-fn select_pair(app: &mut LightcraftApp, a: PhotoId, b: PhotoId, active: PhotoId) {
+fn select_pair(app: &mut LightcraftApp, a: PhotoId, b: PhotoId, active: PhotoId) -> Result<(), String> {
+    let next = review::selection(&app.session, (a, b), active, crate::workspace::review::scoped(app));
+    select(app, next)?;
     app.ui.compare = Some((a.0, b.0));
-    let mut ids = if crate::workspace::review::scoped(app) { app.session.selection.ids.clone() } else { Vec::new() };
-    for shown in [a, b] {
-        if !ids.contains(&shown) {
-            ids.push(shown);
-        }
-    }
-    let _ = app.run("library.select", json!({"ids":ids,"active":active}));
+    Ok(())
 }
 
 /// Move the candidate `d` photos through the view (skipping the select); it becomes active.
 pub fn compare_step(app: &mut LightcraftApp, d: isize) -> Result<Value, String> {
     let (sel, cand) = compare_pair(app).ok_or("nothing to compare")?;
-    let vis: Vec<PhotoId> = candidates(app).iter().copied().filter(|x| *x != sel).collect();
-    let Some(i) = vis.iter().position(|x| *x == cand).or(if vis.is_empty() { None } else { Some(0) }) else { return Ok(Value::Null) };
-    let j = (i as isize + d).clamp(0, vis.len() as isize - 1) as usize;
-    select_pair(app, sel, vis[j], vis[j]);
-    Ok(json!({"candidate": vis[j].0}))
+    let Some(next) = review::step(&candidates(app), (sel, cand), d) else { return Ok(Value::Null) };
+    select_pair(app, sel, next, next)?;
+    Ok(json!({"candidate":next}))
 }
 
 pub fn swap(app: &mut LightcraftApp) -> Result<Value, String> {
@@ -199,7 +188,7 @@ pub fn swap(app: &mut LightcraftApp) -> Result<Value, String> {
         w.review.offset.swap(0, 1);
         w.review.zoom.swap(0, 1);
     }
-    select_pair(app, b, a, active);
+    select_pair(app, b, a, active)?;
     Ok(Value::Null)
 }
 
@@ -207,7 +196,7 @@ pub fn swap(app: &mut LightcraftApp) -> Result<Value, String> {
 /// active (the one the Edit panel and the rating keys act on). A photo already on the other side
 /// swaps the two. The photo becomes the active one, so what is edited is always on screen.
 pub fn set_photo(app: &mut LightcraftApp, id: PhotoId, side: Option<&str>) -> Result<Value, String> {
-    if tour(app).is_some_and(|t| !t.group.members.contains(&id)) {
+    if crate::workspace::review::stack(app).is_some_and(|t| !t.group.members.contains(&id)) {
         return Err("Choose a member of this stack or finish stack comparison".into());
     }
     if app.session.catalog.photo(id).is_none_or(|p| p.deleted) {
@@ -220,13 +209,12 @@ pub fn set_photo(app: &mut LightcraftApp, id: PhotoId, side: Option<&str>) -> Re
         Some(other) => return Err(format!("unknown side `{other}` (select or candidate)")),
         None => app.session.active() == Some(sel),
     };
-    let (a, b) = match (to_select, id == sel, id == cand) {
-        (true, _, true) | (false, true, _) => (cand, sel),
-        (_, true, _) | (_, _, true) => (sel, cand),
-        (true, false, false) => (id, cand),
-        (false, false, false) => (sel, id),
-    };
-    select_pair(app, a, b, id);
+    use lightcraft_workspace_api::Side;
+    if crate::workspace::review::scoped(app) && !app.session.selection.contains(id) {
+        return Err("Choose a selected photo".into());
+    }
+    let (a, b) = review::replace((sel, cand), id, if to_select { Side::Reference } else { Side::Candidate });
+    select_pair(app, a, b, id)?;
     Ok(json!({"select": a.0, "candidate": b.0}))
 }
 
@@ -239,66 +227,43 @@ pub fn select_with_modifier(app: &mut LightcraftApp, id: PhotoId, range: bool) -
         return Err(format!("no photo {}", id.0));
     }
     let (sel, cand) = compare_pair(app).ok_or("nothing to compare")?;
-    let mut next = app.session.selection.clone();
-    if range {
-        next.extend_to(id, &candidates(app));
-    } else {
-        next.toggle(id);
+    let order = candidates(app);
+    if (crate::workspace::review::scoped(app) || crate::workspace::review::stack(app).is_some()) && !order.contains(&id) {
+        return Err("Choose a photo in this group".into());
     }
-    for shown in [sel, cand] {
-        if !next.contains(shown) {
-            next.ids.push(shown);
-        }
-    }
-    let active = app.session.selection.active.filter(|a| next.contains(*a)).unwrap_or(cand);
-    let ids: Vec<u64> = next.ids.iter().map(|p| p.0).collect();
-    app.run("library.select", json!({"ids": ids, "active": active.0}))
+    select(app, review::modify(&app.session, (sel, cand), id, range, &order))
 }
 
 /// The candidate becomes the select; the next photo becomes the candidate.
 pub fn make_select(app: &mut LightcraftApp) -> Result<Value, String> {
     let (_, b) = compare_pair(app).ok_or("nothing to compare")?;
     let vis = candidates(app);
-    let i = vis.iter().position(|x| *x == b).unwrap_or(0);
-    let next = vis.iter().skip(i + 1).chain(vis.iter().take(i).rev()).copied().find(|x| *x != b).ok_or("no next photo")?;
+    let next = review::neighbour(&vis, b).ok_or("no next photo")?;
     if let Some(w) = app.ui.workflow.as_mut() {
         w.review.offset[0] = w.review.offset[1];
         w.review.zoom[0] = w.review.zoom[1];
     }
-    select_pair(app, b, next, next);
+    select_pair(app, b, next, next)?;
     Ok(json!({"select": b.0, "candidate": next.0}))
 }
 
 /// The photos a survey shows: the selection (in view order), or the active photo alone.
 pub fn survey_photos(app: &mut LightcraftApp) -> Vec<PhotoId> {
-    let vis = app.session.visible_cloned();
-    let sel = &app.session.selection;
-    let mut v: Vec<PhotoId> = vis.iter().copied().filter(|x| sel.contains(*x)).collect();
-    // selected photos hidden in the view (e.g. inside a collapsed stack) come last
-    let hidden: Vec<PhotoId> = sel.ids.iter().copied().filter(|x| !v.contains(x) && app.session.catalog.photo(*x).is_some()).collect();
-    v.extend(hidden);
-    if v.is_empty() {
-        v.extend(app.session.active());
-    }
-    v.truncate(SURVEY_MAX);
-    v
+    review::survey(&mut app.session, &mut app.caches.photos, app.selection_seen.1, SURVEY_MAX)
 }
 
-/// Move the active photo `d` steps within the survey.
 pub fn survey_step(app: &mut LightcraftApp, d: isize) -> Result<Value, String> {
-    let v = if crate::workspace::review::developing_group(app) {
-        let selected: std::collections::HashSet<_> = app.session.selection.ids.iter().copied().collect();
-        app.session.visible_cloned().into_iter().filter(|id| selected.contains(id)).collect()
-    } else {
-        survey_photos(app)
-    };
+    if crate::workspace::review::stack(app).is_some() {
+        return compare_step(app, d);
+    }
+    let v = if crate::workspace::review::developing_group(app) { crate::workspace::review::view(app, true).ids } else { survey_photos(app).into() };
     if v.is_empty() {
         return Ok(Value::Null);
     }
-    let i = app.session.selection.active.and_then(|a| v.iter().position(|x| *x == a)).unwrap_or(0);
-    let j = (i as isize + d).clamp(0, v.len() as isize - 1) as usize;
-    app.run("library.select", json!({"ids":app.session.selection.ids,"active":v[j]}))?;
-    Ok(json!({"active": v[j].0}))
+    let i = app.session.active().and_then(|a| v.iter().position(|id| *id == a)).unwrap_or(0);
+    let active = v[i.saturating_add_signed(d).min(v.len() - 1)];
+    app.run("library.select", json!({"ids":app.session.selection.ids,"active":active}))?;
+    Ok(json!({"active":active}))
 }
 
 /// After rating/flagging with Auto Advance: next candidate (Compare), next photo in the survey,
@@ -316,7 +281,7 @@ pub fn advance(app: &mut LightcraftApp, was: Option<PhotoId>) {
 
 /// In the culling views, point a photo command at the active photo only (not the whole selection).
 pub fn target_active(app: &LightcraftApp, params: &mut Value) {
-    if (culling(app) || (app.ui.workflow.is_some() && !crate::workspace::review::grid_batch(app)))
+    if (culling(app) || (app.ui.presentation().workspace_controls && !crate::workspace::review::grid_batch(app)))
         && params.get("ids").is_none()
         && let Some(a) = app.session.active()
     {
@@ -402,7 +367,7 @@ fn photo_tile(
         super::detail::host::Target::new(app.session.catalog.photo(id).map(|p| p.file_name.clone()).unwrap_or_default()).drag(),
     );
     let Some(photo) = app.session.catalog.photo(id).cloned() else { return (area, area, resp) };
-    let caption_h = 26.0;
+    let caption_h = survey::CAPTION_H;
     let img_area = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - caption_h));
     let frame = frame_of(&photo);
     let aspect = frame.aspect() as f32;
@@ -514,45 +479,21 @@ fn photo_tile(
             super::detail::loupe_pill(ui, img_area, over, None, &format!("compare:rendering:{i}"), crate::i18n::tr("Rendering…"), false);
         }
     }
-    // caption: label · file name · stars · flag · colour label
-    // caption right under the image (at the bottom when zoomed in)
-    let cap_top = (display.bottom() + 2.0).min(img_area.bottom());
-    let cap = Rect::from_min_max(pos2(img.left().max(area.left()), cap_top), pos2(area.right(), cap_top + caption_h));
-    let pt = ui.painter();
-    let mut x = cap.left() + 4.0;
-    if !label.is_empty() {
-        let g = pt.layout_no_wrap(crate::i18n::tr(label).to_string(), t.semibold(12.0), if active { t.text } else { t.text_label });
-        pt.galley(pos2(x, cap.center().y - g.size().y / 2.0), g.clone(), t.text);
-        x += g.size().x + 10.0;
-    }
-    let name = photo.copy_name.as_ref().map(|c| format!("{} ({c})", photo.file_name)).unwrap_or(photo.file_name.clone());
-    let g = pt.layout_no_wrap(name, t.font(11.5), t.text_dim);
-    let name_w = g.size().x;
-    if x + name_w + 110.0 < cap.right() {
-        pt.galley(pos2(x, cap.center().y - g.size().y / 2.0), g, t.text_dim);
-        x += name_w + 10.0;
-    }
-    for i in 0..5u8 {
-        let filled = i < photo.rating;
-        let r = Rect::from_min_size(pos2(x + i as f32 * 13.0, cap.center().y - 6.0), vec2(12.0, 12.0));
-        if r.right() < cap.right() {
+    if let Some(row) = app.caches.photos.row(&app.session, app.selection_seen.1, id) {
+        let style = crate::workspace::sheet::palette(ui, &t);
+        let caption = paired::caption(ui, &style, row, crate::i18n::tr(label), area, img, display);
+        let pt = ui.painter();
+        for (r, filled) in caption.stars.into_iter().flatten() {
             crate::rating::paint_star(pt, r, filled, if filled { t.star } else { t.icon.gamma_multiply(0.6) });
         }
-    }
-    x += 5.0 * 13.0 + 4.0;
-    let fr = Rect::from_min_size(pos2(x, cap.center().y - 7.0), vec2(14.0, 14.0));
-    match photo.flag {
-        Flag::Pick if fr.right() < cap.right() => paint(pt, fr, Icon::FlagPickFilled, t.pick),
-        Flag::Reject if fr.right() < cap.right() => paint(pt, fr, Icon::FlagReject, t.reject),
-        _ => {}
-    }
-    // the colour label as a dot, so labelling while culling shows on the photo (#2398)
-    let lr = Rect::from_min_size(pos2(fr.right() + 6.0, cap.center().y - 5.0), vec2(10.0, 10.0));
-    if let Some(l) = photo.label
-        && lr.right() < cap.right()
-    {
-        pt.circle_filled(lr.center(), 5.0, super::grid::label_color(l));
-        register(ui, format!("cull:{}:label", id.0), lr);
+        if let Some((r, flag)) = caption.flag {
+            let pick = flag == lightcraft_workspace_api::Flag::Pick;
+            paint(pt, r, if pick { Icon::FlagPickFilled } else { Icon::FlagReject }, if pick { t.pick } else { t.reject });
+        }
+        if let (Some(l), Some(lr)) = (photo.label, caption.label) {
+            pt.circle_filled(lr.center(), 5.0, super::grid::label_color(l));
+            register(ui, format!("cull:{}:label", id.0), lr);
+        }
     }
     register(ui, format!("cull:{}", id.0), display);
     // The frame rect the window was requested in (`img`) and the texture's rect (`display`): they
@@ -706,63 +647,48 @@ pub fn show_compare(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         super::empty_message(ui, canvas, "Nothing to compare", "Select two photos, then choose View → Compare (Shift+C)");
         return;
     };
-    let area = canvas.shrink(18.0);
-    let half = (area.width() - 16.0) / 2.0;
-    let panes = [
-        (sel, Rect::from_min_size(area.min, vec2(half, area.height())), "Select", 0u8),
-        (cand, Rect::from_min_size(pos2(area.right() - half, area.top()), vec2(half, area.height())), "Candidate", 1u8),
-    ];
+    let [left, right] = paired::panes(canvas);
+    let panes = [(sel, left, "Select", 0u8), (cand, right, "Candidate", 1u8)];
     for (id, r, label, i) in panes {
         // Resolve the two view transforms only while painting this pane. A drag
         // changes the shared centre when linked and the local offset otherwise.
         let pane = i as usize;
-        let shared = app.ui.pan;
-        let shared_zoom = app.ui.zoom;
-        let mut offset = (0., 0.);
-        let mut unlocked = false;
+        let shared = Transform { pan: app.ui.pan, zoom: app.ui.zoom };
         if let Some(w) = &app.ui.workflow {
-            offset = w.review.offset[pane];
-            unlocked = w.review.unlocked;
-            app.ui.pan = (shared.0 + offset.0, shared.1 + offset.1);
-            app.ui.zoom = w.review.zoom[pane].unwrap_or(shared_zoom);
+            let transform = shared.pane(w.review.offset[pane], w.review.zoom[pane]);
+            (app.ui.pan, app.ui.zoom) = (transform.pan, transform.zoom);
         }
         let zoom = app.ui.zoom;
-        let label = if app.ui.workflow.is_some() && pane == 0 { "Reference photo" } else { label };
+        let label = if app.ui.presentation().workspace_controls && pane == 0 { "Reference photo" } else { label };
         let (img, _, resp) = photo_tile(app, ui, id, Slot::Compare(i), r, label, zoom);
         if i == 1 {
             app.image_rect = Some(img);
         }
-        if resp.clicked() {
-            select_pair(app, sel, cand, id);
+        if let Some(action) = paired::activate(resp.clicked(), lightcraft_workspace_runtime::photos::key(&app.session, id))
+            && let Err(e) = apply(app, action)
+        {
+            app.toast_error(ui.ctx(), e);
         }
         if resp.double_clicked() {
             app.ui.zoom = if app.ui.zoom == Zoom::Fit { Zoom::Percent(100.0) } else { Zoom::Fit };
         }
         if let Some(w) = &mut app.ui.workflow {
-            if unlocked {
-                w.review.offset[pane] = (app.ui.pan.0 - shared.0, app.ui.pan.1 - shared.1);
-                if app.ui.zoom != zoom {
-                    w.review.zoom[pane] = Some(app.ui.zoom);
-                }
-                app.ui.pan = shared;
-                app.ui.zoom = shared_zoom;
-            } else {
-                app.ui.pan = (app.ui.pan.0 - offset.0, app.ui.pan.1 - offset.1);
-            }
+            let current = Transform { pan: app.ui.pan, zoom: app.ui.zoom };
+            let result = shared.finish(current, &mut w.review.offset[pane], &mut w.review.zoom[pane], w.review.unlocked);
+            (app.ui.pan, app.ui.zoom) = (result.pan, result.zoom);
         }
         super::detail::host::context_menu(ui, &resp, crate::i18n::tr("Compare"), |ui| {
             if compare_action(ui, "compare:swap", "Swap") {
-                let _ = swap(app);
+                let _ = apply(app, ReviewAction::Swap);
             }
             if compare_action(ui, "compare:makeSelect", "Make Candidate the Select") {
-                let _ = make_select(app);
+                let _ = apply(app, ReviewAction::Promote);
             }
             craft::ui::display::Divider::horizontal().show(ui);
             super::grid::context_menu(app, ui, id);
         });
     }
-    let mid = area.center().x;
-    ui.painter().line_segment([pos2(mid, area.top()), pos2(mid, area.bottom())], Stroke::new(1.0, Tokens::get(ui.ctx()).divider));
+    paired::divider(ui, canvas, Tokens::get(ui.ctx()).divider);
 }
 
 pub fn show_survey(app: &mut LightcraftApp, ui: &mut egui::Ui) {
@@ -792,16 +718,15 @@ pub fn show_survey(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             app.image_rect = Some(img);
         }
         // ⌘/Ctrl-click removes the photo from the survey (deselects it), as the × does
-        if resp.clicked() && ui.input(|i| i.modifiers.command) {
+        if resp.double_clicked() {
+            let _ = app.run("library.select", json!({"ids":[id.0]}));
+            app.ui.view = ViewMode::Detail;
+        } else if resp.clicked() && ui.input(|i| i.modifiers.command) {
             if photos.len() > 1 {
                 let _ = app.run("library.select", json!({"ids": [id.0], "mode": "toggle"}));
             }
         } else if resp.clicked() {
             let _ = app.run("library.select", json!({"ids":app.session.selection.ids,"active":id}));
-        }
-        if resp.double_clicked() {
-            let _ = app.run("library.select", json!({"ids": [id.0]}));
-            app.ui.view = ViewMode::Detail;
         }
         // remove from the survey (deselect) on hover; the × stays while the pointer is on it, where
         // the tile has lost its hover to the × (tied to `hovered()`, it vanished before a click landed)
@@ -841,11 +766,8 @@ pub fn show_reference(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         super::empty_message(ui, canvas, "No reference photo", "Right-click a photo → Set as Reference Photo, then View → Reference View (Shift+R)");
         return;
     };
-    let area = canvas.shrink(18.0);
-    let half = (area.width() - 16.0) / 2.0;
+    let [left, right] = paired::panes(canvas);
     let zoom = app.ui.zoom;
-    let left = Rect::from_min_size(area.min, vec2(half, area.height()));
-    let right = Rect::from_min_size(pos2(area.right() - half, area.top()), vec2(half, area.height()));
     let (_, _, lresp) = photo_tile(app, ui, r, Slot::Compare(0), left, "Reference", zoom);
     let (img, _, _) = photo_tile(app, ui, active, Slot::Compare(1), right, "Active", zoom);
     app.image_rect = Some(img);
@@ -855,6 +777,5 @@ pub fn show_reference(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             app.ui.view = ViewMode::Detail;
         }
     });
-    let mid = area.center().x;
-    ui.painter().line_segment([pos2(mid, area.top()), pos2(mid, area.bottom())], Stroke::new(1.0, Tokens::get(ui.ctx()).divider));
+    paired::divider(ui, canvas, Tokens::get(ui.ctx()).divider);
 }

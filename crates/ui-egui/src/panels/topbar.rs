@@ -71,7 +71,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 let menus_right = full.left() + 140.0 + crate::menubar::bar_width(ui) + 24.0;
                 sw = sw.min(2.0 * (bar.center().x - menus_right)).max(190.0);
             }
-            let sr = if app.ui.workflow.is_some() && bar.width() < 760.0 {
+            let sr = if app.ui.presentation().workspace_controls && bar.width() < 760.0 {
                 let start = full.left() + if app.native_menu { 106.0 } else { 162.0 };
                 let end = full.right() - if app.session.unsaved().is_some() { 160.0 } else { 120.0 };
                 Rect::from_min_max(pos2(start.min(end - 24.0), full.center().y - 14.0), pos2(end, full.center().y + 14.0))
@@ -253,7 +253,7 @@ fn right_icons(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, full: Rec
         ("import", Icon::Plus, import_tip.as_str(), "file.addPhotos"),
         ("bell", Icon::Bell, "Activity", "panel.activity"),
     ] {
-        if app.ui.workflow.is_some()
+        if app.ui.presentation().workspace_controls
             && (matches!(id, "import" | "share") || ui.ctx().content_rect().width() < 760.0 && matches!(id, "discord" | "help"))
         {
             continue;

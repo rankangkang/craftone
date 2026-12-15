@@ -222,7 +222,7 @@ pub(crate) fn context_menu(ui: &mut Ui, response: &Response, label: &str, body: 
 }
 
 /// An overlapping badge and its photo open one menu, not two menus at the same pointer position.
-pub(super) fn context_menu_with_badge(ui: &mut Ui, response: &Response, badge: Option<&Response>, label: &str, mut body: impl FnMut(&mut Ui)) {
+pub(crate) fn context_menu_with_badge(ui: &mut Ui, response: &Response, badge: Option<&Response>, label: &str, mut body: impl FnMut(&mut Ui)) {
     if !live(ui) || crate::widgets::carrying(ui.ctx()) {
         return;
     }

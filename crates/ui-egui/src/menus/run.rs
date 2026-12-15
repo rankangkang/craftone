@@ -753,32 +753,13 @@ fn ui_commands_2(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             Ok(json!({"photos": crate::panels::compare::survey_photos(app).len()}))
         }
         "view.reference" => {
-            // the reference: the one set before, else the active photo (the next one becomes active)
-            let vis = app.session.visible_cloned();
-            let live = |id: u64| crate::panels::compare::live(app, lightcraft_catalog::PhotoId(id));
-            let active = app.session.active().map(|a| a.0);
-            let reference = app.ui.reference.filter(|r| live(*r)).or_else(|| active.filter(|a| live(*a)));
-            let Some(r) = reference else {
-                return Some(Err(match active {
-                    Some(a) => format!("photo {a} is in Recently Deleted: restore it to use it as the reference"),
-                    None => "select a photo to use as the reference".into(),
-                }));
+            let (reference,next)=match lightcraft_workspace_runtime::review::reference(&mut app.session,app.ui.reference,app.ui.presentation().workspace_controls){
+                Ok(pair)=>pair,
+                Err(e)=>return Some(Err(e)),
             };
-            let pair = app.session.selected();
-            let candidate = if app.ui.workflow.is_some() && pair.len() == 2 && pair.iter().any(|id| id.0 == r) {
-                pair.iter().find(|id| id.0 != r && live(id.0) && vis.contains(id))
-            } else {
-                None
-            };
-            app.ui.reference = Some(r);
-            if app.session.active().is_none_or(|a| a.0 == r)
-                && let Some(next) = candidate.or_else(|| {
-                    let i = vis.iter().position(|x| x.0 == r)?;
-                    vis.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| vis.get(j)))
-                })
-            {
-                let _ = app.run("library.select", json!({"ids": [next.0]}));
-            }
+            if let Some(next)=next && let Err(e)=app.run("library.select",json!({"ids":[next]})){return Some(Err(e));}
+            let r=reference.0;
+            app.ui.reference=Some(r);
             app.ui.view = ViewMode::Reference;
             Ok(json!({"reference": r, "active": app.session.active().map(|a| a.0)}))
         }
@@ -1501,7 +1482,7 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         "tool.done" => {
             // Return commits a tool panel (crop, remove, red eye, masking): back to the panel before it
             use RightPanel::*;
-            if app.ui.dialog.is_none() && app.ui.workflow.is_some() && app.ui.right == Profiles {
+            if app.ui.dialog.is_none() && app.ui.presentation().workspace_controls && app.ui.right == Profiles {
                 return Some(app.run("panel.profiles", json!({})));
             }
             if app.ui.dialog.is_none() && matches!(app.ui.right, Crop | Remove | RedEye | Masking) {
@@ -2166,7 +2147,10 @@ fn view_back_command(app: &mut LightcraftApp, ctx: &egui::Context) -> Result<Val
         crate::panels::slideshow::end(app);
     } else if app.ui.workflow.as_ref().is_some_and(|w| w.auxiliary.is_some()) {
         crate::workspace::auxiliary::close(app);
-    } else if app.ui.workflow.is_some() && app.ui.view == ViewMode::Detail && matches!(app.ui.right, RightPanel::Masking | RightPanel::Profiles) {
+    } else if app.ui.presentation().workspace_controls
+        && app.ui.view == ViewMode::Detail
+        && matches!(app.ui.right, RightPanel::Masking | RightPanel::Profiles)
+    {
         return app.run("tool.done", json!({}));
     } else if !app.ui.tool.is_empty() {
         app.ui.tool.clear();

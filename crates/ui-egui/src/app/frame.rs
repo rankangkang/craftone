@@ -532,12 +532,12 @@ impl LightcraftApp {
             return;
         }
         crate::workspace::prepare_frame(self, &ctx);
-        if self.ui.workflow.is_some() {
+        if self.ui.presentation().workspace_controls {
             let ui = &mut *background;
             let restore_panels = self.ui.no_panel_shown();
             panels::topbar::show(self, ui);
             panels::library_problem::banner(self, ui);
-            if self.ui.workflow.is_some() && !self.ui.fullscreen {
+            if self.ui.presentation().workspace_controls && !self.ui.fullscreen {
                 crate::workspace::status(self, ui);
             }
             // filled: the gaps the dock leaves between its panes show chrome, not the dark clear colour
@@ -564,7 +564,7 @@ impl LightcraftApp {
         }
         export_task::poll(self, &ctx);
         slideshow_export::poll(self, &ctx);
-        if self.ui.workflow.is_none() || self.ui.fullscreen {
+        if !self.ui.presentation().workspace_controls || self.ui.fullscreen {
             panels::activity::show(self, &ctx);
         }
         export_task::poll_photos(self, &ctx);

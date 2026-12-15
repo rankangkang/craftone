@@ -16,39 +16,37 @@ use serde_json::json;
 pub(crate) fn comparison_tools(app: &mut LightcraftApp, ui: &mut Ui) {
     let scoped = super::review::scoped(app);
     let linked = app.ui.workflow.as_ref().is_none_or(|w| !w.review.unlocked);
-    ui.spacing_mut().item_spacing.x = 4.;
-    let narrow = ui.available_width() < 510.;
-    super::bar::command_key(app, ui, "workspace.compareScope", "Selected only", Some(scoped), true, narrow.then_some(112.));
-    if scoped && ui.available_width() > 390. {
-        let photos = super::review::candidates(app);
-        let active = app.session.active();
-        if let Some(index) = photos.iter().position(|id| Some(*id) == active) {
-            let text = i18n::tr_format!("Photo {pos} of {total}", pos = index + 1, total = photos.len());
-            let r = ui.label(text);
-            ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    use crate::panels::compare;
+    use lightcraft_workspace_ui::compare::{Toolbar, toolbar};
+    let position = if scoped {
+        let order = super::review::view(app, true).model;
+        order.position.map(|i| i18n::tr_format!("Photo {pos} of {total}", pos = i + 1, total = order.len))
+    } else {
+        None
+    };
+    let name = app.session.active().and_then(|id| app.caches.photos.row(&app.session, app.selection_seen.1, id)).map(|p| p.name);
+    let model = Toolbar {
+        labels: ["Selected only", "100%", "Fit", "Link views"].map(i18n::tr),
+        scoped,
+        linked,
+        position,
+        name,
+        fit: app.ui.zoom == crate::state::Zoom::Fit,
+        actual: matches!(app.ui.zoom, crate::state::Zoom::Percent(100.)),
+    };
+    let style = super::sheet::palette(ui, &Tokens::get(ui.ctx()));
+    let (keys, title) = toolbar(ui, &style, model);
+    for (action, r) in keys {
+        widgets::register_response(format!("workspace:{}", compare::command_id(action)), r.rect, &r);
+        if r.clicked()
+            && let Err(e) = compare::apply(app, action)
+        {
+            app.toast_error(ui.ctx(), e);
         }
     }
-    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-        super::bar::command_key(
-            app,
-            ui,
-            "view.zoom100",
-            "100%",
-            Some(matches!(app.ui.zoom, crate::state::Zoom::Percent(100.))),
-            true,
-            narrow.then_some(60.),
-        );
-        super::bar::command_key(app, ui, "view.zoomFit", "Fit", Some(app.ui.zoom == crate::state::Zoom::Fit), true, narrow.then_some(52.));
-        super::bar::command_key(app, ui, "workspace.compareLink", "Link views", Some(linked), true, narrow.then_some(96.));
-        if ui.available_width() > 130.
-            && let Some(photo) = app.session.active().and_then(|id| app.session.catalog.photo(id))
-        {
-            let t = Tokens::get(ui.ctx());
-            let label = widgets::one_line(ui.painter(), &photo.file_name, t.semibold(12.), super::material::mat_ink(ui), ui.available_width() - 12.);
-            let r = ui.label(label).on_hover_text(&photo.file_name);
-            widgets::register_response("grid:title", r.rect, &r);
-        }
-    });
+    if let Some(r) = title {
+        widgets::register_response("grid:title", r.rect, &r);
+    }
 }
 
 fn tools_menu(app: &mut LightcraftApp, ui: &mut Ui) {
@@ -136,8 +134,12 @@ fn views(app: &mut LightcraftApp, ui: &mut Ui) {
     }
 }
 
-fn decision(app: &mut LightcraftApp, ui: &Ui, cmd: &str, p: serde_json::Value) {
-    if let Err(error) = super::mark(app, cmd, p, false) {
+fn decision(app: &mut LightcraftApp, ui: &Ui, value: lightcraft_workspace_api::Mark) {
+    let model = super::review::view(app, false).model;
+    let Some(active) = model.active else { return };
+    let req = lightcraft_workspace_api::Request::Mark { active, batch: super::review::grid_batch(app), value };
+    let result = lightcraft_workspace_runtime::photos::command(&mut app.session, model, req).and_then(|(id, p)| super::mark(app, id, p, false));
+    if let Err(error) = result {
         app.toast_error(ui.ctx(), error);
     }
 }
@@ -149,70 +151,48 @@ fn break_line(ui: &mut Ui) {
 }
 
 fn review(app: &mut LightcraftApp, ui: &mut Ui, colors: bool) {
-    use lightcraft_catalog::{ColorLabel, Flag};
-    let Some((rating, flag, label, mixed)) = super::review::marks(app) else { return };
-    if mixed && ui.available_width() > 360. {
-        ui.label(RichText::new(i18n::tr("Mixed")).font(Tokens::get(ui.ctx()).font(11.)));
-    }
+    use lightcraft_workspace_api::Mark;
+    use lightcraft_workspace_ui::decisions;
+    let Some(marks) = super::review::marks(app) else { return };
     let t = Tokens::get(ui.ctx());
-    let varying_flags = super::review::grid_batch(app)
-        && flag == Flag::None
-        && mixed
-        && app.session.selection.ids.iter().any(|id| app.session.catalog.photo(*id).is_some_and(|p| p.flag != Flag::None));
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.;
-        for (i, (id, icon, tip, f)) in [
-            ("pick", Icon::FlagPickFilled, "Pick", Flag::Pick),
-            ("none", Icon::FlagPick, "Unflag", Flag::None),
-            ("reject", Icon::FlagReject, "Reject", Flag::Reject),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let on = !varying_flags && flag == f;
-            let (r, resp) = ui.allocate_exact_size(vec2(25., 24.), egui::Sense::click());
-            let label = i18n::tr(tip);
-            widgets::announce_selected(&resp, label, on);
-            widgets::register_response(format!("icon:{id}"), r, &resp);
-            let center = super::material::bank_key(ui, &t, &resp, super::material::Join::at(i, 3), on);
-            crate::icons::paint(ui.painter(), egui::Rect::from_center_size(center, vec2(16., 16.)), icon, if on { t.accent } else { t.text_label });
-            if resp.on_hover_text(label).clicked() {
-                decision(app, ui, "photo.flag", json!({"flag":if on{"none"}else{id}}));
-            }
+    let style = super::sheet::palette(ui, &t);
+    if marks.mixed && ui.available_width() > 360. {
+        ui.label(RichText::new(i18n::tr("Mixed")).font(t.font(11.)));
+    }
+    let flags = decisions::flags(ui, &style, marks, ["Pick", "Unflag", "Reject"].map(i18n::tr));
+    let icons = [("pick", Icon::FlagPickFilled), ("none", Icon::FlagPick), ("reject", Icon::FlagReject)];
+    let mut action = None;
+    for (button, (id, icon)) in flags.into_iter().zip(icons) {
+        widgets::register_response(format!("icon:{id}"), button.response.rect, &button.response);
+        crate::icons::paint(ui.painter(), button.glyph, icon, button.ink);
+        if button.response.clicked() {
+            action = Some(button.value);
         }
-    });
+    }
     break_line(ui);
-    if let Some(value) = crate::rating::Rating::new("bottom", rating).show(ui) {
-        decision(app, ui, "photo.rate", json!({"rating":value}));
+    if let Some(value) = crate::rating::Rating::new("bottom", marks.rating).show(ui) {
+        action = Some(Mark::Rating(value));
     }
     if colors {
         break_line(ui);
-        for color in ColorLabel::ALL {
+        for color in lightcraft_catalog::ColorLabel::ALL {
             let name = format!("{color:?}");
-            let on = label == Some(color);
-            let (r, response) = ui.allocate_exact_size(vec2(24., 26.), egui::Sense::click());
-            widgets::announce_selected(&response, i18n::tr(&name), on);
-            widgets::register_response(format!("workspace:label:{name}"), r, &response);
-            let t = Tokens::get(ui.ctx());
-            let tile = egui::Rect::from_center_size(r.center(), vec2(11., 11.));
-            ui.painter().rect_filled(tile, 2, crate::theme::label_color(color));
-            ui.painter().rect_stroke(
-                tile.expand(2.),
-                2,
-                egui::Stroke::new(if on { 2. } else { 1. }, if on || response.hovered() || response.has_focus() { t.text } else { t.divider }),
-                egui::StrokeKind::Inside,
-            );
-            if on {
-                crate::icons::paint(ui.painter(), tile, Icon::Check, t.field);
+            let value = lightcraft_workspace_runtime::photos::label(color);
+            let button = decisions::label(ui, &style, marks, value, i18n::tr(&name), crate::theme::label_color(color));
+            widgets::register_response(format!("workspace:label:{name}"), button.response.rect, &button.response);
+            if marks.label == Some(value) {
+                crate::icons::paint(ui.painter(), button.glyph, Icon::Check, button.ink);
             }
-            if response.on_hover_text(i18n::tr(&name)).clicked() {
-                if on {
-                    decision(app, ui, "photo.clearLabel", json!({}));
-                } else {
-                    decision(app, ui, "photo.label", json!({"label":color}));
-                }
+            if button.response.clicked() {
+                action = Some(button.value);
             }
         }
+    }
+    if let Some(value) = action
+        && !ui.is_sizing_pass()
+        && !craft::ui::runtime::measure::active(ui.ctx())
+    {
+        decision(app, ui, value);
     }
 }
 
@@ -306,7 +286,7 @@ fn options(app: &mut LightcraftApp, ui: &mut Ui, lib: bool, strip: bool, w: f32)
 fn toolbar(app: &mut LightcraftApp, ui: &mut Ui, lib: bool) {
     let w = ui.available_width();
     let has = app.session.active().is_some();
-    let strip = app.ui.workflow.as_ref().is_some_and(|s| s.manual_strip) || app.ui.filmstrip;
+    let strip = app.ui.workflow.as_ref().is_some_and(|s| s.navigation.strip.manual_strip) || app.ui.filmstrip;
     ui.spacing_mut().item_spacing.x = 2.;
     ui.spacing_mut().interact_size.y = 26.;
     let t = Tokens::get(ui.ctx());

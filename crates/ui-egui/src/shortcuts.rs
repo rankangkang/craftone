@@ -505,7 +505,7 @@ fn grid_key_command(keymap: &Keymap, grid: bool, map: bool, fullscreen: bool, id
 /// Content widgets keep keyboard ownership, including text fields and arrow-driven sliders.
 /// Dock chrome owns activation, traversal, resizing and cancellation; its other keys reach commands.
 fn keyboard_owned(app: &LightcraftApp, ctx: &egui::Context) -> bool {
-    if app.ui.workflow.is_some() && crate::workspace::filter_has_focus(ctx) {
+    if app.ui.presentation().workspace_controls && crate::workspace::filter_has_focus(ctx) {
         return ctx
             .input(|i| [Key::Home, Key::End, Key::ArrowLeft, Key::ArrowRight, Key::Space, Key::Enter, Key::Tab].iter().any(|k| i.key_pressed(*k)));
     }
@@ -627,7 +627,7 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
     if keyboard_owned(app, ctx) || app.recording_shortcut.is_some() || app.ui.name_edit.is_some() {
         return;
     }
-    if app.ui.workflow.is_some() && !egui::Popup::is_any_open(ctx) && !app.ui.fullscreen {
+    if app.ui.presentation().workspace_controls && !egui::Popup::is_any_open(ctx) && !app.ui.fullscreen {
         // Escape belongs to a pending coverage preview before it closes Masking.
         if app.ui.right == crate::state::RightPanel::Masking
             && ctx.input(|i| i.key_pressed(Key::Escape))
@@ -895,7 +895,7 @@ fn fixed_photo_keys(i: &egui::InputState, native: &dyn Fn(&str) -> bool, taken: 
 /// Rating/flag/label keys: in Compare/Survey they act on the active photo only; `advance` (Shift+key) or
 /// Auto Advance then moves on (next candidate in Compare, next photo elsewhere).
 fn cull(app: &mut LightcraftApp, id: &str, mut params: serde_json::Value, advance: bool) {
-    if app.ui.workflow.is_some() {
+    if app.ui.presentation().workspace_controls {
         if let Err(error) = crate::workspace::mark(app, id, params, advance) {
             let ctx = app.tasks.repaint.clone().unwrap_or_default();
             app.toast_error(&ctx, error);
@@ -1049,7 +1049,7 @@ fn fire_grid_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool 
         ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<f32>>(egui::Id::unique("grid-page-scroll")).push(step));
     } else if f == "grid:first" || f == "grid:last" {
         // Home / End in a grid: make the first / last photo of the view the active, selected one
-        let vis = app.session.visible_cloned();
+        let vis = app.session.visible_shared().1;
         let edge = if f == "grid:first" { vis.first() } else { vis.last() };
         if let Some(id) = edge {
             let _ = app.run("library.select", json!({"ids": [id.0], "active": id.0}));
@@ -1072,7 +1072,7 @@ fn fire_grid_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool 
 /// Shift+← / Shift+→ in a grid: the neighbour of the active photo joins the selection and
 /// becomes the active one. At either end of the view the key does nothing.
 fn extend_selection(app: &mut LightcraftApp, step: i64) {
-    let vis = app.session.visible_cloned();
+    let vis = app.session.visible_shared().1;
     let neighbour = app
         .session
         .active()

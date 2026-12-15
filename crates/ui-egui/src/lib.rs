@@ -661,6 +661,8 @@ pub fn split_presets(dropped: Vec<String>) -> (Vec<String>, Vec<String>) {
 /// Results recomputed only when the catalog (or their inputs) change.
 #[derive(Default)]
 pub struct Caches {
+    photos: lightcraft_workspace_runtime::photos::Index,
+    photo_info: lightcraft_workspace_runtime::metadata::Cache,
     export_rows: workspace::ExportRows,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,
     /// The Bursts panel's bursts, by the view's generation.

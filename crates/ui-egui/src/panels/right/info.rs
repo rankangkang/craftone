@@ -73,7 +73,7 @@ fn original_pair(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 }
 
 fn mark(app: &mut LightcraftApp, ui: &egui::Ui, cmd: &str, mut params: serde_json::Value) {
-    let result = if app.ui.workflow.is_some() {
+    let result = if app.ui.presentation().workspace_controls {
         crate::workspace::mark(app, cmd, params, false)
     } else {
         crate::panels::compare::target_active(app, &mut params);
@@ -86,13 +86,15 @@ fn mark(app: &mut LightcraftApp, ui: &egui::Ui, cmd: &str, mut params: serde_jso
 
 pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let Some(p) = app.session.catalog.photo(id).cloned() else { return };
-    let (rating, _, label, _) = crate::workspace::review::marks(app).unwrap_or((p.rating, p.flag, p.label, false));
-    if app.ui.workflow.is_none() {
+    let (rating, label) = crate::workspace::review::marks(app)
+        .map(|m| (m.rating, m.label.map(lightcraft_workspace_runtime::photos::color)))
+        .unwrap_or((p.rating, p.label));
+    if !app.ui.presentation().workspace_controls {
         header(ui, "Info");
     }
     let t = Tokens::get(ui.ctx());
     padded(ui, |ui| {
-        if app.ui.workflow.is_some() {
+        if app.ui.presentation().workspace_controls {
             let txt = egui::RichText::new(&p.file_name).font(t.semibold(13.)).color(t.text);
             ui.add(egui::Label::new(txt).truncate()).on_hover_text(&p.file_name);
             ui.add_space(5.);
@@ -117,7 +119,7 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ui.label(egui::RichText::new(crate::i18n::tr_format!("Virtual copy “{name}” of {of}", name = name, of = of)).color(t.text_label));
         }
         rename_copy(app, ui, id);
-        let compact = app.ui.workflow.is_some() && ui.available_width() >= 230.;
+        let compact = app.ui.presentation().workspace_controls && ui.available_width() >= 230.;
         if !compact {
             ui.add_space(8.);
             if let Some(r) = ui.horizontal(|ui| crate::rating::Rating::new("info", rating).show(ui)).inner {
@@ -140,7 +142,7 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 let key = format!("{l:?}").to_lowercase();
                 register(ui, format!("label:{key}"), r);
                 let on = label == Some(l);
-                if app.ui.workflow.is_some() {
+                if app.ui.presentation().workspace_controls {
                     ui.painter().rect_filled(r.shrink(3.), 2., crate::panels::grid::label_color(l));
                     ui.painter().rect_stroke(
                         r.shrink(3.),
@@ -173,13 +175,12 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     }
     // with several photos selected: Target Photo shows this photo's values, Selected Photos what
     // the selection shares (a field where they differ is empty and says Mixed)
-    let selected = app.session.selected();
-    let several = selected.len() > 1;
-    let for_selected = several && app.ui.settings.info_selected_photos;
-    let m = shown_meta(&app.session.catalog, &p, &selected, for_selected);
-    let mixed = if for_selected { mixed_meta(&app.session.catalog, &selected, &m) } else { Vec::new() };
-    // the photos an edit goes to: Target Photo edits the photo it shows
-    let targets = if several && !for_selected { vec![id] } else { selected.clone() };
+    let several = app.session.selection.ids.len() > 1;
+    let batch = several && app.ui.settings.info_selected_photos;
+    let Some(info) = app.caches.photo_info.read(&app.session, app.selection_seen.1, batch) else { return };
+    let m = &info.values;
+    let mixed = &info.mixed;
+    let targets = &info.targets;
     padded(ui, |ui| {
         if several {
             metadata_for(app, ui);
@@ -191,15 +192,15 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ("Extended Description", "extendedDescription", &m.extended_description, 3),
             ("Copyright", "copyright", &m.copyright, 1),
         ] {
-            meta_field(app, ui, label, key, value, lines, mixed.contains(&key), &targets);
+            meta_field(app, ui, label, key, value, lines, mixed.contains(&key), targets);
         }
-        copyright_status(app, ui, m.copyright_status, mixed.contains(&"copyrightStatus"), &targets);
+        copyright_status(app, ui, m.copyright_status, mixed.contains(&"copyrightStatus"), targets);
         for (label, key, value, lines) in [
             ("Rights Usage Terms", "usageTerms", &m.usage_terms, 2),
             ("Copyright Info URL", "copyrightUrl", &m.copyright_url, 1),
             ("Creator", "creator", &m.creator, 1),
         ] {
-            meta_field(app, ui, label, key, value, lines, mixed.contains(&key), &targets);
+            meta_field(app, ui, label, key, value, lines, mixed.contains(&key), targets);
         }
         // file: name (rename), path (reveal), capture time (edit)
         let small = |ui: &mut egui::Ui, text: &str| ui.label(egui::RichText::new(crate::i18n::tr(text)).size(11.5).color(t.text_dim));
@@ -251,14 +252,14 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ("State / Province", "state", &m.state),
             ("Country", "country", &m.country),
         ] {
-            meta_field(app, ui, label, key, value, 1, mixed.contains(&key), &targets);
+            meta_field(app, ui, label, key, value, 1, mixed.contains(&key), targets);
         }
         // GPS: typed as "lat, lon" (or degrees / minutes / seconds); empty clears it
         let gps_mixed = mixed.contains(&"gps");
         let gps = if gps_mixed { String::new() } else { m.gps.map(|(la, lo)| format!("{la:.6}, {lo:.6}")).unwrap_or_default() };
-        let gid = egui::Id::unique("info-gps");
+        let gid = egui::Id::unique(("info-gps", app.session.library_generation()));
         ui.label(egui::RichText::new("GPS").size(11.5).color(t.text_dim));
-        let mut edit: FieldEdit = draft(ui.ctx(), gid).unwrap_or_else(|| FieldEdit::new(&gps, gps_mixed, &targets));
+        let mut edit: FieldEdit = draft(ui.ctx(), gid).unwrap_or_else(|| FieldEdit::new(&gps, gps_mixed, targets));
         let hint = crate::i18n::tr(if gps_mixed { MIXED } else { "latitude, longitude" });
         let r = crate::text_field::TextField::singleline("field:gps", &mut edit.text).hint(hint).label("GPS").width(f32::INFINITY).show(ui);
         edit.typed |= edit.text != edit.start;
@@ -267,7 +268,7 @@ pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         let text = edit.text.trim();
         if r.committed()
             && (text != edit.start || edit.clears())
-            && let Err(e) = app.run("photo.setMeta", json!({"ids": edit.ids, "gps": text}))
+            && let Err(e) = app.run("photo.setMeta", json!({"ids": edit.ids.as_ref(), "gps": text}))
         {
             app.toast(ui.ctx(), e);
         }
@@ -454,7 +455,7 @@ struct FieldEdit {
     text: String,
     start: String,
     /// The photos the field edited when the edit started (`photo.setMeta` `ids`).
-    ids: Vec<u64>,
+    ids: std::sync::Arc<[PhotoId]>,
     /// The field said Mixed when the edit started.
     mixed: bool,
     /// Something was typed or deleted since.
@@ -464,8 +465,8 @@ struct FieldEdit {
 }
 
 impl FieldEdit {
-    fn new(value: &str, mixed: bool, targets: &[PhotoId]) -> Self {
-        let ids = targets.iter().map(|id| id.0).collect();
+    fn new(value: &str, mixed: bool, targets: &std::sync::Arc<[PhotoId]>) -> Self {
+        let ids = targets.clone();
         FieldEdit { text: value.to_string(), start: value.to_string(), ids, mixed, typed: false, seen: 0 }
     }
 
@@ -475,85 +476,15 @@ impl FieldEdit {
     }
 }
 
-/// The Info panel's text fields, by their `photo.setMeta` key.
-const META_TEXT_KEYS: [&str; 12] = [
-    "title",
-    "caption",
-    "altText",
-    "extendedDescription",
-    "copyright",
-    "usageTerms",
-    "copyrightUrl",
-    "creator",
-    "location",
-    "city",
-    "state",
-    "country",
-];
-
-/// The value of one of [`META_TEXT_KEYS`].
-fn meta_text<'a>(m: &'a lightcraft_catalog::Meta, key: &str) -> Option<&'a str> {
-    Some(match key {
-        "title" => &m.title,
-        "caption" => &m.caption,
-        "altText" => &m.alt_text,
-        "extendedDescription" => &m.extended_description,
-        "copyright" => &m.copyright,
-        "usageTerms" => &m.usage_terms,
-        "copyrightUrl" => &m.copyright_url,
-        "creator" => &m.creator,
-        "location" => &m.location,
-        "city" => &m.city,
-        "state" => &m.state,
-        "country" => &m.country,
-        _ => return None,
-    })
-}
-
-/// The metadata the Info panel's fields show: the active photo `p`'s, or with `for_selected`
-/// (Selected Photos) the active photo's when it is one of the `selected` photos, else the first
-/// selected photo's.
-pub(crate) fn shown_meta(
-    catalog: &lightcraft_catalog::Catalog,
-    p: &lightcraft_catalog::Photo,
-    selected: &[PhotoId],
-    for_selected: bool,
-) -> lightcraft_catalog::Meta {
-    if !for_selected || selected.contains(&p.id) {
-        return p.meta.clone();
-    }
-    selected.iter().find_map(|&id| catalog.photo(id)).map_or_else(|| p.meta.clone(), |q| q.meta.clone())
-}
-
-/// The Info panel fields (`photo.setMeta` keys, plus `copyrightStatus` and `gps`) where one of
-/// the photos `ids` has a value other than `shown`'s, the metadata the panel draws.
-pub(crate) fn mixed_meta(catalog: &lightcraft_catalog::Catalog, ids: &[PhotoId], shown: &lightcraft_catalog::Meta) -> Vec<&'static str> {
-    let mut mixed = Vec::new();
-    for m in ids.iter().filter_map(|&id| catalog.photo(id)).map(|p| &p.meta) {
-        for key in META_TEXT_KEYS {
-            if !mixed.contains(&key) && meta_text(m, key) != meta_text(shown, key) {
-                mixed.push(key);
-            }
-        }
-        if !mixed.contains(&"copyrightStatus") && m.copyright_status != shown.copyright_status {
-            mixed.push("copyrightStatus");
-        }
-        if !mixed.contains(&"gps") && m.gps != shown.gps {
-            mixed.push("gps");
-        }
-        if mixed.len() == META_TEXT_KEYS.len() + 2 {
-            break;
-        }
-    }
-    mixed
-}
+#[cfg(test)]
+pub(crate) use lightcraft_workspace_runtime::metadata::mixed_meta;
 
 /// Target Photo / Selected Photos: whose metadata the fields below show while several photos
 /// are selected (`view.infoSelectedPhotos`).
 fn metadata_for(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     ui.label(egui::RichText::new(crate::i18n::tr("Show Metadata For")).size(11.5).color(t.text_dim));
-    if app.ui.workflow.is_some() {
+    if app.ui.presentation().workspace_controls {
         ui.add_space(4.);
         let on = app.ui.settings.info_selected_photos;
         ui.horizontal(|ui| {
@@ -664,10 +595,19 @@ fn draft(ctx: &egui::Context, id: egui::Id) -> Option<FieldEdit> {
 /// differ, so the field starts empty and says so, and is saved only when it was typed in (left
 /// empty, it clears the field on every selected photo). The edit is saved to the photos `targets`.
 #[allow(clippy::too_many_arguments)]
-fn meta_field(app: &mut LightcraftApp, ui: &mut egui::Ui, label: &str, key: &str, value: &str, lines: usize, mixed: bool, targets: &[PhotoId]) {
+fn meta_field(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    label: &str,
+    key: &str,
+    value: &str,
+    lines: usize,
+    mixed: bool,
+    targets: &std::sync::Arc<[PhotoId]>,
+) {
     let t = Tokens::get(ui.ctx());
     ui.label(egui::RichText::new(crate::i18n::tr(label)).size(11.5).color(t.text_dim));
-    let id = egui::Id::unique(("info-field", key));
+    let id = egui::Id::unique(("info-field", app.session.library_generation(), key));
     let value = if mixed { "" } else { value };
     let mut edit: FieldEdit = draft(ui.ctx(), id).unwrap_or_else(|| FieldEdit::new(value, mixed, targets));
     let widget = format!("field:{key}");
@@ -683,7 +623,7 @@ fn meta_field(app: &mut LightcraftApp, ui: &mut egui::Ui, label: &str, key: &str
     keep_edit(ui, id, &edit, &r);
     // Return (one line) or leaving saves; Esc gives the edit up
     if r.committed() && (edit.text != edit.start || edit.clears()) {
-        let _ = app.run("photo.setMeta", json!({"ids": edit.ids, key: edit.text}));
+        let _ = app.run("photo.setMeta", json!({"ids": edit.ids.as_ref(), key: edit.text}));
     }
     ui.add_space(6.0);
 }

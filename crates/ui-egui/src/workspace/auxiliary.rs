@@ -18,7 +18,7 @@ pub(crate) fn available(app: &LightcraftApp, ctx: &egui::Context) -> bool {
         && super::layout::fits_browser(
             super::edges::body_width(ctx),
             true,
-            app.ui.left_panel && app.ui.workflow.as_ref().is_some_and(|w| w.compact),
+            app.ui.left_panel && app.ui.workflow.as_ref().is_some_and(|w| w.navigation.compact),
             app.ui.right_width,
         )
         && !super::arranging(&app.ui)

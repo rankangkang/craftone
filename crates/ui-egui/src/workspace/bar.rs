@@ -3,7 +3,7 @@
 use super::Mode;
 use crate::icons::{Icon, paint};
 use crate::{LightcraftApp, i18n, theme::Tokens, widgets};
-use egui::{Align, Layout, RichText, Ui, vec2};
+use egui::{RichText, Ui, vec2};
 use serde_json::json;
 
 pub(super) fn execute(app: &mut LightcraftApp, ui: &Ui, id: &str) {
@@ -27,26 +27,24 @@ pub(super) fn command_key(app: &mut LightcraftApp, ui: &mut Ui, id: &str, label:
         "dialog.export" => Some(Icon::Share),
         _ => None,
     };
-    let style = Key { icon, selected, enabled, primary: id == "dialog.export" && enabled, width: slot };
-    let response = if let (Some(w), Some(active)) = (slot, selected)
-        && matches!(id, "workspace.library" | "workspace.develop")
-        && w >= 44.
-    {
-        let (_, resp) = ui.allocate_exact_size(vec2(w, 25.), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-        let text = i18n::tr(label);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, text));
-        super::material::segment(
-            ui,
-            &Tokens::get(ui.ctx()),
-            &resp,
-            text,
-            active,
-            super::material::Join::at(usize::from(id == "workspace.develop"), 2),
-        );
-        resp
-    } else {
-        style.show(ui, label)
+    let style = Key { icon: icon.is_some(), selected, enabled, primary: id == "dialog.export" && enabled, width: slot };
+    let compact = match label {
+        "Paste from Previous" => Some("Paste Previous"),
+        "Copy Edit Settings" => Some("Copy Settings"),
+        "Paste Settings" => Some("Paste"),
+        "Synchronize" => Some("Sync"),
+        _ => None,
     };
+    let label = if label == "Masking" && i18n::tr(label) == label { i18n::tr("Mask") } else { i18n::tr(label) };
+    let segment = match id {
+        "workspace.library" => Some(0),
+        "workspace.develop" => Some(1),
+        _ => None,
+    };
+    let t = super::sheet::palette(ui, &Tokens::get(ui.ctx()));
+    let shown = style.show(ui, &t, label, compact.map(i18n::tr), segment);
+    glyph(ui, &shown, icon);
+    let response = shown.response;
     let target = if id == "workspace.library" && slot.is_none() { "returnToLibrary" } else { id };
     widgets::register_response(format!("workspace:{target}"), response.rect, &response);
     match id {
@@ -64,97 +62,31 @@ pub(super) fn command_key(app: &mut LightcraftApp, ui: &mut Ui, id: &str, label:
     }
 }
 
-struct Key {
-    icon: Option<Icon>,
-    selected: Option<bool>,
-    enabled: bool,
-    primary: bool,
-    width: Option<f32>,
+use lightcraft_workspace_ui::bar::{self, Action, Key, Shown};
+fn glyph(ui: &Ui, shown: &Shown, icon: Option<Icon>) {
+    if let (Some((rect, ink)), Some(icon)) = (shown.glyph, icon) {
+        paint(ui.painter(), rect, icon, ink);
+    }
 }
-
-impl Key {
-    fn show(self, ui: &mut Ui, label: &str) -> egui::Response {
-        let t = Tokens::get(ui.ctx());
-        let compact = match label {
-            "Paste from Previous" => Some("Paste Previous"),
-            "Copy Edit Settings" => Some("Copy Settings"),
-            "Paste Settings" => Some("Paste"),
-            "Synchronize" => Some("Sync"),
-            _ => None,
-        };
-        let label = if label == "Masking" && i18n::tr(label) == label { i18n::tr("Mask") } else { i18n::tr(label) };
-        let on = self.selected == Some(true);
-        let ink = if !self.enabled {
-            t.text_disabled
-        } else if self.primary {
-            super::material::primary_ink()
-        } else if on {
-            t.text
-        } else {
-            t.text_label
-        };
-        let font = if on || self.primary || self.selected.is_some() { t.semibold(12.) } else { t.font(12.) };
-        let limit = self.width.unwrap_or(f32::INFINITY);
-        let pad = if self.selected.is_some() && self.icon.is_none() && limit < 78. { 24. } else { 8. };
-        let fit = |name: &str| crate::widgets::one_line(ui.painter(), name, font.clone(), ink, (limit - pad).max(1.));
-        let mut galley = fit(label);
-        let elided = galley.elided;
-        // Use the shorter wording only if the full translation actually overflows.
-        // Keep the full action on hover and identify it to screen readers.
-        let mut description = None;
-        if elided && let Some(short) = compact.map(i18n::tr) {
-            let alternate = fit(short);
-            if !alternate.elided {
-                galley = alternate;
-                if !label.starts_with(short) {
-                    description = Some(format!("{short} · {label}"));
-                }
-            }
-        }
-        let spoken = description.as_deref().unwrap_or(label);
-        let led = self.selected.is_some() && self.icon.is_none() && self.width.is_none_or(|w| w < 78.);
-        let natural = galley.size().x
-            + if self.icon.is_some() {
-                40.
-            } else if led {
-                34.
-            } else {
-                22.
-            };
-        let width = self.width.unwrap_or(natural.max(46.));
-        let (r, response) = ui.allocate_exact_size(vec2(width, 28.), if self.enabled { egui::Sense::click() } else { egui::Sense::hover() });
-        response.widget_info(|| match self.selected {
-            Some(v) => egui::WidgetInfo::selected(egui::Role::Button, self.enabled, v, spoken),
-            None => egui::WidgetInfo::labeled(egui::Role::Button, self.enabled, spoken),
-        });
-        let down = response.is_pointer_button_down_on();
-        let fill = if self.primary {
-            super::material::primary_face()
-        } else if on || down {
-            t.tool_active
-        } else if !self.enabled {
-            t.chrome
-        } else {
-            t.button
-        };
-        let fill = if response.hovered() && self.enabled { fill.lerp_to_gamma(t.text, 0.055) } else { fill };
-        let p = ui.painter();
-        p.add(super::material::key_face(r, fill, t.divider, down || on));
-        let mut center = r.center() - vec2(0., if down || on { 0. } else { 0.5 });
-        let icon_only = self.icon.is_some() && width < natural - 10.;
-        if let Some(icon) = self.icon {
-            let at = if icon_only { center } else { center - vec2(galley.size().x / 2. + 3., 0.) };
-            paint(p, egui::Rect::from_center_size(at, vec2(15., 15.)), icon, if on { t.accent } else { ink });
-            center.x += 10.;
-        } else if led {
-            super::material::lamp(ui, &t, center - vec2(galley.size().x / 2. + 2., 0.), on);
-            center.x += 6.;
-        }
-        if !icon_only {
-            p.with_clip_rect(r.shrink(2.)).galley(center - galley.size() / 2., galley, ink);
-        }
-        super::material::key_edges(ui, &t, &response, on && !led);
-        if icon_only || elided { response.on_hover_text(label) } else { response }
+fn title_action(app: &mut LightcraftApp, ui: &Ui, action: Action, shown: Shown) {
+    let (cmd, icon, alias) = match action {
+        Action::Library => ("workspace.library", Some(Icon::GridSquare), None),
+        Action::Develop => ("workspace.develop", Some(Icon::Sliders), None),
+        Action::Panels => ("view.allPanels", None, None),
+        Action::Done => ("workspace.arrange", None, None),
+        Action::Export => ("dialog.export", Some(Icon::Share), Some("icon:share")),
+        Action::Import => ("file.addPhotos", Some(Icon::Plus), Some("icon:import")),
+    };
+    glyph(ui, &shown, icon);
+    let response = shown.response;
+    let name = if action == Action::Panels { "workspace:allPanels".into() } else { format!("workspace:{cmd}") };
+    widgets::register_response(name, response.rect, &response);
+    if let Some(alias) = alias {
+        widgets::register_response(alias, response.rect, &response);
+    }
+    if response.clicked() {
+        execute(app, ui, cmd);
+        ui.ctx().request_repaint();
     }
 }
 
@@ -195,66 +127,53 @@ fn wordmark(ui: &mut Ui) {
 
 pub(crate) fn title(app: &mut LightcraftApp, ui: &mut Ui, mode: Mode) {
     let t = Tokens::get(ui.ctx());
-    let rect = ui.max_rect();
-    let has_photo = app.session.active().is_some();
-    let mut end = ui.new_child(egui::UiBuilder::new().id_salt("workspace-actions").max_rect(rect).layout(Layout::right_to_left(Align::Center)));
-    end.spacing_mut().item_spacing.x = 0.;
-    let center = ui.ctx().content_rect().center().x;
-    let mut size = [i18n::tr("Library"), i18n::tr("Develop")]
-        .into_iter()
-        .map(|text| ui.painter().layout_no_wrap(text.to_string(), t.semibold(12.), t.text).size().x.ceil() + 28.)
-        .fold(64f32, f32::max);
-    let mut export = (ui.painter().layout_no_wrap(i18n::tr("Export").to_string(), t.semibold(12.), t.text).size().x + 44.).max(74.);
-    let available = rect.right() - center - 36.;
-    if 2. * size + export + 50. > available {
-        size = 34.;
-        export = 34.;
+    let style = super::sheet::palette(ui, &t);
+    let model = bar::Title {
+        library: mode == Mode::Library,
+        has_photo: app.session.active().is_some(),
+        arranging: super::arranging(&app.ui),
+        library_label: i18n::tr("Library"),
+        develop_label: i18n::tr("Develop"),
+        export_label: i18n::tr("Export"),
+        panels_label: &format!("{} · {}", i18n::tr("Panels"), i18n::tr("Minimize")),
+        done_label: i18n::tr("Done"),
+    };
+    let (mut identity, outputs) = bar::title(ui, &style, model);
+    for (action, shown) in outputs {
+        title_action(app, ui, action, shown);
     }
-    command_key(app, &mut end, "dialog.export", "Export", None, has_photo, Some(export));
-    end.add_space(10.);
-    command_key(app, &mut end, "workspace.develop", "Develop", Some(mode == Mode::Develop), has_photo, Some(size));
-    command_key(app, &mut end, "workspace.library", "Library", Some(mode == Mode::Library), true, Some(size));
-    end.add_space(10.);
-    let (_, focus) = end.allocate_space(vec2(30., 28.));
-    super::edges::focus(app, &mut end, focus, false);
-    if super::arranging(&app.ui) && end.available_rect_before_wrap().right() - center > 132. {
-        key(app, &mut end, "workspace.arrange", "Done", None, true);
-    }
-    let left = egui::Rect::from_min_max(rect.min, egui::pos2(center - 36., rect.bottom()));
-    let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("workspace-identity").max_rect(left).layout(Layout::left_to_right(Align::Center)));
-    ui.set_clip_rect(ui.clip_rect().intersect(left));
-    ui.spacing_mut().item_spacing.x = 8.;
+    let ui = &mut identity;
     if app.native_menu {
-        let r = menu_key(&mut ui);
+        let r = menu_key(ui);
         egui::Popup::menu(&r).show(|ui| {
             panel_menu(app, ui);
             ui.separator();
             more(app, ui);
         });
     } else {
-        crate::menubar::show_in_window(app, &mut ui, 50.);
+        crate::menubar::show_in_window(app, ui, 50.);
     }
     if ui.available_width() > 270. && app.session.unsaved().is_none() {
-        wordmark(&mut ui);
+        wordmark(ui);
     }
-    if mode == Mode::Library {
-        let (divider, _) = ui.allocate_exact_size(vec2(1., 15.), egui::Sense::hover());
-        ui.painter().vline(divider.center().x, divider.y_range(), egui::Stroke::new(1., t.button));
-    }
-    if mode == Mode::Library && !app.ui.left_panel && ui.available_width() > 45. {
-        let compact = ui.available_width() < 152.;
-        command_key(app, &mut ui, "file.addPhotos", "Import Photos…", None, crate::menus::ui_enabled(app, "file.addPhotos"), compact.then_some(34.));
-    }
-    if let Some((_, reason)) = app.session.unsaved() {
-        ui.colored_label(t.caution, i18n::tr("Not saved")).on_hover_text(reason);
-    }
-    if mode == Mode::Develop {
-        if let Some(reason) = app.session.active().and_then(|id| app.session.catalog.photo(id)).and_then(|photo| photo.preview_only.as_ref()) {
-            ui.colored_label(t.caution, i18n::tr("Preview only")).on_hover_text(reason);
-        }
-    } else if ui.available_width() > 70. {
-        let name = crate::panels::settings::open_library_name(app).unwrap_or_else(|| i18n::tr("Library").into());
-        ui.add(egui::Label::new(RichText::new(&name).font(t.semibold(13.)).color(t.text)).truncate()).on_hover_text(&name);
+    let name = (mode == Mode::Library).then(|| crate::panels::settings::open_library_name(app).unwrap_or_else(|| i18n::tr("Library").into()));
+    let preview = app
+        .session
+        .active()
+        .filter(|_| mode == Mode::Develop)
+        .and_then(|id| app.session.catalog.photo(id))
+        .and_then(|photo| photo.preview_only.as_deref())
+        .map(|why| (i18n::tr("Preview only"), why));
+    let model = bar::Identity {
+        library_name: name.as_deref(),
+        left: app.ui.left_panel,
+        import_enabled: !app.ui.left_panel && crate::menus::ui_enabled(app, "file.addPhotos"),
+        import_label: i18n::tr("Import Photos…"),
+        unsaved: app.session.unsaved().map(|(_, why)| (i18n::tr("Not saved"), why)),
+        preview,
+    };
+    if let Some(shown) = bar::identity(ui, &style, model) {
+        title_action(app, ui, Action::Import, shown);
     }
 }
 

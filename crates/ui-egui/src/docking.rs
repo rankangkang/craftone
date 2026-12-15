@@ -880,9 +880,9 @@ pub fn show(app: &mut crate::LightcraftApp, ui: &mut egui::Ui) {
     crate::panels::map::sync_location_filter(app);
     // a track log read on a worker thread lands here
     crate::panels::map::tracks::poll(app, ui.ctx());
-    if app.ui.workflow.is_some() && !crate::workspace::arranging(&app.ui) && standard_columns(app, &workspace) {
+    if app.ui.presentation().standard_shelves && standard_columns(app, &workspace) {
         let mut canvas = None;
-        crate::workspace::standard_layout(app, ui, |app, ui, panel, secondary| draw_panel(app, ui, panel, &mut canvas, secondary));
+        crate::workspace::standard_layout(app, ui, &mut canvas);
         app.map_drawn = Default::default();
         draw_canvas(app, canvas, &t);
         crate::panels::map::tiles::end_frame(&app.session, ui.ctx());
@@ -1068,7 +1068,7 @@ pub(crate) fn columns(workspace: &Workspace, side: DockEdge) -> Vec<(f32, Vec<Ve
     Vec::new()
 }
 
-fn draw_panel(app: &mut crate::LightcraftApp, ui: &mut egui::Ui, panel: Panel, canvas: &mut Option<egui::Ui>, secondary: bool) {
+pub(crate) fn draw_panel(app: &mut crate::LightcraftApp, ui: &mut egui::Ui, panel: Panel, canvas: &mut Option<egui::Ui>, secondary: bool) {
     match panel {
         Panel::Canvas => {
             let child = ui.new_child(egui::UiBuilder::new().id_salt("photo-view").max_rect(ui.max_rect()));
@@ -1109,9 +1109,11 @@ fn draw_canvas(app: &mut crate::LightcraftApp, canvas: Option<egui::Ui>, t: &cra
         } else {
             crate::panels::bottombar::show(app, ui);
         }
-        let bg = if app.ui.workflow.is_some() && matches!(app.ui.view, crate::state::ViewMode::PhotoGrid | crate::state::ViewMode::SquareGrid) {
+        let bg = if app.ui.presentation().workspace_controls
+            && matches!(app.ui.view, crate::state::ViewMode::PhotoGrid | crate::state::ViewMode::SquareGrid)
+        {
             t.grid_bg
-        } else if app.ui.workflow.is_some() {
+        } else if app.ui.presentation().workspace_controls {
             crate::workspace::material::surround(ui)
         } else if matches!(
             app.ui.view,

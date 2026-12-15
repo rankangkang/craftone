@@ -1,4 +1,4 @@
-use super::{Align2, Color32, LightcraftApp, PhotoId, Pos2, Rect, Sense, Slot, Stroke, StrokeKind, Tokens, json, pos2, register, vec2};
+use super::{Color32, LightcraftApp, PhotoId, Pos2, Rect, Sense, Slot, Stroke, StrokeKind, Tokens, pos2, register, vec2};
 
 /// Size of the Navigator mini map (points).
 const NAV_W: f32 = 180.0;
@@ -44,18 +44,11 @@ pub(super) fn navigator(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect
 
 // ------------------------------------------------------------------------ filmstrip
 
-/// A filmstrip cell's file-name label: names longer than 14 characters are cut to 13 and an
-/// ellipsis. Counts characters, not bytes, so a CJK name is never cut inside a character (#266).
-pub(super) fn film_label(name: &str) -> String {
-    if name.chars().nth(14).is_some() { format!("{}…", name.chars().take(13).collect::<String>()) } else { name.to_string() }
-}
-
-/// The strip and comparison tiles share one thumbnail slot per photo. They
-/// must agree on the pixel bucket even on fractional and Retina displays.
-pub(crate) fn film_thumb_edge(ppp: f32) -> usize {
-    (256.0 * ppp.min(2.0) / 2.0) as usize * 2
-}
-
+use crate::workspace::sheet::{dispatch, palette};
+#[cfg(test)]
+pub(super) use lightcraft_workspace_ui::film::film_label;
+pub(crate) use lightcraft_workspace_ui::film::film_thumb_edge;
+use lightcraft_workspace_ui::{film, sheet};
 /// Draw the horizontal filmstrip in `r`: selectable thumbnail cells with names and format when
 /// film names are on, badges when film badges are on, and stack counts, following the active
 /// photo and scrolling sideways with the wheel. Clicks select: Command toggles and Shift extends
@@ -63,22 +56,16 @@ pub(crate) fn film_thumb_edge(ppp: f32) -> usize {
 /// side.
 pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
     let t = Tokens::get(ui.ctx());
-    let workspace = app.ui.workflow.is_some();
-    ui.painter().rect_filled(r, 0.0, if workspace { t.inset } else { t.canvas });
-    ui.painter().rect_filled(
-        Rect::from_min_size(r.min, vec2(r.width(), if workspace { 1. } else { 4. })),
-        0.0,
-        if workspace { t.divider } else { Color32::from_gray(0x20) },
-    );
-    let scoped = app.ui.view == crate::state::ViewMode::Compare && crate::workspace::review::scoped(app);
-    let (visible_gen, mut ids) = app.session.visible_shared();
-    if scoped {
-        ids = crate::workspace::review::candidates(app);
-    }
-    let active = app.session.selection.active;
-    let cell_w = 120.0;
+    let workspace = app.ui.presentation().workspace_controls;
+    let style = palette(ui, &t);
+    film::background(ui, r, &style, workspace);
+    let scoped = (app.ui.view == crate::state::ViewMode::Compare && crate::workspace::review::scoped(app))
+        || crate::workspace::review::developing_group(app)
+        || crate::panels::compare::tour(app).is_some();
+    let view = crate::workspace::review::view(app, scoped);
+    let order = view.model;
     let ppp = ui.ctx().pixels_per_point();
-    if ids.is_empty() {
+    if order.len == 0 {
         let why = if app.session.filter != Default::default() { "No photos match the filters (View → Clear Filters)" } else { "No photos" };
         // a label, not painted text, so a screen reader reads the reason; the region keeps the strip navigable
         let mut empty = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)));
@@ -90,49 +77,45 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
     crate::widgets::announce_region(&child, egui::accesskit::Role::Region, crate::i18n::tr("Filmstrip"));
     // a vertical mouse wheel scrolls the strip sideways (horizontal trackpad scrolls still work)
     child.style_mut().always_scroll_the_only_direction = true;
-    // only a new active photo (or the strip appearing) scrolls it; see `grid::follow_active`
-    let follow = crate::panels::grid::follow_active(child.ctx(), egui::Id::unique(("film-follow-active", scoped)), active, app.session.source);
-    // a wheel notch scrolls a third of its width; see `grid::wheel_step`
+    // only a new active photo (or the strip appearing) scrolls it; see `sheet::follow_active`
+    let follow = sheet::follow_active(
+        child.ctx(),
+        egui::Id::unique(("film-follow-active", scoped)),
+        order.active,
+        lightcraft_workspace_runtime::photos::source(&app.session),
+    );
+    // a wheel notch scrolls a third of its width; see `sheet::wheel_step`
     register(ui, "filmstrip", child.max_rect());
-    let wheel = crate::panels::grid::wheel_step(&child, egui::Id::unique("film-wheel"), child.max_rect(), child.max_rect().width(), true);
-    egui::ScrollArea::horizontal()
-        .id_salt(("filmstrip", scoped))
-        .scroll_source(crate::panels::grid::WHEEL_OFF)
-        .auto_shrink([false, false])
-        .show_viewport(&mut child, |ui, vp| {
-            if wheel != egui::Vec2::ZERO {
-                ui.scroll_with_delta_animation(wheel, egui::style::ScrollAnimation::none());
+    let wheel = sheet::wheel_step(&child, crate::theme::WHEEL_STRIP_SHARE, child.max_rect(), child.max_rect().width(), true);
+    film::scroll(scoped).show_viewport(&mut child, |ui, vp| {
+        let window = film::window(ui, vp, r, order, follow, wheel);
+        app.film_scroll = Some(vp.left());
+        for i in window.range.clone() {
+            let id = &view.ids[i];
+            let (cr, visible) = window.cell(i);
+            let Some(row) = app.caches.photos.row(&app.session, app.selection_seen.1, *id) else { continue };
+            let key = row.key;
+            let failure = app.renderer.thumb(*id).is_none().then(|| app.renderer.thumb_failure(*id)).flatten();
+            let name = row.name;
+            let caption = match failure {
+                Some(e) if crate::thumb::online_only(e) => film_spoken_online_only(name),
+                _ => film_spoken(name, failure.is_some()),
+            };
+            let resp = film::target(ui, cr, row, &caption);
+            if let Some(w) = app.ui.workflow.as_mut() {
+                w.navigation.strip.focus(&resp, row.active, visible);
             }
-            let (area, _) = ui.allocate_exact_size(vec2(ids.len() as f32 * cell_w, r.height() - 16.0), Sense::hover());
-            app.film_scroll = Some(vp.left());
-            let cell = |i: usize| Rect::from_min_size(pos2(area.left() + i as f32 * cell_w, area.top()), vec2(cell_w, area.height()));
-            if follow
-                && let Some(i) =
-                    active.and_then(|a| if scoped { ids.iter().position(|x| *x == a) } else { app.look_ahead.position(&ids, visible_gen, a) })
-                && (i as f32 * cell_w < vp.left() || (i + 1) as f32 * cell_w > vp.right())
-            {
-                ui.scroll_to_rect(cell(i), Some(egui::Align::Center));
-            }
-            // Keep four thumbnails warm on each side, even in six-figure catalogs.
-            let start = ((vp.left() / cell_w) as usize).saturating_sub(4);
-            let end = ((vp.right() / cell_w).ceil() as usize + 4).min(ids.len());
-            for (i, id) in ids.iter().enumerate().take(end).skip(start) {
-                let cr = cell(i);
-                let local = cr.translate(-area.min.to_vec2());
-                let resp = ui.interact(cr, egui::Id::unique(("film", id.0)), Sense::click_and_drag());
-                crate::workspace::film_focus(app, &resp, Some(*id) == active, local.intersects(vp));
-                let failure = app.renderer.thumb(*id).is_none().then(|| app.renderer.thumb_failure(*id)).flatten();
-                let name = app.session.catalog.photo(*id).map_or("", |p| p.file_name.as_str());
-                let caption = match failure {
-                    Some(e) if crate::thumb::online_only(e) => film_spoken_online_only(name),
-                    _ => film_spoken(name, failure.is_some()),
-                };
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, app.session.selection.ids.contains(id), &caption));
-                register(ui, format!("film:{}", id.0), cr);
-                let state = app.session.selection.state_of(*id);
-                let p = ui.painter();
-                let label = app.session.catalog.photo(*id).and_then(|ph| ph.label);
-                let selected = state != lightcraft_engine::SelectionState::NotSelected;
+            crate::widgets::register_response(format!("film:{}", id.0), cr, &resp);
+            let p = ui.painter();
+            let state = if row.active {
+                lightcraft_engine::SelectionState::Active
+            } else if row.selected {
+                lightcraft_engine::SelectionState::Selected
+            } else {
+                lightcraft_engine::SelectionState::NotSelected
+            };
+            let stock = (!workspace).then(|| {
+                let selected = row.selected;
                 let base = if selected {
                     t.cell_selected
                 } else if resp.hovered() {
@@ -140,114 +123,48 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
                 } else {
                     t.canvas
                 };
-                if workspace {
-                    let fill = if selected {
-                        t.cell_selected
-                    } else if resp.hovered() {
-                        t.hover
-                    } else {
-                        t.cell
-                    };
-                    p.rect_filled(cr.shrink2(vec2(0.5, 0.)), 0., fill);
-                    if Some(*id) == active || resp.has_focus() {
-                        p.rect_stroke(cr.shrink(1.), 0., Stroke::new(1.5, t.ring_active), egui::StrokeKind::Inside);
-                    }
-                } else {
-                    p.rect_filled(cr, 0.0, crate::theme::label_background(base, label, selected));
+                crate::theme::label_background(base, row.marks.label.map(lightcraft_workspace_runtime::photos::color), selected)
+            });
+            let names = app.ui.settings.film_names;
+            let img_area = film::mount(ui, &style, &resp, row, names, stock);
+            crate::panels::grid::request_thumb(app, *id, film_thumb_edge(ppp), 8);
+            let mut badge = None;
+            if let Some(photo) = app.session.catalog.photo(*id).cloned() {
+                let tex = app.renderer.thumb(*id).map(|t| (t.id(), t.size));
+                let ph = crate::thumb::placeholder_rect(img_area, crate::panels::grid::photo_aspect(Some(&photo)));
+                let photo_rect = sheet::image(p, img_area, tex, ph, t.skeleton);
+                if !workspace {
+                    crate::panels::grid::selection_ring(p, &t, photo_rect, state);
                 }
-                let names = app.ui.settings.film_names;
-                if let Some(ph) = app.session.catalog.photo(*id).filter(|_| names) {
-                    let name = ph.file_name.rsplit_once('.').map(|(n, _)| n).unwrap_or(&ph.file_name);
-                    p.with_clip_rect(Rect::from_min_max(cr.min, pos2(cr.right() - 34., cr.bottom()))).text(
-                        pos2(cr.left() + 8.0, cr.top() + 10.0),
-                        Align2::LEFT_CENTER,
-                        film_label(name),
-                        t.font(10.0),
-                        t.text_dim,
-                    );
-                    p.text(pos2(cr.right() - 8.0, cr.top() + 10.0), Align2::RIGHT_CENTER, &ph.format, t.semibold(8.5), t.text_dim);
-                }
-                let img_area = if workspace {
-                    Rect::from_min_max(cr.min + vec2(6., if names { 21. } else { 6. }), cr.max - vec2(6., 21.))
-                } else {
-                    Rect::from_min_max(cr.min + vec2(10.0, 22.0), cr.max - vec2(10.0, 8.0))
+                let failure = if tex.is_none() { app.renderer.failure(Slot::Thumb(*id)).map(str::to_owned) } else { None };
+                let stack = app.session.catalog.stack_of(*id).map(|st| (st.id, st.position(*id).unwrap_or(0)));
+                let overlay = crate::thumb::Thumb {
+                    surface: crate::thumb::Surface::Film,
+                    photo: &photo,
+                    rect: if workspace { cr.shrink(2.) } else { photo_rect },
+                    stack,
+                    marks: app.ui.settings.film_badges,
+                    extras: app.ui.settings.film_badges,
+                    hot: false,
+                    failure,
+                    surround: true,
                 };
-                crate::panels::grid::request_thumb(app, *id, film_thumb_edge(ppp), 8);
-                let mut badge = None;
-                if let Some(photo) = app.session.catalog.photo(*id).cloned() {
-                    let (photo_rect, failure) = if let Some(tex) = app.renderer.thumb(*id) {
-                        let [tw, th] = tex.size;
-                        let s = (img_area.width() / tw as f32).min(img_area.height() / th as f32);
-                        let fr = Rect::from_center_size(img_area.center(), vec2(tw as f32 * s, th as f32 * s));
-                        p.image(tex.id(), fr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                        if !workspace {
-                            crate::panels::grid::selection_ring(p, &t, fr, state);
-                        }
-                        (fr, None)
-                    } else {
-                        let ph = crate::thumb::placeholder_rect(img_area, crate::panels::grid::photo_aspect(Some(&*photo)));
-                        crate::thumb::paint_placeholder(p, ph, &t);
-                        if !workspace {
-                            crate::panels::grid::selection_ring(p, &t, ph, state);
-                        }
-                        (ph, app.renderer.failure(crate::render::Slot::Thumb(*id)).map(str::to_owned))
-                    };
-                    let stack = app.session.catalog.stack_of(*id).map(|st| (st.id, st.position(*id).unwrap_or(0)));
-                    let overlay = crate::thumb::Thumb {
-                        surface: crate::thumb::Surface::Film,
-                        photo: &photo,
-                        rect: if workspace { cr.shrink(2.) } else { photo_rect },
-                        stack,
-                        marks: app.ui.settings.film_badges,
-                        extras: app.ui.settings.film_badges,
-                        hot: false,
-                        failure,
-                        surround: true,
-                    };
-                    if workspace && names {
-                        crate::workspace::contact::ordinal_label(ui, &overlay, i + 1);
-                    }
-                    badge = crate::thumb::overlay(app, ui, &overlay);
+                if workspace && names {
+                    sheet::ordinal_label(ui, &style, overlay.rect, i + 1, crate::thumb::decision_width(&overlay));
                 }
-                if resp.clicked() {
-                    let m = ui.input(|i| i.modifiers);
-                    let compare = app.ui.view == crate::state::ViewMode::Compare;
-                    let r = if compare && !m.command && !m.shift {
-                        // Compare: the clicked photo replaces the active side (or swaps with the other one)
-                        app.run("compare.set", json!({"id": id.0}))
-                    } else if compare {
-                        // ⌘/Ctrl- and Shift-clicks change the selection; the pair on screen stays (#187)
-                        crate::panels::compare::select_with_modifier(app, *id, !m.command)
-                    } else {
-                        let mode = if m.command {
-                            "toggle"
-                        } else if m.shift {
-                            "range"
-                        } else {
-                            "replace"
-                        };
-                        app.run("library.select", json!({"ids": [id.0], "mode": mode}))
-                    };
-                    if compare && let Err(e) = r {
-                        app.toast(ui.ctx(), e);
-                    }
-                }
-                // drag the selection to a sidebar row, as from the grid (a plain click never starts one); in
-                // Compare an unselected photo is dragged alone, so the pair and its active photo stay (#744).
-                // Only the primary button drags: a right-button drag must not replace the selection
-                if resp.drag_started_by(egui::PointerButton::Primary) {
-                    if app.ui.view == crate::state::ViewMode::Compare && !app.session.selection.contains(*id) {
-                        app.ui.dragging_photos = Some(vec![id.0]);
-                    } else {
-                        crate::panels::grid::begin_photo_drag(app, *id);
-                    }
-                }
-                // the same photo actions as the grid and loupe (Restore / Delete Permanently in Recently Deleted)
-                super::host::context_menu_with_badge(ui, &resp, badge.as_ref(), crate::i18n::tr("Photo"), |ui| {
-                    crate::panels::grid::context_menu(app, ui, *id);
-                });
+                badge = crate::thumb::overlay(app, ui, &overlay);
             }
-        });
+            if let Some(action) = sheet::interaction(ui, &resp, key, sheet::Input::Film)
+                && let Err(e) = dispatch(app, order, action, true)
+            {
+                app.toast_error(ui.ctx(), e);
+            }
+            // the same photo actions as the grid and loupe (Restore / Delete Permanently in Recently Deleted)
+            super::host::context_menu_with_badge(ui, &resp, badge.as_ref(), crate::i18n::tr("Photo"), |ui| {
+                crate::panels::grid::context_menu(app, ui, *id);
+            });
+        }
+    });
 }
 
 /// What a screen reader says for a filmstrip thumbnail: the file, and why there is no picture

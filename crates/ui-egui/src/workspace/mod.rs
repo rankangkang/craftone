@@ -8,13 +8,13 @@ pub(crate) use actions::{command, follow_results, mark};
 pub(crate) use layout::{arranging, standard_layout};
 mod bar;
 mod console;
-pub(crate) mod contact;
 mod controls;
 pub(crate) mod edges;
 mod export;
 pub(crate) mod material;
 mod navigator;
 mod readout;
+pub(crate) mod sheet;
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum FilterPage {
@@ -39,7 +39,7 @@ pub(crate) use controls::{in_workspace, parameter_row, set_photo};
 pub(crate) use export::preflight;
 pub(crate) use export::{ExportRows, export_pages, last_batch, naming_examples, record_export};
 pub(crate) use navigator::{develop_shelf, navigator, remember_view, shelf_map_visible, source_sections, sources};
-pub(crate) use strip::{escape, film_focus, overlay, pinned, toggle as toggle_strip};
+pub(crate) use strip::{escape, overlay, pinned, toggle as toggle_strip};
 
 use crate::state::{RightPanel, ViewMode};
 use crate::{LightcraftApp, Services, UiState};
@@ -113,7 +113,7 @@ pub struct Workflow {
     #[serde(default)]
     pub(crate) bars: edges::Bars,
     #[serde(skip)]
-    arrange: bool,
+    pub(crate) navigation: lightcraft_workspace_ui::layout::Navigation,
     #[serde(skip)]
     pub(crate) review: review::Review,
     #[serde(skip)]
@@ -122,23 +122,7 @@ pub struct Workflow {
     pub(crate) panel_notice: Option<(String, f64)>,
     other: Arrangement,
     #[serde(skip)]
-    peek: bool,
-    #[serde(skip)]
-    manual_strip: bool,
-    #[serde(skip)]
-    leave_edge: bool,
-    #[serde(skip)]
-    focus_strip: bool,
-    #[serde(skip)]
-    strip_had_focus: bool,
-    #[serde(skip)]
-    focus_photo: bool,
-    #[serde(skip)]
-    last_film_photo: Option<lightcraft_catalog::PhotoId>,
-    #[serde(skip)]
-    grid_return: Option<(lightcraft_engine::LibrarySource, Option<lightcraft_catalog::PhotoId>, f32)>,
-    #[serde(skip)]
-    compact: bool,
+    grid_source: Option<lightcraft_workspace_api::Source>,
     #[serde(default)]
     shelf_was_open: bool,
     #[serde(default)]
@@ -151,8 +135,6 @@ pub struct Workflow {
     library_inspector: bool,
     #[serde(default)]
     folded_info: bool,
-    #[serde(skip)]
-    room_for_pair: bool,
     #[serde(default = "default_groups")]
     filter_groups: Vec<FilterPage>,
     #[serde(default)]
@@ -168,27 +150,18 @@ impl Workflow {
         Self {
             mode,
             bars: Default::default(),
-            arrange: false,
+            navigation: Default::default(),
             review: Default::default(),
             auxiliary: None,
             panel_notice: None,
             other: Arrangement::initial(other),
-            peek: false,
-            manual_strip: false,
-            leave_edge: false,
-            focus_strip: false,
-            strip_had_focus: false,
-            focus_photo: false,
-            last_film_photo: None,
-            grid_return: None,
-            compact: false,
+            grid_source: None,
             shelf_was_open: false,
             review_keys: false,
             presets_folded: false,
             twin_shelves: true,
             library_inspector: true,
             folded_info: false,
-            room_for_pair: false,
             filter_groups: default_groups(),
             source_page: navigator::SourcePage::default(),
         }
@@ -255,39 +228,43 @@ fn review_shortcuts(ui: &mut UiState) {
     }
 }
 pub(crate) fn switch(app: &mut LightcraftApp, mode: Mode) -> Result<Value, String> {
-    if mode == Mode::Develop && app.session.active().is_none() {
-        return Err(crate::i18n::tr("No photo selected").into());
-    }
-    if app.ui.workflow.as_ref().is_some_and(|w| w.mode != mode) && app.session.interaction.is_some() {
+    use lightcraft_workspace_ui::layout::{Mode as Target, Switch};
+    let convert = |m| if m == Mode::Develop { Target::Develop } else { Target::Library };
+    let active = app.session.active().map(|id| lightcraft_workspace_runtime::photos::key(&app.session, id));
+    let grid = matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid);
+    let plan = Switch::plan(
+        convert(self::mode(&app.ui).unwrap_or(Mode::Library)),
+        convert(mode),
+        active.is_some(),
+        grid,
+        app.session.interaction.is_some(),
+        app.ui.all_panels_hidden(),
+    )
+    .ok_or_else(|| crate::i18n::tr("No photo selected").to_string())?;
+    if plan.finish_edit {
         app.run("develop.endInteraction", json!({}))?;
         app.ui.dragging_control = None;
     }
-    if mode == Mode::Library && self::mode(&app.ui) == Some(Mode::Develop) {
+    if plan.close_auxiliary {
         auxiliary::close(app);
     }
-    if self::mode(&app.ui).is_some_and(|current| current != mode) && app.ui.all_panels_hidden() {
+    if plan.restore_panels {
         app.run("view.allPanels", json!({"hide":false}))?;
     }
     let mut workflow = app.ui.workflow.take().unwrap_or_else(|| Workflow::new(Mode::Library));
-    if workflow.mode != mode {
-        if mode == Mode::Develop && matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid) {
-            workflow.grid_return = app.grid_scroll.map(|y| (app.session.source, app.session.active(), y));
+    workflow.navigation.switch(plan, active, app.grid_scroll);
+    if plan.exchange {
+        if plan.remember_grid {
+            workflow.grid_source = Some(lightcraft_workspace_runtime::photos::source(&app.session));
         }
         app.ui.left_panel |= std::mem::take(&mut workflow.shelf_was_open);
         if std::mem::take(&mut workflow.folded_info) && app.ui.right == RightPanel::None {
             app.ui.right = RightPanel::Info;
         }
-        workflow.room_for_pair = false;
         std::mem::swap(&mut workflow.bars, &mut workflow.other.bars);
         workflow.other.exchange(&mut app.ui);
         workflow.mode = mode;
         workflow.panel_notice = None;
-        workflow.arrange = false;
-        workflow.focus_photo = true;
-        workflow.peek = false;
-        workflow.manual_strip = false;
-        workflow.focus_strip = false;
-        workflow.compact = false;
         if mode == Mode::Library
             && app.ui.view == ViewMode::Compare
             && let Some(active) = app.session.active()
@@ -308,7 +285,7 @@ pub(crate) fn switch(app: &mut LightcraftApp, mode: Mode) -> Result<Value, Strin
 }
 
 pub(crate) fn inline_presets(app: &LightcraftApp) -> bool {
-    app.ui.workflow.is_some() && !app.ui.presets && app.ui.docking.as_ref().is_none_or(|d| crate::docking::standard_columns(app, d))
+    app.ui.presentation().workspace_controls && !app.ui.presets && app.ui.docking.as_ref().is_none_or(|d| crate::docking::standard_columns(app, d))
 }
 pub(crate) fn showing_presets(app: &LightcraftApp) -> bool {
     app.ui.presets
@@ -334,9 +311,7 @@ pub(crate) fn prepare_frame(app: &mut LightcraftApp, ctx: &egui::Context) {
         let _ = switch(app, Mode::Library);
         app.ui.view = wanted;
     }
-    let can_fold = app.ui.right == RightPanel::Info
-        && app.ui.workflow.as_ref().is_some_and(|w| !w.room_for_pair)
-        && app.ui.docking.as_ref().is_none_or(|d| crate::docking::standard_columns(app, d));
+    let standard = app.ui.docking.as_ref().is_none_or(|d| crate::docking::standard_columns(app, d));
     let extra = auxiliary::prepare(app, ctx);
     let fit_browser = (extra || matches!(app.ui.right, RightPanel::Masking | RightPanel::Profiles))
         && mode(&app.ui) == Some(Mode::Develop)
@@ -349,53 +324,50 @@ pub(crate) fn prepare_frame(app: &mut LightcraftApp, ctx: &egui::Context) {
         if w.filter_groups.is_empty() && app.session.filter != Default::default() {
             w.filter_groups.push(FilterPage::Text);
         }
-        let active = app.session.active();
-        if w.last_film_photo != active
-            && let Some(last) = w.last_film_photo
-            && ctx.memory(|m| m.has_focus(egui::Id::unique(("film", last.0))))
-        {
-            w.focus_strip = true;
-        }
-        w.last_film_photo = active;
-        let narrow = ctx.content_rect().width() <= 1000.0 || fit_browser;
-        let wide_view = matches!(app.ui.view, ViewMode::Compare | ViewMode::Survey | ViewMode::People | ViewMode::Reference);
-        let fold_info = w.mode == Mode::Library
-            && !w.arrange
-            && (wide_view || ctx.content_rect().width() < 1100. || crate::panels::empty_library::shown(&app.session));
-        if !hidden && (fold_info != w.room_for_pair || (!fold_info && w.folded_info)) {
-            w.room_for_pair = fold_info;
-            if fold_info && can_fold {
-                w.folded_info = true;
-                app.ui.right = RightPanel::None;
-            } else if !fold_info && std::mem::take(&mut w.folded_info) && app.ui.right == RightPanel::None {
-                app.ui.right = RightPanel::Info;
-            }
-        }
-        // Defer automatic shelf changes until the saved layout is visible again.
-        if !hidden {
-            if narrow && !w.compact {
-                w.shelf_was_open |= app.ui.left_panel;
-                app.ui.left_panel = false;
-            } else if !narrow && std::mem::take(&mut w.shelf_was_open) {
-                app.ui.left_panel = true;
-            } else if narrow && app.ui.left_panel {
-                // Opening the sidebar explicitly at this width returns it to the user's control.
-                w.shelf_was_open = false;
-            }
-            w.compact = narrow;
-        }
-        if std::mem::take(&mut w.focus_photo)
+        w.navigation.strip.follow(ctx, app.session.active().map(|id| lightcraft_workspace_runtime::photos::key(&app.session, id)));
+        use lightcraft_workspace_ui::layout::{Fit, Folding, Inspector, Surface, restore_focus};
+        let mut folding = Folding {
+            compact: w.navigation.compact,
+            shelf_was_open: w.shelf_was_open,
+            folded_info: w.folded_info,
+            room_for_pair: w.navigation.room_for_pair,
+        };
+        let fit = Fit {
+            width: ctx.content_rect().width(),
+            browser: fit_browser,
+            library: w.mode == Mode::Library,
+            arranging: w.navigation.arrange,
+            wide_view: matches!(app.ui.view, ViewMode::Compare | ViewMode::Survey | ViewMode::People | ViewMode::Reference),
+            empty: crate::panels::empty_library::shown(&app.session),
+            hidden,
+            standard,
+        };
+        let right = match app.ui.right {
+            RightPanel::Info => Inspector::Info,
+            RightPanel::None => Inspector::Hidden,
+            _ => Inspector::Other,
+        };
+        let (left, right) = folding.adapt(fit, app.ui.left_panel, right);
+        app.ui.left_panel = left;
+        app.ui.right = match right {
+            Inspector::Info => RightPanel::Info,
+            Inspector::Hidden => RightPanel::None,
+            Inspector::Other => app.ui.right,
+        };
+        w.navigation.compact = folding.compact;
+        w.shelf_was_open = folding.shelf_was_open;
+        w.folded_info = folding.folded_info;
+        w.navigation.room_for_pair = folding.room_for_pair;
+        if std::mem::take(&mut w.navigation.focus_photo)
             && let Some(id) = app.session.active()
         {
-            let target = match app.ui.view {
-                ViewMode::PhotoGrid | ViewMode::SquareGrid => Some(egui::Id::unique(("cell", id.0))),
-                ViewMode::Detail => Some(egui::Id::unique("loupe")),
-                ViewMode::Compare => app.ui.compare.map(|(left, _)| egui::Id::unique(("cull-tile", u8::from(id.0 != left), id.0))),
-                _ => None,
+            let surface = match app.ui.view {
+                ViewMode::PhotoGrid | ViewMode::SquareGrid => Surface::Grid,
+                ViewMode::Detail => Surface::Loupe,
+                ViewMode::Compare => Surface::Compare(app.ui.compare.map(|p| p.0)),
+                _ => Surface::Other,
             };
-            if let Some(target) = target {
-                ctx.memory_mut(|m| m.request_focus(target));
-            }
+            restore_focus(ctx, surface, id.0);
         }
     }
     set_photo(app, ctx);
@@ -406,8 +378,14 @@ pub(crate) fn restore_grid_offset(app: &mut LightcraftApp) -> Option<f32> {
     if w.mode != Mode::Library {
         return None;
     }
-    let (source, active, offset) = w.grid_return.take()?;
-    (app.session.active() == active && app.session.source == source).then_some(offset)
+    let active = app.session.active().map(|id| lightcraft_workspace_runtime::photos::key(&app.session, id));
+    w.navigation.restore(active, w.grid_source.take() == Some(lightcraft_workspace_runtime::photos::source(&app.session)))
+}
+
+impl UiState {
+    pub(crate) fn presentation(&self) -> lightcraft_workspace_ui::layout::Presentation {
+        lightcraft_workspace_ui::layout::Presentation::new(self.workflow.is_some(), arranging(self))
+    }
 }
 
 pub(crate) fn mode(ui: &UiState) -> Option<Mode> {
@@ -427,7 +405,7 @@ mod tests;
 
 /// Photo navigation and rating shortcuts continue working after a real keyboard focus move.
 pub(crate) fn photo_has_focus(app: &LightcraftApp, ctx: &egui::Context) -> bool {
-    if app.ui.workflow.is_none() {
+    if !app.ui.presentation().workspace_controls {
         return false;
     }
     let Some(focus) = ctx.memory(|m| m.focused()) else { return false };

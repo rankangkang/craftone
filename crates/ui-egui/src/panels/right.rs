@@ -46,7 +46,7 @@ pub fn show_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, secondary: bool) {
     frame.show(ui, |ui| {
         // the bursts are the view's, not a photo's: they are there without a selection
         if app.ui.right == RightPanel::Bursts {
-            if app.ui.workflow.is_some() {
+            if app.ui.presentation().workspace_controls {
                 crate::workspace::inspector(app, ui);
             }
             super::bursts::show(app, ui);
@@ -85,12 +85,12 @@ pub fn show_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, secondary: bool) {
         };
         // the Edit panel's histogram stays above its sliders as they scroll (#2679)
         if (app.ui.right == RightPanel::Edit
-            || (app.ui.workflow.is_some() && app.ui.right == RightPanel::Info)
+            || (app.ui.presentation().workspace_controls && app.ui.right == RightPanel::Info)
             || crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop) && app.ui.right.is_edit_tool())
             && app.ui.histogram
         {
             ui.spacing_mut().item_spacing.y = 0.0;
-            if app.ui.workflow.is_some() {
+            if app.ui.presentation().workspace_controls {
                 egui::Frame::NONE
                     .inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 0 })
                     .show(ui, |ui| super::edit::histogram(app, ui, id));
@@ -98,7 +98,7 @@ pub fn show_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, secondary: bool) {
                 super::edit::histogram(app, ui, id);
             }
         }
-        if app.ui.workflow.is_some() {
+        if app.ui.presentation().workspace_controls {
             crate::workspace::inspector(app, ui);
         }
         // under it, also above the scrolling sliders: the values of the pixel under the pointer

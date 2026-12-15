@@ -404,11 +404,6 @@ pub(crate) fn placeholder_rect(area: Rect, aspect: f32) -> Rect {
     Rect::from_center_size(area.center(), vec2(w, h))
 }
 
-/// The picture's stand-in: the theme's skeleton color (firmer than the cell on the light themes).
-pub(crate) fn paint_placeholder(p: &Painter, rect: Rect, t: &Tokens) {
-    p.rect_filled(rect, 0.0, t.skeleton);
-}
-
 // ------------------------------------------------------------------------ the overlay
 
 /// One thumbnail to put the overlay on.
