@@ -79,7 +79,7 @@ pub fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &Deve
     if !has_model {
         egui::Frame::NONE.inner_margin(pad(2, 6)).show(ui, |ui| {
             let why = if status["runtime"] == false {
-                "This build of LightCraft can't run AI models."
+                "This build of Craftone can't run AI models."
             } else {
                 "Removes colour fringes of every hue with a trained model. Install one first, in Settings under AI Defringe."
             };
@@ -171,7 +171,7 @@ pub fn settings_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
         hint(
             ui,
             t,
-            "No defringe model is installed. LightCraft doesn't come with one: install any ONNX defringe model. A defringe-model.json beside it gives its name and licence; without one, LightCraft names it after its file.",
+            "No defringe model is installed. Craftone doesn't come with one: install any ONNX defringe model. A defringe-model.json beside it gives its name and licence; without one, Craftone names it after its file.",
         );
     }
     ui.add_space(6.0);

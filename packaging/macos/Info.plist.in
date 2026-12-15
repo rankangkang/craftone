@@ -30,13 +30,13 @@
     <string>zh-Hant</string>
   </array>
   <key>CFBundleDisplayName</key>
-  <string>LightCraft</string>
+  <string>Craftone</string>
   <key>CFBundleName</key>
-  <string>LightCraft</string>
+  <string>Craftone</string>
   <key>CFBundleExecutable</key>
-  <string>LightCraft</string>
+  <string>Craftone</string>
   <key>CFBundleIdentifier</key>
-  <string>ai.storyteller.lightcraft</string>
+  <string>io.github.rankangkang.craftone</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundlePackageType</key>
@@ -47,12 +47,14 @@
   <string>@SHORT_VERSION@</string>
   <key>CFBundleVersion</key>
   <string>@SHORT_VERSION@</string>
-  <key>LightCraftVersion</key>
+  <key>LightCraftUpstreamVersion</key>
+  <string>0.23.0</string>
+  <key>CraftoneVersion</key>
   <string>@VERSION@</string>
-  <key>LightCraftBuildCommit</key>
+  <key>CraftoneBuildCommit</key>
   <string>@BUILD_SHA@</string>
   <key>CFBundleIconFile</key>
-  <string>LightCraft</string>
+  <string>Craftone</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.graphics-design</string>
   <!-- Must match MACOSX_DEPLOYMENT_TARGET in package.sh. Big Sur is the first release on
@@ -65,17 +67,17 @@
   <true/>
   <key>NSRequiresAquaSystemAppearance</key>
   <false/>
-  <!-- Shown by macOS when LightCraft first asks to control Photos (Export > Add to Apple Photos;
+  <!-- Shown by macOS when Craftone first asks to control Photos (Export > Add to Apple Photos;
        needs the apple-events entitlement in entitlements.plist). -->
   <key>NSAppleEventsUsageDescription</key>
-  <string>LightCraft asks Photos to import the photos you export when you choose Add to Apple Photos in the Export dialog.</string>
+  <string>Craftone asks Photos to import the photos you export when you choose Add to Apple Photos in the Export dialog.</string>
   <key>NSHumanReadableCopyright</key>
-  <string>Copyright © the LightCraft authors. MIT OR Apache-2.0.</string>
+  <string>Copyright © the LightCraft authors and Craftone contributors. MIT OR Apache-2.0.</string>
 
-  <!-- No UTI declarations: LightCraft has no document type of its own, and the formats it opens
+  <!-- No UTI declarations: Craftone has no document type of its own, and the formats it opens
        (JPEG, PNG, TIFF, HEIC, the raw formats) are declared by the system or by another app.
        Declaring PhotoCraft's `.pcraft` type here (and importing PSB and QOI) made Launch Services
-       type PhotoCraft documents as LightCraft's; `.pcraft` ended up with three claimant apps
+       type PhotoCraft documents as Craftone's; `.pcraft` ended up with three claimant apps
        (issue #1951). -->
 
 </dict>

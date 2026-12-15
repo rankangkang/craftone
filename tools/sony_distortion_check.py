@@ -2,7 +2,7 @@
 """Compare LightCraft's Sony embedded distortion correction with the camera's own JPEG.
 
     python3 -m venv .venv-distortion && .venv-distortion/bin/pip install -r tools/requirements-sony-distortion-check.txt
-    .venv-distortion/bin/python tools/sony_distortion_check.py --cli target/release/lightcraft-cli \
+    .venv-distortion/bin/python tools/sony_distortion_check.py --cli target/release/craftone-cli \
         --work WORKDIR [--json results.json] PHOTO_DIR [PHOTO_DIR…]
 
 Every ARW with a JPG of the same name is rendered by LightCraft twice, embedded correction on

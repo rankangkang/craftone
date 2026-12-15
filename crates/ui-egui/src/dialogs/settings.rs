@@ -12,7 +12,7 @@
 //!   `slideshow.playback` commands into the library's `prefs.json`,
 //!   so they travel with the library;
 //! - **agent settings** (AI Agents) in `agent-settings.json` in the config folder, where
-//!   `lightcraft-cli mcp` reads them too (`lightcraft_engine::agent_settings`).
+//!   `craftone-cli mcp` reads them too (`lightcraft_engine::agent_settings`).
 
 use egui::RichText;
 use serde_json::{Value, json};

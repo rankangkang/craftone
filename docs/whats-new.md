@@ -1,4 +1,12 @@
-# What's new in LightCraft
+# What's new in Craftone
+
+## Craftone 0.1.0
+
+- Craftone is an independent fork of LightCraft 0.23.0. About and System Info show both versions.
+- The desktop app and CLI are now named craftone and craftone-cli. Existing library folders, settings
+  and LIGHTCRAFT environment variables keep their original paths and names.
+
+## LightCraft release history
 
 ## 0.23.0 (2026-12-13)
 

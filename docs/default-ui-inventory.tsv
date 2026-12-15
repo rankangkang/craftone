@@ -26,19 +26,19 @@ album.setTarget	Set as Target Album	panels/left	panels/left		Registered	crates/e
 album.sort	Sort Albums by Name	panels/left	panels/left		Registered	crates/engine/src/tests/album_order.rs::placing_and_sorting_undo_and_redo		Registered
 album.toggleTarget	Add to Target Album	shortcuts	shortcuts		Registered	crates/engine/src/tests/library.rs::quick_collection_and_target_album		Registered
 albums.list	List Albums	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests.rs::demo_library_loads		Registered
-app.about	About LightCraft	Help	Help		Registered / menu model			Registered / menu
-app.artcraft	ArtCraft Website	Help	Help		Registered / menu model			Registered / menu
+app.about	About Craftone	Help	Help		Registered / menu model			Registered / menu
+app.artcraft	LightCraft upstream	Help	Help		Registered / menu model			Registered / menu
 app.checkForUpdates	Check for Updates…	Help	Help		Registered / menu model			Registered / menu
 app.clearRecentLibraries	Clear Recent Libraries	File/Open Recent Library	File/Open Recent Library		Registered / menu model	crates/ui-egui/src/tests/switch_library.rs::missing_recent_libraries_are_greyed_out_and_pruned_and_the_list_is_capped		Registered / menu
 app.contactSheet	Export Contact Sheet PDF	dialogs/confirm	dialogs/confirm		Registered			Registered
-app.discord	Join the ArtCraft Discord…	Help	Help		Registered / menu model			Registered / menu
+app.discord	Craftone issues…	Help	Help		Registered / menu model			Registered / menu
 app.displayProfile	Display Profile	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)		Registered			Registered
 app.export	Export Now	File/Export with Preset	File/Export with Preset		Registered / menu model / exercised in desktop			Registered / menu
 app.exportPrevious	Export with Previous	File	File	Cmd+Alt+Shift+E	Registered / menu model		Cmd+Alt+Shift+E	Registered / menu
 app.feedback	Send Feedback…	Help	Help		Registered / menu model			Registered / menu
-app.github	LightCraft on GitHub	Help	Help		Registered / menu model			Registered / menu
+app.github	Craftone on GitHub	Help	Help		Registered / menu model			Registered / menu
 app.gpu	GPU Rendering	Engine command (panel or automation)	Engine command (panel or automation)		Registered			Registered
-app.help	LightCraft Help	Help	Help	F1	Registered / menu model		F1	Registered / menu
+app.help	Craftone Help	Help	Help	F1	Registered / menu model		F1	Registered / menu
 app.hotPixelLimit	Hot Pixel Limit	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests.rs::the_hot_pixel_limit_renders_afresh_only_the_photos_that_remove_hot_pixels		Registered
 app.language.czech	Čeština	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)		Registered			Registered
 app.language.english	English	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)		Registered	crates/ui-egui/src/i18n/tests.rs::traditional_chinese_switches_through_menu_and_control_and_persists		Registered
@@ -64,7 +64,7 @@ app.openLibrary	Open Library…	File / File/Open Recent Library	File / File/Open
 app.openLogFolder	Open Log Folder	Help	Help		Registered / menu model			Registered / menu
 app.openSamModelFolder	Show in File Manager	dialogs/sam_model	dialogs/sam_model		Registered	crates/ui-egui/src/tests/sam_setup.rs::folder_opener_failure_can_be_retried_without_dismissing_setup		Registered
 app.print	Print to PDF	dialogs/confirm	dialogs/confirm		Registered			Registered
-app.quit	Quit LightCraft	File	File	Cmd+Q	Registered / menu model / exercised in desktop		Cmd+Q	Registered / menu
+app.quit	Quit Craftone	File	File	Cmd+Q	Registered / menu model / exercised in desktop		Cmd+Q	Registered / menu
 app.recentLibraries	Recent Libraries	File/Open Recent Library/Remove from List	File/Open Recent Library/Remove from List		Registered / menu model	crates/ui-egui/src/tests/launch_library.rs::open_recent_library_and_the_command_remove_one_entry		Registered / menu
 app.resetShortcuts	Reset All Keyboard Shortcuts	dialogs/keymap	dialogs/keymap		Registered	crates/ui-egui/src/tests/keymap.rs::the_editor_records_a_key_and_esc_cancels_without_closing		Registered
 app.setShortcut	Set Keyboard Shortcut	dialogs/keymap	dialogs/keymap		Registered	crates/ui-egui/src/tests/keymap.rs::shift_arrows_extend_the_grid_selection		Registered
@@ -74,7 +74,7 @@ app.showInFinder	Show in Finder	Photo	Photo	Cmd+R	Registered / menu model		Cmd+R
 app.showInFolders	Show in Folders	Photo	Photo		Registered / menu model	crates/ui-egui/src/tests/panels.rs::show_in_folders_scrolls_the_folder_into_view		Registered / menu
 app.slideshowExport	Export Slideshow	dialogs/confirm, dialogs/slideshow_export	dialogs/confirm, dialogs/slideshow_export		Registered			Registered
 app.systemInfo	System Info…	Help	Help		Registered / menu model			Registered / menu
-app.website	LightCraft Website	Help	Help		Registered / menu model			Registered / menu
+app.website	Craftone Website	Help	Help		Registered / menu model			Registered / menu
 app.whatsNew	What's New	Help	Help		Registered / menu model			Registered / menu
 beforeAfter.copyAfterToBefore	Copy After's Settings to Before	View/Before/After	View/Before/After		Registered / menu model	crates/engine/src/tests.rs::before_is_the_import_state_and_can_be_set_copied_and_swapped		Registered / menu
 beforeAfter.copyBeforeToAfter	Copy Before's Settings to After	View/Before/After	View/Before/After		Registered / menu model	crates/engine/src/tests.rs::before_is_the_import_state_and_can_be_set_copied_and_swapped		Registered / menu

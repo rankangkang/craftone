@@ -123,7 +123,12 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     }
     step(b, &format!("wasm-bindgen {} → {}", wasm.display(), out.display()))?;
 
-    // optional size pass when binaryen is installed
+    // Keep relative asset URLs valid when the bundle is hosted under a subdirectory.
+    for (art, file) in [("icon", "craftone.svg"), ("wordmark", "wordmark.svg")] {
+        let src = crate::root().join(format!("docs/brand/craftone-{art}-graphite.svg"));
+        std::fs::copy(src, out.join(file)).map_err(|e| format!("copy {file}: {e}"))?;
+    }
+    // Optional size pass when binaryen is installed.
     let bg = out.join("lightcraft_web_bg.wasm");
     if !dev && Command::new("wasm-opt").arg("--version").output().is_ok() {
         let mut o = Command::new("wasm-opt");

@@ -1,27 +1,5 @@
 #!/usr/bin/env python3
-"""Derive the LightCraft Nightly icon set from the committed stable renders.
-
-The stable artwork is untouched: only the background contribution changes from LightCraft amber
-to the deeper Nightly amber. Every pixel is decomposed in the stable drawing's three-colour
-palette (ink, paper, background) and rebuilt with the Nightly background, so the foreground lines,
-the paper, the alpha and the macOS padding stay exactly as they were drawn. There is no letter,
-crescent or other badge; the app and the Launcher name the channel in text.
-
-Sources (all committed, all rendered from assets/app-icon/lightcraft.svg):
-  * assets/app-icon/lightcraft.ico                    nine full-bleed frames, 16-256 px
-  * assets/app-icon/lightcraft.icns                   padded macOS frames, 32-1024 px
-  * assets/app-icon/hicolor/256x256/...png           the 256 px full-bleed frame
-  * assets/app-icon/lightcraft-macos-512.png          the padded macOS master
-
-Outputs:
-  * assets/app-icon/lightcraft-nightly.png            full-bleed 256 px (Windows/Linux tar)
-  * assets/app-icon/lightcraft-nightly.ico            nine full-bleed frames, 16-256 px
-  * assets/app-icon/lightcraft-nightly-1024.png       padded macOS 1024 px master
-  * assets/app-icon/lightcraft-nightly.icns           eleven padded macOS frames, 16-1024 px
-
-Usage: python3 packaging/nightly-icons.py [--check]
-`--check` re-derives into memory and compares the committed outputs' SHA-256 instead of writing.
-"""
+"""Use a cooler graphite field for Craftone Nightly, retaining the dial and alpha."""
 import argparse
 import hashlib
 import io
@@ -33,11 +11,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ICONS = ROOT / "assets" / "app-icon"
 
-# The stable drawing's three colours (assets/app-icon/README.md) and the Nightly background.
-INK = (0x0B, 0x0B, 0x0C)
-PAPER = (0xEF, 0xE9, 0xDC)
-BACKGROUND = (0xF2, 0xA5, 0x16)
-NIGHTLY_BACKGROUND = (0x9A, 0x66, 0x10)
+BACKGROUND = (0x23, 0x24, 0x24)
+NIGHTLY_BACKGROUND = (0x19, 0x25, 0x3B)
+INK = (0x7B, 0x7D, 0x79)
+PAPER = (0xE8, 0xE6, 0xE0)
 
 ICO_FRAMES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 # Padded macOS slots by pixel size: PNG slots the committed icns already holds, and the three
@@ -121,45 +98,12 @@ def write_png(width: int, height: int, pixels: bytearray) -> bytes:
             + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
 
 
-def _pairs():
-    """The three two-colour mixtures the artwork can contain.
-
-    The stable drawing is a flat amber field, then paper shapes and ink lines drawn over it, so an
-    edge pixel is a blend of exactly two of the three colours (a triple junction of three opacity
-    layers is not something the renderer produces). Solving all three weights at once is numerically
-    unstable here — ink and paper are nearly collinear with the neutral axis, and a half-unit of
-    rounding moves the ink/paper split by more than one — so each pixel is projected onto the nearest
-    two-colour segment instead. That is exact for a real blend, and a neutral pixel keeps its exact
-    ink/paper colour because the background's weight in that pair is zero.
-    """
-    return ((INK, PAPER), (INK, BACKGROUND), (PAPER, BACKGROUND))
-
-
-def _project(colour, a, b):
-    """`(t, residual)` for the closest point to `colour` on the segment a + t (b - a)."""
-    direction = [b[i] - a[i] for i in range(3)]
-    length = sum(c * c for c in direction)
-    t = sum((colour[i] - a[i]) * direction[i] for i in range(3)) / length
-    t = min(1.0, max(0.0, t))
-    residual = sum((colour[i] - (a[i] + t * direction[i])) ** 2 for i in range(3))
-    return t, residual
-
-
 def background_weight(colour) -> float:
-    """How much of this stable pixel is the amber field, in [0, 1]."""
-    if colour == BACKGROUND:
-        return 1.0
-    best = (0.0, None, 0.0)
-    for a, b in _pairs():
-        t, residual = _project(colour, a, b)
-        if best[1] is None or residual < best[2]:
-            best = (t, (a, b), residual)
-    t, (a, b), _ = best
-    if a == BACKGROUND:
-        return 1.0 - t
-    if b == BACKGROUND:
-        return t
-    return 0.0
+    """The darkest dial colour is the lower half-ring. Leave the amber light intact."""
+    if colour == (0, 0, 0) or colour[0] > colour[1] + 4:
+        return 0.0
+    # Below the ink threshold, the field fades into antialiased dial marks.
+    return min(1.0, max(0.0, (INK[1] - colour[1]) / (INK[1] - BACKGROUND[1])))
 
 
 def recolour(pixels: bytearray) -> bytearray:
@@ -280,7 +224,7 @@ def derive():
         nightly_frames[size] = write_png(width, height, recolour(pixels))
     outputs["lightcraft-nightly.ico"] = write_ico(nightly_frames)
 
-    two_fifty_six = read_png((ICONS / "hicolor/256x256/apps/ai.storyteller.lightcraft.png").read_bytes())
+    two_fifty_six = read_png((ICONS / "hicolor/256x256/apps/io.github.rankangkang.craftone.png").read_bytes())
     outputs["lightcraft-nightly.png"] = write_png(two_fifty_six[0], two_fifty_six[1], recolour(two_fifty_six[2]))
 
     master = read_png((ICONS / "lightcraft-macos-512.png").read_bytes())

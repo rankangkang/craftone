@@ -2,7 +2,7 @@
 
 Select photos in the library, then choose **Photo → Photo Merge → Image Stack…**. Use matching image dimensions, orientation and color space. For raw photos, use the same camera. Starting from source files avoids applying nonlinear develop settings before fusion. Order matters. The first frame establishes the geometry, lens tags and color metadata. The application reports frames it could not register and retains those at their original position. Turn off **Auto Align** for fixed framing.
 
-Run `lightcraft-cli merge stack --mode focus --preview check.png near.dng far.dng` for a preview. Omit `--preview check.png` to write and import the master next to the first source. Automation uses `merge.stack` with an ordered `ids` array, `mode`, optional `align`, `preview`, `previewPath`, `autoSettings` and `stack` (grouping in the catalog). The normal preview uses frames up to 1024 pixels on the long edge. Inspect the full result before delivery.
+Run `craftone-cli merge stack --mode focus --preview check.png near.dng far.dng` for a preview. Omit `--preview check.png` to write and import the master next to the first source. Automation uses `merge.stack` with an ordered `ids` array, `mode`, optional `align`, `preview`, `previewPath`, `autoSettings` and `stack` (grouping in the catalog). The normal preview uses frames up to 1024 pixels on the long edge. Inspect the full result before delivery.
 
 ## Focus
 

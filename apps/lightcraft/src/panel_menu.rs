@@ -92,9 +92,9 @@ pub fn frame() -> Bar<Menu> {
 /// The standard items only: their actions go to the focused field, never to LightCraft.
 fn install_panel_bar() -> Menu {
     let menu = Menu::new();
-    let app = Submenu::new("LightCraft", true);
+    let app = Submenu::new("Craftone", true);
     let _ = app.append_items(&[
-        &PredefinedMenuItem::hide(Some(tr("Hide LightCraft"))),
+        &PredefinedMenuItem::hide(Some(tr("Hide Craftone"))),
         &PredefinedMenuItem::hide_others(Some(tr("Hide Others"))),
         &PredefinedMenuItem::show_all(Some(tr("Show All"))),
     ]);

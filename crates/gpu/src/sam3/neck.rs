@@ -386,7 +386,7 @@ impl Necks {
         if backbone.len() != HIDDEN * GRID * GRID {
             return Err(format!("{} backbone values, expected {HIDDEN} × {GRID} × {GRID}", backbone.len()));
         }
-        let Some(_work) = crate::exit::enter() else { return Err("LightCraft is closing".into()) };
+        let Some(_work) = crate::exit::enter() else { return Err("Craftone is closing".into()) };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let State { work, tracker, detector } = &mut *state;
         let work = match work {

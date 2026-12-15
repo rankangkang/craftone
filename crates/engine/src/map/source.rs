@@ -46,7 +46,7 @@ pub const ESRI_FALLBACK_ATTRIBUTION: &str =
     "Powered by Esri | Esri, TomTom, Garmin, FAO, NOAA, USGS, © OpenStreetMap contributors, and the GIS User Community";
 /// The User-Agent sent with every tile request: distinct and stable, naming the app and where to
 /// find it, as the OSMF policy asks. No personal details.
-pub const USER_AGENT: &str = concat!("LightCraft/", env!("CARGO_PKG_VERSION"), " (+https://github.com/storytold/lightcraft)");
+pub const USER_AGENT: &str = concat!("Craftone/", env!("CARGO_PKG_VERSION"), " (+https://github.com/rankangkang/lightcraft)");
 
 /// Longest URL template accepted.
 const MAX_TEMPLATE: usize = 512;
@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(s.url_template(), Some("https://tile.openstreetmap.org/{z}/{x}/{y}.png"));
         assert_eq!(s.attribution(), "© OpenStreetMap contributors");
         assert_eq!((s.id(), s.max_zoom()), ("osm", 19));
-        assert_eq!(s.user_agent(), format!("LightCraft/{} (+https://github.com/storytold/lightcraft)", env!("CARGO_PKG_VERSION")));
+        assert_eq!(s.user_agent(), format!("Craftone/{} (+https://github.com/rankangkang/lightcraft)", env!("CARGO_PKG_VERSION")));
         assert_eq!(s.url(TileKey::new(10, 511, 340).unwrap()).as_deref(), Some("https://tile.openstreetmap.org/10/511/340.png"));
         assert_eq!(s.url(TileKey::new(20, 0, 0).unwrap()), None, "past the max zoom");
         assert_eq!(s.host().as_deref(), Some("tile.openstreetmap.org"));

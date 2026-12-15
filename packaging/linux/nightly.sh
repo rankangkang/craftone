@@ -16,21 +16,21 @@ done
 # shellcheck source=../nightly-common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../nightly-common.sh"
 nightly_init linux "$ARCH" x86_64-unknown-linux-gnu
-OUTPUT="$DIST/lightcraft-$VERSION-linux-x86_64-nightly.tar.gz"
+OUTPUT="$DIST/craftone-$VERSION-linux-x86_64-nightly.tar.gz"
 [[ ! -e "$OUTPUT" && ! -L "$OUTPUT" ]] || nightly_die 'refusing to replace an existing nightly archive'
 nightly_build_gui
 STAGE="$NIGHTLY_WORK/stage"
 mkdir -p "$STAGE"
-# The GUI is `lightcraft-bin`; `lightcraft` is the launcher, so an unpacked tar starts in the
+# The GUI is `craftone-bin`; `craftone` is the launcher, so an unpacked tar starts in the
 # Nightly profile instead of the stable settings folder.
-install -m755 "$NIGHTLY_GUI" "$STAGE/lightcraft-bin"
+install -m755 "$NIGHTLY_GUI" "$STAGE/craftone-bin"
 # Strip DWARF debug info from ELF binaries so release builds with line-tables-only stay well under
 # nightly-archive.py's 512 MiB per-member bound (while leaving non-ELF test stubs untouched).
-if command -v strip >/dev/null 2>&1 && cmp -s <(printf '\177ELF') <(head -c 4 "$STAGE/lightcraft-bin"); then
-  strip --strip-debug "$STAGE/lightcraft-bin"
+if command -v strip >/dev/null 2>&1 && cmp -s <(printf '\177ELF') <(head -c 4 "$STAGE/craftone-bin"); then
+  strip --strip-debug "$STAGE/craftone-bin"
 fi
-install -m755 "$HERE/nightly-tar-launch.sh" "$STAGE/lightcraft"
-install -m644 "$ROOT/assets/app-icon/lightcraft-nightly.png" "$STAGE/lightcraft-nightly.png"
+install -m755 "$HERE/nightly-tar-launch.sh" "$STAGE/craftone"
+install -m644 "$ROOT/assets/app-icon/lightcraft-nightly.png" "$STAGE/craftone-nightly.png"
 nightly_copy_notices "$STAGE"
 # The private mktemp cwd is the helper authority root, not a CLI path parent.
 (cd "$NIGHTLY_WORK" && python3 "$ROOT/packaging/nightly-archive.py" linux stage archive.tar.gz)

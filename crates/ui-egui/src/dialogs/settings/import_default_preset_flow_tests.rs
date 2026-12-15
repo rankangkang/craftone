@@ -121,7 +121,7 @@ impl Fixture {
                                     app.session.import_defaults.other_preset.clone()
                                 };
                                 let (id, label, none) = if target == "rawPreset" {
-                                    ("settingsRawPreset", "Raw default", "LightCraft Default")
+                                    ("settingsRawPreset", "Raw default", "Craftone Default")
                                 } else {
                                     ("settingsOtherPreset", "Other preset", "None")
                                 };
@@ -260,7 +260,7 @@ fn import_default_preset_pointer_some_none_and_same_choice_preserve_other_settin
             f.click_choice("User & Amber");
             assert_eq!(f.app.session.journal, stable, "same choice is no change");
             f.open();
-            let none = crate::i18n::tr(if target == "rawPreset" { "LightCraft Default" } else { "None" }).to_owned();
+            let none = crate::i18n::tr(if target == "rawPreset" { "Craftone Default" } else { "None" }).to_owned();
             f.click_choice(&none);
             assert_eq!(f.current(), None, "explicit None clears the real import default");
             if mode <= 1 {
@@ -359,7 +359,7 @@ fn import_default_preset_grouped_entries_localize_stock_and_preserve_user_labels
     crate::i18n::set_language(crate::i18n::Locale::parse_tag("fr").unwrap());
     f.frame(vec![], 0);
     f.open();
-    assert!(f.painted.iter().any(|(text, _)| text == crate::i18n::tr("LightCraft Default")));
+    assert!(f.painted.iter().any(|(text, _)| text == crate::i18n::tr("Craftone Default")));
     assert!(f.painted.iter().any(|(text, _)| text == crate::i18n::builtin_label("Color", true)));
     assert!(f.painted.iter().any(|(text, _)| text == "Custom & Group"));
     assert!(f.painted.iter().any(|(text, _)| text == "User & Amber"));
@@ -414,7 +414,7 @@ fn import_default_preset_empty_list_and_same_none_return_no_change() {
         let journal = f.app.session.journal.clone();
         let before = f.unrelated();
         f.open();
-        let caption = crate::i18n::tr("LightCraft Default").to_owned();
+        let caption = crate::i18n::tr("Craftone Default").to_owned();
         f.click_choice(&caption);
         assert_eq!(f.current(), None);
         assert!(f.emitted.is_empty(), "same None must not emit Some(None)");

@@ -644,8 +644,8 @@ fn a_gpu_lost_while_running_turns_the_gpu_off_next_time() {
     assert!(text.contains("reset the GPU (device lost (Unknown)") && text.contains("renders on the CPU from its next start"), "{text}");
     assert_eq!(stopped_text("its window stopped drawing", None), "its window stopped drawing");
     let (title, body) = lightcraft_ui_egui::i18n::stopped_message(&text, Some("/logs/lightcraft.log"));
-    assert_eq!(title, "LightCraft stopped");
-    assert!(body.starts_with("LightCraft stopped unexpectedly: its window stopped drawing") && body.ends_with("/logs/lightcraft.log"), "{body}");
+    assert_eq!(title, "Craftone stopped");
+    assert!(body.starts_with("Craftone stopped unexpectedly: its window stopped drawing") && body.ends_with("/logs/lightcraft.log"), "{body}");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -684,7 +684,7 @@ fn a_gpu_loss_restart_keeps_the_options_and_the_library_not_the_files() {
 /// and the child's own parser accepts it; the files after the Launcher's `--` do not.
 #[test]
 fn a_gpu_loss_restart_keeps_the_nightly_header_and_parses_again() {
-    let root = if cfg!(windows) { r"C:\NightlyData\profiles\lightcraft" } else { "/nightly-data/profiles/lightcraft" };
+    let root = if cfg!(windows) { r"C:\NightlyData\profiles\craftone" } else { "/nightly-data/profiles/craftone" };
     let library = std::path::Path::new(if cfg!(windows) { r"D:\Lib" } else { "/lib" });
     let argv: Vec<std::ffi::OsString> =
         ["--launch-profile", craft_nightly::NIGHTLY_V1_CONTRACT, "--profile-root", root, "--", "a.jpg"].iter().map(Into::into).collect();

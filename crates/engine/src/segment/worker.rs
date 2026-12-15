@@ -104,7 +104,7 @@ pub struct Outcome {
 
 /// The notice of the job after which the model runs on the CPU.
 pub const GPU_FAILED: &str =
-    "The GPU couldn't run the AI mask model, so it runs on the CPU until LightCraft restarts (slower). Details are in the log.";
+    "The GPU couldn't run the AI mask model, so it runs on the CPU until Craftone restarts (slower). Details are in the log.";
 
 /// Why a job failed.
 #[derive(Debug)]
@@ -458,7 +458,7 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, metal: bool) {
             log::warn!("SAM 3 failed on the GPU ({why}); trying the CPU");
             state = State::default();
             (job.kind, job.render) = (kind, render);
-            let reason = format!("the GPU couldn't run it ({why}); the CPU until LightCraft restarts");
+            let reason = format!("the GPU couldn't run it ({why}); the CPU until Craftone restarts");
             match attempt(&mut state, shared, &mut job, Some(&reason)) {
                 Ok(r) => {
                     log::warn!("SAM 3 runs on the CPU from now on: it failed on the GPU and works on the CPU");

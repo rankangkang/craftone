@@ -356,7 +356,7 @@ impl MergeJob {
         // distinct under content deduplication. Post-import edits, grouping
         // and preview-only options must not bypass stale-master checks.
         let signature = lightcraft_preview::hash_bytes(&serde_json::to_vec(&(&self.kind, &self.project.sources)).map_err(err)?);
-        metadata.software = Some(format!("LightCraft Photo Merge {signature}"));
+        metadata.software = Some(format!("Craftone Photo Merge {signature}"));
         let samples = if self.finish.master == Master::Dng32 { lightcraft_merge::DngSamples::Float } else { samples };
         info["master"] = json!(self.finish.master);
         info["encoding"] = json!(if self.finish.master == Master::Tiff32 {

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use craft_nightly::AppProfileSpec;
 use lightcraft_engine::config::PORTABLE_MARKERS;
 
-pub const APP_ID: &str = "lightcraft";
+pub const APP_ID: &str = "craftone";
 
 pub const PROFILE_FOLDERS: [&str; 9] =
     ["Library", "logs", "slideshow-templates", "lensfun", "models", "denoise-models", "defringe-models", "geonames", "camera-profiles"];
@@ -19,10 +19,10 @@ pub fn app_profile_spec() -> AppProfileSpec {
 pub(crate) fn app_profile_spec_with(env: impl Fn(&str) -> Option<OsString>) -> AppProfileSpec {
     AppProfileSpec {
         app_id: APP_ID,
-        display_name: "LightCraft",
-        stable_dir_names: &["LightCraft", "lightcraft"],
-        stable_package_id: "ai.storyteller.lightcraft",
-        nightly_package_id: "ai.storyteller.lightcraft.nightly",
+        display_name: "Craftone",
+        stable_dir_names: &["LightCraft", "lightcraft", "Craftone", "craftone"],
+        stable_package_id: "io.github.rankangkang.craftone",
+        nightly_package_id: "io.github.rankangkang.craftone.nightly",
         profile_root_env: None,
         forbidden_env_vars: &["LIGHTCRAFT_CONFIG_DIR", "LIGHTCRAFT_LIBRARY"],
         portable_markers: &PORTABLE_MARKERS,
@@ -48,11 +48,11 @@ fn extra_forbidden_roots_with(env: &impl Fn(&str) -> Option<OsString>) -> Vec<Pa
         // The MSI's default per-machine folder (lightcraft.wxs); a per-user install goes under
         // Programs, and a custom folder is fenced by `craft-nightly` via the executable directory.
         if let Some(local) = non_empty_abs(env, "LOCALAPPDATA") {
-            roots.push(local.join("Programs").join("ArtCraft").join("LightCraft"));
+            roots.push(local.join("Programs").join("rankangkang").join("Craftone"));
         }
         for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(base) = non_empty_abs(env, key) {
-                roots.push(base.join("ArtCraft").join("LightCraft"));
+                roots.push(base.join("rankangkang").join("Craftone"));
             }
         }
         if let Some(home) = non_empty_abs(env, "USERPROFILE") {
@@ -62,10 +62,10 @@ fn extra_forbidden_roots_with(env: &impl Fn(&str) -> Option<OsString>) -> Vec<Pa
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        roots.extend(["/usr/bin/lightcraft", "/usr/local/bin/lightcraft", "/opt/lightcraft"].map(PathBuf::from));
+        roots.extend(["/usr/bin/craftone", "/usr/local/bin/craftone", "/opt/craftone"].map(PathBuf::from));
         if let Some(home) = non_empty_abs(env, "HOME") {
             // The stable Flatpak keeps its data in its own per-app folder.
-            roots.push(home.join(".var/app/ai.storyteller.lightcraft"));
+            roots.push(home.join(".var/app/io.github.rankangkang.craftone"));
             // Stable's default library (`lightcraft_engine::library::default_dir`).
             roots.push(home.join("Pictures").join("LightCraft Library"));
         }
@@ -75,12 +75,12 @@ fn extra_forbidden_roots_with(env: &impl Fn(&str) -> Option<OsString>) -> Vec<Pa
     {
         if let Some(home) = non_empty_abs(env, "HOME") {
             let library = home.join("Library");
-            roots.push(library.join("Preferences/ai.storyteller.lightcraft.plist"));
-            roots.push(library.join("Saved Application State/ai.storyteller.lightcraft.savedState"));
-            roots.push(home.join("Applications/LightCraft.app"));
+            roots.push(library.join("Preferences/io.github.rankangkang.craftone.plist"));
+            roots.push(library.join("Saved Application State/io.github.rankangkang.craftone.savedState"));
+            roots.push(home.join("Applications/Craftone.app"));
             roots.push(home.join("Pictures").join("LightCraft Library"));
         }
-        roots.push(PathBuf::from("/Applications/LightCraft.app"));
+        roots.push(PathBuf::from("/Applications/Craftone.app"));
     }
 
     #[cfg(not(any(unix, target_os = "windows")))]
@@ -133,11 +133,11 @@ mod tests {
         env.insert("ProgramFiles".into(), PathBuf::from(r"C:\Program Files").into_os_string());
 
         let spec = app_profile_spec_with(|key| env.get(key).cloned());
-        assert_eq!(spec.app_id, "lightcraft");
-        assert_eq!(spec.display_name, "LightCraft");
-        assert_eq!(spec.stable_dir_names, &["LightCraft", "lightcraft"]);
-        assert_eq!(spec.stable_package_id, "ai.storyteller.lightcraft");
-        assert_eq!(spec.nightly_package_id, "ai.storyteller.lightcraft.nightly");
+        assert_eq!(spec.app_id, "craftone");
+        assert_eq!(spec.display_name, "Craftone");
+        assert_eq!(spec.stable_dir_names, &["LightCraft", "lightcraft", "Craftone", "craftone"]);
+        assert_eq!(spec.stable_package_id, "io.github.rankangkang.craftone");
+        assert_eq!(spec.nightly_package_id, "io.github.rankangkang.craftone.nightly");
         assert_eq!(spec.profile_root_env, None);
         assert_eq!(spec.forbidden_env_vars, &["LIGHTCRAFT_CONFIG_DIR", "LIGHTCRAFT_LIBRARY"]);
         assert_eq!(spec.portable_markers, &["portable.txt", "LightCraft.portable"]);
@@ -150,23 +150,25 @@ mod tests {
 
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            assert!(spec.extra_forbidden_roots.contains(&fake_home.join(".var/app/ai.storyteller.lightcraft")));
-            assert!(spec.extra_forbidden_roots.contains(&PathBuf::from("/opt/lightcraft")));
+            assert!(spec.extra_forbidden_roots.contains(&fake_home.join(".var/app/io.github.rankangkang.craftone")));
+            assert!(spec.extra_forbidden_roots.contains(&PathBuf::from("/opt/craftone")));
         }
 
         #[cfg(target_os = "macos")]
         {
-            assert!(spec.extra_forbidden_roots.contains(&fake_home.join("Library/Preferences/ai.storyteller.lightcraft.plist")));
-            assert!(spec.extra_forbidden_roots.contains(&fake_home.join("Library/Saved Application State/ai.storyteller.lightcraft.savedState")));
-            assert!(spec.extra_forbidden_roots.contains(&PathBuf::from("/Applications/LightCraft.app")));
+            assert!(spec.extra_forbidden_roots.contains(&fake_home.join("Library/Preferences/io.github.rankangkang.craftone.plist")));
+            assert!(
+                spec.extra_forbidden_roots.contains(&fake_home.join("Library/Saved Application State/io.github.rankangkang.craftone.savedState"))
+            );
+            assert!(spec.extra_forbidden_roots.contains(&PathBuf::from("/Applications/Craftone.app")));
         }
 
         #[cfg(target_os = "windows")]
         {
             assert!(
-                spec.extra_forbidden_roots.contains(&fake_home.join("AppData").join("Local").join("Programs").join("ArtCraft").join("LightCraft"))
+                spec.extra_forbidden_roots.contains(&fake_home.join("AppData").join("Local").join("Programs").join("rankangkang").join("Craftone"))
             );
-            assert!(spec.extra_forbidden_roots.contains(&PathBuf::from(r"C:\Program Files").join("ArtCraft").join("LightCraft")));
+            assert!(spec.extra_forbidden_roots.contains(&PathBuf::from(r"C:\Program Files").join("rankangkang").join("Craftone")));
         }
     }
 

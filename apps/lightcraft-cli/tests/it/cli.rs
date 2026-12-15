@@ -1,4 +1,4 @@
-//! End-to-end tests of the `lightcraft-cli` binary: `mcp` over real stdio pipes, `render`, `commands`.
+//! End-to-end tests of the `craftone-cli` binary: `mcp` over real stdio pipes, `render`, `commands`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -90,7 +90,7 @@ fn print_commands_chain_into_a_picture_package_pdf() {
 }
 
 fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("lightcraft-cli-test-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("craftone-cli-test-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d.join(name)
 }
@@ -1115,7 +1115,7 @@ fn a_library_open_in_another_process_is_refused() {
     }
     let (ok, _, stderr) = run_cli(&["--library", lib_s, "library.info"], None);
     assert!(!ok);
-    assert!(stderr.contains("already open in lightcraft-cli") && stderr.contains(&format!("process {}", holder.id())), "{stderr}");
+    assert!(stderr.contains("already open in craftone-cli") && stderr.contains(&format!("process {}", holder.id())), "{stderr}");
     assert!(stderr.contains("mcp --connect"), "{stderr}");
 
     // A second stdio connection from the same client may never display stderr (#579).
@@ -1142,7 +1142,7 @@ fn a_library_open_in_another_process_is_refused() {
     assert_eq!(reply["error"]["code"], -32000);
     assert!(reply.get("result").is_none(), "{reply}");
     let why = reply["error"]["message"].as_str().unwrap();
-    assert!(why.contains("lightcraft-cli") && why.contains(&format!("process {}", holder.id())), "{why}");
+    assert!(why.contains("craftone-cli") && why.contains(&format!("process {}", holder.id())), "{why}");
     assert!(why.contains("mcp --connect") && why.contains("--library"), "{why}");
     // A stalled client can keep stdin open without sending anything, stop
     // midway through a frame, or fail to drain a reply larger than its pipe.
@@ -1186,7 +1186,7 @@ fn connect_failure_hint_names_the_attempted_port() {
     assert!(!err.contains("--control 7980"), "{err}");
 }
 
-/// Issue #1178: `--connect 7980 ui.inspect` (after `lightcraft --control 7980`) was leaving
+/// Issue #1178: `--connect 7980 ui.inspect` (after `craftone --control 7980`) was leaving
 /// `7980` unconsumed so it parsed as a command id and produced "unknown command `7980`".
 /// A bare port is now taken as `127.0.0.1:<port>`; the same address used with `:port` still
 /// works; non-numeric, non-`ADDR`-shaped tokens (e.g. a real command id) keep falling through.

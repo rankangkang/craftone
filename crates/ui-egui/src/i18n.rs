@@ -243,7 +243,7 @@ pub(crate) fn framework_host(language: Locale) -> Option<std::sync::Arc<craft::h
         .entry(language)
         .or_insert_with(|| {
             let (i18n, lang) = (framework_catalogs(), framework_lang(language)?);
-            let app = craft::host::AppInfo { id: "lightcraft", name: APP_NAME, version: env!("CARGO_PKG_VERSION") };
+            let app = craft::host::AppInfo { id: "craftone", name: APP_NAME, version: env!("CARGO_PKG_VERSION") };
             Some(Arc::new(craft::host::Host::builder(app).i18n(Arc::clone(i18n)).lang(lang).build()))
         })
         .clone()
@@ -254,12 +254,12 @@ pub(crate) fn framework_host(language: Locale) -> Option<std::sync::Arc<craft::h
 /// [`framework_host`]'s are: a new host is a new generation.
 pub(crate) fn english_host() -> std::sync::Arc<craft::host::Host> {
     static HOST: std::sync::OnceLock<std::sync::Arc<craft::host::Host>> = std::sync::OnceLock::new();
-    let app = craft::host::AppInfo { id: "lightcraft", name: APP_NAME, version: env!("CARGO_PKG_VERSION") };
+    let app = craft::host::AppInfo { id: "craftone", name: APP_NAME, version: env!("CARGO_PKG_VERSION") };
     std::sync::Arc::clone(HOST.get_or_init(|| std::sync::Arc::new(craft::host::Host::builder(app).build())))
 }
 
 /// The application name the framework's `{app}` words stand for.
-const APP_NAME: &str = "LightCraft";
+const APP_NAME: &str = "Craftone";
 
 /// `language` in [`framework_catalogs`].
 pub(crate) fn framework_lang(language: Locale) -> Option<craft::i18n::Lang> {
@@ -430,10 +430,10 @@ pub fn dropped_photos_unreadable(n: usize) -> String {
 /// (issue #260), in the UI language: the error and, when there is one, the log file to look in.
 pub fn startup_failed_message(error: &str, log_file: Option<&str>) -> (String, String) {
     let text = match log_file {
-        Some(path) => tr_format!("LightCraft could not open its window: {e}\n\nThe log file has the details: {path}", e = error, path = path),
-        None => tr_format!("LightCraft could not open its window: {e}", e = error),
+        Some(path) => tr_format!("Craftone could not open its window: {e}\n\nThe log file has the details: {path}", e = error, path = path),
+        None => tr_format!("Craftone could not open its window: {e}", e = error),
     };
-    (tr("LightCraft could not start").to_string(), text)
+    (tr("Craftone could not start").to_string(), text)
 }
 
 /// The title and text of the message box shown when LightCraft stopped while its window was up
@@ -441,10 +441,10 @@ pub fn startup_failed_message(error: &str, log_file: Option<&str>) -> (String, S
 /// language: what happened and, when there is one, the log file to look in.
 pub fn stopped_message(error: &str, log_file: Option<&str>) -> (String, String) {
     let text = match log_file {
-        Some(path) => tr_format!("LightCraft stopped unexpectedly: {e}\n\nThe log file has the details: {path}", e = error, path = path),
-        None => tr_format!("LightCraft stopped unexpectedly: {e}", e = error),
+        Some(path) => tr_format!("Craftone stopped unexpectedly: {e}\n\nThe log file has the details: {path}", e = error, path = path),
+        None => tr_format!("Craftone stopped unexpectedly: {e}", e = error),
     };
-    (tr("LightCraft stopped").to_string(), text)
+    (tr("Craftone stopped").to_string(), text)
 }
 
 /// Whether sentence case may upper-case `c`. Georgian has no case: upper-casing Mkhedruli would

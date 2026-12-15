@@ -17,7 +17,7 @@ from nightly_paths import OwnedBuildRoot
 
 MAX_TEMPLATE_BYTES = 256 * 1024
 
-IDENTIFIER = "ai.storyteller.lightcraft.nightly"
+IDENTIFIER = "io.github.rankangkang.craftone.nightly"
 ASSOCIATIONS = ("CFBundleDocumentTypes", "CFBundleURLTypes", "UTExportedTypeDeclarations", "UTImportedTypeDeclarations")
 VERSION = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)-nightly\.([0-9]{8})\.[0-9]+\.[0-9]+\.g([0-9a-f]{12})\Z")
 
@@ -33,15 +33,15 @@ def render(template: bytes, version: str, commit: str) -> bytes:
     for key in ASSOCIATIONS:
         data.pop(key, None)
     data.update(
-        CFBundleDisplayName="LightCraft Nightly",
-        CFBundleName="LightCraft Nightly",
+        CFBundleDisplayName="Craftone Nightly",
+        CFBundleName="Craftone Nightly",
         CFBundleIdentifier=IDENTIFIER,
-        CFBundleExecutable="LightCraft",
-        CFBundleIconFile="lightcraft-nightly",
+        CFBundleExecutable="Craftone",
+        CFBundleIconFile="craftone-nightly",
         CFBundleShortVersionString=match[1],
         CFBundleVersion=match[1],
-        LightCraftVersion=version,
-        LightCraftBuildCommit=commit,
+        CraftoneVersion=version,
+        CraftoneBuildCommit=commit,
     )
     return plistlib.dumps(data, fmt=plistlib.FMT_XML, sort_keys=False)
 

@@ -119,7 +119,7 @@ impl Stage {
     fn new(parent: &Path, label: &str, leaf: &str) -> Result<Self> {
         let parent = parent.canonicalize()?;
         let stamp = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).format("%Y%m%d-%H%M%S-%f").to_string();
-        let root = parent.join(format!("LightCraft {label} {stamp}"));
+        let root = parent.join(format!("Craftone {label} {stamp}"));
         utf8(&root)?;
         fs::create_dir(&root)?;
         let work = root.join(".incomplete");
@@ -299,7 +299,7 @@ impl Archive {
         use lightcraft_catalog::{MemStore, Store};
         let dir = dir.canonicalize()?;
         if !super::library_state(&dir)? {
-            return Err(io::Error::other("Choose an existing LightCraft library"));
+            return Err(io::Error::other("Choose an existing Craftone library"));
         }
         let mut store = FsStore::open(&dir)?;
         let _lock = super::lock_in(&dir, store.folder()).map_err(io::Error::other)?;

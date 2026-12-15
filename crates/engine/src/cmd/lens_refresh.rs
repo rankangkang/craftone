@@ -215,7 +215,7 @@ impl NoProfile {
     pub fn message(&self) -> String {
         match self {
             NoProfile::RenderedImage => "Lens profiles apply to raw files only. Any correction the camera made is already in this image.".into(),
-            NoProfile::PreviewOnly => "Lens profiles apply to raws LightCraft develops. This one is shown from its embedded preview.".into(),
+            NoProfile::PreviewOnly => "Lens profiles apply to raws Craftone develops. This one is shown from its embedded preview.".into(),
             NoProfile::Video => "Lens profiles apply to photos only.".into(),
             NoProfile::NoLens => "This file names no lens.".into(),
             NoProfile::NotFound(lens) => format!("No lens profile found for {lens}."),

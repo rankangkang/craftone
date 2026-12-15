@@ -16,7 +16,7 @@ fn broken_stdout_exits_with_stdin_still_open() {
     child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
     assert!(stderr.contains("serving MCP on stdio"), "CLI must reach the MCP transport: {stderr}");
     assert!(!status.success(), "broken protocol output must be reported: {stderr}");
-    assert!(stderr.contains("lightcraft-cli:"), "CLI must report the transport error: {stderr}");
+    assert!(stderr.contains("craftone-cli:"), "CLI must report the transport error: {stderr}");
     drop(input);
 }
 

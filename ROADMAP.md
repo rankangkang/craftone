@@ -1,4 +1,6 @@
-# LightCraft roadmap
+# LightCraft roadmap · upstream reference for Craftone
+
+This roadmap describes upstream LightCraft. See the [Craftone README](README.md) for this fork’s version and build instructions.
 
 **Stage: alpha** · next: beta, ~14 points and ~340–600 h away
 

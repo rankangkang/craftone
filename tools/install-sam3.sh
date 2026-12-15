@@ -143,4 +143,4 @@ else
 fi
 
 verify
-echo "Restart LightCraft; Object and Describe in the Masking panel now use it."
+echo "Restart Craftone; Object and Describe in the Masking panel now use it."

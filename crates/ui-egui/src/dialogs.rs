@@ -72,7 +72,7 @@ pub(crate) const WELCOME_START: &str = "Get Started";
 /// not bind.
 pub(crate) const WELCOME_PAGES: [(&str, &str, &str); 6] = [
     (
-        "Welcome to LightCraft",
+        "Welcome to Craftone",
         "A fast, non-destructive photo library and raw developer: your originals stay untouched, and every edit can be revisited or reset.",
         "Bring photos in with File › Import Photos…",
     ),
@@ -98,8 +98,8 @@ pub(crate) const WELCOME_PAGES: [(&str, &str, &str); 6] = [
     ),
     (
         "Put agents to work",
-        "Everything in LightCraft is a command, so AI agents can drive the running app over MCP: culling, editing, exporting on your word.",
-        "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then lightcraft-cli mcp --connect attaches one to it.",
+        "Everything in Craftone is a command, so AI agents can drive the running app over MCP: culling, editing, exporting on your word.",
+        "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then craftone-cli mcp --connect attaches one to it.",
     ),
 ];
 
@@ -109,7 +109,7 @@ pub(crate) const WELCOME_PAGES: [(&str, &str, &str); 6] = [
 const WELCOME_DESKTOP_ONLY_PAGE: usize = 5;
 
 /// The tour's pages for `web_host` (the browser build) against the desktop's: the browser has no
-/// `--control` port for `lightcraft-cli` to attach to, so its tour omits [`WELCOME_DESKTOP_ONLY_PAGE`].
+/// `--control` port for `craftone-cli` to attach to, so its tour omits [`WELCOME_DESKTOP_ONLY_PAGE`].
 /// The parameter is the pure decision; the running host passes [`welcome_pages_host`]'s answer.
 pub(crate) fn welcome_pages(web_host: bool) -> &'static [(&'static str, &'static str, &'static str)] {
     if web_host { &WELCOME_PAGES[..WELCOME_DESKTOP_ONLY_PAGE] } else { &WELCOME_PAGES }
@@ -905,7 +905,7 @@ fn dialog_title(app: &LightcraftApp, dlg: &Dialog) -> String {
         // (nothing to download from in this build: the dialog explains the manual install)
         Dialog::SamModel { .. } if sam_by_hand(&app.session.segmenter) => "Install the SAM 3 Model",
         Dialog::SamModel { .. } => "Download the SAM 3 Model?",
-        Dialog::About => "About LightCraft",
+        Dialog::About => "About Craftone",
         Dialog::Shortcuts => "Keyboard Shortcuts",
         Dialog::ViewOptions => "View Options",
     }
@@ -2413,7 +2413,7 @@ fn move_photos_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
 /// The body of the LightroomCatalog dialog.
 fn lightroom_catalog_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
     let Dialog::LightroomCatalog { folder, catalog } = dlg else { return };
-    ui.label(crate::i18n::tr("This is a Lightroom catalog, not a LightCraft library. Import it into a LightCraft library instead?"));
+    ui.label(crate::i18n::tr("This is a Lightroom catalog, not a Craftone library. Import it into a Craftone library instead?"));
     ui.label(egui::RichText::new(catalog.as_deref().unwrap_or(folder.as_str())).color(t.text_dim));
     // (the import then asks where the catalog goes, unless Settings says to merge, #2672)
     let asks = app.ui.settings.lightroom_import == crate::state::LightroomImport::Ask && app.session.library.as_ref().is_some_and(|l| l.on_disk);
@@ -2461,17 +2461,21 @@ pub(crate) fn show_root(app: &mut LightcraftApp, root: &mut egui::Ui, blocked: b
         Some(commit) => format!("{} · Nightly build {}", crate::channel::display_version(), &commit[..commit.len().min(12)]),
         None => crate::channel::display_version(),
     };
-    let info = AboutInfo::new(crate::channel::name(), crate::i18n::tr("A clean-room, pure-Rust photo library and raw developer."), version)
-        .community(AboutLink::new(crate::i18n::tr("Join the ArtCraft Discord"), crate::links::DISCORD))
-        .links([
-            AboutLink::new(crate::i18n::tr("LightCraft website"), crate::links::APP_PAGE),
-            AboutLink::new(crate::i18n::tr("Source code on GitHub"), crate::links::GITHUB),
-            AboutLink::new(crate::i18n::tr("ArtCraft — more creative apps"), crate::links::WEBSITE),
-        ])
-        .built_with(crate::i18n::tr_format!(
-            "MIT OR Apache-2.0. Fonts: {} (OFL). Icons: original.",
-            crate::theme::font_credits(app.chinese_font.is_some())
-        ));
+    let info = AboutInfo::new(
+        crate::channel::name(),
+        crate::i18n::tr("A clean-room, pure-Rust photo library and raw developer."),
+        lightcraft_engine::version_label(&version),
+    )
+    .community(AboutLink::new(crate::i18n::tr("Craftone issues"), crate::links::ISSUES))
+    .links([
+        AboutLink::new(crate::i18n::tr("Craftone website"), crate::links::APP_PAGE),
+        AboutLink::new(crate::i18n::tr("Source code on GitHub"), crate::links::GITHUB),
+        AboutLink::new(crate::i18n::tr("LightCraft upstream project"), crate::links::UPSTREAM),
+    ])
+    .built_with(crate::i18n::tr_format!(
+        "MIT OR Apache-2.0. Fonts: {} (OFL). Icons: original.",
+        crate::theme::font_credits(app.chinese_font.is_some())
+    ));
     let dialog = AboutDialog::new(&info, credits::framework_credits());
     let ctx = root.ctx().clone();
     let (out, record) = craft::ui::runtime::inspect::record(root, egui::Id::unique("about-app-contract"), |ui| {

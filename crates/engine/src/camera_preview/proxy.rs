@@ -242,7 +242,7 @@ fn clipped_pixels(mask: &Rgb32f, sensor: &Rgb32f) -> Vec<bool> {
 /// The camera JPEG at exactly the sensor proxy's size, so the two pair pixel for pixel. Fitting it
 /// into the proxy's box instead keeps its own aspect, which can round a pixel short: an ILCE-7RM4's
 /// 1616×1080 preview, decoded at 384×257, fits a 192×128 proxy as 191×128, and `collect_pairs`
-/// then rejected every file `lightcraft-cli calibrate` was given. `proxies` has already checked
+/// then rejected every file `craftone-cli calibrate` was given. `proxies` has already checked
 /// that the aspects agree within 2 %.
 pub(super) fn reference_at(reference: &Rgb32f, sensor: &Rgb32f) -> Rgb32f {
     resize(reference, sensor.width, sensor.height, Filter::Box)
@@ -658,7 +658,7 @@ pub(crate) struct ProfileSamples {
     pub tone: Vec<([f64; 3], f64)>,
 }
 
-/// A raw's colour and tone samples for a pooled camera profile (`lightcraft-cli calibrate`): white-balanced camera
+/// A raw's colour and tone samples for a pooled camera profile (`craftone-cli calibrate`): white-balanced camera
 /// RGB (with the baseline exposure) → its camera JPEG (linear Rec.2020). `None` for formats with their own colour
 /// matrices, other files or unusable previews.
 pub(crate) fn profile_samples(

@@ -281,7 +281,7 @@ mod tests {
         ]));
         let profile = dcp::DcpProfile {
             name: "Swap".into(),
-            camera_model: "LightCraft Test Camera".into(),
+            camera_model: "Craftone Test Camera".into(),
             color: ColorData { illuminant: [21, 0], color_matrix: [Some(swap), None], ..Default::default() },
         };
         assert_ne!(

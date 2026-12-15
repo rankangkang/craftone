@@ -43,7 +43,7 @@ fn install_runtime_for_host(ctx: &egui::Context, mut shell: ShellInfo, native_me
     ctx.add_plugin(crate::panels::scroll_focus::FocusWalkKeys);
     match craft::ui::install(ctx, spec) {
         Ok(()) | Err(craft::ui::InstallError::AlreadyInstalled) => Ok(()),
-        Err(error) => Err(format!("Cannot install the LightCraft UI runtime: {error}")),
+        Err(error) => Err(format!("Cannot install the Craftone UI runtime: {error}")),
     }
 }
 
@@ -54,7 +54,7 @@ impl LightcraftApp {
         // A host that cannot install the runtime cannot draw the app at all; `assert!` reports it,
         // since the crate denies `expect` and `panic!`.
         let installed = self.try_install_framework(ctx);
-        assert!(installed.is_ok(), "LightCraft requires the UI runtime before the first pass: {installed:?}");
+        assert!(installed.is_ok(), "Craftone requires the UI runtime before the first pass: {installed:?}");
     }
 
     /// A host must not report successful startup with an unsensed SDK shell or About dialog.
@@ -686,7 +686,7 @@ impl LightcraftApp {
                 let t = self.tick_now();
                 self.ui.toast = Some((
                     crate::i18n::tr_format!(
-                        "{n} change{} saved in memory but not written to disk: {e} — LightCraft will retry",
+                        "{n} change{} saved in memory but not written to disk: {e} — Craftone will retry",
                         if n == 1 { "" } else { "s" },
                         n = n,
                         e = e

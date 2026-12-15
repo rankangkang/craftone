@@ -277,7 +277,7 @@ mod tests {
 
     #[test]
     fn app_icon_changes_retest_both_hosts_and_the_update_prompt() {
-        let users: Vec<_> = embedders("assets/app-icon/hicolor/128x128/apps/ai.storyteller.lightcraft.png").collect();
+        let users: Vec<_> = embedders("assets/app-icon/hicolor/128x128/apps/io.github.rankangkang.craftone.png").collect();
         assert_eq!(users, ["lightcraft", "lightcraft-ui-egui"]);
     }
 

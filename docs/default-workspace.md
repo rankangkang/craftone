@@ -1,6 +1,6 @@
 # Library and Develop
 
-LightCraft opens a new library in a photo grid. The title bar identifies the library and switches between Library and Develop. Export stays at the right. Import is fixed below the Library shelf and moves into the title bar when the shelf is hidden. The sidebar button shows or hides the shelf for the current workspace. On platforms without native menus the menu button gives access to the full menu bar.
+Craftone opens a new library in a photo grid. The title bar identifies the library and switches between Library and Develop. Export stays at the right. Import is fixed below the Library shelf and moves into the title bar when the shelf is hidden. The sidebar button shows or hides the shelf for the current workspace. On platforms without native menus the menu button gives access to the full menu bar.
 
 ## Review a shoot
 

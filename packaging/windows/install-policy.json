@@ -1,7 +1,7 @@
 {
-  "id": "lightcraft",
-  "name": "LightCraft",
-  "upgradeCode": "229BB552-5EFD-479A-BA86-8CB6D926390C",
+  "id": "craftone",
+  "name": "Craftone",
+  "upgradeCode": "8D0DB7FB-4296-4720-9D21-554C84C563A6",
   "sources": [
     "lightcraft.wxs"
   ],
@@ -14,19 +14,19 @@
   "payloads": [
     "FONT-LICENCES.txt",
     "NOTICE",
-    "lightcraft-cli.exe",
-    "lightcraft.exe"
+    "craftone-cli.exe",
+    "craftone.exe"
   ],
   "registry": [
     [
       "-1",
-      "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\lightcraft.exe",
+      "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\craftone.exe",
       "",
       "[#LightcraftExe]"
     ],
     [
       "-1",
-      "Software\\LightCraft",
+      "Software\\Craftone",
       "InstallFolder",
       "[INSTALLFOLDER]"
     ]

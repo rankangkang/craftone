@@ -57,4 +57,4 @@ foreach ($f in $Files + "model.safetensors") {
     Move-Item -Force $part $final
 }
 Test-Install
-Write-Host "Restart LightCraft; Object and Describe in the Masking panel now use it."
+Write-Host "Restart Craftone; Object and Describe in the Masking panel now use it."

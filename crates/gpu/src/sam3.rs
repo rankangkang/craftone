@@ -155,7 +155,7 @@ fn dev() -> Result<&'static Dev, String> {
     // creating the device is GPU work too: not once the process is ending (issue #620)
     let _work = match DEV.get() {
         Some(_) => None,
-        None => Some(crate::exit::enter().ok_or("LightCraft is closing")?),
+        None => Some(crate::exit::enter().ok_or("Craftone is closing")?),
     };
     DEV.get_or_init(create_device).as_ref().map_err(|e| e.clone())
 }
@@ -988,7 +988,7 @@ const NO_MEMORY: &str = "not enough GPU memory for the SAM 3 backbone";
 /// [`backbone`] with the linear layers' weights stored in `precision`.
 pub fn load(weights: &WeightReader, precision: Precision) -> Result<Sam3Gpu, String> {
     let dev = dev()?;
-    let Some(_work) = crate::exit::enter() else { return Err("LightCraft is closing".into()) };
+    let Some(_work) = crate::exit::enter() else { return Err("Craftone is closing".into()) };
     guarded("the SAM 3 backbone", || build(dev, weights, precision))
 }
 
@@ -1107,7 +1107,7 @@ impl Sam3Gpu {
         if pixels.len() != 3 * IMAGE * IMAGE {
             return Err(format!("{} pixel values, expected 3 × {IMAGE} × {IMAGE}", pixels.len()));
         }
-        let Some(_work) = crate::exit::enter() else { return Err("LightCraft is closing".into()) };
+        let Some(_work) = crate::exit::enter() else { return Err("Craftone is closing".into()) };
         let work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         self.dev.queue.write_buffer(&work.pixels, 0, bytemuck::cast_slice(pixels));
         let out = self.recorded.run("the SAM 3 backbone", self.dev, &work.out, &work.staging, TOKENS * HIDDEN)?;
@@ -1146,7 +1146,7 @@ impl BackboneAccel for Sam3Gpu {
         if let Some(why) = crate::switched_off() {
             return Err(why);
         }
-        let Some(_work) = crate::exit::enter() else { return Err("LightCraft is closing".into()) };
+        let Some(_work) = crate::exit::enter() else { return Err("Craftone is closing".into()) };
         guarded("the SAM 3 DETR encoder", || self.detr.run(self.dev, image, pos, text, valid))
     }
 
@@ -1165,7 +1165,7 @@ impl BackboneAccel for Sam3Gpu {
         if let Some(why) = crate::switched_off() {
             return Err(why);
         }
-        let Some(_work) = crate::exit::enter() else { return Err("LightCraft is closing".into()) };
+        let Some(_work) = crate::exit::enter() else { return Err("Craftone is closing".into()) };
         guarded("the SAM 3 mask decoder", || self.masks.run(self.dev, memory, text, valid, levels, rows, bias))
     }
 

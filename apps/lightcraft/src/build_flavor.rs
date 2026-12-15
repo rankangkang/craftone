@@ -48,7 +48,7 @@ mod tests {
     #[test]
     fn stable_flavor_rejects_nightly_launch_flags() {
         let spec = crate::profile_root::app_profile_spec();
-        let root = if cfg!(windows) { r"C:\NightlyData\profiles\lightcraft" } else { "/nightly-data/profiles/lightcraft" };
+        let root = if cfg!(windows) { r"C:\NightlyData\profiles\craftone" } else { "/nightly-data/profiles/craftone" };
         let argv = ["--launch-profile", craft_nightly::NIGHTLY_V1_CONTRACT, "--profile-root", root, "--"].map(OsString::from);
         let result = parse_startup(BuildFlavor::Stable, &spec, argv, &StartupOptions::new());
         assert!(matches!(result, Err(ProfileError::NightlyFlagsInStableBuild)));

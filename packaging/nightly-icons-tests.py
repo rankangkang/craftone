@@ -51,13 +51,14 @@ class Recolour(unittest.TestCase):
             blend = tuple(round(t * ICONS.INK[i] + (1 - t) * ICONS.PAPER[i]) for i in range(3))
             self.assertEqual(ICONS.background_weight(blend), 0.0, blend)
 
-    def test_a_field_and_paper_blend_keeps_its_paper_and_loses_the_old_field(self):
-        blend = tuple(round(0.5 * ICONS.BACKGROUND[i] + 0.5 * ICONS.PAPER[i]) for i in range(3))
+    def test_a_field_and_ink_blend_and_the_amber_lamp(self):
+        blend = tuple(round(0.5 * ICONS.BACKGROUND[i] + 0.5 * ICONS.INK[i]) for i in range(3))
+        self.assertEqual(ICONS.background_weight((255, 155, 36)), 0.0)
         self.assertAlmostEqual(ICONS.background_weight(blend), 0.5, delta=0.02)
 
     @unittest.skipUnless((ASSETS / "lightcraft-nightly.png").exists(), "the Nightly icons are not derived yet")
     def test_the_committed_png_changes_only_the_field_and_keeps_alpha(self):
-        width, height, stable = pixels(ASSETS / "hicolor/256x256/apps/ai.storyteller.lightcraft.png")
+        width, height, stable = pixels(ASSETS / "hicolor/256x256/apps/io.github.rankangkang.craftone.png")
         derived_width, derived_height, nightly = pixels(ASSETS / "lightcraft-nightly.png")
         self.assertEqual((width, height), (derived_width, derived_height))
         for i in range(0, len(stable), 4):

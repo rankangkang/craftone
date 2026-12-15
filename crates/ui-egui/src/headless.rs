@@ -2,7 +2,7 @@
 //! the CPU ([`crate::softpaint`]) — no window, no GPU, no compositor.
 //!
 //! Two users:
-//! - [`Headless`]: a complete windowless app session (`lightcraft-cli snapshot`, tests). It plays
+//! - [`Headless`]: a complete windowless app session (`craftone-cli snapshot`, tests). It plays
 //!   the role eframe plays for the desktop app: builds [`egui::RawInput`], runs `logic` + `ui`,
 //!   keeps a CPU mirror of the textures, executes viewport commands (`Screenshot` is answered with
 //!   a CPU-rendered frame, `InnerSize` resizes, `Close` quits). Control-protocol requests go
@@ -299,7 +299,7 @@ pub struct Headless {
 /// procedural pixels and the render pipeline several times slower, and CI runs four such tests
 /// per 4-CPU runner: settles that take seconds natively come near two minutes there. Native runs
 /// keep their timeouts exactly. Test builds only, so the timeout a caller passes to a real host
-/// (`ui.settle {timeoutMs}` in `lightcraft-cli snapshot`) is never stretched.
+/// (`ui.settle {timeoutMs}` in `craftone-cli snapshot`) is never stretched.
 #[cfg(test)]
 pub(crate) const COVERAGE_SLOWDOWN: u32 = 5;
 
@@ -323,7 +323,7 @@ pub(crate) fn coverage_run() -> bool {
     std::env::var_os("LLVM_PROFILE_FILE").is_some()
 }
 
-/// A headless run (`lightcraft-cli snapshot`, tests) is a one-shot process: however it ends, it
+/// A headless run (`craftone-cli snapshot`, tests) is a one-shot process: however it ends, it
 /// first waits for an Apple Photos import its script left running (`export.addToPhotos {wait:
 /// false}`), bounded, so it never abandons osascript or the import's result.
 impl Drop for Headless {

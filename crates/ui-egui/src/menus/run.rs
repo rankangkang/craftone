@@ -2081,8 +2081,8 @@ fn ui_commands_11(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
             let path = match p.get("path").and_then(Value::as_str) {
                 Some(x) => Some(x.to_string()),
                 None => {
-                    let name = format!("{}.lcpreset", group.as_deref().unwrap_or("LightCraft Presets"));
-                    let req = PickRequest::save(crate::i18n::tr("Export Presets"), crate::i18n::tr("LightCraft Preset"), &["lcpreset"], name.clone());
+                    let name = format!("{}.lcpreset", group.as_deref().unwrap_or("Craftone Presets"));
+                    let req = PickRequest::save(crate::i18n::tr("Export Presets"), crate::i18n::tr("Craftone Preset"), &["lcpreset"], name.clone());
                     match crate::pick::ask(app, id, p, "path", req, |s| s.save_preset_file.as_mut().map(|f| f(&name).into_iter().collect())) {
                         Picked::Now(v) => v.into_iter().next(),
                         Picked::Later => return Some(Ok(Value::Null)),
@@ -2119,7 +2119,7 @@ fn ui_commands_12(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
         "app.showInFolders" => show_in_folders(app, p.get("id").and_then(Value::as_u64).map(lightcraft_catalog::PhotoId)),
         "app.openLogFolder" => open_log_folder(app),
         "app.discord" | "app.website" | "app.github" | "app.artcraft" | "app.help" | "app.feedback" => {
-            let url = crate::links::url_of(id).unwrap_or(crate::links::WEBSITE);
+            let url = crate::links::url_of(id).unwrap_or(crate::links::GITHUB);
             crate::links::open(app, url)
         }
         "app.exportPrevious" => match app.session.last_export.clone() {
@@ -2353,6 +2353,7 @@ fn app_system_info_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, 
     let mb = |b: u64| format!("{:.0} MB", b as f64 / (1u64 << 20) as f64);
     let mut rows = vec![
         ("Version".to_string(), crate::channel::display_version()),
+        ("Upstream".to_string(), format!("LightCraft {}", lightcraft_engine::UPSTREAM_VERSION)),
         ("System".to_string(), format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH)),
         ("CPU threads".to_string(), std::thread::available_parallelism().map(|n| n.get().to_string()).unwrap_or_else(|_| "?".into())),
         (
@@ -2874,12 +2875,8 @@ fn file_export_mask_effects_command(app: &mut LightcraftApp, ctx: &egui::Context
         Some(x) => Some(x.to_string()),
         None => {
             let name = format!("{}.lceffect", p.get("group").and_then(Value::as_str).unwrap_or("Effect Presets"));
-            let req = PickRequest::save(
-                crate::i18n::tr("Export Effect Presets"),
-                crate::i18n::tr("LightCraft Effect Presets"),
-                &["lceffect"],
-                name.clone(),
-            );
+            let req =
+                PickRequest::save(crate::i18n::tr("Export Effect Presets"), crate::i18n::tr("Craftone Effect Presets"), &["lceffect"], name.clone());
             match crate::pick::ask(app, id, p, "path", req, |s| s.save_preset_file.as_mut().map(|f| f(&name).into_iter().collect())) {
                 Picked::Now(v) => v.into_iter().next(),
                 Picked::Later => return Ok(Value::Null),

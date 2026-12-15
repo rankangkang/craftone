@@ -1,0 +1,32 @@
+{
+  "brand": "craftone",
+  "wordmark_spec": {
+    "terminals": "1A flat butt (0px)",
+    "flow": "2A single-stroke",
+    "round_glyphs": "P2 strict true circle r=90 (c, a, o, e)",
+    "ft_alignment": "equal ascender ceiling y=169.0, 34px crossbar gap",
+    "o_split": "3A 45deg parallel straight-cut (cut_w=24px) + amber core (r=34)"
+  },
+  "hero_banner": {
+    "layout": "H1 alpine sunrise (5-layer engraved ridges + rising 45deg dial sun + exposure ruler)",
+    "footer_left": "RAW DARKROOM & LIBRARY",
+    "footer_right": "LOCAL · NON-DESTRUCTIVE",
+    "dimensions": "1600x700 (SVG) / 3200x1400 (2x PNG)"
+  },
+  "themes": {
+    "graphite_dark": {
+      "bg": "#232424",
+      "ink": "#E8E6E0",
+      "ink2": "#B3B2AC",
+      "mid": "#7B7D79",
+      "lamp": "#FF9B24"
+    },
+    "pure_white_light": {
+      "bg": "#FFFFFF",
+      "ink": "#1B1C1B",
+      "ink2": "#585A57",
+      "mid": "#90928E",
+      "lamp": "#FF8C00"
+    }
+  }
+}

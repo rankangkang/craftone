@@ -176,7 +176,7 @@ impl Backend for Headless {
             }
             "app.export" => self.export(&p),
             m if needs_window(m) => {
-                Err(format!("`{m}` needs the desktop app: start `lightcraft --control 7980` and run the MCP server with `--connect`"))
+                Err(format!("`{m}` needs the desktop app: start `craftone --control 7980` and run the MCP server with `--connect`"))
             }
             other => Err(format!("unknown method `{other}`")),
         }

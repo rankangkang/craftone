@@ -170,6 +170,29 @@ pub(super) fn tool_key(app: &mut LightcraftApp, ui: &mut Ui, id: &str, label: &s
     }
 }
 
+/// Cache the approved artwork per theme and egui context. No file access in the frame loop.
+fn wordmark(ui: &mut Ui) {
+    let dark = ui.visuals().dark_mode;
+    let id = egui::Id::unique(("craftone.wordmark", dark));
+    let texture = ui.ctx().data(|data| data.get_temp::<egui::TextureHandle>(id)).or_else(|| {
+        let bytes: &[u8] = if dark {
+            include_bytes!("../../../../docs/brand/craftone-wordmark-graphite.png")
+        } else {
+            include_bytes!("../../../../docs/brand/craftone-wordmark-white.png")
+        };
+        let image = lightcraft_codecs::decode_thumbnail(bytes, 360).ok()?.image;
+        let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], image.data.as_flattened());
+        let texture = ui.ctx().load_texture("Craftone", pixels, egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|data| data.insert_temp(id, texture.clone()));
+        Some(texture)
+    });
+    if let Some(texture) = texture {
+        ui.add(egui::Image::new((texture.id(), vec2(80., 17.))).alt_text("Craftone"));
+    } else {
+        ui.label(crate::channel::APP_NAME);
+    }
+}
+
 pub(crate) fn title(app: &mut LightcraftApp, ui: &mut Ui, mode: Mode) {
     let t = Tokens::get(ui.ctx());
     let rect = ui.max_rect();
@@ -210,6 +233,9 @@ pub(crate) fn title(app: &mut LightcraftApp, ui: &mut Ui, mode: Mode) {
         });
     } else {
         crate::menubar::show_in_window(app, &mut ui, 50.);
+    }
+    if ui.available_width() > 270. && app.session.unsaved().is_none() {
+        wordmark(&mut ui);
     }
     if mode == Mode::Library {
         let (divider, _) = ui.allocate_exact_size(vec2(1., 15.), egui::Sense::hover());
@@ -272,7 +298,7 @@ fn more(app: &mut LightcraftApp, ui: &mut Ui) {
         ("panel.activity", "Activity"),
         ("app.settings", "Settings"),
         ("app.shortcuts", "Keyboard shortcuts"),
-        ("app.about", "About LightCraft"),
+        ("app.about", "About Craftone"),
     ] {
         if ui.button(i18n::tr(name)).clicked() {
             execute(app, ui, id);

@@ -1,12 +1,12 @@
 //! Agents in the open window. While the ArtCraft Launcher's switch (Settings › AI agents) lets agents
 //! use LightCraft, the app serves its control channel on loopback for them, with a token kept in its
-//! settings folder, and publishes where in `agent-connection.json` beside it; `lightcraft-cli mcp`
+//! settings folder, and publishes where in `agent-connection.json` beside it; `craftone-cli mcp`
 //! reads that file on every tool call. When the switch turns off, the server stops and the file goes,
 //! without a restart. The link, the switch and the Settings page are the framework's
 //! (`craft::automation::agents`, `craft::automation::ui::agents`); LightCraft runs the requests
 //! through its own control methods ([`crate::control::handle`]), the same as `--control`.
 //!
-//! `lightcraft --control` manages its own server for the whole run instead; Settings › AI Agents
+//! `craftone --control` manages its own server for the whole run instead; Settings › AI Agents
 //! then says the launch options manage the connection.
 
 use std::path::PathBuf;
@@ -46,7 +46,7 @@ impl Agents {
         Agents { link: Some(link), switch: Some(switch), settings_dir, settings, ..Agents::default() }
     }
 
-    /// `lightcraft --control <port>` serves the control channel for the whole run: no agent link.
+    /// `craftone --control <port>` serves the control channel for the whole run: no agent link.
     pub fn managed_by_launch(port: u16, switch: AgentSwitch, settings_dir: Option<PathBuf>) -> Self {
         let settings = settings_dir.as_deref().map(agent_settings::load).unwrap_or_default();
         Agents { switch: Some(switch), launch_flags: Some(port), settings_dir, settings, ..Agents::default() }
@@ -78,14 +78,14 @@ impl Agents {
         &self.settings
     }
 
-    /// Settings › AI Agents changed: save the settings for `lightcraft-cli mcp` too. The next
+    /// Settings › AI Agents changed: save the settings for `craftone-cli mcp` too. The next
     /// [`Self::sync`] applies them (another port). A save that fails changes nothing, so the app and
     /// the CLI never disagree. No command reaches this, so an agent can't change its own folders or
     /// port.
     pub fn set_settings(&mut self, settings: AgentSettings) -> Result<(), String> {
         match &self.settings_dir {
             Some(dir) => agent_settings::save(dir, &settings).map_err(|e| format!("couldn't save the agent settings: {e}"))?,
-            None => return Err("couldn't save the agent settings: LightCraft has no settings folder".to_string()),
+            None => return Err("couldn't save the agent settings: Craftone has no settings folder".to_string()),
         }
         self.settings = settings;
         Ok(())
@@ -154,7 +154,7 @@ mod tests {
         let _one = one_link_at_a_time();
         let dir = temp("switch");
         let ctx = egui::Context::default();
-        let link = AgentLink::new(Some(dir.clone()), "LightCraft test");
+        let link = AgentLink::new(Some(dir.clone()), "Craftone test");
         let mut agents = Agents::new(link, AgentSwitch::fixed(true, true), Some(dir.clone()));
         assert!(agents.sync(&ctx).is_empty());
         let port = agents.status().port.unwrap_or_else(|| panic!("listening while the switch allows: {:?}", agents.status()));
@@ -190,7 +190,7 @@ mod tests {
         let _one = one_link_at_a_time();
         let dir = temp("token");
         let ctx = egui::Context::default();
-        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "LightCraft test"), AgentSwitch::fixed(true, true), Some(dir.clone()));
+        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "Craftone test"), AgentSwitch::fixed(true, true), Some(dir.clone()));
         agents.sync(&ctx);
         let port = agents.status().port.unwrap_or_else(|| panic!("listening while the switch allows: {:?}", agents.status()));
         let wrong = "0".repeat(64);
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn without_the_flag_nothing_listens() {
         let dir = temp("no-flag");
-        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "LightCraft test"), AgentSwitch::fixed(false, true), Some(dir.clone()));
+        let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "Craftone test"), AgentSwitch::fixed(false, true), Some(dir.clone()));
         agents.sync(&egui::Context::default());
         assert_eq!(agents.status().port, None);
         assert!(read_connection(&dir).unwrap().is_none());

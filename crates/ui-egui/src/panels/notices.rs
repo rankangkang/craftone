@@ -68,8 +68,7 @@ pub fn gpu_notice(reason: Option<&str>, enabled: bool) -> Option<String> {
         return None;
     }
     let mut text =
-        crate::i18n::tr("No graphics processor found: LightCraft renders on the CPU, which is much slower. Details in Help → System Info.")
-            .to_string();
+        crate::i18n::tr("No graphics processor found: Craftone renders on the CPU, which is much slower. Details in Help → System Info.").to_string();
     if cfg!(target_os = "linux") {
         text.push(' ');
         text.push_str(crate::i18n::tr("On NixOS, start it from `nix develop`."));
@@ -691,7 +690,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
         let buttons = [("noticeOk", "OK", Choice::Ok)];
         let (title, text) = if let Some(files) = app.session.library.as_ref().and_then(|lib| lib.upgrade_files_for(&text)) {
             let message = crate::i18n::tr_format!(
-                "This library has been upgraded. Earlier versions of LightCraft can no longer open it.\n\nKeep the following files in the library folder if you might need to go back.\n{files}\n\nSee “Going back to an older version” in docs/catalog-persistence.md.",
+                "This library has been upgraded. Earlier versions of Craftone can no longer open it.\n\nKeep the following files in the library folder if you might need to go back.\n{files}\n\nSee “Going back to an older version” in docs/catalog-persistence.md.",
                 files = files.join("\n")
             );
             ("Library upgraded", message)

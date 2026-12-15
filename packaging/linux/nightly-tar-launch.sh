@@ -4,9 +4,9 @@
 set -eu
 dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 readonly dir
-target="$dir/lightcraft-bin"
+target="$dir/craftone-bin"
 readonly target
-profile_root="${XDG_DATA_HOME:-$HOME/.local/share}/ai.storyteller.lightcraft.nightly"
+profile_root="${XDG_DATA_HOME:-$HOME/.local/share}/io.github.rankangkang.craftone.nightly"
 readonly profile_root
 case "${1-}" in
   # The ArtCraft Launcher passes its own profile and per-install root; the app validates the pair.

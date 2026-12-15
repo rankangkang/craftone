@@ -154,7 +154,7 @@ pub fn write_dng_with_size(raw: &RawImage, opts: &DngWriteOptions) -> Result<(Ve
         model: raw.metadata.model.as_deref(),
         unique_model: None,
         cinema: &cinema,
-        unknown_camera_model: Some("LightCraft"),
+        unknown_camera_model: Some("Craftone"),
     };
     let compression = match opts.compression {
         DngCompression::Uncompressed | DngCompression::LossyJpeg { .. } => craft_raw::DngCompression::Uncompressed,

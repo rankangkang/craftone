@@ -37,7 +37,7 @@ nightly_compile_gui() {
   # Signing material never reaches compilation (the Windows -CheckBuildEnvironment rule).
   nightly_refuse_signing_env
   (cd "$ROOT" && LIGHTCRAFT_OVERRIDE_VERSION="$VERSION" cargo build --release --locked -p lightcraft --features heif --target "$NIGHTLY_RUST_TARGET")
-  NIGHTLY_GUI="$CARGO_TARGET_DIR/$NIGHTLY_RUST_TARGET/release/lightcraft"
+  NIGHTLY_GUI="$CARGO_TARGET_DIR/$NIGHTLY_RUST_TARGET/release/craftone"
   [[ -f "$NIGHTLY_GUI" && ! -L "$NIGHTLY_GUI" ]] || nightly_die 'the owned GUI build did not produce a regular executable'
   [[ "$(git -C "$ROOT" rev-parse HEAD)" == "$LIGHTCRAFT_BUILD_SHA" && -z "$(git -C "$ROOT" status --porcelain)" ]] || nightly_die 'source changed during the build'
 }
@@ -49,7 +49,7 @@ nightly_build_gui() {
   # version string makes it (apps/lightcraft/src/build_flavor.rs). Both query forms are answered by
   # prepare_launch before any profile or window work, so neither may need a profile on disk.
   actual="$("$NIGHTLY_GUI" --version)" || nightly_die 'side-effect-free nightly version verification failed'
-  [[ "$actual" == "LightCraft $VERSION (nightly-v1)" ]] || nightly_die 'the built version/flavor is not the prepared identity'
+  [[ "$actual" == "Craftone $VERSION (nightly-v1) · fork of LightCraft 0.23.0" ]] || nightly_die 'the built version/flavor is not the prepared identity'
   launcher="$("$NIGHTLY_GUI" --launch-profile nightly-v1 --profile-root "$NIGHTLY_WORK/profile-query" --version)" \
     || nightly_die 'the Launcher profile version query failed'
   [[ "$launcher" == "$actual" ]] || nightly_die 'the Launcher profile query differs from the plain version query'

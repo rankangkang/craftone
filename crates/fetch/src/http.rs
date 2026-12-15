@@ -493,7 +493,7 @@ pub fn get(url: &Url, headers: &[(&str, String)], limits: &Limits) -> Result<Res
     }
     let mut req = format!("GET {} HTTP/1.1\r\nHost: {}\r\n", url.path, url.host_header());
     if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
-        req.push_str(&format!("User-Agent: LightCraft/{}\r\n", env!("CARGO_PKG_VERSION")));
+        req.push_str(&format!("User-Agent: Craftone/{}\r\n", env!("CARGO_PKG_VERSION")));
     }
     req.push_str("Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
     for (k, v) in headers {

@@ -67,7 +67,7 @@ pub(crate) fn download(app: &mut LightcraftApp, dir: &std::path::Path, mirrors: 
 
 /// Settings' Download Lens Database: into the app's own folder, from the usual mirrors.
 pub fn download_default(app: &mut LightcraftApp) -> Result<(), String> {
-    let dir = lensfun_download::default_dir().ok_or("this computer has no folder for LightCraft's data")?;
+    let dir = lensfun_download::default_dir().ok_or("this computer has no folder for Craftone's data")?;
     download(app, &dir, lensfun_download::mirrors())
 }
 
@@ -78,7 +78,7 @@ pub fn offer(ui: &mut egui::Ui) {
     ui.add_space(4.0);
     ui.add(
         egui::Label::new(crate::i18n::tr_format!(
-            "LightCraft can correct distortion and vignetting for many lenses using the open lens database (lensfun, about {size} MB).",
+            "Craftone can correct distortion and vignetting for many lenses using the open lens database (lensfun, about {size} MB).",
             size = lensfun_download::download_megabytes()
         ))
         .wrap(),
@@ -201,12 +201,12 @@ pub fn readout(app: &LightcraftApp, p: &lightcraft_catalog::Photo) -> String {
                     crate::i18n::tr("Lens profiles apply to raw files only. Any correction the camera made is already in this image.").to_string()
                 }
                 Some(NoProfile::PreviewOnly) => {
-                    crate::i18n::tr("Lens profiles apply to raws LightCraft develops. This one is shown from its embedded preview.").to_string()
+                    crate::i18n::tr("Lens profiles apply to raws Craftone develops. This one is shown from its embedded preview.").to_string()
                 }
                 Some(NoProfile::Video) => crate::i18n::tr("Lens profiles apply to photos only.").to_string(),
                 _ if app.session.lensfun.running() => crate::i18n::tr("Downloading the lens database…").to_string(),
                 _ if matches!(app.session.lensfun.state(), lensfun_download::State::Failed(_)) && lens_profiles::database().is_none() => {
-                    crate::i18n::tr("The lens database could not be downloaded. LightCraft tries again the next time it starts.").to_string()
+                    crate::i18n::tr("The lens database could not be downloaded. Craftone tries again the next time it starts.").to_string()
                 }
                 Some(NoProfile::NoLens) => crate::i18n::tr("This file names no lens.").to_string(),
                 Some(NoProfile::NotFound(lens)) => crate::i18n::tr_format!("No lens profile found for {}.", lens),
@@ -283,7 +283,7 @@ mod tests {
         }
         assert!(matches!(app.session.lensfun.state(), lightcraft_engine::lensfun_download::State::Failed(_)), "{:?}", app.session.lensfun.state());
         if lightcraft_engine::lens_profiles::database().is_none() {
-            assert_eq!(super::readout(&app, &p), "The lens database could not be downloaded. LightCraft tries again the next time it starts.");
+            assert_eq!(super::readout(&app, &p), "The lens database could not be downloaded. Craftone tries again the next time it starts.");
         }
         let _ = std::fs::remove_dir_all(&root);
     }

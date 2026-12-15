@@ -27,16 +27,16 @@ if [[ "$photos" == 1 ]]; then
   profile="$ROOT/plan/acceptance/review"
   [[ -f "$profile/Review.lclib/catalog.snap" ]] || fail "Review library unavailable."
   location="$DIST/try"
-  bundle_id=ai.storyteller.lightcraft.review.shelf
+  bundle_id=io.github.rankangkang.craftone.review.shelf
 else
   temp="$(getconf DARWIN_USER_TEMP_DIR)"
   [[ -n "$temp" && -d "$temp" && -O "$temp" ]] || fail "User temporary directory unavailable."
-  location="${temp%/}/lightcraft-workspace-demo"
+  location="${temp%/}/craftone-workspace-demo"
   [[ ! -L "$location" ]] || fail "Refusing to use a symlink for the demo."
   profile="$location/profile"
-  bundle_id=ai.storyteller.lightcraft.review.demo
+  bundle_id=io.github.rankangkang.craftone.review.demo
 fi
-dest="$location/LightCraft.app"
+dest="$location/Craftone.app"
 mkdir -p "$location" "$profile/config"
 lock="$location/.update-lock"
 mkdir "$lock" 2>/dev/null || fail "Another review build is in progress or the update lock remains."
@@ -63,10 +63,10 @@ if [[ -e "$dest" ]]; then
   fi
 fi
 
-app="$stage/LightCraft.app"
+app="$stage/Craftone.app"
 plist="$app/Contents/Info.plist"
 if [[ "$from_package" == 1 ]]; then
-  source_app="$DIST/installed/LightCraft.app"
+  source_app="$DIST/installed/Craftone.app"
   codesign --verify --strict --deep "$source_app"
   ditto "$source_app" "$app"
 else
@@ -75,8 +75,8 @@ else
   target="$arch-apple-darwin"
   cargo build --release --locked -p lightcraft --features lightcraft/heif --target "$target"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
-  cp "$CARGO_TARGET_DIR/$target/release/lightcraft" "$app/Contents/MacOS/LightCraft"
-  cp assets/app-icon/lightcraft.icns "$app/Contents/Resources/LightCraft.icns"
+  cp "$CARGO_TARGET_DIR/$target/release/craftone" "$app/Contents/MacOS/Craftone"
+  cp assets/app-icon/lightcraft.icns "$app/Contents/Resources/Craftone.icns"
   copy_docs "$app/Contents/Resources/Licenses"
   printf 'APPL????' >"$app/Contents/PkgInfo"
   sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/${VERSION%%-*}/g" \

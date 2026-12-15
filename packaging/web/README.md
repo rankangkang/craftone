@@ -1,4 +1,4 @@
-# Hosting LightCraft for the web
+# Hosting Craftone for the web
 
 > **Experimental.** The browser version keeps its library (catalog and imported photos) in the
 > browser's own storage for the site. Browsers may clear that storage (site data cleared,
@@ -6,8 +6,8 @@
 > keep their original photos elsewhere and to use **File ▸ Back Up Library…**. See
 > `docs/web.md` in the source for details.
 
-`lightcraft-web-<version>.zip` (from the GitHub release, or `packaging/web/package.sh`) holds a
-static site in `lightcraft-web-<version>/`:
+`craftone-web-<version>.zip` (from the GitHub release, or `packaging/web/package.sh`) holds a
+static site in `craftone-web-<version>/`:
 
 | File | What it is |
 |---|---|
@@ -25,7 +25,7 @@ There is no server-side code. Upload the folder's contents anywhere that serves 
 ## Any path works
 
 All URLs in `index.html` are relative, so the site works at a domain root
-(`https://example.com/`), under a prefix (`https://example.com/tools/lightcraft/`) and from a
+(`https://example.com/`), under a prefix (`https://example.com/tools/craftone/`) and from a
 CDN bucket.
 
 ## Required server settings
@@ -52,7 +52,7 @@ CDN bucket.
 nginx example:
 
 ```nginx
-location /lightcraft/ {
+location /craftone/ {
     types { application/wasm wasm; text/javascript js; text/html html; }
     gzip_static on;          # serves the .gz copies
     # brotli_static on;      # with ngx_brotli: serves the .br copies
@@ -75,8 +75,8 @@ One tab at a time can have the library open; a second tab shows a message instea
 
 ```html
 <iframe
-  src="https://example.com/lightcraft/"
-  title="LightCraft image editor"
+  src="https://example.com/craftone/"
+  title="Craftone image editor"
   style="width: 100%; height: 720px; border: 0;"
   allow="fullscreen; clipboard-read; clipboard-write"
   allowfullscreen>
@@ -97,7 +97,7 @@ One tab at a time can have the library open; a second tab shows a message instea
 
 ## Renderer and URL options
 
-LightCraft draws its UI with WebGL2 (eframe's `glow` backend) and renders photos on the CPU in
+Craftone draws its UI with WebGL2 (eframe's `glow` backend) and renders photos on the CPU in
 Web Workers. A browser without WebGL2 gets a message in place of the app. URL options, also on
 an iframe `src`:
 
@@ -105,5 +105,5 @@ an iframe `src`:
 |---|---|
 | `?workers=N` | Number of render workers (default: cores − 1, at most 4); `?workers=0` renders on the main thread |
 | `?store=idb` | Keep the library in IndexedDB instead of OPFS |
-| `?store=memory` | Throwaway library, including with `host=parent`; reloading loses photos and edits. See [browser storage and host messages](https://github.com/storytold/lightcraft/blob/main/docs/web.md). |
+| `?store=memory` | Throwaway library, including with `host=parent`; reloading loses photos and edits. See [browser storage and host messages](https://github.com/rankangkang/lightcraft/blob/main/docs/web.md). |
 | `?reset` | Delete the library stored in this browser (asks first) |

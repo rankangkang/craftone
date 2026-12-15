@@ -1,47 +1,39 @@
 {
-  "title": "LightCraft Nightly deep-background icons",
-  "author": "@skylartaylor",
-  "license": "MIT OR Apache-2.0",
+  "title": "Craftone Nightly icons",
+  "author": "Craftone project",
+  "license": "See docs/brand/LICENSE-brand.txt",
   "inputs": [
     {
-      "path": "assets/app-icon/hicolor/256x256/apps/ai.storyteller.lightcraft.png",
-      "sha256": "57e58898ea1a1012ebafe1472e2438db2f02886a0e022c6abf88bcb71b690fc3",
+      "path": "assets/app-icon/hicolor/256x256/apps/io.github.rankangkang.craftone.png",
+      "sha256": "4c661e4d3eceb30aa0c7a0a3d8bccb653876bbd9446b03ce90bd51e43d18735c",
       "purpose": "Windows/Linux full-bleed 256 px master"
     },
     {
       "path": "assets/app-icon/lightcraft-macos-512.png",
-      "sha256": "650dfc3a821e70e47d806e9eb4a4065de46bb518d78052708b4ed9722307151e",
+      "sha256": "bde0e2058db5d2661f1d4f51b75973f531b6c50b5743b75219739c7bd18d825e",
       "purpose": "padded macOS 512 px master; the 16/32/64 px icns slots are downsampled from it, never upscaled"
     },
     {
       "path": "assets/app-icon/lightcraft.ico",
-      "sha256": "ef198753b4eca2e252553890a345cba48884998d6515fc36a67fb441c583999b",
+      "sha256": "b7cd3c275e720bcea3f3436fdcdd78b534c542698e088fbe7af70f16bf5248dc",
       "purpose": "the nine committed full-bleed frames"
     },
     {
       "path": "assets/app-icon/lightcraft.icns",
-      "sha256": "73b594f33963d14ba8533cd9e5bf96fd8d37a1ac2a2cf78e81ba180235692f3b",
+      "sha256": "202a161f62281d0923137ee2bb161b9dbb41d8fbe593f32cfe91218a3f5ab509",
       "purpose": "the committed padded macOS frames"
     }
   ],
   "method": {
-    "kind": "original code-generated derivative of the project-owned icon",
-    "original_palette": {
-      "ink": "#0b0b0c",
-      "paper": "#efe9dc",
-      "background": "#f2a516"
-    },
-    "nightly_background": "#9a6610",
-    "transform": "Project every pixel onto the nearest two-colour segment of the drawing's exact palette (ink/paper, ink/background, paper/background), then move only the background share from the stable amber to the Nightly amber. Ink, paper, alpha and the macOS padding are unchanged; frames are packed at their own size and never upscaled. A frame downsampled from the padded master weights each channel by its pixel's alpha, so the transparent margin cannot darken the edge it borders. No crescent, letter or badge.",
-    "why_two_colours": "Solving ink, paper and background weights at once is numerically unstable for this palette: ink and paper are nearly collinear with the neutral axis, so a half-unit of rounding moves the ink/paper split by more than one. A real edge pixel is a blend of exactly two of the three colours.",
     "generator": "packaging/nightly-icons.py",
-    "generator_sha256": "dff74f2a243d205c1babb8ebfa2d528bb8696b13839215f5f824447b09bf89f8"
+    "generator_sha256": "c7b281287d00832813a34fd27c77814704dc215a9d860a201c66bff6736bc972",
+    "transform": "Shift graphite to cool graphite, preserving alpha and the amber lamp."
   },
   "outputs": {
-    "assets/app-icon/lightcraft-nightly.png": "b92530460f2fc49cb768fd8b12be957b5d1cbaf2f82e89b335bc64193283d4c3",
-    "assets/app-icon/lightcraft-nightly.ico": "69a0c3f003dbf74d7ecb29252c1fbae4ca594a2744ee67cdbb2f3a8c85db0304",
-    "assets/app-icon/lightcraft-nightly-1024.png": "caa27ef797c22e6a2a95928341a717c6c5784acd5c09ce5547cefcf482617ddb",
-    "assets/app-icon/lightcraft-nightly.icns": "e738bbb001f347459c7ef1994c2c38f42570992238ad4bcf6d041ec7335a3767"
+    "assets/app-icon/lightcraft-nightly.png": "b2beb90585a8da8e3f84e4a8f831e443c08c1bbdb61b47c9062a3c7a731d3219",
+    "assets/app-icon/lightcraft-nightly.ico": "c24d80d46a606feb3c862ff4c6466cf2ba9b3d359c9753ffc1d4187c823d17ca",
+    "assets/app-icon/lightcraft-nightly-1024.png": "04b181867df52da2a6cdf290c191d5ccc4fa0039651701286f94050b99460450",
+    "assets/app-icon/lightcraft-nightly.icns": "18488dae1bb1f4605c26c6687f36051b2996bcc12c4195f4b7c96d26ce43c9e1"
   },
   "ico_frame_sizes": [
     16,
@@ -67,5 +59,5 @@
     "ic14": 512,
     "ic10": 1024
   },
-  "validation": "packaging/nightly-icons-tests.py re-derives the committed bytes (--check) and pins that only the field share changes, that alpha and the padded margin are preserved, that a transparent block never darkens its visible colour, and that every container frame has its own size. The 16/32/64 px padded slots were regenerated with the alpha-weighted filter: only their anti-aliased edge colour moved (52/100/197 pixels, no alpha change); the other frames are byte-identical. Native Explorer/Finder qualification remains unrun."
+  "validation": "Run python3 packaging/nightly-icons-tests.py to check rendering and container sizes."
 }

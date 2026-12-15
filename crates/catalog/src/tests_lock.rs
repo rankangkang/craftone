@@ -27,21 +27,21 @@ fn temp_dir(tag: &str) -> PathBuf {
 fn second_opener_is_refused_until_the_first_lets_go() {
     let _serial = serial();
     let dir = temp_dir("twice");
-    let first = LibraryLock::acquire(&dir, "LightCraft").unwrap();
+    let first = LibraryLock::acquire(&dir, "Craftone").unwrap();
     assert!(first.held());
     let owner: LockOwner = serde_json::from_slice(&std::fs::read(dir.join(OWNER)).unwrap()).unwrap();
-    assert_eq!((owner.pid, owner.program.as_str()), (std::process::id(), "LightCraft"));
+    assert_eq!((owner.pid, owner.program.as_str()), (std::process::id(), "Craftone"));
 
-    let e = LibraryLock::acquire(&dir, "lightcraft-cli").unwrap_err();
+    let e = LibraryLock::acquire(&dir, "craftone-cli").unwrap_err();
     let LockError::InUse(Some(who)) = &e else { panic!("{e:?}") };
     assert_eq!(who.pid, std::process::id());
     let msg = e.to_string();
-    assert!(msg.contains("already open in LightCraft") && msg.contains(&format!("process {}", std::process::id())), "{msg}");
+    assert!(msg.contains("already open in Craftone") && msg.contains(&format!("process {}", std::process::id())), "{msg}");
 
     drop(first);
     assert!(!dir.join(OWNER).exists(), "the owner note goes with the lock");
     assert!(dir.join(LOCK).exists(), "the lock file itself may stay: only a held lock refuses");
-    let again = LibraryLock::acquire(&dir, "lightcraft-cli").unwrap();
+    let again = LibraryLock::acquire(&dir, "craftone-cli").unwrap();
     assert!(again.held());
     drop(again);
     let _ = std::fs::remove_dir_all(&dir);
@@ -53,8 +53,8 @@ fn leftover_lock_files_are_not_a_lock() {
     let _serial = serial();
     let dir = temp_dir("stale");
     std::fs::write(dir.join(LOCK), b"").unwrap();
-    std::fs::write(dir.join(OWNER), br#"{"pid":999999,"host":"elsewhere","program":"LightCraft","version":"0.2.0","since":1}"#).unwrap();
-    let l = LibraryLock::acquire(&dir, "LightCraft").unwrap();
+    std::fs::write(dir.join(OWNER), br#"{"pid":999999,"host":"elsewhere","program":"Craftone","version":"0.2.0","since":1}"#).unwrap();
+    let l = LibraryLock::acquire(&dir, "Craftone").unwrap();
     assert!(l.held());
     let owner: LockOwner = serde_json::from_slice(&std::fs::read(dir.join(OWNER)).unwrap()).unwrap();
     assert_eq!(owner.pid, std::process::id(), "the note now names this process");
@@ -73,7 +73,7 @@ fn a_link_at_the_owner_note_is_never_written_through() {
     let victim = dir.join("victim.txt");
     std::fs::write(&victim, b"keep").unwrap();
     std::os::unix::fs::symlink(&victim, dir.join(OWNER)).unwrap();
-    let l = LibraryLock::acquire(&dir, "LightCraft").unwrap();
+    let l = LibraryLock::acquire(&dir, "Craftone").unwrap();
     assert!(l.held());
     assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
     assert!(!std::fs::symlink_metadata(dir.join(OWNER)).unwrap().file_type().is_symlink(), "the link was replaced by the note");
@@ -90,9 +90,9 @@ fn a_link_at_the_owner_note_is_never_written_through() {
 #[test]
 fn every_lock_writes_a_note_of_its_own() {
     let notes: std::collections::HashSet<Vec<u8>> =
-        (0..2_000).map(|_| serde_json::to_vec_pretty(&LockOwner::this_process("LightCraft")).unwrap()).collect();
+        (0..2_000).map(|_| serde_json::to_vec_pretty(&LockOwner::this_process("Craftone")).unwrap()).collect();
     assert_eq!(notes.len(), 2_000, "one note for each lock");
-    let old: LockOwner = serde_json::from_slice(br#"{"pid":7,"host":"elsewhere","program":"LightCraft","version":"0.2.0","since":1}"#).unwrap();
+    let old: LockOwner = serde_json::from_slice(br#"{"pid":7,"host":"elsewhere","program":"Craftone","version":"0.2.0","since":1}"#).unwrap();
     assert!(old.pid == 7 && old.token.is_empty());
 }
 
@@ -104,8 +104,8 @@ fn every_lock_writes_a_note_of_its_own() {
 fn the_folder_of_another_lock_taken_in_the_same_second_is_not_the_folder_that_was_locked() {
     let _serial = serial();
     let (first_dir, second_dir) = (temp_dir("same-second-one"), temp_dir("same-second-two"));
-    let first = LibraryLock::acquire(&first_dir, "LightCraft").unwrap();
-    let second = LibraryLock::acquire(&second_dir, "LightCraft").unwrap();
+    let first = LibraryLock::acquire(&first_dir, "Craftone").unwrap();
+    let second = LibraryLock::acquire(&second_dir, "Craftone").unwrap();
     assert_ne!(first.note(), second.note(), "each lock wrote its own note");
 
     let away = first_dir.with_extension("away");
@@ -138,7 +138,7 @@ fn lock_held_by_another_process_is_released_when_it_dies() {
         assert!(std::time::Instant::now() < deadline, "child never locked");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let e = LibraryLock::acquire(&dir, "LightCraft").unwrap_err();
+    let e = LibraryLock::acquire(&dir, "Craftone").unwrap_err();
     let LockError::InUse(Some(who)) = &e else { panic!("{e:?}") };
     assert_eq!(who.pid, child.id());
     assert!(e.to_string().contains("on this computer") || who.host.is_empty(), "{e}");
@@ -146,7 +146,7 @@ fn lock_held_by_another_process_is_released_when_it_dies() {
     child.kill().unwrap(); // SIGKILL: no clean-up runs, like a crash
     child.wait().unwrap();
     assert!(dir.join(OWNER).exists(), "the crashed holder's note is left behind");
-    let l = LibraryLock::acquire(&dir, "LightCraft").expect("the OS released the dead process's lock");
+    let l = LibraryLock::acquire(&dir, "Craftone").expect("the OS released the dead process's lock");
     assert!(l.held());
     drop(l);
     let _ = std::fs::remove_dir_all(&dir);
@@ -158,7 +158,7 @@ fn lock_held_by_another_process_is_released_when_it_dies() {
 #[ignore = "helper process for lock_held_by_another_process_is_released_when_it_dies"]
 fn lock_holder_child() {
     let Some(dir) = std::env::var_os("LC_LOCK_CHILD_DIR") else { return };
-    let _l = LibraryLock::acquire(std::path::Path::new(&dir), "lightcraft-cli").unwrap();
+    let _l = LibraryLock::acquire(std::path::Path::new(&dir), "craftone-cli").unwrap();
     std::fs::write(std::path::Path::new(&dir).join("child-locked"), b"").unwrap();
     std::thread::sleep(std::time::Duration::from_secs(120));
 }
@@ -172,10 +172,10 @@ fn lock_holder_child() {
 #[test]
 fn the_library_is_free_once_dropped_even_if_a_child_holds_a_copy() {
     let dir = temp_dir("copy");
-    let first = LibraryLock::acquire(&dir, "LightCraft").unwrap();
+    let first = LibraryLock::acquire(&dir, "Craftone").unwrap();
     let copy = first.descriptor_copy().unwrap();
     drop(first);
-    let again = LibraryLock::acquire(&dir, "lightcraft-cli").expect("the library is free once its LibraryLock is dropped");
+    let again = LibraryLock::acquire(&dir, "craftone-cli").expect("the library is free once its LibraryLock is dropped");
     assert!(again.held());
     drop((again, copy));
     let _ = std::fs::remove_dir_all(&dir);
@@ -217,7 +217,7 @@ fn dropping_the_lock_frees_the_library_while_another_thread_spawns_processes() {
     let mut cycles = 0usize;
     let mut refused = Vec::new();
     while !enough(cycles) && t0.elapsed() < Duration::from_secs(60) {
-        match LibraryLock::acquire(&dir, "LightCraft") {
+        match LibraryLock::acquire(&dir, "Craftone") {
             Ok(l) => assert!(l.held()), // dropped here: the next cycle must get it back
             Err(e) => refused.push(format!("cycle {cycles}: {e:?}")),
         }
@@ -246,11 +246,11 @@ fn dropping_the_lock_keeps_the_owner_note_of_a_folder_that_replaced_the_locked_o
     let base = temp_dir("owner-replaced");
     let dir = base.join("lib");
     std::fs::create_dir(&dir).unwrap();
-    let lock = LibraryLock::acquire(&dir, "LightCraft").unwrap();
+    let lock = LibraryLock::acquire(&dir, "Craftone").unwrap();
     assert!(lock.held());
     std::fs::rename(&dir, base.join("lib.away")).unwrap();
     std::fs::create_dir(&dir).unwrap();
-    let theirs = br#"{"pid":999999,"host":"elsewhere","program":"LightCraft","version":"0.2.0","since":1}"#;
+    let theirs = br#"{"pid":999999,"host":"elsewhere","program":"Craftone","version":"0.2.0","since":1}"#;
     std::fs::write(dir.join(OWNER), theirs).unwrap();
     drop(lock);
     assert_eq!(std::fs::read(dir.join(OWNER)).ok().as_deref(), Some(&theirs[..]), "the note of the folder at the path now is theirs");
@@ -268,7 +268,7 @@ fn dropping_the_lock_removes_a_copy_of_its_note_from_the_folder_that_holds_it() 
     let base = temp_dir("owner-copied");
     let dir = base.join("lib");
     std::fs::create_dir(&dir).unwrap();
-    let lock = LibraryLock::acquire(&dir, "LightCraft").unwrap();
+    let lock = LibraryLock::acquire(&dir, "Craftone").unwrap();
     let note = std::fs::read(dir.join(OWNER)).unwrap();
     std::fs::rename(&dir, base.join("lib.away")).unwrap();
     std::fs::create_dir(&dir).unwrap();
@@ -285,7 +285,7 @@ fn dropping_the_lock_removes_a_copy_of_its_note_from_the_folder_that_holds_it() 
 fn the_lock_vouches_for_the_note_it_wrote_in_the_record_of_its_folder() {
     let _serial = serial();
     let dir = temp_dir("vouch");
-    let lock = LibraryLock::acquire(&dir, "LightCraft").unwrap();
+    let lock = LibraryLock::acquire(&dir, "Craftone").unwrap();
     let written = std::fs::read(dir.join(OWNER)).unwrap();
     assert_eq!(lock.note(), Some(written.as_slice()), "the bytes in the folder");
     assert_eq!(lock.folder().and_then(OpenedFolder::note), Some(written.as_slice()), "are what its folder's record vouches for");
@@ -300,9 +300,9 @@ fn the_lock_vouches_for_the_note_it_wrote_in_the_record_of_its_folder() {
 fn dropping_the_lock_keeps_an_owner_note_another_process_wrote() {
     let _serial = serial();
     let dir = temp_dir("owner-theirs");
-    let lock = LibraryLock::acquire(&dir, "LightCraft").unwrap();
+    let lock = LibraryLock::acquire(&dir, "Craftone").unwrap();
     assert!(lock.held());
-    let theirs = br#"{"pid":999999,"host":"elsewhere","program":"LightCraft","version":"0.2.0","since":1}"#;
+    let theirs = br#"{"pid":999999,"host":"elsewhere","program":"Craftone","version":"0.2.0","since":1}"#;
     std::fs::write(dir.join(OWNER), theirs).unwrap();
     drop(lock);
     assert_eq!(std::fs::read(dir.join(OWNER)).ok().as_deref(), Some(&theirs[..]), "a note another process wrote is not ours to remove");
@@ -315,7 +315,7 @@ fn dropping_the_lock_keeps_an_owner_note_another_process_wrote() {
 fn dropping_the_lock_removes_its_own_note_from_its_own_folder() {
     let _serial = serial();
     let dir = temp_dir("owner-own");
-    let lock = LibraryLock::acquire(&dir, "LightCraft").unwrap();
+    let lock = LibraryLock::acquire(&dir, "Craftone").unwrap();
     assert!(dir.join(OWNER).is_file());
     drop(lock);
     assert!(!dir.join(OWNER).exists());

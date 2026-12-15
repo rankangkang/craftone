@@ -1,4 +1,4 @@
-//! Windows only: embed the app icon and version info (VERSIONINFO) into `lightcraft.exe`, so
+//! Windows only: embed the app icon and version info (VERSIONINFO) into `craftone.exe`, so
 //! Explorer, the taskbar, the Start menu and Alt-Tab show the lynx.
 //!
 //! On every other target this does nothing. A missing resource compiler is a warning, so a
@@ -56,14 +56,11 @@ fn main() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon(build_channel::windows_icon_path(nightly))
-        .set("ProductName", if nightly { "LightCraft Nightly" } else { "LightCraft" })
-        .set(
-            "FileDescription",
-            if nightly { "LightCraft Nightly photo library and raw developer" } else { "LightCraft photo library and raw developer" },
-        )
+        .set("ProductName", if nightly { "Craftone Nightly" } else { "Craftone" })
+        .set("FileDescription", if nightly { "Craftone Nightly photo library and raw developer" } else { "Craftone photo library and raw developer" })
         .set("LegalCopyright", "Copyright (c) the LightCraft authors. MIT OR Apache-2.0.")
-        .set("OriginalFilename", "lightcraft.exe")
-        .set("InternalName", "lightcraft");
+        .set("OriginalFilename", "craftone.exe")
+        .set("InternalName", "craftone");
     if nightly {
         // The Launcher verifies the PE ProductVersion against the exact feed identity, not FileVersion.
         res.set("ProductVersion", &built_version);
@@ -72,6 +69,6 @@ fn main() {
         if std::env::var_os("LIGHTCRAFT_REQUIRE_WINRES").is_some() {
             panic!("embedding Windows resources failed: {e}");
         }
-        println!("cargo:warning=lightcraft.exe built without icon/version resources: {e}");
+        println!("cargo:warning=craftone.exe built without icon/version resources: {e}");
     }
 }

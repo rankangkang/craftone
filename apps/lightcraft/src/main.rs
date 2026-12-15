@@ -1,6 +1,6 @@
 //! LightCraft desktop app.
 //!
-//! Usage: `lightcraft [--library DIR | --memory] [--no-demo] [--no-update-check] [--control <port>] [files or folders…]`
+//! Usage: `craftone [--library DIR | --memory] [--no-demo] [--no-update-check] [--control <port>] [files or folders…]`
 //!
 //! The library (catalog, presets, thumbnail cache) lives in `--library DIR`, else
 //! `$LIGHTCRAFT_LIBRARY`, else — with Settings ▸ General ▸ At launch set to *Ask me*, or Alt/Option
@@ -19,7 +19,7 @@
 //!
 //! On Windows, release builds are GUI-subsystem programs: launching the app opens no console
 //! window (issue #7). Their `--help` / `--version` output and diagnostics then have no console to
-//! go to; use `lightcraft-cli` (a console program) from a terminal, or a debug build.
+//! go to; use `craftone-cli` (a console program) from a terminal, or a debug build.
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -88,13 +88,13 @@ use prefs::{load_prefs_at, write_atomic};
 use session::{open_session, services};
 
 /// Reverse-DNS app id of the selected channel: Wayland app id, `.desktop` file and icon name
-/// (see [`lightcraft_ui_egui::channel`]). Stable keeps `ai.storyteller.lightcraft` byte for byte.
+/// (see [`lightcraft_ui_egui::channel`]). Stable and Nightly each use their own Craftone identity.
 fn app_id() -> &'static str {
     lightcraft_ui_egui::channel::app_id()
 }
 
 /// Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI agents) names
-/// LightCraft, the agent link serves the control channel for `lightcraft-cli mcp` and publishes
+/// LightCraft, the agent link serves the control channel for `craftone-cli mcp` and publishes
 /// `agent-connection.json` in the settings folder (`lightcraft_ui_egui::agents`). `--control`
 /// manages its own server for the whole run instead. Nightly is not the app the launcher's switch
 /// names and has no control server, so it takes no agents this way.
@@ -110,7 +110,7 @@ fn agents(control_port: Option<u16>, ctx: &egui::Context) -> lightcraft_ui_egui:
     let switch = AgentSwitch::watch(LAUNCHER_APP_ID, move || wake.request_repaint());
     match control_port {
         Some(port) => Agents::managed_by_launch(port, switch, settings_dir),
-        None => Agents::new(AgentLink::new(settings_dir.clone(), format!("LightCraft {}", env!("CARGO_PKG_VERSION"))), switch, settings_dir),
+        None => Agents::new(AgentLink::new(settings_dir.clone(), format!("Craftone {}", env!("CARGO_PKG_VERSION"))), switch, settings_dir),
     }
 }
 
@@ -120,7 +120,7 @@ fn app_icon() -> egui::IconData {
     #[cfg(target_os = "macos")]
     let png: &[u8] = include_bytes!("../../../assets/app-icon/lightcraft-macos-512.png");
     #[cfg(not(target_os = "macos"))]
-    let png: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/256x256/apps/ai.storyteller.lightcraft.png");
+    let png: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/256x256/apps/io.github.rankangkang.craftone.png");
     eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
 
@@ -368,13 +368,13 @@ fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, maco
 /// A launcher script has no terminal: say why it refused, in a native dialog on a Windows or
 /// X11/Wayland desktop session. macOS gets the console line only (`refusal_dialog`).
 fn report_launch_profile_error(error: &str) {
-    eprintln!("LightCraft launch profile: {error}");
+    eprintln!("Craftone launch profile: {error}");
     let desktop_session = cfg!(windows)
         || cfg!(target_os = "macos")
         || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
     if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
         if let Err(error) = initialize_nightly_process_identity() {
-            eprintln!("LightCraft launch profile: {error}");
+            eprintln!("Craftone launch profile: {error}");
             return;
         }
         let _ = rfd::MessageDialog::new()
@@ -408,7 +408,11 @@ fn prepare_launch() -> Option<Vec<String>> {
     // A bare nightly version query needs no profile directory or home environment.
     if nightly_build && matches!(argv.as_slice(), [arg] if arg == "--version" || arg == "-V") {
         use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), "LightCraft {}", build_flavor::version(build_flavor::COMPILED, env!("LIGHTCRAFT_BUILT_VERSION")));
+        let _ = writeln!(
+            std::io::stdout(),
+            "Craftone {}",
+            lightcraft_engine::version_label(&build_flavor::version(build_flavor::COMPILED, env!("LIGHTCRAFT_BUILT_VERSION")))
+        );
         return None;
     }
     let early = launch_profile::prepare(build_flavor::COMPILED, argv).unwrap_or_else(|error| {
@@ -418,9 +422,13 @@ fn prepare_launch() -> Option<Vec<String>> {
     if early.is_version_query() {
         use std::io::Write as _;
         if nightly_build {
-            let _ = writeln!(std::io::stdout(), "LightCraft {}", build_flavor::version(build_flavor::COMPILED, env!("LIGHTCRAFT_BUILT_VERSION")));
+            let _ = writeln!(
+                std::io::stdout(),
+                "Craftone {}",
+                lightcraft_engine::version_label(&build_flavor::version(build_flavor::COMPILED, env!("LIGHTCRAFT_BUILT_VERSION")))
+            );
         } else {
-            let _ = writeln!(std::io::stdout(), "lightcraft {}", env!("CARGO_PKG_VERSION"));
+            let _ = writeln!(std::io::stdout(), "Craftone {}", lightcraft_engine::version_label(env!("CARGO_PKG_VERSION")));
         }
         return None;
     }
@@ -531,7 +539,7 @@ fn main() -> eframe::Result {
             (options.files, options.control, options.library, options.seed_demo, options.in_memory, options.skip_update_check)
         }
         Ok(AppCommand::Version) => {
-            println!("lightcraft {}", env!("CARGO_PKG_VERSION"));
+            println!("Craftone {}", lightcraft_engine::version_label(env!("CARGO_PKG_VERSION")));
             return Ok(());
         }
         Ok(AppCommand::Help) => {
@@ -539,7 +547,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         Err(problem) => {
-            eprintln!("lightcraft: {problem}\n\n{HELP}");
+            eprintln!("craftone: {problem}\n\n{HELP}");
             std::process::exit(2);
         }
     };
@@ -559,7 +567,7 @@ fn main() -> eframe::Result {
         match log_dir().filter(|_| !in_memory) {
             Some(dir) => match logger.attach_dir(&dir) {
                 Ok(path) => {
-                    log::info!("LightCraft {}, log file {}", env!("CARGO_PKG_VERSION"), path.display());
+                    log::info!("Craftone {}, log file {}", env!("CARGO_PKG_VERSION"), path.display());
                     log_file = Some(path);
                 }
                 // The file sink has given up by now, so this goes to standard error only.
@@ -716,12 +724,12 @@ fn main() -> eframe::Result {
                 app.disk_space_notice = true;
                 if session_broken {
                     app.notices.push(
-                        "LightCraft Nightly could not record this session's exit, so an unexpected close will not be reported next time.".to_string(),
+                        "Craftone Nightly could not record this session's exit, so an unexpected close will not be reported next time.".to_string(),
                     );
                 }
                 if previous_nightly_unclean {
                     app.notices.push(
-                        "LightCraft Nightly closed unexpectedly last time. The library kept its recovery records, so reopen it to see what was saved."
+                        "Craftone Nightly closed unexpectedly last time. The library kept its recovery records, so reopen it to see what was saved."
                             .to_string(),
                     );
                     notice_shown_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -863,7 +871,7 @@ fn main() -> eframe::Result {
         // session instead of joining this one's doomed record as a secondary.
         let finish = || nightly_session::finish_once(&session_state, notice_shown.load(std::sync::atomic::Ordering::Relaxed));
         if window_gpu::relaunch_after_failure(&win_files, gpu_off_unsaved, finish) {
-            log::error!("LightCraft could not open its window with {}: {e}; trying the next renderer", window_renderer.name());
+            log::error!("Craftone could not open its window with {}: {e}; trying the next renderer", window_renderer.name());
             return Ok(());
         }
         startup_failed(&e.to_string(), log_file.as_deref());

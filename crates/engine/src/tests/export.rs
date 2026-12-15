@@ -1772,7 +1772,7 @@ mod apple_photos {
         assert_eq!(s.execute("export.addToPhotos", &json!({"paths": paths})).unwrap()["imported"], 2);
     }
 
-    /// The desktop app, lightcraft-cli and the MCP server get the real runner from `with_fs`, on
+    /// The desktop app, craftone-cli and the MCP server get the real runner from `with_fs`, on
     /// macOS only. (Installed, never run here.)
     #[test]
     fn with_fs_installs_the_runner_on_macos_only() {

@@ -218,7 +218,7 @@ impl ReadWatch {
 
     fn blocked_elsewhere(&self) -> String {
         format!(
-            "a drive is not answering: {} reads that were given up are still waiting for it (try again later, or restart LightCraft)",
+            "a drive is not answering: {} reads that were given up are still waiting for it (try again later, or restart Craftone)",
             self.stuck.alive()
         )
     }

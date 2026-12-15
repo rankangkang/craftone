@@ -6,14 +6,15 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-/// LightCraft as craft-update knows it, with its 128 px icon and accent colour: the update
+/// Craftone as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
-    repo: "rankangkang/lightcraft",
-    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.lightcraft.png")),
-    accent: Some([0xf2, 0xa5, 0x16]),
-    ..craft_update::suite::LIGHTCRAFT
+    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/io.github.rankangkang.craftone.png")),
+    developer: "rankangkang",
+    bundle_id_override: Some(channel::APP_ID),
+    accent: Some([0xff, 0x9b, 0x24]),
+    ..craft_update::app::App::new("craftone", channel::APP_NAME, "Photo library and raw development", "rankangkang/lightcraft")
 };
 
 #[cfg(not(target_arch = "wasm32"))]
