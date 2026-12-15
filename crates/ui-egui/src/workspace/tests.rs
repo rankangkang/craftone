@@ -1523,3 +1523,33 @@ fn inventory_covers_the_active_registry_and_menus() {
     assert!(registry.is_empty(), "unreviewed commands: {:?}", registry.keys());
     assert!(menus.is_empty(), "unreviewed menu items: {:?}", menus.keys());
 }
+
+#[test]
+fn a_failed_open_keeps_the_show_but_a_new_library_drops_faces_and_slides() {
+    let root = std::env::temp_dir().join(format!("workspace-show-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mut s = Session::new().with_fs();
+    s.open_library(root.join("destination"), true).unwrap();
+    s.close_library().unwrap();
+    s.open_library(root.join("source"), true).unwrap();
+    let mut app = LightcraftApp::new_workspace(s, Services::default());
+    let key = (app.session.active().unwrap().0, 0);
+    app.ui.unnamed_selected.insert(key);
+    app.ui.unnamed_anchor = Some(0);
+    app.ui.unnamed_name = "Test".into();
+    app.ui.person_page = Some("Test".into());
+    app.run("view.slideshow", json!({"manual":true})).unwrap();
+    let invalid = root.join("file");
+    std::fs::write(&invalid, []).unwrap();
+    assert!(app.run("app.openLibrary", json!({"path":invalid})).is_err());
+    assert!(app.ui.slideshow.is_some() && app.ui.unnamed_selected.contains(&key));
+    app.run("app.openLibrary", json!({"path":root.join("destination")})).unwrap();
+    let selection = app.session.selection.clone();
+    assert!(app.ui.slideshow.is_none() && !app.ui.fullscreen);
+    assert!(app.ui.unnamed_selected.is_empty() && app.ui.unnamed_anchor.is_none());
+    assert!(app.ui.person_page.is_none() && app.ui.unnamed_name.is_empty());
+    assert!(app.run("slideshow.next", Value::Null).is_err());
+    assert_eq!(app.session.selection, selection);
+    app.session.close_library().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

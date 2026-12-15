@@ -388,6 +388,32 @@ pub(crate) fn restore_grid_offset(app: &mut LightcraftApp) -> Option<f32> {
 }
 
 pub(crate) fn reset_library(app: &mut LightcraftApp) {
+    // A person, region, slide or drawn pin can have the same numeric key
+    // and catalog revision in the next library.
+    if app.ui.slideshow.is_some() {
+        crate::panels::slideshow::end(app);
+    }
+    app.map_points = Default::default();
+    app.map_drawn = Default::default();
+    app.ui.person_page = None;
+    app.ui.last_person = None;
+    app.ui.person_from = None;
+    app.ui.dismissed_faces.clear();
+    app.ui.unnamed_selected.clear();
+    app.ui.unnamed_anchor = None;
+    app.ui.unnamed_name.clear();
+    app.ui.unnamed_focus = false;
+    app.caches.person_page = None;
+    app.caches.people = Default::default();
+    app.ui.name_edit = None;
+    app.caches.person_names = None;
+    app.caches.face_hints = None;
+    app.caches.unnamed = None;
+    app.caches.faces_next_pump = 0.;
+    app.caches.faces_pending = 0;
+    app.caches.faces_indexed = 0;
+    app.caches.faces_peak = 0;
+    app.caches.faces_active = false;
     app.ui.stack_review = None;
     app.caches.parameter_drag = None;
     app.caches.photos = Default::default();
