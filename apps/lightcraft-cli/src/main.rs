@@ -18,6 +18,8 @@
 
 mod alloc_release;
 mod bench_cull;
+#[cfg(feature = "snapshot")]
+mod snapshot;
 
 use std::io::Write;
 use std::path::Path;
@@ -27,7 +29,30 @@ use lightcraft_engine::Session;
 use lightcraft_mcp::{Backend, DEFAULT_ADDR, Headless, Remote, Server, expand_paths};
 use serde_json::{Value, json};
 
-const USAGE: &str = "\
+#[cfg(feature = "snapshot")]
+const SNAPSHOT_HELP: &str = "  craftone-cli snapshot [OPTIONS] [FILES/FOLDERS…]
+      Run the full app UI headlessly (no window, no GPU: CPU-rasterized egui) and write PNGs.
+      Options:
+        --demo            the procedural demo library (default unless --library or FILES)
+        --library DIR     open (or create) a Craftone library
+        --script FILE|-   JSON-lines control-protocol requests (docs/control-protocol.md), one
+                          per line: {\"method\": \"ui.set\", \"params\": {\"view\": \"detail\"}}.
+                          Replies go to stdout. `ui.screenshot` without a path writes -o (then
+                          OUT-2.png, OUT-3.png…); `ui.settle {timeoutMs?}` waits for renders.
+                          A failed request (\"ok\": false) does not stop the script, but the exit
+                          status is non-zero when any request failed.
+        -o, --output OUT  PNG path (a final screenshot is written here if the script took none)
+        --size WxH        window size in points (default 1600x1000)
+        --scale S         pixels per point (default 1)
+";
+#[cfg(not(feature = "snapshot"))]
+const SNAPSHOT_HELP: &str = "";
+
+fn usage() -> String {
+    format!("{}{}{}", USAGE_START, SNAPSHOT_HELP, USAGE_END)
+}
+
+const USAGE_START: &str = "\
 craftone-cli — headless Craftone (photo library + raw developer)
 
 USAGE:
@@ -46,12 +71,14 @@ USAGE:
         --connect [ADDR]  drive the running app (`craftone --control 7980`; default 127.0.0.1:7980)
         --script FILE|-   also run JSON lines {\"command\": id, \"params\": {…}} (or {\"method\": …})
         --keep-going      continue after a failed command
-  craftone-cli mcp [OPTIONS] [FILES/FOLDERS…]
+  craftone-cli mcp --automation-read-root DIR --automation-write-root DIR [OPTIONS] [FILES/FOLDERS…]
       MCP server (JSON-RPC 2.0 over stdio). While the open Craftone window accepts agents
       (Settings › AI Agents), each tool call goes to it (found by itself: no port or token to
       configure); otherwise, and with --headless, FILES, --demo or --library, to an
       in-process session without a window, with the given files imported. While Craftone is
       closed, Settings › AI Agents › When Craftone is closed decides. Options:
+        --automation-read-root DIR    existing input directory (required)
+        --automation-write-root DIR   existing output directory (required)
         --headless        always work without a window
         --when-closed launch|headless|error
                           while Craftone is closed: open it, work without a window, or report an
@@ -77,21 +104,8 @@ USAGE:
                              --opt format=original (copy + XMP sidecar) --opt metadata=none
                              --opt addToPhotos=true --opt photosAlbum=NAME (macOS: then add
                              the file to Apple Photos, into that album)
-  craftone-cli snapshot [OPTIONS] [FILES/FOLDERS…]
-      Run the full app UI headlessly (no window, no GPU: CPU-rasterized egui) and write PNGs.
-      Options:
-        --demo            the procedural demo library (default unless --library or FILES)
-        --library DIR     open (or create) a Craftone library
-        --script FILE|-   JSON-lines control-protocol requests (docs/control-protocol.md), one
-                          per line: {\"method\": \"ui.set\", \"params\": {\"view\": \"detail\"}}.
-                          Replies go to stdout. `ui.screenshot` without a path writes -o (then
-                          OUT-2.png, OUT-3.png…); `ui.settle {timeoutMs?}` waits for renders.
-                          A failed request (\"ok\": false) does not stop the script, but the exit
-                          status is non-zero when any request failed.
-        -o, --output OUT  PNG path (a final screenshot is written here if the script took none)
-        --size WxH        window size in points (default 1600x1000)
-        --scale S         pixels per point (default 1)
-  craftone-cli merge stack|hdr|panorama|hdr-panorama|hdr-batch [OPTIONS] FILES…
+";
+const USAGE_END: &str = "  craftone-cli merge stack|hdr|panorama|hdr-panorama|hdr-batch [OPTIONS] FILES…
       Photo Merge: writes <first>-Stack.dng / -HDR.dng / -Pano.dng / -HDR-Pano.dng next to the first file and
       prints the result as JSON. hdr-batch merges each bracket set among the files (photos taken
       less than a second apart at different exposures), e.g. a whole folder. Options:
@@ -225,7 +239,10 @@ fn main() -> ExitCode {
         Some("run") => run(&args[1..]),
         Some("mcp") => mcp(&args[1..]),
         Some("render") => render(&args[1..]),
-        Some("snapshot") => snapshot(&args[1..]),
+        #[cfg(feature = "snapshot")]
+        Some("snapshot") => snapshot::run(&args[1..]),
+        #[cfg(not(feature = "snapshot"))]
+        Some("snapshot") => Err("snapshot requires a build with the snapshot feature".into()),
         Some("commands") => commands(&args[1..]),
         Some("merge") => merge(&args[1..]),
         Some("synth-merge") => synth_merge(&args[1..]),
@@ -238,10 +255,10 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("--help" | "-h" | "help") | None => {
-            print!("{USAGE}");
+            print!("{}", usage());
             Ok(())
         }
-        Some(other) => Err(format!("unknown subcommand `{other}`\n\n{USAGE}")),
+        Some(other) => Err(format!("unknown subcommand `{other}`\n\n{}", usage())),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -390,6 +407,7 @@ fn optional_address(args: &[String], i: &mut usize) -> String {
 
 fn mcp(args: &[String]) -> Result<(), String> {
     let mut connect: Option<String> = None;
+    let (mut read, mut write) = (None, None);
     let mut headless = false;
     let mut when_closed: Option<lightcraft_mcp::live::WhenAppClosed> = None;
     let mut demo = false;
@@ -399,6 +417,8 @@ fn mcp(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--automation-read-root" => read = Some(take_value(args, &mut i, "--automation-read-root")?),
+            "--automation-write-root" => write = Some(take_value(args, &mut i, "--automation-write-root")?),
             "--connect" => connect = Some(optional_address(args, &mut i)),
             a if a.starts_with("--connect=") => connect = Some(a["--connect=".len()..].to_string()),
             "--headless" => {
@@ -420,6 +440,11 @@ fn mcp(args: &[String]) -> Result<(), String> {
             f => files.push(f.to_string()),
         }
         i += 1;
+    }
+    let roots = lightcraft_mcp::Roots::new(read, write)?;
+    if let Some(dir) = &library {
+        roots.read(dir)?;
+        roots.write(dir)?
     }
     // A session with files or a library of its own works without a window, as --headless does.
     let headless = headless || !files.is_empty() || demo || library.is_some();
@@ -451,7 +476,8 @@ fn mcp(args: &[String]) -> Result<(), String> {
         }
         (None, Some(dir)) => {
             use lightcraft_mcp::live;
-            let mut config = live::LiveConfig::new(dir, Box::new(|| Ok(Headless::default())));
+            let scope = roots.clone();
+            let mut config = live::LiveConfig::new(dir, Box::new(move || Ok(Headless::default().with_roots(scope.clone()))));
             config.when_closed = when_closed;
             config.launch = std::env::current_exe().ok().and_then(|exe| live::launcher(&exe));
             Box::new(live::Live::new(config))
@@ -466,7 +492,13 @@ fn mcp(args: &[String]) -> Result<(), String> {
                         Server::reject_stdio(&message);
                         message
                     })?;
-                    eprintln!("craftone-cli mcp: opened library {dir} ({r:?})");
+                    let report = format!("{r:?}");
+                    for photo in h.session.catalog.photos() {
+                        if let lightcraft_engine::catalog::Source::File { path } = &photo.source {
+                            roots.read(path)?;
+                        }
+                    }
+                    eprintln!("craftone-cli mcp: opened library {dir} ({report})");
                     library_warnings(&mut h.session, "craftone-cli mcp");
                     h
                 }
@@ -474,15 +506,15 @@ fn mcp(args: &[String]) -> Result<(), String> {
                 None => Headless::default(),
             };
             if !files.is_empty() {
-                let paths = expand_paths(&files);
+                let paths = roots.inputs(&files)?;
                 let r = h.session.execute("library.import", &json!({"paths": paths})).map_err(|e| e.to_string())?;
                 eprintln!("craftone-cli mcp: imported {} photo(s)", r["imported"].as_array().map_or(0, Vec::len));
             }
-            Box::new(h)
+            Box::new(h.with_roots(roots.clone()))
         }
     };
     eprintln!("craftone-cli mcp: serving MCP on stdio ({})", backend.describe());
-    let mut server = Server::new(backend).with_command_tools(command_tools);
+    let mut server = Server::new(roots.bind(backend)).with_command_tools(command_tools);
     server.serve_stdio(std::io::stdout()).map_err(|e| e.to_string())
 }
 
@@ -987,178 +1019,6 @@ fn render(args: &[String]) -> Result<(), String> {
     let paths: Vec<_> = sidecars.iter().map(|(path, _)| path).collect();
     println!("{}", json!({"path": output, "width": e.width, "height": e.height, "sidecars": paths, "ms": started.elapsed().as_millis()}));
     Ok(())
-}
-
-fn snapshot(args: &[String]) -> Result<(), String> {
-    use lightcraft_ui_egui::headless::Headless;
-    use std::time::{Duration, Instant};
-    let mut demo = false;
-    let mut library: Option<String> = None;
-    let mut script: Option<String> = None;
-    let mut output: Option<String> = None;
-    let mut size = [1600.0f32, 1000.0];
-    let mut scale = 1.0f32;
-    let mut files = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--demo" => demo = true,
-            "--library" => library = Some(take_value(args, &mut i, "--library")?.to_string()),
-            "--script" => script = Some(take_value(args, &mut i, "--script")?.to_string()),
-            "-o" | "--output" => output = Some(take_value(args, &mut i, "-o")?.to_string()),
-            "--size" => {
-                let v = take_value(args, &mut i, "--size")?;
-                let (w, h) = v.split_once(['x', 'X']).ok_or("--size expects WxH, e.g. 1600x1000")?;
-                size = [w.trim().parse().map_err(|_| "--size: bad width")?, h.trim().parse().map_err(|_| "--size: bad height")?];
-            }
-            "--scale" => scale = take_value(args, &mut i, "--scale")?.parse().map_err(|_| "--scale expects a number")?,
-            a if a.starts_with('-') => return Err(format!("unknown option `{a}`")),
-            f => files.push(f.to_string()),
-        }
-        i += 1;
-    }
-    if demo && (library.is_some() || !files.is_empty()) {
-        return Err("snapshot: --demo cannot be combined with --library or input files".into());
-    }
-    if script.is_none() && output.is_none() {
-        return Err("snapshot: give -o OUT.png and/or --script FILE".into());
-    }
-    lightcraft_ui_egui::headless::viewport_pixels(size, scale).map_err(|e| format!("snapshot: bad --size/--scale: {e}"))?;
-    let t0 = Instant::now();
-    let mut session = if library.is_none() && files.is_empty() { Session::with_demo() } else { Session::new() }
-        .with_fs()
-        .with_default_denoise_models()
-        .with_system_clock()
-        .with_default_face_models()
-        .with_default_lens_database()
-        .with_default_slide_templates();
-    if let Some(dir) = &library {
-        session.open_library(dir, false).map_err(|e| library_error(dir, e))?;
-    }
-    // Apply compute policy before imports or the first scripted query can discover an adapter.
-    session.execute("app.gpu", &json!({"enabled": false})).map_err(|e| e.to_string())?;
-    if !files.is_empty() {
-        let ti = Instant::now();
-        let r = session.execute("library.import", &json!({"paths": expand_paths(&files)})).map_err(|e| e.to_string())?;
-        let n = r["imported"].as_array().map_or(0, Vec::len);
-        eprintln!("craftone-cli snapshot: imported {n} files in {:.0} ms", ti.elapsed().as_secs_f64() * 1e3);
-    }
-    let services = lightcraft_ui_egui::Services {
-        write_shared: Some(std::sync::Arc::new(lightcraft_engine::export::write_file)),
-        write_new_shared: Some(std::sync::Arc::new(lightcraft_engine::export::write_file_new)),
-        write: Some(Box::new(lightcraft_engine::export::write_file)),
-        write_new: Some(Box::new(lightcraft_engine::export::write_file_new)),
-        png: Some(Box::new(|img: &lightcraft_raster::Rgba8| {
-            lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(img), &lightcraft_codecs::EncodeMeta::default()).unwrap_or_default()
-        })),
-        ..Default::default()
-    };
-    let mut app = lightcraft_ui_egui::LightcraftApp::new_workspace(session, services);
-    // Snapshot sessions promise no GPU: disable photo compute as well as the compositor
-    // before the first frame can start background adapter discovery.
-    // This UI state is session-local: the CLI neither loads nor saves desktop ui.json.
-    app.ui.settings.gpu = false;
-    // as the desktop app opens it: an empty library on the grid, where Import is offered
-    lightcraft_ui_egui::panels::empty_library::open_on_empty_library(&mut app);
-    let mut h = Headless::new(app, size, scale);
-    let timeout = Duration::from_secs(60);
-    let mut shots = 0usize;
-    let next_path = |shots: &mut usize| -> Option<String> {
-        let out = output.as_deref()?;
-        *shots += 1;
-        if *shots == 1 {
-            return Some(out.to_string());
-        }
-        let p = Path::new(out);
-        let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let ext = p.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "png".into());
-        Some(p.with_file_name(format!("{stem}-{shots}.{ext}")).to_string_lossy().to_string())
-    };
-    let mut wrote_output = false;
-    // Issue #166: a scripted request that fails still gets its reply printed and the run carries
-    // on (like `run --keep-going`), but the exit status reports it — CI judges by exit status.
-    let mut failed = 0usize;
-    if let Some(script) = &script {
-        let text = read_script(script)?;
-        let mut out = std::io::stdout().lock();
-        for (n, line) in script_lines(&text) {
-            let msg: Value = serde_json::from_str(line).map_err(|e| format!("{script}:{}: {e}", n + 1))?;
-            let id = msg.get("id").cloned().unwrap_or(json!(n + 1));
-            let method = msg.get("method").and_then(Value::as_str);
-            let mut params = msg.get("params").cloned().unwrap_or(json!({}));
-            let ts = Instant::now();
-            let mut reply = match method {
-                None => {
-                    json!({"ok": false, "error": format!("{script}:{}: snapshot needs a control-protocol `method`; use `engine.execute` for a catalog command", n + 1)})
-                }
-                Some("ui.settle") => {
-                    let ms = params.get("timeoutMs").and_then(Value::as_u64).unwrap_or(20_000);
-                    json!({"ok": true, "result": {"settled": h.settle(Duration::from_millis(ms))}})
-                }
-                Some(method @ "ui.screenshot") => {
-                    if params.get("path").and_then(Value::as_str).is_none() {
-                        match next_path(&mut shots) {
-                            Some(p) => {
-                                wrote_output = true;
-                                // `params` is untrusted script JSON: `params["path"] = …` panics on
-                                // an array or a string. Only an object (or null, like an absent
-                                // `params`) may take the path.
-                                if params.is_null() {
-                                    params = json!({});
-                                }
-                                if let Some(o) = params.as_object_mut() {
-                                    o.insert("path".into(), json!(p));
-                                } else {
-                                    return Err(format!("{script}:{}: ui.screenshot: `params` must be a JSON object", n + 1));
-                                }
-                            }
-                            None => return Err(format!("{script}:{}: ui.screenshot needs a `path` (or give -o)", n + 1)),
-                        }
-                    }
-                    h.request(method, params, timeout)
-                }
-                Some(method) => h.request(method, params, timeout),
-            };
-            if reply["ok"] != true {
-                failed += 1;
-            }
-            if let Some(o) = reply.as_object_mut() {
-                o.insert("id".into(), id);
-                // wall time of the request (incl. the frames it ran), and since the start
-                o.insert("ms".into(), json!((ts.elapsed().as_secs_f64() * 1e4).round() / 10.0));
-                o.insert("t".into(), json!((t0.elapsed().as_secs_f64() * 1e4).round() / 10.0));
-            }
-            writeln!(out, "{reply}").map_err(|e| e.to_string())?;
-            if method == Some("ui.screenshot") {
-                eprintln!(
-                    "craftone-cli snapshot: {} ({:.0} ms)",
-                    reply["result"]["path"].as_str().unwrap_or("?"),
-                    ts.elapsed().as_secs_f64() * 1000.0
-                );
-            }
-            if h.quit_requested() {
-                break;
-            }
-        }
-    }
-    if !wrote_output && let Some(path) = next_path(&mut shots) {
-        let r = h.request("ui.screenshot", json!({"path": path}), timeout);
-        if r["ok"] != true {
-            return Err(format!("screenshot failed: {}", r["error"]));
-        }
-        eprintln!("craftone-cli snapshot: wrote {path} ({}×{})", r["result"]["width"], r["result"]["height"]);
-    }
-    // a background export started by the script finishes before we exit (its files would be cut off)
-    if h.app.export.is_some() {
-        eprintln!("craftone-cli snapshot: waiting for the background export");
-        let te = std::time::Instant::now();
-        while h.app.export.is_some() && te.elapsed() < std::time::Duration::from_secs(3600) {
-            h.step();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-    eprintln!("craftone-cli snapshot: done in {:.2} s ({} frames)", t0.elapsed().as_secs_f64(), h.frames());
-    if failed > 0 { Err(format!("{failed} scripted request(s) failed")) } else { Ok(()) }
 }
 
 fn commands(args: &[String]) -> Result<(), String> {

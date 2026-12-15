@@ -14,6 +14,7 @@ use crate::backend::{Backend, ProgressHook};
 pub struct Headless {
     pub session: Session,
     progress: Option<ProgressHook>,
+    roots: Option<crate::Roots>,
 }
 
 impl Drop for Headless {
@@ -43,9 +44,14 @@ impl Default for Headless {
 
 impl Headless {
     pub fn new(session: Session) -> Self {
-        Self { session, progress: None }
+        Self { session, progress: None, roots: None }
     }
 
+    /// Check the resolved output path after token expansion and conflict handling.
+    pub fn with_roots(mut self, roots: crate::Roots) -> Self {
+        self.roots = Some(roots);
+        self
+    }
     /// A headless session with the procedurally generated demo library.
     pub fn demo() -> Self {
         let session =
@@ -69,11 +75,18 @@ impl Headless {
     /// With `path` and no `format`, the format follows the path's extension.
     fn export(&mut self, p: &Value) -> Result<Value, String> {
         use lightcraft_engine::export::{Destination, ExportFormat, ExportOptions, Resize, prepare_batch, run_batch};
+        let roots = self.roots.as_ref();
+        let checked = |path: &str, bytes: &[u8], create: bool| {
+            if let Some(roots) = roots {
+                roots.write(path)?;
+            }
+            if create { lightcraft_engine::export::write_file_new(path, bytes) } else { lightcraft_engine::export::write_file(path, bytes) }
+        };
         if p.get("variants").is_some() || p.get("variantSet").is_some() || p.get("resume").is_some() {
             let plan = lightcraft_engine::export::variants::MultiBatch::prepare(&mut self.session, p)?;
             let mut progress = self.progress.take();
             let result = plan
-                .run(&mut lightcraft_engine::export::write_file_new, &mut |done, total, name| progress.as_mut().is_none_or(|h| h(done, total, name)));
+                .run(&mut |path, bytes| checked(path, bytes, true), &mut |done, total, name| progress.as_mut().is_none_or(|h| h(done, total, name)));
             self.progress = progress;
             return result;
         }
@@ -95,8 +108,8 @@ impl Headless {
         };
         let dir = p.get("dir").and_then(Value::as_str).unwrap_or("");
         let to = Destination { dir: dir.to_string(), exact: exact.map(str::to_string) };
-        let mut write =
-            if to.create_new(&opts, ids.len()) { lightcraft_engine::export::write_file_new } else { lightcraft_engine::export::write_file };
+        let create = to.create_new(&opts, ids.len());
+        let mut write = |path: &str, bytes: &[u8]| checked(path, bytes, create);
         // Add to Apple Photos: refused before anything is written when it can't be done
         let after = self.session.after_export(&opts)?;
         let warning = lightcraft_engine::export::subfolder_album_warning(

@@ -18,7 +18,7 @@ lightcraft-engine = { workspace = true }
 lightcraft-denoise = { workspace = true }
 lightcraft-sysmem = { workspace = true }
 lightcraft-mcp = { workspace = true }
-lightcraft-ui-egui = { workspace = true }
+lightcraft-ui-egui = { workspace = true, optional = true }
 lightcraft-codecs = { workspace = true }
 lightcraft-raster = { workspace = true }
 lightcraft-merge = { workspace = true }
@@ -29,7 +29,8 @@ dhat = { workspace = true, optional = true }
 lightcraft-testkit = { workspace = true }
 
 [features]
-default = ["denoise"]
+default = ["denoise", "snapshot"]
+snapshot = ["dep:lightcraft-ui-egui"]
 denoise = ["lightcraft-engine/denoise"]
 rawnind-model = ["denoise", "lightcraft-engine/rawnind-model"]
 # Heap profiling: `cargo run --release -p lightcraft-cli --features dhat-heap -- snapshot …` counts

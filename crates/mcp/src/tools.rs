@@ -653,9 +653,9 @@ struct TempPng {
 }
 
 impl TempPng {
-    fn new(tag: &str) -> Result<Self, String> {
+    fn new(tag: &str, roots: Option<&crate::Roots>) -> Result<Self, String> {
         static N: AtomicU64 = AtomicU64::new(0);
-        let temp = std::env::temp_dir();
+        let temp = roots.map_or_else(std::env::temp_dir, |r| r.scratch().to_owned());
         for _ in 0..100 {
             let mut h = RandomState::new().build_hasher();
             h.write_u64(N.fetch_add(1, Ordering::Relaxed));
@@ -765,7 +765,7 @@ fn render_photo(b: &mut dyn Backend, args: &Value) -> ToolResult {
         },
     };
     let Some(id) = id else { return ToolResult::error("no active photo: import or select one, or pass `id`") };
-    let tmp = match TempPng::new("render") {
+    let tmp = match TempPng::new("render", b.roots()) {
         Ok(t) => t,
         Err(e) => return ToolResult::error(e),
     };
@@ -784,7 +784,7 @@ fn screenshot(b: &mut dyn Backend, args: &Value) -> ToolResult {
         Ok(p) => p,
         Err(e) => return ToolResult::error(e),
     };
-    let tmp = match TempPng::new("screenshot") {
+    let tmp = match TempPng::new("screenshot", b.roots()) {
         Ok(t) => t,
         Err(e) => return ToolResult::error(e),
     };
@@ -918,7 +918,14 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, args: &Value) -> ToolResult {
                 Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
                 _ => return ToolResult::error("missing `paths`"),
             };
-            let files = expand_paths(&paths);
+            let files = if let Some(roots) = b.roots() {
+                match roots.inputs(&paths) {
+                    Ok(files) => files,
+                    Err(e) => return ToolResult::error(e),
+                }
+            } else {
+                expand_paths(&paths)
+            };
             if files.is_empty() {
                 return ToolResult::error(format!("no photos found in {paths:?}"));
             }

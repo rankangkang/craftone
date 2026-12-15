@@ -295,8 +295,63 @@ pub fn describe(class: Option<Class>) -> String {
     }
 }
 
+/// Check the resolved graph too. Optional dependencies and transitive
+/// features can hide a windowing dependency from the manifest layer table.
+fn check_headless(meta: &Value) -> Result<(), String> {
+    let cli = meta["packages"].as_array().and_then(|ps| ps.iter().find(|p| p["name"] == "lightcraft-cli")).ok_or("Missing CLI package")?;
+    let feature = |name: &str, member: &str| cli["features"][name].as_array().is_some_and(|items| items.iter().any(|v| v == member));
+    if !feature("default", "snapshot") || !feature("snapshot", "dep:lightcraft-ui-egui") {
+        return Err("The default CLI must include the optional snapshot host".into());
+    }
+    let tree = super::cargo()
+        .args(["tree", "--locked", "-p", "lightcraft-cli", "--no-default-features", "-e", "normal,build", "--prefix", "none", "--format", "{p}"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !tree.status.success() {
+        return Err(String::from_utf8_lossy(&tree.stderr).into_owned());
+    }
+    for line in String::from_utf8_lossy(&tree.stdout).lines() {
+        let Some(name) = line.split_whitespace().next() else { continue };
+        if is_ui_crate(name) || matches!(short_name(name), "ui-egui" | "workspace-ui") {
+            return Err(format!("The headless CLI depends on {name}"));
+        }
+    }
+    Ok(())
+}
+
+fn check_host_sources(dir: &std::path::Path) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if name == "tests" || name == "tests.rs" || name.starts_with("tests_") || name.ends_with("_tests.rs") {
+            continue;
+        }
+        if path.is_dir() {
+            check_host_sources(&path)?;
+            continue;
+        }
+        if !name.ends_with(".rs") {
+            continue;
+        }
+        let code = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        for (index, line) in code.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            for method in [".execute_fn(", ".commit(", ".develop_op(", ".finish_merge(", "::commit_prepared("] {
+                if line.contains(method) {
+                    return Err(format!("{}:{} {method} belongs to the session adapter", path.display(), index + 1));
+                }
+            }
+        }
+    }
+    Ok(())
+}
 pub(crate) fn cmd_layers() -> Result<(), String> {
-    let crates = layers::from_metadata(&metadata()?)?;
+    let meta = metadata()?;
+    check_headless(&meta)?;
+    check_host_sources(&super::root().join("crates/ui-egui/src"))?;
+    let crates = layers::from_metadata(&meta)?;
     println!("Dependency layering (plan/architecture.md §3)\n");
     println!("{:<28} {:<14} workspace deps", "crate", "layer");
     for c in &crates {

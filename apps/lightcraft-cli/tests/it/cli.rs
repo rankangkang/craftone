@@ -193,13 +193,8 @@ fn mean(path: &std::path::Path) -> f64 {
 fn mcp_over_stdio_sets_exposure_and_renders() {
     let input = tmp("in.png");
     gradient_png(&input);
-    let mut child = Command::new(binary())
-        .args(["mcp", input.to_str().unwrap()])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child =
+        super::mcp_command().args([input.to_str().unwrap()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut rpc = |id: u64, method: &str, params: Value| -> Value {
@@ -243,14 +238,7 @@ fn mcp_window_options() {
     let config = tmp("mcp-window-config");
     let _ = std::fs::create_dir_all(&config);
     let mcp = |args: &[&str], flags: &str| {
-        Command::new(binary())
-            .arg("mcp")
-            .args(args)
-            .env("CRAFT_FLAGS", flags)
-            .env("LIGHTCRAFT_CONFIG_DIR", &config)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+        super::mcp_command().args(args).env("CRAFT_FLAGS", flags).env("LIGHTCRAFT_CONFIG_DIR", &config).stdin(Stdio::null()).output().unwrap()
     };
     let r = mcp(&["--when-closed", "later"], "AI-MCP");
     assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("launch, headless or error"), "{r:?}");
@@ -261,11 +249,11 @@ fn mcp_window_options() {
     let r = mcp(&["--connect", "127.0.0.1:9"], "-AI-MCP");
     assert!(!String::from_utf8_lossy(&r.stderr).contains("deprecated"), "{r:?}");
     // no settings folder: no window to look for, so it works without one, as before
-    let r = Command::new(binary()).arg("mcp").env("CRAFT_FLAGS", "AI-MCP").env("LIGHTCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
+    let r = super::mcp_command().env("CRAFT_FLAGS", "AI-MCP").env("LIGHTCRAFT_CONFIG_DIR", "").stdin(Stdio::null()).output().unwrap();
     assert!(r.status.success() && String::from_utf8_lossy(&r.stderr).contains("serving MCP on stdio"), "{r:?}");
 
-    let mut child = Command::new(binary())
-        .args(["mcp", "--when-closed", "error", "--command-tools"])
+    let mut child = super::mcp_command()
+        .args(["--when-closed", "error", "--command-tools"])
         .env("CRAFT_FLAGS", "AI-MCP")
         .env("LIGHTCRAFT_CONFIG_DIR", &config)
         .stdin(Stdio::piped())
@@ -517,6 +505,7 @@ fn commands_subcommand_lists_commands_sorted_by_id() {
     }
 }
 
+#[cfg(feature = "snapshot")]
 #[test]
 fn snapshot_subcommand_renders_the_ui_headlessly() {
     let script = tmp("snap.jsonl");
@@ -560,6 +549,7 @@ fn snapshot_subcommand_renders_the_ui_headlessly() {
 
 /// Issue #166: a scripted request that fails makes `snapshot` exit non-zero. The failed reply is
 /// still printed, the later lines still run, and the final `-o` screenshot is still written.
+#[cfg(feature = "snapshot")]
 #[test]
 fn snapshot_script_failure_exits_non_zero() {
     let script = tmp("snap-fail.jsonl");
@@ -598,6 +588,7 @@ fn snapshot_script_failure_exits_non_zero() {
 /// A script line whose `params` is not an object must be an error, never a panic: the
 /// `ui.screenshot`-without-a-path branch used to index (`params["path"] = …`) an array and abort
 /// the whole script.
+#[cfg(feature = "snapshot")]
 #[test]
 fn snapshot_script_with_non_object_params_is_an_error() {
     let script = tmp("snap-bad-params.jsonl");
@@ -613,6 +604,7 @@ fn snapshot_script_with_non_object_params_is_an_error() {
     assert!(stderr.contains("`params` must be a JSON object"), "{stderr}");
 }
 
+#[cfg(feature = "snapshot")]
 #[test]
 fn snapshot_ui_zoom_keeps_requested_pixel_dimensions() {
     let script = tmp("snap-ui-zoom.jsonl");
@@ -634,6 +626,7 @@ fn snapshot_ui_zoom_keeps_requested_pixel_dimensions() {
 }
 
 /// Headless snapshots default to CPU photo rendering as well as CPU UI rasterization.
+#[cfg(feature = "snapshot")]
 #[test]
 fn snapshot_defaults_to_cpu_without_gpu_environment_overrides() {
     let script = tmp("default-cpu.jsonl");
@@ -673,6 +666,7 @@ fn snapshot_defaults_to_cpu_without_gpu_environment_overrides() {
 /// at once while the device is still being created: enabled, and nothing known yet (`null`), instead
 /// of waiting for the driver. It starts creating the device (off the calling thread), so this test
 /// touches the GPU driver and skips when the environment turns the GPU off.
+#[cfg(feature = "snapshot")]
 #[test]
 fn enabling_the_gpu_without_waiting_answers_before_the_device_exists() {
     if std::env::var("LIGHTCRAFT_GPU").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no")) {
@@ -706,6 +700,7 @@ fn enabling_the_gpu_without_waiting_answers_before_the_device_exists() {
 
 /// Issue #136: with the GPU switched off from the environment the UI starts and renders on the CPU,
 /// without creating a GPU device (no driver is loaded), and says why.
+#[cfg(feature = "snapshot")]
 #[test]
 fn snapshot_starts_without_a_gpu() {
     let script = tmp("nogpu.jsonl");
@@ -1106,7 +1101,7 @@ fn a_library_open_in_another_process_is_refused() {
     let _ = std::fs::remove_dir_all(&lib);
     let lib_s = lib.to_str().unwrap();
     let mut holder =
-        Command::new(binary()).args(["mcp", "--library", lib_s]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        super::mcp_command().args(["--library", lib_s]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let mut err = BufReader::new(holder.stderr.take().unwrap());
     let mut line = String::new();
     while !line.contains("opened library") {
@@ -1120,8 +1115,8 @@ fn a_library_open_in_another_process_is_refused() {
 
     // A second stdio connection from the same client may never display stderr (#579).
     // Keep its input open until it replies, just like a client waiting for initialization.
-    let mut second = Command::new(binary())
-        .args(["mcp", "--library", lib_s, "--compact"])
+    let mut second = super::mcp_command()
+        .args(["--library", lib_s, "--compact"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1148,13 +1143,8 @@ fn a_library_open_in_another_process_is_refused() {
     // midway through a frame, or fail to drain a reply larger than its pipe.
     let large = json!({"jsonrpc":"2.0","method":"initialize","id":"x".repeat(800_000)}).to_string() + "\n";
     for request in ["", r#"{"jsonrpc":"2.0","method":"initialize","id":0"#, large.as_str()] {
-        let mut stalled = Command::new(binary())
-            .args(["mcp", "--library", lib_s])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut stalled =
+            super::mcp_command().args(["--library", lib_s]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut pipe = stalled.stdin.take().unwrap();
         pipe.write_all(request.as_bytes()).unwrap();
         assert_eq!(super::mcp_shutdown::wait_with_open_input(&mut stalled).code(), Some(1));
@@ -1237,6 +1227,7 @@ fn warnings_are_logged_on_stderr() {
     assert!(!off.contains("names no known backend"), "{off}");
 }
 
+#[cfg(feature = "snapshot")]
 #[test]
 fn snapshot_rejects_invalid_dimensions_before_creating_an_image() {
     for (index, (size, scale)) in
@@ -1250,6 +1241,7 @@ fn snapshot_rejects_invalid_dimensions_before_creating_an_image() {
     }
 }
 
+#[cfg(feature = "snapshot")]
 #[test]
 fn snapshot_preserves_fractional_scale_rounding() {
     let image = tmp("fractional-scale-rounding.png");
@@ -1266,6 +1258,7 @@ fn snapshot_preserves_fractional_scale_rounding() {
 
 /// Snapshot's CPU setting must never replace the desktop preference, including with --library.
 #[cfg(target_os = "linux")]
+#[cfg(feature = "snapshot")]
 #[test]
 fn snapshot_leaves_desktop_gpu_preferences_untouched() {
     let dir = tmp("snapshot-desktop-preferences");
@@ -1383,4 +1376,122 @@ fn denoise_serve_runs_tiles_for_another_computer() {
     let _ = child.kill();
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&models);
+}
+
+#[cfg(not(feature = "snapshot"))]
+#[test]
+fn headless_build_exposes_only_available_commands() {
+    let help = Command::new(binary()).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout).unwrap();
+    assert!(text.contains("craftone-cli render") && !text.contains("craftone-cli snapshot"));
+    let out = Command::new(binary()).arg("snapshot").output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("snapshot feature"));
+}
+
+#[test]
+fn mcp_requires_both_roots_and_refuses_an_outside_library_before_creation() {
+    let root = tmp("scope");
+    std::fs::create_dir_all(&root).unwrap();
+    for args in [vec![], vec!["--automation-read-root", root.to_str().unwrap()], vec!["--automation-write-root", root.to_str().unwrap()]] {
+        let r = Command::new(binary()).arg("mcp").args(args).stdin(Stdio::null()).output().unwrap();
+        assert!(!r.status.success());
+        assert!(String::from_utf8_lossy(&r.stderr).contains("requires --automation-read-root and --automation-write-root"));
+    }
+    let outside = tmp("unavailable.lclib");
+    let r = Command::new(binary())
+        .arg("mcp")
+        .arg("--automation-read-root")
+        .arg(&root)
+        .arg("--automation-write-root")
+        .arg(&root)
+        .arg("--library")
+        .arg(&outside)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!r.status.success() && !outside.exists());
+}
+
+#[test]
+fn mcp_rejects_outside_paths_for_tools_aliases_batches_and_indirect_output() {
+    let read = tmp("allowed-input");
+    let write = tmp("allowed-output");
+    for root in [&read, &write] {
+        std::fs::create_dir_all(root).unwrap()
+    }
+    let source = read.join("source.png");
+    gradient_png(&source);
+    let outside = tmp("denied-output.png");
+    let mut child = Command::new(binary())
+        .args(["mcp", "--headless", "--command-tools"])
+        .arg("--automation-read-root")
+        .arg(&read)
+        .arg("--automation-write-root")
+        .arg(&write)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |id: u64, name: &str, args: Value| {
+        let method = if id == 0 { "initialize" } else { "tools/call" };
+        let params = if id == 0 {
+            json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"cli-test","version":"1"}})
+        } else {
+            json!({"name":name,"arguments":args})
+        };
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], id);
+        reply["result"].clone()
+    };
+    assert!(call(0, "", Value::Null)["protocolVersion"].is_string());
+    assert_eq!(call(1, "import", json!({"paths":[source]}))["isError"], false);
+    let good = write.join("ok.png");
+    assert_eq!(call(2, "render_photo", json!({"path":good}))["isError"], false);
+    assert!(good.is_file());
+    for (i, (name, args)) in [
+        ("import", json!({"paths":[good]})),
+        ("render_photo", json!({"path":outside})),
+        ("command_run", json!({"id":"app.export","params":{"path":outside}})),
+        ("command_batch", json!({"steps":[{"id":"app.export","params":{"path":outside}}]})),
+        ("cmd_app_export", json!({"path":outside})),
+        ("export", json!({"dir":write,"destinationMode":"sameAsOriginal"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = call(i as u64 + 3, name, args);
+        assert_eq!(r["isError"], true, "{name}: {r}");
+    }
+    assert!(!outside.exists());
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_stops_at_links_leaving_the_read_or_write_root() {
+    use std::os::unix::fs::symlink;
+    let input = tmp("links-in");
+    let output = tmp("links-out");
+    let outside = tmp("links-other");
+    for d in [&input, &output, &outside] {
+        std::fs::create_dir_all(d).unwrap()
+    }
+    symlink(&outside, input.join("linked")).unwrap();
+    symlink(&outside, output.join("linked")).unwrap();
+    symlink(outside.join("not-created.png"), output.join("dangling.png")).unwrap();
+    let roots = lightcraft_mcp::Roots::new(input.to_str(), output.to_str()).unwrap();
+    assert!(roots.inputs(&[input.to_string_lossy().into_owned()]).is_err());
+    for part in ["linked/result.png", "dangling.png", "../links-other/photo.jpg"] {
+        assert!(roots.write(output.join(part).to_str().unwrap()).is_err());
+    }
+    assert!(roots.write(output.join("new/result.png").to_str().unwrap()).is_ok());
 }

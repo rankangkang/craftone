@@ -6,7 +6,22 @@ stdio (protocol revision `2025-06-18`; `2025-03-26` and `2024-11-05` clients are
 server lives in `crates/mcp` (`lightcraft-mcp`, layer L5) and is hand-written: no async runtime,
 no C dependencies.
 
-It runs in one of these modes:
+Every stdio invocation requires both `--automation-read-root DIR` and `--automation-write-root DIR`.
+Choose existing directories containing only the inputs and outputs you intend to share.
+Use the same directory for both if the session needs to reopen a writable library there.
+The headless build (`cargo build --locked -p lightcraft-cli --no-default-features`) supports MCP,
+rendering and commands. Default builds also include the `snapshot` feature.
+
+The CLI checks file arguments before opening a library, expanding imports and dispatching commands.
+It creates the temporary preview directory under the write root. A persistent library needs read and
+write access, and its referenced source files need read access. Use explicit output destinations.
+Operations without a bounded file contract, including arbitrary window input, file pickers, implicit
+original-folder exports and external programs, are refused even if the underlying registry lists them.
+The same policy applies to aliases and each step of a command batch. These checks govern MCP request
+paths. The host still manages its own installation, settings, cache and models. Use a dedicated
+headless session to keep the server separate from a desktop library.
+
+The mode names below omit the two required root arguments for brevity.
 
 | Mode | Command | What it drives |
 |---|---|---|
@@ -14,7 +29,8 @@ It runs in one of these modes:
 | **Headless** | `craftone-cli mcp --headless`, or with `--demo`, `--library DIR` or FILES/FOLDERS | An in-process engine `Session`. Develop, render and export without a window. Plain `mcp` is this mode while no window accepts agents. |
 | **Connect** | `craftone-cli mcp --connect [127.0.0.1:7980]` | A running desktop app started with `craftone --control 7980`, through its loopback JSON-lines control channel ([control-protocol.md](control-protocol.md)). Use the same port in both. |
 
-The connect mode, and the open-window mode while it can reach a window, add the UI tools (screenshot, clicks, keys, pointer gestures); a session without a window doesn't list them, with the exceptions below. In the open-window mode that means an established headless session (it stays headless until the MCP server restarts) and a session where agents aren't allowed. The exception: before a route is established, with agents allowed, the UI tools are listed even without an open window when the closed-app choice is `launch` (a UI call opens the app) or `error` (the call's message says to open it); with `headless` and no open window they are not listed.
+Connect mode and an available open window list additional UI tools. The scoped server accepts
+inspection and screenshot requests. A tool listed by a window can still be refused at dispatch.
 
 Options: `--library DIR` opens (or creates) a persistent Craftone library — the same crash-safe
 format the desktop app uses (`~/Pictures/LightCraft Library` by default there) — so ratings, edits and albums
@@ -70,10 +86,9 @@ Agents then says the launch options manage the connection. Craftone Nightly and 
 connection for them.
 
 Settings › AI Agents changes only by your own input: no command writes it, and a change made by control input
-(an agent's click or typing) is not saved. The folders there are what the `agent_folders` tool tells the
-agent (empty: `Documents/ArtCraft/Agents/Craftone`). Craftone doesn't hold an agent to them yet, on any
-path, and `agent_folders` says so (`"confined": false`). Their Browse… buttons don't open a folder picker yet;
-type the path.
+(an agent's click or typing) is not saved. The `agent_folders` result distinguishes desktop folder
+suggestions (`confined: false`) from this process's enforced `automationRoots.read` and
+`automationRoots.write`. A desktop setting cannot widen the CLI grant.
 
 Craftone writes no MCP client configuration itself: add `craftone-cli mcp` to your client as below. To drive
 a window that doesn't accept agents, start it with `craftone --control 7980` and use connect mode.
@@ -86,13 +101,13 @@ Build once: `cargo build --release -p lightcraft-cli` (binary: `target/release/c
 
 ```sh
 # headless, with a folder of photos imported at start
-claude mcp add craftone -- /path/to/lightcraft/target/release/craftone-cli mcp ~/Pictures/shoot
+claude mcp add craftone -- /path/to/lightcraft/target/release/craftone-cli mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work /absolute/path/work/shoot
 
 # or: the open desktop app, while it accepts agents
-claude mcp add craftone-app -- /path/to/lightcraft/target/release/craftone-cli mcp
+claude mcp add craftone-app -- /path/to/lightcraft/target/release/craftone-cli mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work
 
 # or: a desktop app started with `craftone --control 7980`
-claude mcp add craftone-app -- /path/to/lightcraft/target/release/craftone-cli mcp --connect 127.0.0.1:7980
+claude mcp add craftone-app -- /path/to/lightcraft/target/release/craftone-cli mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work --connect 127.0.0.1:7980
 ```
 
 Or check a project-scoped `.mcp.json` into your repo:
@@ -102,7 +117,7 @@ Or check a project-scoped `.mcp.json` into your repo:
   "mcpServers": {
     "craftone": {
       "command": "/path/to/lightcraft/target/release/craftone-cli",
-      "args": ["mcp"]
+      "args": ["mcp", "--automation-read-root", "/absolute/path/work", "--automation-write-root", "/absolute/path/work"]
     }
   }
 }
@@ -118,14 +133,14 @@ Register the CLI's stdio server with Codex using its **absolute** installed path
 
 ```sh
 # Headless: a persistent library whose edits survive MCP restarts.
-codex mcp add craftone -- "/absolute/path/craftone-cli" mcp --library "/absolute/path/library"
+codex mcp add craftone -- "/absolute/path/craftone-cli" mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work --library "/absolute/path/work/library"
 
 # Live desktop: the open window, while it accepts agents.
-codex mcp add craftone-app -- "/absolute/path/craftone-cli" mcp
+codex mcp add craftone-app -- "/absolute/path/craftone-cli" mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work
 
 # Live desktop on a loopback port: start the app first, on the matching port.
 "/absolute/path/Craftone.app/Contents/MacOS/Craftone" --library "/absolute/path/library" --control 7980
-codex mcp add craftone-app -- "/absolute/path/craftone-cli" mcp --connect 127.0.0.1:7980
+codex mcp add craftone-app -- "/absolute/path/craftone-cli" mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work --connect 127.0.0.1:7980
 ```
 
 ### Clients that start several connections
@@ -156,9 +171,9 @@ Check the active photo before editing.
 
 Choose one mode for a library: a headless server cannot open a library already locked by
 the desktop app. The open-window and connect modes edit the window's actual library and find
-the app again after it restarts. An external library path keeps the catalog on that drive. Copy/move imports
-default to the library's `Originals/` folder; add-mode imports keep the originals at their
-existing paths. The library path does not relocate settings, logs or optional models (see
+the app again after it restarts. An external library path keeps the catalog on that drive. Copy and move imports
+require an explicit destination under the write root. Moving also needs write access to the source.
+Add-mode imports keep the originals at their existing paths. The library path does not relocate settings, logs or optional models (see
 the README's settings/log locations). Make sure an external drive is mounted before
 starting either process.
 
@@ -183,9 +198,9 @@ The release packages ship `craftone-cli` alongside the desktop app, so no build 
 
 ```sh
 # Windows (PowerShell), default install folder
-claude mcp add craftone -- "$env:LOCALAPPDATA\Programs\rankangkang\Craftone\craftone-cli.exe" mcp
+claude mcp add craftone -- "$env:LOCALAPPDATA\Programs\rankangkang\Craftone\craftone-cli.exe" mcp --automation-read-root C:\Work --automation-write-root C:\Work
 # Linux, or macOS with the CLI unzipped onto PATH
-claude mcp add craftone -- craftone-cli mcp
+claude mcp add craftone -- craftone-cli mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work
 ```
 
 ### Other clients (Claude Desktop, Cursor, …)
@@ -198,13 +213,13 @@ Every stdio MCP client takes the same shape: a `command` plus `args`. For exampl
   "mcpServers": {
     "craftone": {
       "command": "/path/to/lightcraft/target/release/craftone-cli",
-      "args": ["mcp", "--demo"]
+      "args": ["mcp", "--automation-read-root", "/absolute/path/work", "--automation-write-root", "/absolute/path/work", "--demo"]
     }
   }
 }
 ```
 
-During development you can also point the client at `cargo run --release -p lightcraft-cli -- mcp`
+During development you can also point the client at `cargo run --release -p lightcraft-cli -- mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work`
 (with `"cwd"` set to the repository), at the cost of a slower start.
 
 ## Shared core tools
@@ -265,7 +280,7 @@ per-request `_meta` receive `resultType: complete` and list/read cache hints; re
 | Tool | Does |
 |---|---|
 | `command_list {filter?, enabled_only?}` | Every command: id, label, menu, shortcut, parameter doc, enabled now |
-| `command_run {id, params?}` | Run any command by id |
+| `command_run {id, params?}` | Run a permitted command by id |
 | `import {paths, album?, mode?, destination?, organize?, rename?}` | Import files/folders (folders are scanned recursively); the first new photo becomes active. `mode: "copy"` copies into `destination` (default: the library's Originals/), `mode: "move"` moves there (each original and its XMP sidecars are removed from the source only after the copy is verified and catalogued; duplicates and failures keep their sources; the result's `moved` / `kept` list what moved and what stayed, and why; undo leaves the moved files at the destination), filed by `organize`: `date` (YYYY/YYYY-MM-DD), `month`, `flat` or a folder template such as `{date:%Y}/{date:%Y%m%d}` (→ `2026/20260114`) or `{date:%Y}/{date:%B}` (→ `2026/January`; capture date, else the import date; always inside the destination), and named by the `rename` template (`command_run photo.renameTokens` lists the tags) |
 | `query_photos {filter?, sort?, offset?, limit?}` | Photos in the current view (or matching a catalog `Filter`) |
 | `select_photos {ids, active?, mode?}` | Set the selection / active photo. Every id (and `active`) must be in the library: an unknown id is a tool error (`no such photo 9999`) and the selection and active photo are left as they were |
@@ -276,7 +291,7 @@ per-request `_meta` receive `resultType: complete` and list/read cache hints; re
 | `crop {id?, rect?, angle?, reset?}` | Normalized crop rect `[x0,y0,x1,y1]` and straighten angle; at least one of `rect`, `angle`, `reset: true`. The crop always ends inside the photo: an `angle` alone keeps the crop if it still fits, else shrinks it to the largest of its aspect that does |
 | `render_photo {id?, size?, format?, path?}` | Render with current settings → **image content** (PNG, or JPEG with `format: "jpeg"`), long edge `size` (default 1024) |
 | `export {path \| dir, id? \| ids?, format?, longEdge? \| shortEdge? \| width?/height? \| megapixels? \| percent?, dontEnlarge?, ppi?, quality?, colorSpace?, bitDepth?, …}` | Full-quality render to `.png` / `.jpg` / `.tif` / `.webp` / `.avif` / `.jxl` (`jxlLossless`, `jxlEffort`, `jxlProgressive`); `format: "original"` copies the file + an XMP sidecar with the edits, `format: "dng"` writes raw photos as DNG with the edits embedded. No size param = 3000 px long edge; `longEdge: 0` = full size (cropped, native resolution); `width` + `height` fit either orientation (Lightroom's Dimensions); with `fit: "widthHeight"` they limit the width and the height as the photo stands (Width & Height); `dontEnlarge` defaults to true |
-| `agent_folders` | Where to open and save files: `read_folder` and `write_folder` (Settings › AI Agents, else `Documents/ArtCraft/Agents/Craftone`), and `confined: false` (Craftone doesn't hold an agent to them yet) |
+| `agent_folders` | Desktop suggestions (`read_folder`, `write_folder`, `confined: false`) and the CLI grants in `automationRoots` |
 
 `get_develop {id}` and `render_photo {id}` use that photo without changing the selection.
 `set_develop`, `crop` and `export` with a supplied photo `id` end the current edit interaction,

@@ -12,6 +12,11 @@ const MAX_REPLY: usize = 64 * 1024 * 1024;
 /// Something that answers control-channel methods (`engine.execute`, `engine.commands`,
 /// `ui.render`, `ui.screenshot`, `ui.key`, …). See `docs/control-protocol.md`.
 pub trait Backend {
+    /// An embedded backend may be trusted by its owner. The CLI always
+    /// supplies explicit roots, including for operations before dispatch.
+    fn roots(&self) -> Option<&crate::Roots> {
+        None
+    }
     /// Call one method. `Ok` carries the `result`, `Err` the error message.
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String>;
     /// True when a real UI is attached (`ui.inspect`, `ui.clickWidget`, `ui.pointer` … work).
