@@ -1,4 +1,4 @@
-name: LightCraft unsigned nightly
+name: Craftone unsigned nightly
 
 # Runs automatically on the reviewed daily schedule (04:00 UTC) and on supervised manual dispatch.
 on:
@@ -26,7 +26,7 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/nightly-unsigned.yml@main
     with:
       tooling-revision: main
-      app-name: lightcraft
+      app-name: craftone
       manual-actors: '["bflatastic","dylanmtaylor","echelon","FredApps","skylartaylor"]'
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       # One producer run builds every listed platform for one all-or-nothing release. The pin is the

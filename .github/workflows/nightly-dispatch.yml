@@ -3,7 +3,7 @@ name: Dispatch release-ref nightly
 # Transport only, never authorization. No checkout, payload parsing or release environment.
 on:
   workflow_run:
-    workflows: [LightCraft unsigned nightly]
+    workflows: [Craftone unsigned nightly]
     types: [completed]
     branches: [main]
 
