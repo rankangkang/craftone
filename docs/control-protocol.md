@@ -231,6 +231,14 @@ selecting another mask puts it down). A `draw` that is not `true` or `false`, an
 are refused. Esc puts the picked gradient down. `mask.add` and `mask.addComponent` with a `kind` of `linear` or
 `radial` place one without a drag.
 
+### Auto Settings
+
+`develop.auto` accepts a selection, an explicit `id` or a list of `ids`. With the selection it keeps the current color controls. With named photos it uses the suggested saturation and vibrance. Set `colorPolicy` to `preserve` or `suggest` to choose either behavior independently of how you target the photos. The workspace Auto button selects `preserve`. Empty lists and invalid photo ids are refused before a task starts.
+
+The headless engine and MCP return the first successful estimate, `changed` and `skipped`. The estimate can include suggested color values even when the command preserved color. Use `develop.get` for the stored settings. Each skipped entry names a `photo` and a `reason` of `unavailable` or `noLight`. If none could be analyzed the command fails.
+
+A window or snapshot host first returns `{"pending":true,"photos":N}`. Its `ui.inspect` field `autoSettings` holds this receipt until the worker finishes, then `{"ok":true,"result":…}` or `{"ok":false,"error":…}`. It refers to the latest accepted job in this library and is null before the first one or after switching libraries. Use `activity.list` and `activity.cancel` for the running task. After a save failure, inspect `unsaved` before issuing another edit.
+
 ### When the library can't be saved
 
 With a persistent library, every command that changes something is written to the catalog journal (fsynced) before

@@ -1,131 +1,53 @@
-//! Auto Settings decodes a selection off the UI thread and commits it as one undo step.
-use crate::LightcraftApp;
-use lightcraft_catalog::{Op, PhotoId};
-use lightcraft_develop::DevelopSettings;
-use lightcraft_engine::media::{SourceLevel, SourceRef};
-use lightcraft_pipeline::SourceInfo;
+//! Only schedule Auto and present its outcome. All edits, including undo and save, belong to the engine.
+use crate::{CommandError, LightcraftApp};
+use lightcraft_engine::{EngineError, cmd::auto};
 use serde_json::{Value, json};
-use std::sync::{Arc, atomic::AtomicBool};
 
 const LABEL: &str = "Auto Settings";
-struct Input {
-    id: PhotoId,
-    settings: Arc<DevelopSettings>,
-    source: SourceRef,
-    info: SourceInfo,
-}
-struct Prepared {
-    library: u64,
-    commits: u64,
-    inputs: Vec<Input>,
-}
-struct Completed {
-    library: u64,
-    commits: u64,
-    /// Each photo's settings as they were read, and with Auto.
-    settings: Vec<(PhotoId, Arc<DevelopSettings>, DevelopSettings)>,
-    /// Photos left out because they could not be read.
-    skipped: usize,
+
+pub(crate) fn status(app: &LightcraftApp) -> Option<&Value> {
+    app.auto_result.as_ref().filter(|(library, _)| *library == app.session.library_generation()).map(|(_, reply)| reply)
 }
 
-fn prepare(app: &mut LightcraftApp, params: &Value) -> Result<Prepared, String> {
-    let ids = app.session.targets(params).map_err(|e| e.to_string())?;
-    let mut inputs = Vec::with_capacity(ids.len());
-    for id in ids {
-        let photo = app.session.catalog.photo(id).ok_or("Auto Settings: no such photo")?.clone();
-        let settings = app.session.develop_of(id).ok_or("Auto Settings: no develop settings")?;
-        let info = app.session.source_info(id);
-        let source = app.session.media.source_ref(&photo, SourceLevel::for_analysis(&photo, &settings));
-        inputs.push(Input { id, settings, source, info });
-    }
-    Ok(Prepared { library: app.session.library_generation(), commits: app.session.commits(), inputs })
-}
-impl Prepared {
-    fn run(self, progress: Option<&lightcraft_engine::activity::TaskHandle>) -> Result<Completed, String> {
-        let total = self.inputs.len() as u64;
-        let mut settings = Vec::with_capacity(self.inputs.len());
-        let mut failed: Option<String> = None;
-        let mut skipped = 0;
-        for (i, input) in self.inputs.into_iter().enumerate() {
-            if progress.is_some_and(|p| p.is_cancelled()) {
-                return Err("Auto Settings cancelled".into());
-            }
-            // a photo that can't be read (offline, no decoder) is left out, not the whole selection
-            let source = match input.source.load_source() {
-                Ok(source) => source,
-                Err(error) => {
-                    failed.get_or_insert(error);
-                    skipped += 1;
-                    continue;
-                }
-            };
-            let info = source.info_or(input.info);
-            let Some(auto) = lightcraft_pipeline::auto::estimate_tone(&source.image, &info, &input.settings) else {
-                failed.get_or_insert_with(|| "No measurable light in this crop. Settings unchanged.".into());
-                skipped += 1;
-                continue;
-            };
-            let mut develop = (*input.settings).clone();
-            lightcraft_pipeline::auto::apply_tone(&mut develop, auto);
-            settings.push((input.id, input.settings, develop));
-            if let Some(p) = progress {
-                p.progress(i as u64 + 1, total);
-            }
-        }
-        if progress.is_some_and(|p| p.is_cancelled()) {
-            return Err("Auto Settings cancelled".into());
-        }
-        if let (true, Some(error)) = (settings.is_empty(), failed) {
-            return Err(error);
-        }
-        Ok(Completed { library: self.library, commits: self.commits, settings, skipped })
-    }
-}
-fn apply(app: &mut LightcraftApp, completed: Completed) -> Result<usize, String> {
-    // An undo or a live edit changes a photo's settings without a commit: compare the settings too.
-    let moved = completed.settings.iter().any(|(id, before, _)| app.session.develop_of(*id).is_none_or(|now| now != *before));
-    if app.session.library_generation() != completed.library || app.session.commits() != completed.commits || moved {
-        return Err("Auto Settings was not applied because the library changed; try again".into());
-    }
-    let ops: Vec<Op> = completed
-        .settings
-        .into_iter()
-        .filter(|(_, before, d)| **before != *d)
-        .filter_map(|(id, _, d)| app.session.develop_op(id, d, "Auto"))
-        .collect();
-    if !ops.is_empty() {
-        // through the command wrapper, so sidecars and the durable save follow as for any edit
-        app.session
-            .execute_fn("develop.auto", |s| {
-                s.commit("Auto", Op::Batch { ops })?;
-                Ok(Value::Null)
-            })
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(completed.skipped)
-}
-pub(crate) fn command(app: &mut LightcraftApp, params: &Value) -> Result<Value, String> {
+pub(crate) fn command(app: &mut LightcraftApp, params: &Value) -> Result<Value, CommandError> {
     if app.tasks.is_running(LABEL) {
         return Err("Auto Settings is already running".into());
     }
-    let prepared = prepare(app, params)?;
-    let count = prepared.inputs.len();
-    let cancel = Arc::new(AtomicBool::new(false));
+    let plan = auto::prepare(&mut app.session, params)?;
+    let count = plan.photo_count();
+    let library = app.session.library_generation();
     crate::tasks::spawn_tracked(
         app,
         LABEL,
         "auto",
-        cancel,
-        move |progress| prepared.run(Some(&progress)),
-        |app, ctx, result| match result.and_then(|done| apply(app, done)) {
-            Ok(0) => app.toast(ctx, crate::i18n::tr("Auto Settings").to_owned()),
-            Ok(skipped) => {
-                app.toast(ctx, crate::i18n::tr_format!("Auto Settings skipped {count} photos that could not be analyzed.", count = skipped))
+        Default::default(),
+        move |progress| lightcraft_engine::guard::catch(LABEL, || plan.run(Some(progress))).map_err(EngineError::Other)?,
+        move |app, ctx, result| {
+            // A discarded library has neither a toast nor a result in its successor.
+            if library != app.session.library_generation() {
+                return;
             }
-            Err(error) => app.toast(ctx, error),
+            let reply = match result.and_then(|done| done.finish(&mut app.session)) {
+                Ok(report) => {
+                    let skipped = report["skipped"].as_array().map_or(0, Vec::len);
+                    if skipped == 0 {
+                        app.toast(ctx, crate::i18n::tr("Auto Settings").to_owned());
+                    } else {
+                        app.toast(ctx, crate::i18n::tr_format!("Auto Settings skipped {count} photos that could not be analyzed.", count = skipped));
+                    }
+                    crate::control::success(report)
+                }
+                Err(error) => {
+                    app.toast_error(ctx, error.to_string());
+                    crate::control::failure(error)
+                }
+            };
+            app.auto_result = Some((library, reply));
         },
     )?;
-    Ok(json!({"pending": true, "photos": count}))
+    let pending = json!({"pending":true,"photos":count});
+    app.auto_result = Some((library, pending.clone()));
+    Ok(pending)
 }
 
 #[cfg(test)]
@@ -162,13 +84,34 @@ mod tests {
     #[test]
     fn selection_auto_does_not_overwrite_newer_edits_or_another_library() {
         let mut app = app();
-        let done = prepare(&mut app, &json!({})).unwrap().run(None).unwrap();
+        let done = auto::prepare(&mut app.session, &json!({})).unwrap().run(None).unwrap();
         app.session.execute("develop.set", &json!({"control":"light.exposure", "value": 1.25})).unwrap();
         let before = app.session.commits();
-        assert!(apply(&mut app, done).is_err());
+        assert!(done.finish(&mut app.session).is_err());
         assert_eq!(app.session.commits(), before);
-        let done = prepare(&mut app, &json!({})).unwrap().run(None).unwrap();
+        let done = auto::prepare(&mut app.session, &json!({})).unwrap().run(None).unwrap();
         app.session = lightcraft_engine::Session::with_demo();
-        assert!(apply(&mut app, done).is_err());
+        assert!(done.finish(&mut app.session).is_err());
+    }
+
+    #[test]
+    fn cancel_and_switch_library_never_publish_a_late_success() {
+        use std::time::Duration;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let before = app.session.catalog.to_snapshot();
+        app.run(auto::COMMAND, json!({})).unwrap();
+        let task = app.session.activity.list().into_iter().find(|t| t.kind == "auto").unwrap();
+        app.run("activity.cancel", json!({"id":task.id})).unwrap();
+        assert!(crate::tasks::wait_for(&mut app, &ctx, LABEL, Duration::from_secs(30)));
+        assert_eq!(status(&app).unwrap()["ok"], false);
+        assert_eq!(app.session.catalog.to_snapshot(), before);
+        app.run(auto::COMMAND, json!({})).unwrap();
+        app.session = lightcraft_engine::Session::with_demo();
+        let replacement = app.session.catalog.to_snapshot();
+        assert!(status(&app).is_none());
+        assert!(crate::tasks::wait_for(&mut app, &ctx, LABEL, Duration::from_secs(30)));
+        assert!(status(&app).is_none());
+        assert_eq!(app.session.catalog.to_snapshot(), replacement);
     }
 }

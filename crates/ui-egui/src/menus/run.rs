@@ -407,6 +407,18 @@ fn theme_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
 
 /// Handle UI commands; `None` means "not a UI command — send it to the engine".
 pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    run_ui_typed(app, id, p).map(|r| r.map_err(String::from))
+}
+
+/// Do not erase the engine's reason for refusing a background command.
+pub(crate) fn run_ui_typed(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Value, crate::CommandError>> {
+    if id == lightcraft_engine::cmd::auto::COMMAND {
+        return Some(crate::auto_settings::command(app, p));
+    }
+    run_ui_inner(app, id, p).map(|r| r.map_err(crate::CommandError::from))
+}
+
+fn run_ui_inner(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
     if let Some(result) = crate::workspace::command(app, id, p) {
         return Some(result);
     }
@@ -420,9 +432,6 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
     }
     if let Some(result) = crate::transfer::command(app, id, p, None) {
         return Some(result);
-    }
-    if id == "develop.auto" {
-        return Some(crate::auto_settings::command(app, p));
     }
     if id == "photo.reload" {
         // the files are read in the background (a raw's decode takes a second or more)

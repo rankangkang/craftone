@@ -332,7 +332,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                     }
                 });
                 if text_button(ui, "auto", "Auto", false).clicked()
-                    && let Err(e) = app.run("develop.auto", json!({}))
+                    && let Err(e) = app.run("develop.auto", json!({"colorPolicy":"preserve"}))
                 {
                     app.toast_error(ui.ctx(), e);
                 }
@@ -345,9 +345,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             return;
         }
         let clicks = header_buttons(ui, crate::is_bw(&d), d.hdr.enabled, &tip);
-        if clicks.auto {
-            let _ = app.run("develop.auto", json!({}));
-            app.toast(ui.ctx(), crate::i18n::tr("Auto settings applied"));
+        if clicks.auto
+            && let Err(e) = app.run("develop.auto", json!({}))
+        {
+            app.toast_error(ui.ctx(), e);
         }
         if clicks.bw {
             let _ = app.run("develop.treatment", json!({}));

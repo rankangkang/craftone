@@ -199,6 +199,7 @@ impl LightcraftApp {
             export: None,
             tasks: Default::default(),
             last_export_result: None,
+            auto_result: None,
             slideshow_export_reported: true,
             hover_preview: None,
             window_is_fullscreen: false,
@@ -412,14 +413,14 @@ impl LightcraftApp {
     }
 
     fn run_command(&mut self, id: &str, params: Value) -> Result<Value, CommandError> {
-        if let Some(r) = menus::run_ui_command(self, id, &params) {
+        if let Some(r) = menus::run_ui_typed(self, id, &params) {
             // a panel this command showed drops Hide All Panels' snapshot at once, so a batch that
             // shows and closes a panel within one frame doesn't leave it stale
             self.ui.forget_hidden_panels_once_shown();
             if r.is_ok() {
                 docking::reveal_command(self, id)?;
             }
-            return r.map_err(CommandError::from);
+            return r;
         }
         let params = self.crop_command_params(id, params);
         let previous = (self.session.active(), self.session.active_mask);

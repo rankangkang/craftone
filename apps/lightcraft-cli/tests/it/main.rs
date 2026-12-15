@@ -2,6 +2,7 @@
 
 mod cli;
 mod mcp_shutdown;
+mod workspace_auto;
 
 /// Nextest archives relocate the executable; plain Cargo uses its compile-time path.
 fn binary() -> std::ffi::OsString {
