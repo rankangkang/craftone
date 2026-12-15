@@ -10,6 +10,7 @@ mod bar;
 mod console;
 mod controls;
 pub(crate) mod edges;
+pub(crate) mod editing;
 mod export;
 pub(crate) mod material;
 mod navigator;
@@ -34,7 +35,7 @@ mod strip;
 
 pub(crate) use bar::title;
 pub(crate) use console::{console, footer, inspector, status};
-pub(crate) use controls::{in_workspace, parameter_row, set_photo};
+pub(crate) use controls::{in_workspace, parameter_id, set_photo};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use export::preflight;
 pub(crate) use export::{ExportRows, export_pages, last_batch, naming_examples, record_export};
@@ -244,6 +245,7 @@ pub(crate) fn switch(app: &mut LightcraftApp, mode: Mode) -> Result<Value, Strin
     if plan.finish_edit {
         app.run("develop.endInteraction", json!({}))?;
         app.ui.dragging_control = None;
+        app.caches.parameter_drag = None;
     }
     if plan.close_auxiliary {
         auxiliary::close(app);
@@ -384,6 +386,7 @@ pub(crate) fn restore_grid_offset(app: &mut LightcraftApp) -> Option<f32> {
 
 pub(crate) fn reset_library(app: &mut LightcraftApp) {
     app.ui.stack_review = None;
+    app.caches.parameter_drag = None;
     app.caches.photos = Default::default();
     app.caches.photo_info = Default::default();
     app.grid_scroll = None;

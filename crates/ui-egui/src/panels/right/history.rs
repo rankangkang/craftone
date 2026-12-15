@@ -1,7 +1,9 @@
-use super::{Align2, Icon, LightcraftApp, PhotoId, Rect, Tokens, header, json, padded, paint, pos2, text_button, vec2};
+use super::{Icon, LightcraftApp, PhotoId, Rect, Tokens, header, json, padded, paint, pos2, text_button, vec2};
 use crate::panels::detail::host;
+use crate::workspace::editing::saved;
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
+use lightcraft_workspace_api::saved::{Action, Timeline};
 
 pub(crate) fn copy_saved(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, index: usize, history: bool) {
     let label = if history { "Create Virtual Copy from Step" } else { "Create Virtual Copy from Version" };
@@ -10,15 +12,15 @@ pub(crate) fn copy_saved(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId
     }
 }
 fn create_copy(app: &mut LightcraftApp, ui: &egui::Ui, id: PhotoId, index: usize, history: bool) {
-    let key = if history { "historyIndex" } else { "versionIndex" };
-    match app.run("photo.virtualCopy", json!({"id":id,(key):index})) {
+    let key = lightcraft_workspace_runtime::saved::stamp(&app.session, id);
+    match saved(app, key, Action::Copy { index, history }) {
         Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Virtual copy created. The source remains selected.")),
         Err(e) => app.toast_error(ui.ctx(), e),
     }
 }
 
 pub(super) fn versions(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let Some(p) = app.session.catalog.photo(id).cloned() else { return };
+    let Some(p) = app.caches.timeline.read(&app.session, id) else { return };
     let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
     // These commands resolve the active photo; a stale, disabled or speculative panel must not edit another target.
     let interactive = ui.is_enabled() && !measuring && app.session.active() == Some(id);
@@ -29,7 +31,7 @@ pub(super) fn versions(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
             ui.disable();
         }
         if text_button(ui, "versionCreate", crate::i18n::tr("Create Version"), false).clicked() {
-            let _ = app.run("version.create", json!({}));
+            let _ = saved(app, p.stamp, Action::Create(None));
         }
         ui.add_space(8.0);
         // Named (made by you) and Auto (made by LightCraft) versions
@@ -45,16 +47,16 @@ pub(super) fn versions(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
             ui.data_mut(|d| d.insert_temp(tab_id, auto));
         }
         ui.add_space(6.0);
-        let shown: Vec<(usize, &lightcraft_catalog::Version)> = p.versions.iter().enumerate().filter(|(_, v)| v.auto == auto).collect();
-        if shown.is_empty() {
+        let shown = p.versions.iter().enumerate().filter(|(_, v)| v.auto == auto);
+        if (auto && named_n == p.versions.len()) || (!auto && named_n == 0) {
             let msg = if auto { "No automatic versions." } else { "No versions yet. Create one to keep this look." };
             ui.label(egui::RichText::new(crate::i18n::tr(msg)).color(t.text_dim));
         }
         // newest first
-        for (i, v) in shown.into_iter().rev() {
+        for (i, v) in shown.rev() {
             ui.push_id(("version-row", id.0, i), |ui| {
                 let (_, r) = ui.allocate_space(vec2(ui.available_width(), 58.0));
-                let current = *v.settings == *p.develop;
+                let current = v.current;
                 let resp = host::target(
                     ui,
                     ("version-row", id.0, i),
@@ -68,40 +70,30 @@ pub(super) fn versions(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
                 if !measuring {
                     crate::widgets::register_response(format!("version:{i}"), r, &resp);
                 }
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, 4.0, t.hover.gamma_multiply(0.7));
-                }
-                // thumbnail of the version's look
-                let tr = Rect::from_min_size(r.min + vec2(4.0, 5.0), vec2(72.0, 48.0));
-                ui.painter().rect_filled(tr, 2.0, t.canvas);
-                if !measuring
-                    && let Some(job) = app.session.variant_job(id, &v.settings, 160)
+                let tr = lightcraft_workspace_ui::saved::version(ui, &crate::workspace::sheet::palette(ui, &t), r, &resp, v, &short_time(&v.created));
+                let settings = (!measuring).then(|| lightcraft_workspace_runtime::saved::variant(&app.session, p.stamp, i)).flatten();
+                if let Some(settings) = &settings
+                    && let Some(job) = app.session.variant_job(id, settings, 160)
                     && let Some(tex) = app.renderer.variant(job)
                 {
                     ui.painter().image(tex.id(), tr, crate::panels::presets::cover_uv(tr, tex.size), egui::Color32::WHITE);
                 }
-                let x = tr.right() + 10.0;
-                ui.painter().with_clip_rect(r.with_max_x(r.right() - 24.0)).text(
-                    pos2(x, r.top() + 18.0),
-                    Align2::LEFT_CENTER,
-                    &v.name,
-                    t.semibold(13.0),
-                    t.text,
-                );
-                let painter = ui.painter().with_clip_rect(r);
-                painter.text(pos2(x, r.top() + 38.0), Align2::LEFT_CENTER, short_time(&v.created), t.font(11.0), t.text_dim);
                 if current {
                     paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(14.0, 14.0)), Icon::Check, t.accent);
                 }
                 // resting on a version shows it in the loupe (nothing is changed)
-                if interactive && resp.hovered() && !current {
+                if interactive
+                    && resp.hovered()
+                    && !current
+                    && let Some(settings) = settings
+                {
                     app.hover_preview =
-                        Some(crate::HoverPreview { label: crate::i18n::tr_format!("Version: {}", v.name), settings: (*v.settings).clone() });
+                        Some(crate::HoverPreview { label: crate::i18n::tr_format!("Version: {}", v.name), settings: (*settings).clone() });
                 }
                 if resp.double_clicked() {
                     crate::panels::dialogs::prompt(app, "Rename Version", "Version name", &v.name, "version.rename", json!({"index": i}), "name");
                 } else if resp.clicked() && !current {
-                    let _ = app.run("version.restore", json!({"index": i}));
+                    let _ = saved(app, p.stamp, Action::RestoreVersion(i));
                 }
                 // Native egui popups route Tab away from SDK stops. The SDK menu must own this layer.
                 if !measuring && !crate::widgets::carrying(ui.ctx()) {
@@ -146,10 +138,10 @@ pub(super) fn versions(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
                     if interactive && eligible {
                         match action {
                             Some(VersionMenuAction::Restore) => {
-                                let _ = app.run("version.restore", json!({"index": i}));
+                                let _ = saved(app, p.stamp, Action::RestoreVersion(i));
                             }
                             Some(VersionMenuAction::Update) => {
-                                let _ = app.run("version.update", json!({"index": i}));
+                                let _ = saved(app, p.stamp, Action::Update(i));
                             }
                             Some(VersionMenuAction::Rename) => {
                                 crate::panels::dialogs::prompt(
@@ -164,10 +156,10 @@ pub(super) fn versions(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
                             }
                             Some(VersionMenuAction::VirtualCopy) => create_copy(app, ui, id, i, false),
                             Some(VersionMenuAction::Before) => {
-                                let _ = app.run("beforeAfter.setBefore", json!({"source": "version", "name": v.name}));
+                                let _ = saved(app, p.stamp, Action::BeforeVersion(i));
                             }
                             Some(VersionMenuAction::Delete) => {
-                                let _ = app.run("version.delete", json!({"index": i}));
+                                let _ = saved(app, p.stamp, Action::Delete(i));
                             }
                             None => {}
                         }
@@ -197,33 +189,20 @@ pub(super) fn short_time(iso: &str) -> String {
     }
 }
 
-/// How a History row is drawn: the step the settings are at is highlighted, the steps after it
-/// (still there to return to until a new edit) are greyed out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HistoryRow {
-    Done,
-    Current,
-    Undone,
-}
+#[cfg(test)]
+pub(super) use lightcraft_workspace_ui::saved::HistoryRow;
+pub(super) use lightcraft_workspace_ui::saved::history_row;
 
-pub(super) fn history_row(i: usize, cursor: Option<usize>) -> HistoryRow {
-    match cursor {
-        Some(c) if i == c => HistoryRow::Current,
-        Some(c) if i > c => HistoryRow::Undone,
-        _ => HistoryRow::Done,
-    }
-}
-
-pub(crate) fn earlier_edits(app: &mut LightcraftApp, ui: &mut egui::Ui, p: &lightcraft_catalog::Photo) {
+pub(crate) fn earlier_edits(app: &mut LightcraftApp, ui: &mut egui::Ui, p: &Timeline) {
     if p.earlier_edits.is_empty() {
         return;
     }
-    ui.push_id(("earlier-edits", p.id), |ui| {
+    ui.push_id(("earlier-edits", p.stamp.photo.id), |ui| {
         ui.collapsing(crate::i18n::tr("Earlier Edits"), |ui| {
             for (index, step) in p.earlier_edits.iter().enumerate().rev() {
                 let label = crate::i18n::history_label(&step.label, &app.session.presets);
                 if ui.button(format!("{} · {}", index + 1, label)).clicked()
-                    && let Err(e) = app.run("history.restoreEarlier", json!({"index":index}))
+                    && let Err(e) = saved(app, p.stamp, Action::Earlier(index))
                 {
                     app.toast_error(ui.ctx(), e);
                 }
@@ -233,7 +212,7 @@ pub(crate) fn earlier_edits(app: &mut LightcraftApp, ui: &mut egui::Ui, p: &ligh
 }
 
 pub(super) fn activity(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let Some(p) = app.session.catalog.photo(id).cloned() else { return };
+    let Some(p) = app.caches.timeline.read(&app.session, id) else { return };
     let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
     // These commands resolve the active photo; a stale, disabled or speculative panel must not edit another target.
     let interactive = ui.is_enabled() && !measuring && app.session.active() == Some(id);
@@ -246,7 +225,7 @@ pub(super) fn activity(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
         if p.history.is_empty() {
             ui.label(egui::RichText::new(crate::i18n::tr("No edits yet.")).color(t.text_dim));
         }
-        let cursor = p.history_index();
+        let cursor = p.cursor;
         for (i, h) in p.history.iter().enumerate().rev() {
             ui.push_id(("history-row", id.0, i), |ui| {
                 let (_, r) = ui.allocate_space(vec2(ui.available_width(), 24.0));
@@ -254,23 +233,19 @@ pub(super) fn activity(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
                 if !measuring {
                     crate::widgets::register_response(format!("history:{i}"), r, &resp);
                 }
-                let row = history_row(i, cursor);
-                if row == HistoryRow::Current {
-                    ui.painter().rect_filled(r, 3.0, t.pressed);
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(r, 3.0, t.hover);
-                }
-                let (icon, text) = if row == HistoryRow::Undone { (t.text_disabled, t.text_disabled) } else { (t.icon, t.text_label) };
-                paint(ui.painter(), Rect::from_min_size(r.min + vec2(0.0, 4.0), vec2(16.0, 16.0)), Icon::Clock, icon);
-                ui.painter().text(
-                    pos2(r.left() + 24.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    crate::i18n::history_label(&h.label, &app.session.presets),
-                    t.font(12.5),
-                    text,
+                let label = crate::i18n::history_label(&h.label, &app.session.presets);
+                let icon = lightcraft_workspace_ui::saved::step(
+                    ui,
+                    &crate::workspace::sheet::palette(ui, &t),
+                    t.pressed,
+                    r,
+                    resp.hovered(),
+                    history_row(i, cursor),
+                    &label,
                 );
+                paint(ui.painter(), Rect::from_min_size(r.min + vec2(0.0, 4.0), vec2(16.0, 16.0)), Icon::Clock, icon);
                 if resp.clicked() {
-                    let _ = app.run("history.restore", json!({"index": i}));
+                    let _ = saved(app, p.stamp, Action::Restore(i));
                 }
                 // Native egui popups route Tab away from SDK stops. The SDK menu must own this layer.
                 if !measuring && !crate::widgets::carrying(ui.ctx()) {
@@ -308,14 +283,16 @@ pub(super) fn activity(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
                         match action {
                             Some(HistoryMenuAction::VirtualCopy) => create_copy(app, ui, id, i, true),
                             Some(HistoryMenuAction::Before) => {
-                                let _ = app.run("beforeAfter.setBefore", json!({"source": "history", "index": i}));
+                                let _ = saved(app, p.stamp, Action::BeforeStep(i));
                             }
                             Some(HistoryMenuAction::CreateVersion) => {
-                                let _ = app.run("history.restore", json!({"index": i}));
-                                let _ = app.run("version.create", json!({"name": h.label}));
+                                if saved(app, p.stamp, Action::Restore(i)).is_ok() {
+                                    let stamp = lightcraft_workspace_runtime::saved::stamp(&app.session, id);
+                                    let _ = saved(app, stamp, Action::Create(Some(&h.label)));
+                                }
                             }
                             Some(HistoryMenuAction::Clear) => {
-                                let _ = app.run("history.clear", json!({}));
+                                let _ = saved(app, p.stamp, Action::Clear);
                             }
                             None => {}
                         }

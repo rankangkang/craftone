@@ -664,6 +664,8 @@ pub struct Caches {
     photos: lightcraft_workspace_runtime::photos::Index,
     photo_info: lightcraft_workspace_runtime::metadata::Cache,
     menu_selection: lightcraft_workspace_runtime::menu::Cache,
+    parameter_drag: Option<lightcraft_workspace_api::edit::Gesture>,
+    timeline: lightcraft_workspace_runtime::saved::Cache,
     export_rows: workspace::ExportRows,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,
     /// The Bursts panel's bursts, by the view's generation.

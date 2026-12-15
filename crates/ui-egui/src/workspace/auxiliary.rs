@@ -1,7 +1,8 @@
 use super::Mode;
 use crate::{LightcraftApp, i18n, state::RightPanel, theme::Tokens, widgets};
-use egui::{Align, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align, Rect, Ui, pos2, vec2};
 use lightcraft_catalog::PhotoId;
+use lightcraft_workspace_ui::tools;
 use serde_json::json;
 
 pub(crate) fn title(key: &str) -> &'static str {
@@ -115,17 +116,18 @@ fn spots(app: &mut LightcraftApp, ui: &mut Ui, id: PhotoId, d: &lightcraft_devel
     egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
         ui.horizontal(|ui| {
             if widgets::text_button(ui, "spotPrev", i18n::tr("Previous spot"), false).clicked() {
-                pick = Some(current.unwrap_or(0).checked_sub(1).unwrap_or(n.saturating_sub(1)));
+                pick = tools::step_spot(current, n, false);
             }
             ui.label(format!("{} / {n}", current.map_or(0, |i| i + 1)));
             if widgets::text_button(ui, "spotNext", i18n::tr("Next spot"), false).clicked() {
-                pick = Some(current.map_or(0, |i| (i + 1) % n.max(1)));
+                pick = tools::step_spot(current, n, true);
             }
         });
     });
     crate::panels::grid::request_thumb(app, id, 512, 10);
     let position = |i: usize| d.spots.get(i)?.points.first().map(|p| transform.apply(*p)).map(|q| pos2((q.x / 1000.) as f32, (q.y / 1000.) as f32));
-    let previous = ui.make_persistent_id(("active-spot", id));
+    let key = lightcraft_workspace_runtime::photos::key(&app.session, id);
+    let previous = ui.make_persistent_id(("active-spot", key));
     let reveal = ui.data_mut(|m| {
         let old = m.get_temp::<Option<usize>>(previous);
         m.insert_temp(previous, current);
@@ -134,45 +136,11 @@ fn spots(app: &mut LightcraftApp, ui: &mut Ui, id: PhotoId, d: &lightcraft_devel
     egui::ScrollArea::vertical().id_salt(("spot-list", id)).show_rows(ui, 62., n, |ui, rows| {
         for i in rows.clone() {
             let Some(q) = position(i) else { continue };
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.), Sense::click());
-            let name = format!(
-                "{} {} · {}",
-                i18n::tr("Spot"),
-                i + 1,
-                i18n::tr(match d.spots[i].mode {
-                    lightcraft_develop::SpotMode::Remove => "Remove",
-                    lightcraft_develop::SpotMode::Clone => "Clone",
-                    lightcraft_develop::SpotMode::Heal => "Heal",
-                    _ => "Content-Aware",
-                })
-            );
-            widgets::announce_selected(&resp, &name, current == Some(i));
-            widgets::register_response(format!("spotReview:{i}"), r, &resp);
-            if current == Some(i) || resp.hovered() || resp.has_focus() {
-                ui.painter().rect_filled(r, 0., if current == Some(i) { t.inset } else { t.hover });
-            }
-            if let Some(tex) = app.renderer.thumb(id) {
-                let size = vec2(tex.size[0] as f32, tex.size[1] as f32);
-                let uv_size = vec2(76., 50.) / size * size.max_elem() / 420.;
-                let uv_size = uv_size.min(vec2(1., 1.));
-                let center = q.clamp(pos2(0., 0.) + uv_size / 2., pos2(1., 1.) - uv_size / 2.);
-                ui.painter().image(
-                    tex.id(),
-                    Rect::from_min_size(r.min + vec2(10., 6.), vec2(76., 50.)),
-                    Rect::from_center_size(center, uv_size),
-                    egui::Color32::WHITE,
-                );
-            }
-            ui.painter().text(
-                r.left_center() + vec2(99., 0.),
-                egui::Align2::LEFT_CENTER,
-                name,
-                t.font(13.),
-                if current == Some(i) { t.accent } else { t.text_label },
-            );
-            if current == Some(i) {
-                ui.painter().vline(r.left() + 1., r.y_range(), egui::Stroke::new(2., t.accent));
-            }
+            let item = lightcraft_workspace_runtime::tools::repair(&d.spots[i], i, [q.x, q.y]);
+            let name = format!("{} {} · {}", i18n::tr("Spot"), i + 1, i18n::tr(item.kind));
+            let texture = app.renderer.thumb(id).map(|tex| (tex.id(), vec2(tex.size[0] as f32, tex.size[1] as f32)));
+            let resp = tools::repair(ui, &crate::workspace::sheet::palette(ui, &t), item, &name, current == Some(i), texture);
+            widgets::register_response(format!("spotReview:{i}"), resp.rect, &resp);
             if resp.clicked() {
                 pick = Some(i);
             }
@@ -183,7 +151,7 @@ fn spots(app: &mut LightcraftApp, ui: &mut Ui, id: PhotoId, d: &lightcraft_devel
     });
     if let Some(i) = pick
         && let Some(q) = position(i)
-        && app.run("spot.select", json!({"index":i})).is_ok()
+        && super::editing::local(app, key, lightcraft_workspace_api::tools::Local::PickSpot(i)).is_ok()
     {
         let _ = app.run("view.navigate", json!({"zoom":{"percent":100.0},"pan":[q.x.clamp(0.,1.),q.y.clamp(0.,1.)]}));
     }

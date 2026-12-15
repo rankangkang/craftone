@@ -1,15 +1,17 @@
 //! The Edit panel: histogram, the camera, Auto/B&W, profile, and the Light / Color / Effects / Detail / Optics
 //! sections, built from the engine's control specs.
 
+use crate::workspace::editing::apply;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::epaint::{Mesh, Vertex};
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{ControlSpec, DevelopSettings, Section, Track, WbMode, controls};
-use lightcraft_geom::Point;
 use lightcraft_pipeline::{PARAM_AMOUNTS, ParametricGraph};
 use lightcraft_raster::Histogram;
+use lightcraft_workspace_api::edit::Adjustment;
+use lightcraft_workspace_ui::develop;
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
@@ -30,7 +32,7 @@ mod lens_profile_picker;
 mod light_controls;
 mod mixer;
 mod sliders;
-use sliders::{REL_TEMP, REL_TINT, k_to_rel, rel_to_k};
+use sliders::{REL_TEMP, REL_TINT, k_to_rel};
 mod value_keys;
 pub(crate) use value_keys::take_horizontal;
 
@@ -217,10 +219,10 @@ fn camera_line(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, t: &Tokens) 
 fn white_balance(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, raw: bool) {
     let t = Tokens::get(ui.ctx());
     // White balance row
-    let inset = if app.ui.workflow.is_some() { 14 } else { 24 };
+    let inset = if app.ui.presentation().workspace_controls { 14 } else { 24 };
     egui::Frame::NONE.inner_margin(egui::Margin { left: inset, right: inset - 2, top: 2, bottom: 2 }).show(ui, |ui| {
         ui.horizontal(|ui| {
-            if app.ui.workflow.is_none() {
+            if !app.ui.presentation().workspace_controls {
                 ui.label(egui::RichText::new(crate::i18n::tr("White Balance")).font(t.font(13.0)).color(t.text_dim));
             } else {
                 ui.label(egui::RichText::new(crate::i18n::tr("Mode")).font(t.font(12.5)).color(t.text_label));
@@ -230,7 +232,7 @@ fn white_balance(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings
                 ui,
                 "wbMode",
                 crate::i18n::tr(d.wb.mode.label()),
-                t.font(if app.ui.workflow.is_some() { 12.5 } else { 14. }),
+                t.font(if app.ui.presentation().workspace_controls { 12.5 } else { 14. }),
                 t.text_label,
             );
             egui::Popup::menu(&r).show(|ui| {
@@ -272,9 +274,9 @@ fn white_balance(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings
         control(app, ui, d, "wb.tint", true);
     } else {
         let out = slider(ui, &REL_TEMP, k_to_rel(d.wb.temp), true, None);
-        apply_slider_out(app, &REL_TEMP, out, |app, v| app.run("develop.set", json!({"control": "wb.temp", "value": rel_to_k(v)})));
+        apply(app, &REL_TEMP, out, Adjustment::Temperature);
         let out = slider(ui, &REL_TINT, d.wb.tint.clamp(-100.0, 100.0), true, None);
-        apply_slider_out(app, &REL_TINT, out, |app, v| app.run("develop.set", json!({"control": "wb.tint", "value": v})));
+        apply(app, &REL_TINT, out, Adjustment::Tint);
     }
 }
 
@@ -283,41 +285,24 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     light_controls::apply_pending(app, ui);
     color_controls::apply_pending(app, ui.ctx());
     let t = Tokens::get(ui.ctx());
-    let d = app.session.develop_of(id).unwrap_or_default();
-    // a raw shown from its embedded JPEG (preview only) gets the rendered-file white balance scale
-    let raw = app.session.catalog.photo(id).is_some_and(|p| p.develops_raw() && !p.relative_wb());
-    let mut d = d;
-    if d.wb.mode == WbMode::AsShot && app.session.catalog.photo(id).is_some_and(|p| p.relative_wb()) {
-        let wb = &mut std::sync::Arc::make_mut(&mut d).wb;
-        wb.temp = 6500.0;
-        wb.tint = 0.0;
-    } else if raw {
-        // the Kelvin sliders show the white balance in effect: As Shot reads the file's as-shot white (the stored
-        // numbers can predate a decoder update, or the camera's matrices giving the file its Kelvin scale), a
-        // preset its Kelvin value, and a value written on the old relative scale the Kelvin it renders as
-        let info = app.session.source_info(id);
-        let (temp, tint) = lightcraft_engine::pipeline::local::effective_wb(&info, &d);
-        let wb = &mut std::sync::Arc::make_mut(&mut d).wb;
-        wb.temp = temp;
-        wb.tint = tint;
-    }
+    let (d, raw) = lightcraft_workspace_runtime::edit::display_settings(&mut app.session, id);
     let preview_only = app.session.catalog.photo(id).and_then(|p| p.preview_only.clone());
 
     if app.ui.soft_proof {
         soft_proofing(app, ui, id);
     }
-    if app.ui.workflow.is_none() {
+    if !app.ui.presentation().workspace_controls {
         camera_line(app, ui, id, &t);
     }
     // header: Edit + Auto / B&W / HDR
     let mut reset_clicked = false;
-    if app.ui.workflow.is_none() {
+    if !app.ui.presentation().workspace_controls {
         let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
         ui.painter().text(pos2(hr.left() + 24.0, hr.bottom() - 10.0), Align2::LEFT_CENTER, crate::i18n::tr("Edit"), t.semibold(15.0), t.text);
     }
     egui::Frame::NONE.inner_margin(egui::Margin { left: 14, right: 14, top: 6, bottom: 6 }).show(ui, |ui| {
         let tip = reset_tip(&app.ui.settings.keymap, ui.ctx().os() == egui::os::OperatingSystem::Mac);
-        if app.ui.workflow.is_some() {
+        if app.ui.presentation().workspace_controls {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.;
                 let right = crate::widgets::text_button_size(ui, "Auto") + crate::widgets::text_button_size(ui, "HDR") + 11.;
@@ -396,7 +381,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 ui,
                 "profile",
                 crate::i18n::profile_label(&d.profile.id, name),
-                t.font(if app.ui.workflow.is_some() { 12.5 } else { 15. }),
+                t.font(if app.ui.presentation().workspace_controls { 12.5 } else { 15. }),
                 t.text_label,
                 max,
             );
@@ -444,13 +429,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     }
     divider(ui);
 
-    if app.ui.workflow.is_some() {
+    if app.ui.presentation().workspace_controls {
         section(app, ui, &d, "wb", "White Balance", |app, ui, d| white_balance(app, ui, d, raw));
     }
     section(app, ui, &d, "light", "Light", |app, ui, d| {
         hdr_row(app, ui, d, id);
-        for c in ["light.exposure", "light.contrast", "light.highlights", "light.shadows", "light.whites", "light.blacks"] {
-            if app.ui.workflow.is_some() {
+        for &c in develop::LIGHT {
+            if app.ui.presentation().workspace_controls {
                 control(app, ui, d, c, true);
             } else {
                 light_controls::control(app, ui, d, c, true);
@@ -463,7 +448,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 app.ui.toggle_flyout("sdrRendition");
             }
             if open {
-                for c in ["hdr.sdrBrightness", "hdr.sdrContrast", "hdr.sdrHighlights", "hdr.sdrShadows", "hdr.sdrWhites", "hdr.sdrClarity"] {
+                for &c in develop::SDR {
                     control(app, ui, d, c, true);
                 }
                 ui.add_space(6.0);
@@ -474,9 +459,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         ui.add_space(8.0);
     });
     section(app, ui, &d, "color", "Color", |app, ui, d| {
-        if app.ui.workflow.is_some() {
-            control(app, ui, d, "color.vibrance", true);
-            control(app, ui, d, "color.saturation", true);
+        if app.ui.presentation().workspace_controls {
+            for &c in develop::COLOR {
+                control(app, ui, d, c, true);
+            }
         } else {
             // White balance row
             egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 2 }).show(ui, |ui| {
@@ -516,7 +502,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         ui.add_space(8.0);
     });
     section(app, ui, &d, "effects", "Effects", |app, ui, d| {
-        for c in ["effects.texture", "effects.clarity", "effects.dehaze"] {
+        for &c in develop::EFFECTS {
             control(app, ui, d, c, true);
         }
         sub_title(ui, crate::i18n::tr("Vignette"));
@@ -524,18 +510,18 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             let _ =
                 app.run("develop.merge", serde_json::json!({"settings": {"vignette": {"style": serde_json::to_value(style).unwrap_or_default()}}}));
         }
-        for c in ["vignette.amount", "vignette.midpoint", "vignette.feather", "vignette.roundness", "vignette.highlights"] {
+        for &c in develop::VIGNETTE {
             let enabled = c == "vignette.amount" || d.vignette.amount != 0.0;
             control(app, ui, d, c, enabled);
         }
         sub_title(ui, crate::i18n::tr("Grain"));
-        for c in ["grain.amount", "grain.size", "grain.roughness"] {
+        for &c in develop::GRAIN {
             control(app, ui, d, c, c == "grain.amount" || d.grain.amount != 0.0);
         }
         ui.add_space(8.0);
     });
     section(app, ui, &d, "detail", "Detail", |app, ui, d| {
-        for c in ["detail.sharpenAmount", "detail.sharpenRadius", "detail.sharpenDetail", "detail.sharpenMasking"] {
+        for &c in develop::SHARPEN {
             control(app, ui, d, c, c == "detail.sharpenAmount" || d.detail.sharpen_amount > 0.0);
         }
         // AI Denoise is its own tool, apart from the manual noise reduction sliders below it
@@ -550,8 +536,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             super::denoise::detail_status(app, ui, id, if on { d.enhance.denoise } else { 0.0 });
         }
         sub_title(ui, crate::i18n::tr("Noise Reduction"));
-        for c in ["detail.nrLuminance", "detail.nrDetail", "detail.nrContrast", "detail.nrColor", "detail.nrColorDetail", "detail.nrColorSmoothness"]
-        {
+        for &c in develop::NOISE {
             control(app, ui, d, c, true);
         }
         // single outlier photosites, replaced in the raw mosaic (#1345): raws only
@@ -579,12 +564,12 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             }
         });
         if d.optics.lens_profile {
-            for c in ["optics.profileDistortion", "optics.profileVignetting"] {
+            for &c in develop::LENS {
                 control(app, ui, d, c, has_lens);
             }
         }
         sub_title(ui, crate::i18n::tr("Manual"));
-        for c in ["optics.distortion", "optics.vignetting"] {
+        for &c in develop::OPTICS {
             control(app, ui, d, c, true);
         }
         control(app, ui, d, "optics.vignettingMidpoint", d.optics.vignetting != 0.0);
@@ -763,7 +748,7 @@ fn zone_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, m
             let spec = ControlSpec { id: field, ..*spec };
             let value = super::masking::local_get(&m.adjust, field);
             let out = slider(ui, &spec, value, true, None);
-            apply_slider_out(app, &spec, out, |app, v| app.run("mask.adjust", json!({"id":m.id,"values":{(field):v}})));
+            apply(app, &spec, out, Adjustment::Mask(m.id, field));
         } else {
             control(app, ui, d, id, true);
         }

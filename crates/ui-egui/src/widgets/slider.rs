@@ -63,7 +63,7 @@ pub fn slider(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label_
 /// HSL's All view repeats each colour under three group headings.
 pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label: Option<&str>, spoken: Option<&str>) -> SliderOut {
     if crate::workspace::in_workspace(ui.ctx()) {
-        return super::workspace_slider::slider_named(ui, spec, value, enabled, label, spoken);
+        return super::workspace_slider::show(ui, &Row { spec, value, enabled, label, salt: egui::Id::NULL, record: None }, spoken);
     }
     let row = Row { spec, value, enabled, label, salt: egui::Id::NULL, record: None };
     let shown = field_named(ui, &row, spoken);
@@ -93,7 +93,7 @@ pub(crate) fn slider_salted(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled
 /// [`slider`] for a full [`Row`].
 pub(crate) fn slider_row(ui: &mut Ui, row: &Row<'_>) -> SliderOut {
     if crate::workspace::in_workspace(ui.ctx()) {
-        return super::workspace_slider::slider_named(ui, row.spec, row.value, row.enabled, row.label, None);
+        return super::workspace_slider::show(ui, row, None);
     }
     let shown = field(ui, row);
     if !real(ui) {

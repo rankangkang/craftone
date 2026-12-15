@@ -1,11 +1,12 @@
 //! The Masking panel: create masks, list them, edit components and local adjustments.
 
+use crate::workspace::editing::apply;
 use egui::{Rect, Sense, Stroke, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{ControlSpec, LocalAdjustments, MaskShape, Section, Track};
+use lightcraft_workspace_api::edit::Adjustment;
 use serde_json::json;
 
-use super::edit::apply_slider_out;
 use super::right::header;
 use crate::LightcraftApp;
 use crate::icons::{Icon, paint};
@@ -202,7 +203,7 @@ fn creation_status(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 }
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    if app.ui.workflow.is_some() {
+    if app.ui.presentation().workspace_controls {
         return panel(app, ui, id, false);
     }
     let t = Tokens::get(ui.ctx());
@@ -551,7 +552,7 @@ pub(super) fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, sec
         track: Track::Plain,
     };
     let out = slider(ui, &amt, m.adjust.amount, true, None);
-    apply_slider_out(app, &amt, out, |app, v| app.run("mask.adjust", json!({"values":{"amount":v}})));
+    apply(app, &amt, out, Adjustment::Mask(m.id, "amount"));
     workbench::adjustments(app, ui, &m);
     let refine = ControlSpec {
         id: "refine",
@@ -574,7 +575,7 @@ fn local_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, include:
     for s in LOCAL.iter().filter(|s| s.id != "lens_blur" && include(s.id)) {
         let v = local_get(&m.adjust, s.id);
         let out = slider(ui, s, v, true, None);
-        apply_slider_out(app, s, out, |app, v| app.run("mask.adjust", json!({"values": {s.id: v}})));
+        apply(app, s, out, Adjustment::Mask(m.id, s.id));
     }
 }
 
@@ -924,7 +925,7 @@ fn lens_blur_block(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_de
             let v = local_get(a, s.id);
             // a draft or gesture belongs to the photo and mask it began on
             let out = crate::widgets::slider_salted(ui, s, v, true, None, egui::Id::unique((app.session.active(), m.id)));
-            apply_slider_out(app, s, out, |app, v| app.run("mask.adjust", json!({"values": {s.id: v}})));
+            apply(app, s, out, Adjustment::Mask(m.id, s.id));
         }
     });
 }
@@ -1477,7 +1478,7 @@ fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape
                     .clicked()
                 {
                     app.ui.tool = if picking { String::new() } else { "colorRange".into() };
-                    if app.ui.workflow.is_some()
+                    if app.ui.presentation().workspace_controls
                         && let Some(mid) = app.session.active_mask
                     {
                         app.ui.mask_focus = app.session.active().map(|photo| (photo, mid, comp));
@@ -1871,7 +1872,7 @@ fn add_component(app: &mut LightcraftApp, ui: &egui::Ui, op: &str, kind: &str) {
     let result = if kind == "brush" { app.run("tool.brush", json!({"op":op})) } else { app.run("mask.addComponent", json!({"op":op,"kind":kind})) };
     if let Err(e) = result {
         app.toast_error(ui.ctx(), e);
-    } else if app.ui.workflow.is_some()
+    } else if app.ui.presentation().workspace_controls
         && let Some(d) = app.session.active().and_then(|id| app.session.develop_of(id))
         && let Some(m) = d.masks.iter().find(|m| Some(m.id) == app.session.active_mask)
         && let Some((i, c)) = m.components.iter().enumerate().next_back()
@@ -1954,7 +1955,7 @@ fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str, scope: i
         }
         (enabled && shown.ran, crate::widgets::pointer_clicked(&shown.response))
     };
-    if app.ui.workflow.is_some() {
+    if app.ui.presentation().workspace_controls {
         workbench::component_picker(app, ui, op);
         return;
     }
@@ -2140,11 +2141,15 @@ fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 
     let t = Tokens::get(ui.ctx());
     let owner = (app.session.library_generation(), app.session.active(), app.session.active_mask);
-    let margin = if app.ui.workflow.is_some() { egui::Margin::symmetric(9, 6) } else { egui::Margin { left: 24, right: 22, top: 6, bottom: 0 } };
+    let margin = if app.ui.presentation().workspace_controls {
+        egui::Margin::symmetric(9, 6)
+    } else {
+        egui::Margin { left: 24, right: 22, top: 6, bottom: 0 }
+    };
     egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(crate::i18n::tr("Brush")).font(t.semibold(13.0)));
-            if app.ui.workflow.is_some() {
+            if app.ui.presentation().workspace_controls {
                 workbench::brush_modes(app, ui);
                 return;
             }
@@ -2155,7 +2160,7 @@ fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 app.ui.brush_erase = true;
             }
         });
-        if app.ui.workflow.is_some() {
+        if app.ui.presentation().workspace_controls {
             ui.add_space(5.);
         }
         ui.horizontal_wrapped(|ui| {

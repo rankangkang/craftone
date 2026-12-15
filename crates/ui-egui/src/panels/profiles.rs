@@ -2,10 +2,12 @@
 //! profile as a live thumbnail of the current photo, grouped (Favorites first), with a favourite
 //! star, the applied profile's amount, a temporary loupe preview while hovering and apply on click.
 
+use crate::workspace::editing::profile;
 use egui::{Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::DevelopSettings;
-use lightcraft_engine::presets::rendering_profiles;
+use lightcraft_workspace_api::saved::{ProfileAction, Profiles};
+use lightcraft_workspace_ui::saved::{COLUMNS, ProfileCellIntent};
 use serde_json::json;
 
 use super::presets::cover_uv;
@@ -17,8 +19,6 @@ use crate::{HoverPreview, LightcraftApp};
 
 /// Long edge of the variant thumbnails (px).
 const THUMB_EDGE: usize = 256;
-/// Thumbnail columns.
-const COLUMNS: usize = 2;
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     show_with_thumbnail(app, ui, id, paint_thumbnail);
@@ -77,6 +77,11 @@ pub(crate) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     });
 }
 
+fn hover_key(app: &LightcraftApp) -> egui::Id {
+    let id = egui::Id::unique("last-profile-hover");
+    if app.ui.presentation().workspace_controls { id.with(app.session.library_generation()) } else { id }
+}
+
 fn groups(
     app: &mut LightcraftApp,
     ui: &mut egui::Ui,
@@ -92,61 +97,25 @@ fn groups(
         ui.label(crate::i18n::tr_format!("Capture style match · {name}", name = name));
         if d.profile.id != style.id
             && ui.button(crate::i18n::tr("Apply approximate style")).clicked()
-            && let Err(e) = app.run("develop.profile", json!({"id":style.id,"amount":100}))
+            && let Err(e) = profile(app, ProfileAction::Apply(style.id, Some(100)))
         {
             app.toast_error(ui.ctx(), e);
         }
     }
-    // (title, cell tag, imported LUT folder, profiles)
-    let mut sections: Vec<(&str, &str, bool, Vec<(String, String, String)>)> = Vec::new();
-    let favs: Vec<(String, String, String)> = app
-        .session
-        .profile_favorites
-        .iter()
-        .filter_map(|f| app.session.profile_info(f).map(|(name, group)| (f.clone(), name.to_string(), group.to_string())))
-        .collect();
-    if !favs.is_empty() {
-        sections.push(("Favorites", "fav", false, favs));
-    }
-    for g in app.session.profile_groups_for_active() {
-        sections.push((
-            g,
-            "",
-            false,
-            rendering_profiles().filter(|p| p.group == g).map(|p| (p.id.to_string(), p.name.to_string(), p.group.to_string())).collect(),
-        ));
-    }
-    // imported profile groups: LUT folders, then camera profiles
-    let imported = app.session.imported_profiles();
-    let mut lut_groups: Vec<String> = Vec::new();
-    for (_, _, g) in &imported {
-        if !lut_groups.contains(g) {
-            lut_groups.push(g.clone());
-        }
-    }
-    for g in &lut_groups {
-        let profiles = imported.iter().filter(|p| &p.2 == g).cloned().collect();
-        sections.push((g.as_str(), "", true, profiles));
-    }
-    for (title, tag, imported, list) in sections {
-        if !profile_group_header(ui, title, imported, list.len()) {
+    for Profiles { title, tag, imported, entries } in lightcraft_workspace_runtime::saved::profiles(&app.session) {
+        if !profile_group_header(ui, &title, imported, entries.len()) {
             continue;
         }
-        let gap = 8.0;
-        let margin = if side { 10. } else { 22. };
-        let cw = ((ui.available_width() - margin * 2. - gap * (COLUMNS as f32 - 1.0)) / COLUMNS as f32).max(40.0);
-        let th = (cw * 0.75).round();
-        for row in list.chunks(COLUMNS) {
-            let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), th + 30.0), Sense::hover());
-            for (i, p) in row.iter().enumerate() {
-                let cell = Rect::from_min_size(pos2(rr.left() + margin + i as f32 * (cw + gap), rr.top()), vec2(cw, th + 24.0));
-                cell_ui(app, ui, d, id, tag, p, cell, th, thumbnail);
+        for row in entries.chunks(COLUMNS) {
+            let (cells, th) = lightcraft_workspace_ui::saved::profile_row(ui, side);
+            for (cell, p) in cells.into_iter().zip(row) {
+                cell_ui(app, ui, d, id, ProfileCell { tag, p, cell, th }, thumbnail);
             }
         }
         ui.add_space(6.0);
     }
     ui.add_space(30.0);
-    let last_hover_id = egui::Id::unique("last-profile-hover");
+    let last_hover_id = hover_key(app);
     let pointer_in_profiles = ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|pos| ui.max_rect().contains(pos));
     if pointer_in_profiles {
         if app.hover_preview.is_none()
@@ -315,16 +284,18 @@ fn paint_thumbnail(app: &mut LightcraftApp, painter: &egui::Painter, id: PhotoId
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ProfileCell<'a> {
+    tag: &'a str,
+    p: &'a (String, String, String),
+    cell: Rect,
+    th: f32,
+}
 fn cell_ui(
     app: &mut LightcraftApp,
     ui: &mut egui::Ui,
     d: &DevelopSettings,
     id: PhotoId,
-    tag: &str,
-    p: &(String, String, String),
-    cell: Rect,
-    th: f32,
+    ProfileCell { tag, p, cell, th }: ProfileCell<'_>,
     thumbnail: &impl Fn(&mut LightcraftApp, &egui::Painter, PhotoId, &DevelopSettings, Rect),
 ) {
     let (p_id, p_name, p_group) = (p.0.as_str(), p.1.as_str(), p.2.as_str());
@@ -335,7 +306,7 @@ fn cell_ui(
     let fav = app.session.profile_favorites.iter().any(|f| f == p_id);
     // Reserve the unchanged face below the SDK controls so their keyboard focus rings stay visible.
     let face = craft::ui::primitives::PaintSlot::reserve(ui.painter());
-    let controls = profile_cell_controls(ui, tag, p_id, p_name, cell, star, applied, fav);
+    let controls = profile_cell_controls(ui, tag, p_id, p_name, (cell, star), applied, fav);
     let painted = craft::ui::primitives::PaintSlot::reserve(ui.painter());
     let hovered = controls.tile.hovered() || controls.star.hovered();
     let over_star = controls.star.hovered();
@@ -368,10 +339,10 @@ fn cell_ui(
     if real && hovered && !applied && !over_star {
         app.hover_preview =
             Some(HoverPreview { label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(p_id, p_name)), settings: s.clone() });
-        ui.data_mut(|m| m.insert_temp(egui::Id::unique("last-profile-hover"), (id, p_id.to_string())));
+        ui.data_mut(|m| m.insert_temp(hover_key(app), (id, p_id.to_string())));
     } else if real && hovered && applied {
         // resting on the applied profile shows it (no preview), not the last other profile hovered
-        ui.data_mut(|m| m.remove::<(PhotoId, String)>(egui::Id::unique("last-profile-hover")));
+        ui.data_mut(|m| m.remove::<(PhotoId, String)>(hover_key(app)));
     }
     // Move only this cell's original face, not either SDK focus ring, into its reserved layer slot.
     face.extend(ui.ctx(), painted.take_after(ui.ctx()));
@@ -394,21 +365,12 @@ struct ProfileCellControls {
     intent: ProfileCellIntent,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ProfileCellIntent {
-    None,
-    Favorite,
-    Apply,
-}
-
-#[allow(clippy::too_many_arguments)]
 fn profile_cell_controls(
     ui: &mut egui::Ui,
     tag: &str,
     p_id: &str,
     p_name: &str,
-    cell: Rect,
-    star: Rect,
+    (cell, star): (Rect, Rect),
     applied: bool,
     fav: bool,
 ) -> ProfileCellControls {
@@ -434,15 +396,12 @@ fn profile_cell_controls(
         crate::widgets::register_response(star_key, star, &star_out.response);
     }
     // A single command at most, even if an activation source is ever shared by mistake.
-    let intent = if !real {
-        ProfileCellIntent::None
-    } else if craft::ui::contract::clicked(&star_out.response) {
-        ProfileCellIntent::Favorite
-    } else if !applied && craft::ui::contract::clicked(&tile.response) {
-        ProfileCellIntent::Apply
-    } else {
-        ProfileCellIntent::None
-    };
+    let intent = lightcraft_workspace_ui::saved::profile_intent(
+        real,
+        craft::ui::contract::clicked(&star_out.response),
+        craft::ui::contract::clicked(&tile.response),
+        applied,
+    );
     ProfileCellControls { tile: tile.response, star: star_out.response, star_focus_visible: star_out.focus_visible, intent }
 }
 
@@ -453,11 +412,11 @@ fn profile_cell_apply(app: &mut LightcraftApp, ui: &egui::Ui, p_id: &str, intent
     }
     match intent {
         ProfileCellIntent::Favorite => {
-            let _ = app.run("profile.favorite", json!({"id": p_id}));
+            let _ = profile(app, ProfileAction::Favorite(p_id));
         }
         ProfileCellIntent::Apply => {
-            let _ = app.run("develop.profile", json!({"id": p_id, "amount": 100}));
-            ui.data_mut(|m| m.remove::<(PhotoId, String)>(egui::Id::unique("last-profile-hover")));
+            let _ = profile(app, ProfileAction::Apply(p_id, Some(100)));
+            ui.data_mut(|m| m.remove::<(PhotoId, String)>(hover_key(app)));
         }
         ProfileCellIntent::None => {}
     }

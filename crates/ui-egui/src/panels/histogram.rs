@@ -7,9 +7,11 @@
 //! path the panel's sliders take: the draft render follows the drag live and the whole drag lands as
 //! one undo step (`end_interaction`).
 
+use crate::workspace::editing;
 use egui::{Painter, Pos2, Rect, Response, pos2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{ControlSpec, controls};
+use lightcraft_workspace_api::edit::Object;
 use serde_json::json;
 
 use crate::LightcraftApp;
@@ -142,6 +144,11 @@ pub fn interact(app: &mut LightcraftApp, ui: &egui::Ui, resp: &Response, plot: R
     // origin, so a drag is judged by where it started
     let hovered = resp.hover_pos().and_then(zone_of);
     let pressed = ui.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos()).and_then(zone_of);
+    if let Some(Gesture::HistogramDrag { control, .. }) = app.gesture
+        && !editing::live(app, control)
+    {
+        app.gesture = None;
+    }
     let was_dragging = matches!(app.gesture, Some(Gesture::HistogramDrag { .. }));
     // a drag cut short — the release went elsewhere, the panel closed — leaves the interaction open:
     // with no button held the gesture is over, as the crop tool's gestures decide too
@@ -153,9 +160,8 @@ pub fn interact(app: &mut LightcraftApp, ui: &egui::Ui, resp: &Response, plot: R
         && !was_dragging
         && let Some(zone) = pressed
         && let Some(spec) = zone.spec()
-        && app.run("develop.beginInteraction", json!({"label": spec.label})).is_ok()
+        && editing::begin(app, spec.id, spec.label, Object::Global)
     {
-        app.ui.dragging_control = Some(spec.id.to_string());
         app.gesture = Some(Gesture::HistogramDrag { control: zone.control, value: value_of(app, id, spec) });
     }
     // 2. the drag moves the locked zone's control, wherever the pointer has gone since
@@ -191,8 +197,9 @@ pub fn interact(app: &mut LightcraftApp, ui: &egui::Ui, resp: &Response, plot: R
         && let Some(zone) = pressed
         && let Some(spec) = zone.spec()
     {
-        let _ = app.run("develop.beginInteraction", json!({"label": spec.label}));
-        app.ui.dragging_control = Some(spec.id.to_string());
+        if !editing::begin(app, spec.id, spec.label, Object::Global) {
+            return None;
+        }
         let _ = app.run("develop.set", json!({"control": spec.id, "value": spec.default}));
         finish(app);
     }
@@ -213,8 +220,9 @@ pub fn interact(app: &mut LightcraftApp, ui: &egui::Ui, resp: &Response, plot: R
 /// End the histogram drag: the interaction commits the whole drag as one undo step.
 fn finish(app: &mut LightcraftApp) {
     app.gesture = None;
-    app.ui.dragging_control = None;
-    let _ = app.run("develop.endInteraction", json!({}));
+    if let Some(g) = app.caches.parameter_drag {
+        editing::close(app, g.control, false);
+    }
 }
 
 /// A control's value on the photo, or its default when the photo has no settings yet.

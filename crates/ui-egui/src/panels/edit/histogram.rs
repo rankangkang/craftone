@@ -46,33 +46,12 @@ fn live_hdr_histogram(live: Option<&(PhotoId, u64, Histogram)>, id: PhotoId, dra
     live.filter(|l| dragging && l.0 == id).map(|l| l.2.clone())
 }
 
-fn histogram_surface(ui: &egui::Ui, t: &Tokens, r: Rect, legend: f32, workspace: bool) -> Rect {
-    let p = ui.painter();
-
-    if workspace {
-        p.rect_filled(r.expand(2.), 4., t.divider);
-        p.rect_filled(r.expand(1.).translate(vec2(0., 0.7)), 3., t.button);
-        p.rect_filled(r, 3., t.divider);
-        p.rect_filled(r.shrink(1.), 2., t.field);
-        let mut inner = r.shrink(1.);
-        inner.max.y = inner.min.y + 4.;
-        p.add(crate::workspace::material::ramp(inner, Color32::from_black_alpha(64), Color32::TRANSPARENT));
-        p.hline(r.x_range(), r.bottom() - 26., Stroke::new(1., t.divider));
-    } else {
-        p.rect_filled(r, 0., t.button);
-    }
-    let inset = if workspace { 4. } else { 0. };
-    let plot = Rect::from_min_max(r.min + vec2(inset, 6.0), pos2(r.right() - inset, r.bottom() - 26.0 - legend));
-    if workspace {
-        let line = egui::Stroke::new(0.7, t.text_dim.gamma_multiply(0.18));
-        for f in [0.1, 0.3, 0.7, 0.9] {
-            p.vline(egui::lerp(plot.x_range(), f), plot.y_range(), line);
-        }
-        for f in [1. / 3., 2. / 3.] {
-            p.hline(plot.x_range(), egui::lerp(plot.y_range(), f), line);
-        }
-    }
-    plot
+fn histogram_height(app: &LightcraftApp, ui: &egui::Ui) -> f32 {
+    lightcraft_workspace_ui::develop::histogram_height(
+        app.ui.presentation().workspace_controls,
+        app.ui.right.is_edit_tool() && app.ui.right != RightPanel::Edit,
+        ui,
+    )
 }
 
 /// Right-click menu of the histogram: one checkable row per scope, shown or hidden under the histogram. Each choice
@@ -95,20 +74,6 @@ fn scope_menu(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             let now = crate::panels::scopes::shown(&app.ui, row.scope);
             app.toast(ui.ctx(), crate::i18n::tr(if now { row.shown_message } else { row.hidden_message }));
         }
-    }
-}
-
-fn histogram_height(app: &LightcraftApp, ui: &egui::Ui) -> f32 {
-    if app.ui.workflow.is_none() {
-        118.
-    } else if app.ui.right.is_edit_tool() && app.ui.right != RightPanel::Edit && ui.ctx().content_rect().height() < 800. {
-        68.
-    } else if ui.available_height() < 600. {
-        82.
-    } else if ui.ctx().content_rect().height() >= 900. {
-        132.
-    } else {
-        112.
     }
 }
 
@@ -162,8 +127,8 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
     }
     // an owned painter: the clipping buttons below borrow the Ui mutably
     let p = &ui.painter().clone();
-    let workspace = app.ui.workflow.is_some();
-    let plot = histogram_surface(ui, &t, r, legend, workspace);
+    let workspace = app.ui.presentation().workspace_controls;
+    let plot = lightcraft_workspace_ui::develop::histogram_surface(ui, &crate::workspace::sheet::palette(ui, &t), r, legend, workspace);
     // Lightroom Classic's tonal zones (Blacks / Shadows / Exposure / Highlights / Whites across the
     // plot): a drag over one moves its control (the band and the readout show which and how far), a
     // double-click puts it back to its default, and Shift drags a tenth as far. Only the pass that draws
@@ -425,7 +390,7 @@ pub(super) fn soft_proofing(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Phot
 fn clipping_buttons(app: &mut LightcraftApp, ui: &egui::Ui, plot: Rect, plot_clicked: bool, clipping: Option<(bool, bool)>) {
     let t = Tokens::get(ui.ctx());
     let p = ui.painter();
-    let workspace = app.ui.workflow.is_some();
+    let workspace = app.ui.presentation().workspace_controls;
     let mut clicked = plot_clicked.then(|| json!({}));
     // both buttons keep clear of the panel's right edge, where its floating scroll bar widens when
     // hovered beside the sliders, the left one too so they stay symmetric (#1640)

@@ -1,10 +1,12 @@
 use super::sliders::control;
 use super::{
-    Align2, Color32, DevelopSettings, Icon, LightcraftApp, Mesh, PARAM_AMOUNTS, ParametricGraph, PhotoId, Point, Pos2, Rect, RichText, Sense, Stroke,
+    Align2, Color32, DevelopSettings, Icon, LightcraftApp, Mesh, PARAM_AMOUNTS, ParametricGraph, PhotoId, Pos2, Rect, RichText, Sense, Stroke,
     Tokens, Vertex, controls, hex, json, paint, pos2, text_button, vec2,
 };
 use super::{Histogram, Slot};
 use crate::panels::detail::host;
+use crate::workspace::editing::apply;
+use lightcraft_workspace_api::edit::Adjustment;
 
 // ------------------------------------------------------------------------------ tone curve
 
@@ -56,22 +58,11 @@ fn draw_curve_histogram(p: &egui::Painter, r: Rect, h: &lightcraft_raster::Histo
 /// Segments the graph's curve line is drawn with.
 pub(crate) const CURVE_SAMPLES: i32 = 96;
 
-/// The closest two points of a point curve may be in x (a fraction of the graph's width). A drag
-/// stops there, and no point is added closer than that to one already on the graph: the curve would
-/// fall off a cliff between the two.
-const POINT_GAP: f64 = 0.01;
-
-/// `pts` with a point added at (`x`, `y`), and where it went; `None` when a point is already within
-/// [`POINT_GAP`] of `x` (a click level with a point, above or below it).
-fn with_point(pts: &[Point], x: f64, y: f64) -> Option<(usize, Vec<Point>)> {
-    if pts.iter().any(|p| (p.x - x).abs() < POINT_GAP) {
-        return None;
-    }
-    let i = pts.iter().position(|p| p.x > x).unwrap_or(pts.len());
-    let mut v = pts.to_vec();
-    v.insert(i, Point::new(x, y));
-    Some((i, v))
-}
+use crate::workspace::editing;
+#[cfg(test)]
+use lightcraft_geom::Point;
+use lightcraft_workspace_api::edit::Object;
+use lightcraft_workspace_ui::develop::{Point as Knot, with_moved, with_point};
 
 /// Close a graph drag's `develop` interaction, as one undo step.
 ///
@@ -79,12 +70,12 @@ fn with_point(pts: &[Point], x: f64, y: f64) -> Option<(usize, Vec<Point>)> {
 /// for this widget (released outside the window, over a popup, or on a frame the widget does not
 /// run). A dangling interaction would make every later edit a silent preview — Undo would then
 /// appear to do nothing at all. Returns whether the drag is over, so the caller clears its state.
-fn commit_interaction(app: &mut LightcraftApp, ui: &egui::Ui, dragging: bool, stopped: bool) -> bool {
+fn commit_interaction(app: &mut LightcraftApp, ui: &egui::Ui, dragging: bool, stopped: bool, control: &str) -> bool {
     let released = ui.input(|i| i.pointer.any_released()) || !ui.input(|i| i.pointer.primary_down());
     if !dragging || !(stopped || released) {
         return false;
     }
-    let _ = app.run("develop.endInteraction", json!({}));
+    editing::close(app, control, ui.input(|i| i.key_pressed(egui::Key::Escape)));
     true
 }
 
@@ -109,11 +100,14 @@ fn param_drag(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect, resp: &egui::
         let x = from_screen_x(q);
         to_screen(x, model.at(x)).distance(q)
     };
-    let drag_id = egui::Id::unique("curve-param-drag");
-    let cursor_id = egui::Id::unique("curve-param-cursor");
+    let drag_id = egui::Id::unique(("curve-param-drag", app.session.library_generation(), app.session.active()));
+    let cursor_id = drag_id.with("cursor");
     // (region, x, initial_amount, start_y): the region being dragged, the graph x the drag is anchored
     // at, the region's starting amount, and the starting screen Y position.
     let mut dragged: Option<(usize, f64, f64, f32)> = ui.data(|dd| dd.get_temp::<Option<(usize, f64, f64, f32)>>(drag_id)).flatten();
+    if !editing::live(app, "curve-param") {
+        dragged = None;
+    }
     let hovered = dragged.is_none() && resp.hover_pos().is_some_and(|q| near_curve(q) <= PARAM_GRAB);
     let mut set: Option<(&'static str, f64)> = None;
     // the press, not where the pointer is once the drag threshold has passed: a press slightly off
@@ -124,7 +118,9 @@ fn param_drag(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect, resp: &egui::
         && near_curve(q) <= PARAM_GRAB
     {
         let x = from_screen_x(q);
-        let _ = app.run("develop.beginInteraction", json!({"label": "Parametric Curve"}));
+        if !editing::begin(app, "curve-param", "Parametric Curve", Object::Global) {
+            return;
+        }
         let region = model.region_at(x);
         let initial_amount = model.amount(region);
         let start_pos = to_screen(x, model.at(x));
@@ -152,7 +148,7 @@ fn param_drag(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect, resp: &egui::
         let _ = app.run("develop.set", json!({"control": id, "value": v}));
     }
     let dropped = resp.drag_stopped();
-    if commit_interaction(app, ui, dragged.is_some(), dropped) {
+    if commit_interaction(app, ui, dragged.is_some(), dropped, "curve-param") {
         dragged = None;
         ui.data_mut(|d| {
             d.remove::<Pos2>(cursor_id);
@@ -315,8 +311,8 @@ fn write_curve(app: &mut LightcraftApp, ui: &egui::Ui, mid: u32, ch: &str, point
     }
 }
 
-fn channel_points(d: &DevelopSettings, ch: &str, mask: Option<&lightcraft_develop::Mask>) -> Vec<Point> {
-    let identity = || vec![Point::new(0., 0.), Point::new(1., 1.)];
+fn channel_points(d: &DevelopSettings, ch: &str, mask: Option<&lightcraft_develop::Mask>) -> Vec<Knot> {
+    let identity = || vec![Knot::new(0., 0.), Knot::new(1., 1.)];
     if let Some(m) = mask {
         let Some(c) = &m.adjust.curves else { return identity() };
         let points = match ch {
@@ -325,7 +321,7 @@ fn channel_points(d: &DevelopSettings, ch: &str, mask: Option<&lightcraft_develo
             "blue" => &c.blue,
             _ => &c.luma,
         };
-        return if points.len() < 2 { identity() } else { points.iter().map(|p| Point::new(p[0], p[1])).collect() };
+        return if points.len() < 2 { identity() } else { points.iter().map(|p| Knot::new(p[0], p[1])).collect() };
     }
     let v = match ch {
         "red" => &d.curve.red,
@@ -335,7 +331,7 @@ fn channel_points(d: &DevelopSettings, ch: &str, mask: Option<&lightcraft_develo
     };
     // in the order the curve is drawn (points from a sidecar, a preset or an agent can come
     // unsorted or not finite): the drag below keeps each point between its neighbours
-    let mut v: Vec<Point> = v.iter().copied().filter(|q| q.x.is_finite() && q.y.is_finite()).collect();
+    let mut v: Vec<Knot> = v.iter().filter(|q| q.x.is_finite() && q.y.is_finite()).map(|p| Knot::new(p.x, p.y)).collect();
     v.sort_by(|a, b| a.x.total_cmp(&b.x));
     if v.len() < 2 { identity() } else { v }
 }
@@ -377,18 +373,7 @@ fn graph(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSet
     if let Some(hist) = input_histogram {
         draw_curve_histogram(p, r, &hist, &ch);
     }
-    for i in 1..4 {
-        let f = i as f32 / 4.0;
-        p.line_segment(
-            [pos2(r.left() + r.width() * f, r.top()), pos2(r.left() + r.width() * f, r.bottom())],
-            Stroke::new(1.0, Color32::from_gray(52)),
-        );
-        p.line_segment(
-            [pos2(r.left(), r.top() + r.height() * f), pos2(r.right(), r.top() + r.height() * f)],
-            Stroke::new(1.0, Color32::from_gray(52)),
-        );
-    }
-    p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, Color32::from_gray(70)));
+    lightcraft_workspace_ui::develop::grid(p, r);
     let to_screen = |x: f64, y: f64| pos2(r.left() + x as f32 * r.width(), r.bottom() - y as f32 * r.height());
     let from_screen = |q: Pos2| (((q.x - r.left()) / r.width()).clamp(0.0, 1.0) as f64, ((r.bottom() - q.y) / r.height()).clamp(0.0, 1.0) as f64);
     if ch == "parametric" {
@@ -420,9 +405,12 @@ fn graph(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSet
     p.add(egui::Shape::line(line, Stroke::new(2.0, color)));
     // interaction: drag a point (both axes, between its neighbours; ⌥ = fine), drag empty space to add and
     // drag a new point, click empty space to add, double-click a point to delete it
-    let drag_id = egui::Id::unique(("curve-drag", owner, &ch));
+    let drag_id = egui::Id::unique(("curve-drag", app.session.library_generation(), id, owner, &ch));
     // the point being dragged (stored as `Option<usize>` so a stale value can be cleared)
     let mut dragging: Option<usize> = ui.data(|dd| dd.get_temp::<Option<usize>>(drag_id)).flatten();
+    if !editing::live(app, "curve-point") {
+        dragging = None;
+    }
     let nearest = |q: Pos2| pts.iter().enumerate().map(|(i, p)| (i, to_screen(p.x, p.y).distance(q))).min_by(|a, b| a.1.total_cmp(&b.1));
     let hovered = resp.hover_pos().and_then(nearest).filter(|(_, dist)| *dist < 10.0).map(|(i, _)| i);
     let selected_id = drag_id.with("selected");
@@ -430,30 +418,8 @@ fn graph(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSet
     if let Some(i) = dragging.or(hovered.filter(|_| resp.clicked())) {
         selected = i.min(pts.len() - 1);
     }
-    if dragging.is_some() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    } else if hovered.is_some() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-    }
-    for (i, q) in pts.iter().enumerate() {
-        let c = to_screen(q.x, q.y);
-        if dragging == Some(i) || (dragging.is_none() && hovered == Some(i)) || (mask.is_some() && selected == i) {
-            p.circle_filled(c, 5.5, color);
-            p.circle_stroke(c, 5.5, Stroke::new(1.0, t.canvas));
-        } else {
-            p.circle_filled(c, 4.0, color);
-        }
-    }
-    // input / output readout of the point being dragged (0–255 like the histogram)
-    if let Some(q) = dragging.and_then(|i| pts.get(i)) {
-        p.text(
-            r.left_top() + vec2(6.0, 4.0),
-            egui::Align2::LEFT_TOP,
-            format!("{} / {}", (q.x * 255.0).round(), (q.y * 255.0).round()),
-            t.font(11.0),
-            t.text_dim,
-        );
-    }
+    use lightcraft_workspace_ui::develop::{Points, handles};
+    handles(ui, &crate::workspace::sheet::palette(ui, &t), r, Points { points: &pts, color, selected: mask.map(|_| selected), dragging, hovered });
     let mut new_pts = None;
     if double_clicked
         && let Some(q) = resp.interact_pointer_pos()
@@ -477,7 +443,14 @@ fn graph(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSet
         };
         // a press that grabs nothing and may add nothing starts no interaction (it would never be closed)
         if let Some((i, added)) = grabbed {
-            let _ = app.run("develop.beginInteraction", json!({"label": if mask.is_some() {"Mask Curve"} else {"Tone Curve"}}));
+            if !editing::begin(
+                app,
+                "curve-point",
+                if mask.is_some() { "Mask Curve" } else { "Tone Curve" },
+                mask.map_or(Object::Global, |m| Object::Mask(m.id)),
+            ) {
+                return;
+            }
             dragging = Some(i);
             new_pts = added;
         }
@@ -519,7 +492,7 @@ fn graph(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSet
     // the drag is over when egui says so, or when the pointer comes up without it saying so (a
     // release outside the window would otherwise leave the interaction open, and every later edit a
     // silent preview that Undo cannot take back)
-    if commit_interaction(app, ui, dragging.is_some(), drag_ended) {
+    if commit_interaction(app, ui, dragging.is_some(), drag_ended, "curve-point") {
         dragging = None;
     }
     ui.data_mut(|dd| dd.insert_temp(drag_id, dragging));
@@ -649,31 +622,6 @@ fn curve_footer(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings)
     });
 }
 
-/// `pts` with point `i` moved to (`x`, `y`), kept [`POINT_GAP`] clear of its neighbours; `None`
-/// when there is no point `i`.
-fn with_moved(pts: &[Point], i: usize, mut x: f64, y: f64) -> Option<Vec<Point>> {
-    let n = pts.len();
-    if i >= n {
-        return None;
-    }
-    let lo = if i == 0 { 0.0 } else { pts[i - 1].x + POINT_GAP };
-    let hi = if i + 1 >= n { 1.0 } else { pts[i + 1].x - POINT_GAP };
-    if i == 0 {
-        x = x.min(hi);
-    } else if i + 1 == n {
-        x = x.max(lo);
-    } else if lo <= hi {
-        x = x.clamp(lo, hi);
-    } else {
-        // neighbours closer than twice the gap (points
-        // from a file) leave no room: the point stays midway (`clamp` would panic: min above max)
-        x = (pts[i - 1].x + pts[i + 1].x) / 2.0;
-    }
-    let mut v = pts.to_vec();
-    v[i] = Point::new(x, y);
-    Some(v)
-}
-
 /// Render one SDK row inside the Point Curve menu. Its real response also owns secondary-click deletion.
 fn preset_item(ui: &mut egui::Ui, id: &str, label: &str, checked: Option<bool>, parent_active: bool, enabled: bool) -> (egui::Response, bool) {
     use craft::ui::contract::{Props as _, Show as _};
@@ -749,7 +697,7 @@ pub(super) fn set_tat(app: &mut LightcraftApp, ctx: &egui::Context, tool: &str, 
 
 /// Keyboard and numeric editing of the same points as the canvas. Add splits the
 /// interval after the selection (the previous interval at the white end).
-fn point_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, mid: u32, ch: &str, pts: &[Point], selected: &mut usize) {
+fn point_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, mid: u32, ch: &str, pts: &[Knot], selected: &mut usize) {
     use lightcraft_develop::{ControlSpec, Section, Track};
     let mut points: Vec<_> = pts.iter().map(|q| [q.x, q.y]).collect();
     let n = points.len();
@@ -791,17 +739,8 @@ fn point_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, mid: u32, ch: &str
             decimals: 0,
             track: Track::Plain,
         };
-        let out = crate::widgets::slider(ui, &spec, points[i][axis] * 255., true, None);
-        super::apply_slider_out(app, &spec, out, |app, v| {
-            let mut x = v / 255.;
-            if axis == 0 {
-                let lo = if i == 0 { 0. } else { points[i - 1][0] + 1e-5 };
-                let hi = if i + 1 == n { 1. } else { points[i + 1][0] - 1e-5 };
-                x = if lo <= hi { x.clamp(lo, hi) } else { points[i][0] };
-            }
-            points[i][axis] = x;
-            app.run("mask.adjust", json!({"id":mid,"values":{"curves":{(ch):points}}}))
-        });
+        let out = crate::widgets::slider_salted(ui, &spec, points[i][axis] * 255., true, None, egui::Id::unique((mid, ch, i)));
+        apply(app, &spec, out, Adjustment::CurvePoint { mask: mid, channel: ch, point: i, axis });
     }
 }
 

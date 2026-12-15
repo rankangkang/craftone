@@ -493,16 +493,13 @@ pub(crate) fn shown_value(spec: &ControlSpec, v: f64) -> String {
 
 /// Native keyboard nudge in model units, before any value-dependent rounding or clamping.
 pub(crate) fn nudge_unit(spec: &ControlSpec) -> f64 {
-    let step = spec.step.max(1e-9);
-    if spec.id == "wb.temp" { 50.0 } else { (((spec.max - spec.min) / 200.0 / step).round().max(1.0)) * step }
+    lightcraft_workspace_runtime::edit::nudge_unit(spec)
 }
 
 /// `value` moved by `steps` keyboard nudges: one nudge is about 1/200 of the range, a whole
 /// number of the control's steps (exposure 0.05, most sliders 1, temperature 50 K).
 pub fn nudged(spec: &ControlSpec, value: f64, steps: f64) -> f64 {
-    let step = spec.step.max(1e-9);
-    let unit = nudge_unit(spec);
-    (((value + unit * steps) / step).round() * step).clamp(spec.min, spec.max)
+    lightcraft_workspace_runtime::edit::resolve(spec, value, lightcraft_workspace_api::edit::Motion::Nudge(steps))
 }
 
 /// Announce a disclosure row with AccessKit's real `Expanded` state.
@@ -1266,17 +1263,6 @@ pub fn menu_button<'a, R>(ui: &mut Ui, atoms: impl egui::IntoAtoms<'a>, contents
     let center = pos2(response.rect.right() - ui.spacing().button_padding.x - 8.0, response.rect.center().y);
     paint(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), Icon::ChevronRight, ui.style().interact(&response).fg_stroke.color);
     egui::InnerResponse::new(inner.map(|r| r.inner), response)
-}
-
-pub(crate) fn accessibility_nudge(ui: &Ui, resp: &Response) -> (bool, bool) {
-    ui.input(|i| {
-        i.events.iter().fold((false, false), |(inc, dec), e| match e {
-            egui::Event::AccessKitActionRequest(r) if r.target_node == resp.id.accesskit_id() => {
-                (inc || r.action == egui::accesskit::Action::Increment, dec || r.action == egui::accesskit::Action::Decrement)
-            }
-            _ => (inc, dec),
-        })
-    })
 }
 
 mod workspace_slider;

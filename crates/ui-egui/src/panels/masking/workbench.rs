@@ -1,16 +1,30 @@
 //! The workspace mask stack. Choosing a component isolates its editing handles,
 //! while the photo overlay and the adjustments still belong to the whole mask.
 use super::{
-    ControlSpec, DevelopSettings, Icon, LightcraftApp, Mask, MaskShape, PhotoId, Rect, Sense, Stroke, TILES, Tokens, Track, apply_slider_out,
-    component_menu, create, delete_mask, describe_field, divider, focus, focused, icon_button, intersect_mark, json, kind_label, local_controls,
-    mask_menu, menu_label, one_line, overlay_options, paint, pos2, range_controls, register, slider, spec, text_button, vec2,
-    workspace_component_row_menu,
+    ControlSpec, DevelopSettings, Icon, LightcraftApp, Mask, MaskShape, PhotoId, Rect, Sense, Stroke, TILES, Tokens, Track, component_menu, create,
+    delete_mask, describe_field, divider, focus, focused, icon_button, intersect_mark, json, kind_label, local_controls, mask_menu, menu_label,
+    one_line, overlay_options, paint, pos2, range_controls, register, spec, text_button, vec2, workspace_component_row_menu,
 };
 use crate::i18n::tr;
 use crate::widgets::{announce_selected, instrument_key, register_response};
+use crate::workspace::editing::apply;
 use crate::workspace::material::{self, Join};
 use lightcraft_develop::MaskOp;
+use lightcraft_workspace_api::tools::Local;
+use lightcraft_workspace_ui::tools;
+fn local(app: &mut LightcraftApp, ui: &egui::Ui, action: Local<'_>) {
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) || !ui.is_enabled() {
+        return;
+    }
+    if let Some(photo) = app.session.active() {
+        let key = lightcraft_workspace_runtime::photos::key(&app.session, photo);
+        if let Err(e) = crate::workspace::editing::local(app, key, action) {
+            app.toast_error(ui.ctx(), e);
+        }
+    }
+}
 use lightcraft_pipeline::geometry::Frame;
+use lightcraft_workspace_api::edit::Adjustment;
 
 fn run(app: &mut LightcraftApp, ui: &egui::Ui, cmd: &str, p: serde_json::Value) {
     if let Err(e) = app.run(cmd, p) {
@@ -229,34 +243,22 @@ fn mask_title(m: &Mask) -> String {
 
 fn layer(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, frame: &Frame, index: usize, count: usize) -> egui::Rect {
     let t = Tokens::get(ui.ctx());
-    let sel = Some(m.id) == app.session.active_mask;
+    let palette = crate::workspace::sheet::palette(ui, &t);
+    let layer = lightcraft_workspace_runtime::tools::layer(&app.session, m);
+    let sel = layer.selected;
     if let Some((_, name)) = app.ui.renaming_mask.as_mut().filter(|(id, _)| *id == m.id) {
         let r = ui.available_rect_before_wrap();
         if let Some(save) = rename(ui, &format!("maskRename:{}", m.id), name) {
             let value = name.trim().to_owned();
             app.ui.renaming_mask = None;
             if save && !value.is_empty() && value != m.name {
-                run(app, ui, "mask.rename", json!({"id":m.id,"name":value}));
+                local(app, ui, Local::Rename(m.id, &value));
             }
         }
         return Rect::from_min_size(r.min, vec2(r.width(), 24.));
     }
-    let width = ui.available_width();
-    let full = Rect::from_min_size(ui.cursor().min, vec2(width, 42.));
-    ui.painter().rect_filled(
-        full,
-        0.,
-        if sel {
-            t.tool_active
-        } else if ui.rect_contains_pointer(full) {
-            t.hover
-        } else {
-            t.inset
-        },
-    );
-    if sel {
-        ui.painter().rect_filled(Rect::from_min_size(full.min, vec2(2., 42.)), 0., t.accent);
-    }
+    let full = tools::layer_background(ui, &palette, layer);
+    let width = full.width();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.;
         let (r, resp) = ui.allocate_exact_size(vec2(width - 56., 42.), Sense::click());
@@ -269,25 +271,9 @@ fn layer(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, frame: &Frame, in
             let icon = m.components.first().map_or(Icon::Mask, |c| kind_label(&c.shape).1);
             paint(ui.painter(), Rect::from_center_size(well.center(), vec2(18., 18.)), icon, egui::Color32::LIGHT_GRAY);
         }
-        ui.painter().rect_stroke(well, 2., Stroke::new(1., if sel { t.text_label } else { t.text_disabled }), egui::StrokeKind::Outside);
-        let ink = if !m.visible {
-            t.text_dim
-        } else if sel {
-            t.text
-        } else {
-            t.text_label
-        };
-        let g = one_line(ui.painter(), &title, t.semibold(12.5), ink, (r.width() - 85.).max(1.));
-        let at = pos2(r.left() + 62., r.center().y - g.size().y / 2. - 7.);
-        register(ui, format!("maskName:{}", m.id), Rect::from_min_size(at, g.size()));
-        ui.painter().galley(at, g, ink);
-        if let Some(first) = m.components.first() {
-            let kind = compact_kind(&first.shape);
-            let detail = if m.components.len() > 1 { format!("{kind} +{}", m.components.len() - 1) } else { kind.to_owned() };
-            let g = one_line(ui.painter(), &detail, t.font(11.), t.text_dim, (r.width() - 64.).max(1.));
-            ui.painter().galley(pos2(at.x, r.center().y + 1.), g, t.text_dim);
-        }
-        if m.invert {
+        let (name_rect, ink) = tools::layer_caption(ui, &palette, r, layer, &title, m.components.first().map(|c| compact_kind(&c.shape)));
+        register(ui, format!("maskName:{}", m.id), name_rect);
+        if layer.inverted {
             paint(ui.painter(), Rect::from_center_size(r.right_center() - vec2(12., 0.), vec2(14., 14.)), Icon::Invert, ink);
         }
         if resp.has_focus() {
@@ -295,7 +281,7 @@ fn layer(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, frame: &Frame, in
         }
         if resp.clicked() {
             if !sel {
-                run(app, ui, "mask.select", json!({"id":m.id}));
+                local(app, ui, Local::Select(m.id));
             }
             app.ui.mask_focus = None;
             app.ui.tool.clear();
@@ -316,7 +302,7 @@ fn layer(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, frame: &Frame, in
         );
         register_response(format!("maskVisible:{}", m.id), eye.rect, &eye);
         if eye.clicked() {
-            run(app, ui, "mask.visible", json!({"id":m.id}));
+            local(app, ui, Local::Visible(m.id));
         }
         let more = icon_button(ui, &format!("maskMenu:{}", m.id), Icon::More, vec2(27., 26.), false, true, "Mask options");
         egui::Popup::menu(&more).show(|ui| mask_menu(app, ui, m.id, &m.name, m.visible, index, count));
@@ -378,32 +364,16 @@ fn component(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, wid
             MaskOp::Intersect => intersect_mark(ui.painter(), mark, ink),
         }
     }
-    let mut icon_at = Some(center + vec2(if i == 0 { 0. } else { 5. }, 0.));
-    if width >= 62. {
-        let x = r.left() + if i == 0 { 14. } else { 23. };
-        let mut left = x + 11.;
-        let mut g = one_line(ui.painter(), &caption, t.font(12.), ink, r.right() - left - 7.);
-        if g.elided && m.components.len() > 1 {
-            // Keep the operation and readable text in languages with longer tool names.
-            icon_at = None;
-            left = r.left() + if i == 0 { 7. } else { 16. };
-            g = one_line(ui.painter(), &caption, t.font(12.), ink, r.right() - left - 7.);
-        } else {
-            icon_at = Some(pos2(x, center.y));
-        }
-        ui.painter().galley(pos2(left, center.y - g.size().y / 2.), g, ink);
-    }
+    let (icon_at, preview) = tools::component(
+        ui,
+        &crate::workspace::sheet::palette(ui, &t),
+        &resp,
+        tools::Component { rect: r, center, caption: &caption, selected, index: i, multiple: m.components.len() > 1 },
+    );
     if let Some(at) = icon_at {
         paint(ui.painter(), Rect::from_center_size(at, vec2(16., 16.)), icon, ink);
     }
-    if selected {
-        material::lamp(ui, &t, pos2(r.right() - 5., r.bottom() - 5.), true);
-    }
-    let keyboard_id = resp.id.with("keyboard-preview");
-    if resp.gained_focus() {
-        ui.data_mut(|m| m.insert_temp(keyboard_id, !resp.hovered()));
-    }
-    if resp.hovered() || (resp.has_focus() && ui.data(|m| m.get_temp::<bool>(keyboard_id)).unwrap_or(false)) {
+    if preview {
         if m.components.len() > 1 {
             app.ui.component_preview = app.session.active().map(|photo| (photo, m.id, i, name.clone()));
         }
@@ -431,7 +401,7 @@ fn component_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
             let value = name.trim().to_owned();
             app.ui.renaming_component = None;
             if save && Some(&value) != m.components[i].name.as_ref() {
-                run(app, ui, "mask.component", json!({"id":m.id,"component":i,"action":"rename","name":value}));
+                local(app, ui, Local::RenameComponent(m.id, i, &value));
             }
         }
         return;
@@ -639,7 +609,7 @@ pub(super) fn title(app: &mut LightcraftApp, ui: &mut egui::Ui, m: Option<&Mask>
                 let invert = icon_button(ui, "maskInvert", Icon::Invert, vec2(27., 26.), m.invert, true, "Invert");
                 register_response("button:maskInvert", invert.rect, &invert);
                 if invert.clicked() {
-                    run(app, ui, "mask.invert", json!({}));
+                    local(app, ui, Local::Invert(m.id));
                 }
                 if icon_button(ui, "maskDelete", Icon::Trash, vec2(27., 26.), false, true, "Delete mask").clicked() {
                     delete_mask(app, None);
@@ -678,25 +648,14 @@ fn selection_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
             && let Some(MaskShape::Radial { feather, .. }) = m.components.get(i).map(|c| &c.shape)
         {
             let spec = ControlSpec { default: 50., ..spec("mask.feather", "Feather", 0., 100., 1., 0, Track::Plain) };
-            let out = slider(ui, &spec, *feather, true, None);
-            apply_slider_out(app, &spec, out, |app, v| {
-                let mut shape = m.components[i].shape.clone();
-                if let MaskShape::Radial { feather, .. } = &mut shape {
-                    *feather = v;
-                }
-                app.run("mask.update", json!({"id":m.id,"component":i,"shape":shape}))
-            });
+            let out = crate::widgets::slider_salted(ui, &spec, *feather, true, None, egui::Id::unique((m.id, i)));
+            apply(app, &spec, out, Adjustment::Feather(m.id, i));
         }
     }
 }
 
 pub(super) fn adjustments(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
-    for (title, keys) in [
-        ("Light", &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"][..]),
-        ("Color", &["temp", "tint", "hue", "saturation"]),
-        ("Effects", &["texture", "clarity", "dehaze"]),
-        ("Detail", &["sharpness", "sharpen_radius", "sharpen_masking", "nr_luminance", "nr_color", "noise", "moire", "defringe"]),
-    ] {
+    for &(title, keys) in tools::MASK_SECTIONS {
         let key = format!("mask-{title}");
         let id = ui.make_persistent_id(&key);
         let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);

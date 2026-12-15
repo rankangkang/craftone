@@ -1,9 +1,11 @@
 use super::{
-    Align2, ControlSpec, DevelopSettings, Icon, LightcraftApp, PhotoId, Section, Sense, SliderOut, Tokens, Track, Value, controls, divider, json,
-    pos2, section_header, vec2,
+    Align2, ControlSpec, DevelopSettings, Icon, LightcraftApp, PhotoId, Section, Sense, SliderOut, Tokens, Track, Value, divider, json, pos2,
+    section_header, vec2,
 };
 use crate::state::InteractionOwner;
 use crate::widgets::slider_salted;
+use crate::workspace::editing::apply;
+use lightcraft_workspace_api::edit::Adjustment;
 
 /// Commit a slider interaction: begin → live updates → end, so a drag is one undo step, and a typed value, a key
 /// step or a reset (which begin and stop at once) is one too. An abandoned drag cancels the interaction it began,
@@ -73,14 +75,14 @@ pub(crate) fn control_override(
     enabled: bool,
     label_override: Option<&str>,
 ) {
-    let Some(spec) = controls::find(id) else { return };
-    let v = controls::get(d, id).unwrap_or(spec.default);
+    let Some((spec, parameter)) = lightcraft_workspace_runtime::edit::global(d, id, enabled) else { return };
+    let v = parameter.value;
     // a typed draft or a gesture belongs to the photo it began on
     let out = match label_override {
         Some(short) => crate::widgets::slider_short(ui, spec, v, enabled, short, egui::Id::unique(app.session.active())),
         None => slider_salted(ui, spec, v, enabled, None, egui::Id::unique(app.session.active())),
     };
-    apply_slider_out(app, spec, out, |app, v| app.run("develop.set", json!({"control": id, "value": v})));
+    apply(app, spec, out, Adjustment::Global(id));
 }
 
 /// Relative temperature scale for rendered (non-raw) files: −100..100 ↔ Kelvin via mired shift.
@@ -108,21 +110,17 @@ pub(super) const REL_TINT: ControlSpec = ControlSpec {
     track: Track::Tint,
 };
 
-pub(super) fn k_to_rel(k: f64) -> f64 {
-    ((1e6 / 6500.0 - 1e6 / k) / 0.8).clamp(-100.0, 100.0)
-}
-
-pub(super) fn rel_to_k(r: f64) -> f64 {
-    1e6 / (1e6 / 6500.0 - r * 0.8)
-}
+pub(super) use lightcraft_workspace_runtime::edit::{kelvin as rel_to_k, relative_temperature as k_to_rel};
 
 /// The rows of the profile dropdown (a framework menu under the Profile opener): Favorites, Recent, one submenu per
 /// group, then the favourite toggle and Browse…. The framework keeps the menu and each submenu inside the window and
 /// scrolls them when their rows don't fit (issue #2059: a folder of many imported profiles).
 pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+    use crate::workspace::editing::profile;
     use craft::ui::contract::{Props as _, Show as _};
     use craft::ui::menu::{Menu, MenuItem};
     use lightcraft_engine::presets::rendering_profiles;
+    use lightcraft_workspace_api::saved::ProfileAction;
     let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
     let cur = d.profile.id.as_str();
     // (clicked, hovered)
@@ -194,7 +192,7 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
             crate::i18n::tr_format!("Add “{}” to Favorites", crate::i18n::profile_label(cur, name))
         };
         if crate::widgets::menu_row(ui, "profile-toggle-favorite", Some("profileMenu:toggleFavorite"), &label, None, false, true) {
-            let _ = app.run("profile.favorite", json!({"id": cur}));
+            let _ = profile(app, ProfileAction::Favorite(cur));
         }
     }
     if crate::widgets::menu_row(ui, "profile-browse", Some("profileMenu:browse"), crate::i18n::tr("Browse…"), None, false, true) {
@@ -216,7 +214,7 @@ pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Devel
             Some(crate::HoverPreview { label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(hovered_id, name)), settings: s });
     }
     if let Some(id) = pick.0 {
-        let _ = app.run("develop.profile", json!({"id": id}));
+        let _ = profile(app, ProfileAction::Apply(&id, None));
     }
 }
 

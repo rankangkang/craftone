@@ -1,11 +1,12 @@
+use crate::workspace::editing::apply;
 use craft::ui::choice::{Checkbox, Swatch};
 use craft::ui::contract::{Bind, Props as _, Show as _};
+use lightcraft_workspace_api::edit::Adjustment;
 
 use super::curve::set_tat;
 use super::sliders::{control, sub_title};
 use super::{
-    BAND_COLORS, Color32, DevelopSettings, Icon, LightcraftApp, Sense, Stroke, Tokens, apply_slider_out, controls, hex, json, paint, register,
-    text_button, vec2,
+    BAND_COLORS, Color32, DevelopSettings, Icon, LightcraftApp, Sense, Stroke, Tokens, controls, hex, json, paint, register, text_button, vec2,
 };
 use egui::{Align2, pos2};
 
@@ -216,7 +217,7 @@ pub(super) fn mixer(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSetti
             let spoken = format!("{} ({})", crate::i18n::tr(name), crate::i18n::tr(label));
             let owner = app.session.active();
             let out = ui.push_id(("mixer-photo", owner), |ui| crate::widgets::slider_named(ui, spec, v, true, Some(name), Some(&spoken))).inner;
-            apply_slider_out(app, spec, out, |app, v| app.run("develop.set", json!({"control": id, "value": v})));
+            apply(app, spec, out, Adjustment::Global(&id));
         }
     }
 }

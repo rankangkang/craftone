@@ -237,34 +237,24 @@ fn tab(ui: &mut Ui, label: &str, on: bool, width: f32, index: usize) -> egui::Re
 
 fn saved_row(ui: &mut Ui, name: &str, current: bool, icon: crate::icons::Icon) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
-    crate::widgets::announce_selected(&response, name, current);
-    if ui.is_rect_visible(r) {
-        let p = ui.painter();
-        if current {
-            p.rect_filled(r, 1., t.tool_active);
-            p.rect_filled(Rect::from_min_size(r.min, vec2(2., r.height())), 0., t.accent);
-        } else if response.hovered() {
-            p.rect_filled(r, 1., t.hover);
-        }
-        let ink = if current { t.text } else { t.text_label };
+    let response = lightcraft_workspace_ui::saved::saved_row(ui, &super::sheet::palette(ui, &t), name, current);
+    if ui.is_rect_visible(response.rect) {
         crate::icons::paint(
-            p,
-            Rect::from_center_size(r.left_center() + vec2(16., 0.), vec2(14., 14.)),
+            ui.painter(),
+            Rect::from_center_size(response.rect.left_center() + vec2(16., 0.), vec2(14., 14.)),
             if current { crate::icons::Icon::Check } else { icon },
-            ink,
+            if current { t.text } else { t.text_label },
         );
-        let g = crate::widgets::one_line(p, name, if current { t.semibold(12.) } else { t.font(12.) }, ink, r.width() - 36.);
-        p.galley(r.left_center() + vec2(30., -g.size().y / 2.), g, ink);
-        super::material::key_edges(ui, &t, &response, false);
     }
-    response.on_hover_text(name)
+    response
 }
 
 pub(crate) fn develop_shelf(app: &mut LightcraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let height = ui.available_height();
-    let Some(photo) = app.session.active().and_then(|id| app.session.catalog.photo(id).cloned()) else { return };
+    use lightcraft_workspace_api::saved::Action;
+    let Some(id) = app.session.active() else { return };
+    let Some(photo) = app.caches.timeline.read(&app.session, id) else { return };
     egui::ScrollArea::vertical().id_salt("edit-shelf").auto_shrink([false, false]).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 2.;
@@ -274,11 +264,7 @@ pub(crate) fn develop_shelf(app: &mut LightcraftApp, ui: &mut Ui) {
             }
         } else if !app.ui.presets {
             ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), {
-                    let reserve = 175. + (photo.versions.len().min(3) as f32) * 26. + (photo.history.len().saturating_sub(1).min(3) as f32) * 26.;
-                    let room = (height - reserve).clamp(138., 490.);
-                    if app.ui.preset_thumbs { room } else { 103. + ((room - 103.) / 32.).floor() * 32. }
-                }),
+                vec2(ui.available_width(), lightcraft_workspace_ui::saved::preset_height(&photo, height, app.ui.preset_thumbs)),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     crate::panels::presets::show(app, ui);
@@ -290,10 +276,10 @@ pub(crate) fn develop_shelf(app: &mut LightcraftApp, ui: &mut Ui) {
             if heading(ui, "Versions", true, 0.).0 {
                 super::bar::command_key(app, ui, "version.create", "Create Version", None, true, Some(ui.available_width()));
                 for (i, v) in photo.versions.iter().enumerate().rev() {
-                    let response = saved_row(ui, &v.name, *v.settings == *photo.develop, crate::icons::Icon::Single);
-                    crate::widgets::context_menu(&response, |ui| crate::panels::right::copy_saved(app, ui, photo.id, i, false));
+                    let response = saved_row(ui, &v.name, v.current, crate::icons::Icon::Single);
+                    crate::widgets::context_menu(&response, |ui| crate::panels::right::copy_saved(app, ui, id, i, false));
                     if response.clicked()
-                        && let Err(e) = app.run("version.restore", serde_json::json!({"index":i}))
+                        && let Err(e) = super::editing::saved(app, photo.stamp, Action::RestoreVersion(i))
                     {
                         app.toast_error(ui.ctx(), e);
                     }
@@ -307,15 +293,11 @@ pub(crate) fn develop_shelf(app: &mut LightcraftApp, ui: &mut Ui) {
                 crate::panels::right::earlier_edits(app, ui, &photo);
                 egui::ScrollArea::vertical().id_salt("shelf-history").max_height(154.).show(ui, |ui| {
                     for (i, h) in photo.history.iter().enumerate().rev() {
-                        let response = saved_row(
-                            ui,
-                            &i18n::history_label(&h.label, &app.session.presets),
-                            photo.history_index() == Some(i),
-                            crate::icons::Icon::Clock,
-                        );
-                        crate::widgets::context_menu(&response, |ui| crate::panels::right::copy_saved(app, ui, photo.id, i, true));
+                        let response =
+                            saved_row(ui, &i18n::history_label(&h.label, &app.session.presets), photo.cursor == Some(i), crate::icons::Icon::Clock);
+                        crate::widgets::context_menu(&response, |ui| crate::panels::right::copy_saved(app, ui, id, i, true));
                         if response.clicked()
-                            && let Err(e) = app.run("history.restore", serde_json::json!({"index":i}))
+                            && let Err(e) = super::editing::saved(app, photo.stamp, Action::Restore(i))
                         {
                             app.toast_error(ui.ctx(), e);
                         }

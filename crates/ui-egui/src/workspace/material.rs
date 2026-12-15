@@ -9,7 +9,7 @@ pub(crate) fn surround(ui: &Ui) -> Color32 {
 
 use super::sheet::palette;
 use lightcraft_workspace_ui::material;
-pub(crate) use material::{Join, key_face, primary_face, primary_ink, ramp, signal};
+pub(crate) use material::{Join, key_face, primary_face, primary_ink, ramp};
 pub(crate) fn rail(ui: &Ui, r: Rect, t: &Tokens) {
     let p = ui.painter();
     p.add(ramp(r, t.chrome.lerp_to_gamma(t.text, 0.034), t.chrome));
@@ -33,18 +33,7 @@ pub(crate) fn mode_key(ui: &Ui, t: &Tokens, resp: &Response, label: &str, active
     material::mode_key(ui, &palette(ui, t), resp, label, active, join);
 }
 pub(crate) fn fader(ui: &Ui, center: Pos2, t: &Tokens, focused: bool, changed: bool, enabled: bool) {
-    let cap = Rect::from_center_size(center, vec2(10.0, 17.0));
-    let p = ui.painter();
-    p.add(key_face(cap, t.button.lerp_to_gamma(t.text, 0.08), if focused { t.text } else { t.divider }, false));
-    p.hline(cap.x_range().shrink(2.), cap.top() + 2., Stroke::new(0.8, t.text_dim));
-    let color = if !enabled {
-        t.text_disabled
-    } else if focused || changed {
-        signal(ui)
-    } else {
-        t.text_label
-    };
-    p.hline(cap.x_range().shrink(2.), center.y, Stroke::new(1.35, color));
+    lightcraft_workspace_ui::parameter::fader(ui, center, &palette(ui, t), focused, changed, enabled);
 }
 
 /// The shared popup, form and tab styles change together with the host theme.
