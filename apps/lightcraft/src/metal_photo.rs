@@ -7,7 +7,7 @@ use lightcraft_ui_egui::{
 };
 use lightcraft_wincolor::apple::{Canvas, Format, Pixels};
 use lightcraft_workspace_api::DisplayPixels;
-use lightcraft_workspace_runtime::preview::{PrecisionKey, Ready, precision};
+use lightcraft_workspace_runtime::preview::{PrecisionKey, Ready};
 use raw_window_handle::HasWindowHandle;
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -45,7 +45,7 @@ impl Presenter {
         if mode != target.request.mode {
             return Ok(false);
         }
-        let job = precision(&mut app.session, target.request)?;
+        let job = app.begin_precision(target.request)?;
         let format = if mode == Mode::Hdr { Format::Extended } else { Format::DisplayP3 };
         if self.surface.as_ref().is_none_or(|s| s.format() != format) {
             self.uploaded = None;
@@ -70,7 +70,7 @@ impl Presenter {
                     self.pending = None;
                     if done == key {
                         match result.and_then(|ready| {
-                            let Some(pixels) = ready.accept(&mut app.session, key.preview) else { return Ok(false) };
+                            let Some(pixels) = app.accept_precision(ready, key.preview) else { return Ok(false) };
                             surface.upload(&pixels).map_err(str::to_owned)?;
                             Ok(true)
                         }) {

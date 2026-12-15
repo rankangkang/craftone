@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use lightcraft_engine::Session;
-use lightcraft_engine::catalog::Source;
 use lightcraft_engine::library::LibraryStores;
 use lightcraft_ui_egui::{LightcraftApp, Services, UiState, WriteFn};
 use serde_json::json;
@@ -647,7 +646,7 @@ impl WebApp {
             let cores = window().map_or(1, |w| w.navigator().hardware_concurrency() as usize);
             cores.saturating_sub(1).clamp(1, 4)
         });
-        let cache = app.session.media.rendered.clone();
+        let cache = app.preview_cache();
         let workers = (n > 0).then(|| {
             Workers::start(
                 n,
@@ -655,7 +654,7 @@ impl WebApp {
                 backend.clone(),
                 index,
                 &cache,
-                app.session.cache_bytes(),
+                app.cache_budget(),
                 cc.egui_ctx.clone(),
             )
         });
@@ -727,7 +726,7 @@ impl WebApp {
     /// queued or running, or changes storage refused (quota). The page framing LightCraft hears
     /// when this changes (`lightcraft:dirty`), so it can ask before closing a window with edits.
     fn dirty_for_host(&self) -> bool {
-        self.files.is_dirty() || self.flushing.get() || self.app.session.unsaved().is_some()
+        self.files.is_dirty() || self.flushing.get() || self.app.has_unsaved_changes()
     }
 
     /// Consume the drops the raw-input hook queued once (never re-read `raw.dropped_files` in a
@@ -775,8 +774,7 @@ impl WebApp {
 
     /// Load originals the main thread asked for (and the active photo's, ahead of time).
     fn load_originals(&mut self, ctx: &egui::Context) {
-        if let Some(id) = self.app.session.selection.active
-            && let Some(Source::File { path }) = self.app.session.catalog.photo(id).map(|p| &p.source)
+        if let Some(path) = self.app.active_original()
             && !self.originals.contains(path)
         {
             self.originals.prefetch(path);
@@ -811,7 +809,7 @@ impl WebApp {
         let now = lightcraft_ui_egui::monotonic_ms();
         if now - self.last_save >= SAVE_EVERY_MS {
             self.last_save = now;
-            self.app.session.save_view();
+            self.app.storage().save_view();
             if let Ok(ui) = serde_json::to_vec_pretty(&self.app.ui)
                 && ui != self.ui_written
             {
@@ -911,7 +909,7 @@ impl eframe::App for WebApp {
         if let Some(w) = &self.workers {
             // `library.preferences ▸ cacheMb` is read by the session; the worker index prunes on
             // its own thread, so it gets the budget every frame and applies it on the next store.
-            w.set_budget(self.app.session.cache_bytes());
+            w.set_budget(self.app.cache_budget());
         }
         self.app.logic(ctx);
         self.save();

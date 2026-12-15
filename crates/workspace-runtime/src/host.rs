@@ -54,3 +54,38 @@ mod native {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::CopyPlan;
+
+/// Only the exit sequence can release the lock. Keep close and release
+/// separate: the desktop stops workers after the last save, under the lock.
+pub struct Storage<'a>(&'a mut Session);
+impl<'a> Storage<'a> {
+    pub fn new(s: &'a mut Session) -> Self {
+        Self(s)
+    }
+    pub fn save_view(self) {
+        self.0.save_view();
+    }
+    pub fn close(self) -> Result<(), String> {
+        self.0.close_library().map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn release_lock_at_exit(self) {
+        self.0.release_library_lock();
+    }
+}
+
+pub fn library_dir(s: &Session) -> Option<&std::path::Path> {
+    s.library.as_ref().filter(|library| library.on_disk).map(|library| library.dir.as_path())
+}
+
+pub fn active_original(s: &Session) -> Option<&str> {
+    match &s.catalog.photo(s.selection.active?)?.source {
+        Source::File { path } => Some(path),
+        _ => None,
+    }
+}
+
+pub fn first_visible(s: &mut Session) -> Option<lightcraft_workspace_api::PhotoRef> {
+    let id = s.visible_shared().1.first().copied()?;
+    Some(crate::photos::key(s, id))
+}

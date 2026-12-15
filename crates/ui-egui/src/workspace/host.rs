@@ -32,3 +32,41 @@ impl Host {
         app
     }
 }
+
+use lightcraft_workspace_api::{PhotoRef, PrecisionRequest};
+use lightcraft_workspace_runtime::{
+    host,
+    preview::{self, PrecisionJob, PrecisionKey, Ready},
+};
+
+/// Post-startup operations for the window, browser storage and native
+/// precision surface. No host needs a mutable catalog or selection.
+impl LightcraftApp {
+    pub fn storage(&mut self) -> host::Storage<'_> {
+        host::Storage::new(&mut self.session)
+    }
+    pub fn library_dir(&self) -> Option<&std::path::Path> {
+        host::library_dir(&self.session)
+    }
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.session.unsaved().is_some()
+    }
+    pub fn active_original(&self) -> Option<&str> {
+        host::active_original(&self.session)
+    }
+    pub fn first_visible(&mut self) -> Option<PhotoRef> {
+        host::first_visible(&mut self.session)
+    }
+    pub fn cache_budget(&self) -> u64 {
+        self.session.cache_bytes()
+    }
+    pub fn preview_cache(&self) -> std::sync::Arc<lightcraft_engine::media::PreviewCache> {
+        self.session.media.rendered.clone()
+    }
+    pub fn begin_precision(&mut self, request: PrecisionRequest) -> Result<PrecisionJob, String> {
+        preview::precision(&mut self.session, request)
+    }
+    pub fn accept_precision<T>(&mut self, frame: Ready<T>, key: PrecisionKey) -> Option<T> {
+        frame.accept(&mut self.session, key)
+    }
+}

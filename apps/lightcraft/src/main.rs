@@ -294,7 +294,7 @@ impl eframe::App for App {
         if let Err(e) = self.1.save(&self.0) {
             log::error!("{e}");
         }
-        if let Err(e) = self.0.session.close_library() {
+        if let Err(e) = self.0.storage().close() {
             log::error!("saving the library failed: {e}");
         }
         // last, with everything saved: no render may be inside the GPU driver when the process ends
@@ -304,7 +304,7 @@ impl eframe::App for App {
         // the library's lock here, saved or not (we leave either way). Elsewhere eframe drops the
         // app after this and the session's last writes (face data) still go out under the lock.
         #[cfg(target_os = "macos")]
-        self.0.session.release_library_lock();
+        self.0.storage().release_lock_at_exit();
         // macOS only: the process ends below without dropping the app, so a ready update's helper
         // starts here. Elsewhere dropping the app starts it.
         #[cfg(target_os = "macos")]
@@ -750,7 +750,7 @@ fn main() -> eframe::Result {
                 // (after the snapshot above, so the writer saves it)
                 if opened_by_argument
                     && problem.is_none()
-                    && let Some(dir) = app.session.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.to_string_lossy().into_owned())
+                    && let Some(dir) = app.library_dir().map(|dir| dir.to_string_lossy().into_owned())
                 {
                     let settings = &mut app.ui.settings;
                     if settings.library_path != dir && !settings.library_path.is_empty() {
@@ -889,7 +889,7 @@ fn note_for_restart(app: &LightcraftApp) {
     let held = app.library_problem.as_ref().is_some_and(|p| !p.pending_import.is_empty());
     LAUNCH_FILES_HELD.store(held, std::sync::atomic::Ordering::Relaxed);
     if app.library_problem.is_none() {
-        let open = app.session.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.as_path());
+        let open = app.library_dir();
         if let Ok(mut l) = RESTART_LIBRARY.lock()
             && l.as_deref() != open
         {
