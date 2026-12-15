@@ -17,6 +17,7 @@ use lightcraft_catalog::PhotoId;
 use lightcraft_slideshow::{Motion, View};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::{Arc, OnceLock};
 
 /// Shortest and longest time a slide stays up (seconds).
 pub const SLIDE_MIN: f64 = 0.5;
@@ -272,9 +273,11 @@ enum Phase {
 #[derive(Clone, Debug)]
 pub struct Playback {
     settings: PlaybackSettings,
-    photos: Vec<PhotoId>,
+    photos: Arc<[PhotoId]>,
     /// This pass's order (indices into `photos`).
-    order: Vec<usize>,
+    order: Arc<[usize]>,
+    /// Lookahead and the actual transition share the next shuffled pass.
+    next_order: Arc<OnceLock<Arc<[usize]>>>,
     /// Index into `order` of the photo up now (the last one while the ending is up).
     pos: usize,
     phase: Phase,
@@ -324,6 +327,10 @@ impl Playback {
     /// the first one when absent or not among them), at time `now`. `seed` fixes the random order.
     /// `None` when there is nothing to show.
     pub fn new(photos: Vec<PhotoId>, start: Option<PhotoId>, settings: PlaybackSettings, seed: u64, now: f64) -> Option<Self> {
+        Self::from_shared(photos.into(), start, settings, seed, now)
+    }
+    /// Keep a snapshot of the visible sequence without copying the catalog on each frame.
+    pub fn from_shared(photos: Arc<[PhotoId]>, start: Option<PhotoId>, settings: PlaybackSettings, seed: u64, now: f64) -> Option<Self> {
         if photos.is_empty() {
             return None;
         }
@@ -343,7 +350,8 @@ impl Playback {
         Some(Playback {
             settings,
             photos,
-            order,
+            order: order.into(),
+            next_order: Default::default(),
             pos: 0,
             phase: Phase::Photos,
             pass: 0,
@@ -407,12 +415,18 @@ impl Playback {
 
     /// The place after (`phase`, `pos`, `pass`); `order` is that pass's order and becomes the next
     /// pass's when it wraps. `None`: the show ends there.
-    fn following(&self, phase: Phase, pos: usize, pass: u64, order: &mut Vec<usize>) -> Option<(Phase, usize, u64)> {
+    fn following(&self, phase: Phase, pos: usize, pass: u64, order: &mut Arc<[usize]>) -> Option<(Phase, usize, u64)> {
         match phase {
             Phase::Intro => Some((Phase::Photos, 0, pass)),
             Phase::Photos if pos + 1 < order.len() => Some((Phase::Photos, pos + 1, pass)),
             Phase::Photos if self.settings.repeat => {
-                *order = self.order_after(pass + 1, order);
+                if self.settings.random_order {
+                    *order = if pass == self.pass {
+                        self.next_order.get_or_init(|| self.order_after(pass + 1, order).into()).clone()
+                    } else {
+                        self.order_after(pass + 1, order).into()
+                    };
+                }
                 Some((Phase::Photos, 0, pass + 1))
             }
             Phase::Photos if self.ending.is_some() => Some((Phase::Ending, pos, pass)),
@@ -513,11 +527,14 @@ impl Playback {
 
     /// Move one slide on (`Advanced`), or end (`Ended`) past the last one without repeat.
     fn advance(&mut self) -> Tick {
-        let mut order = std::mem::take(&mut self.order);
+        let mut order = self.order.clone();
         let next = self.following(self.phase, self.pos, self.pass, &mut order);
         self.order = order;
         match next {
             Some((phase, pos, pass)) => {
+                if self.pass != pass && self.settings.random_order {
+                    self.next_order = Default::default();
+                }
                 (self.phase, self.pos, self.pass) = (phase, pos, pass);
                 Tick::Advanced(self.current())
             }
@@ -702,3 +719,22 @@ impl Playback {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn prefetch_at_a_repeat_boundary_reuses_the_order_that_is_actually_played() {
+    let photos: Arc<[PhotoId]> = (1..=85_000).map(PhotoId).collect();
+    let mut play =
+        Playback::from_shared(photos.clone(), None, PlaybackSettings { random_order: true, repeat: true, ..Default::default() }, 7, 0.).unwrap();
+    play.pos = photos.len() - 1;
+    let next = play.upcoming(2);
+    let order = play.next_order.get().unwrap().clone();
+    let snapshot = play.clone();
+    assert!(Arc::ptr_eq(&snapshot.photos, &photos));
+    assert!(Arc::ptr_eq(&snapshot.order, &play.order));
+    assert_eq!(snapshot.upcoming(2), next);
+    assert_eq!(play.step(1, 1.), Tick::Advanced(next[0]));
+    assert!(Arc::ptr_eq(&order, &play.order));
+    assert_eq!(play.upcoming(1), next[1..]);
+    assert_ne!(snapshot.current(), play.current());
+    assert_eq!(snapshot.upcoming(2), next);
+}
