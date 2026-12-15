@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 /// A photo put in place by [`place`]; its source is untouched.
 #[derive(Clone, Debug)]
 pub(crate) struct Placed {
+    staged: Option<StagedFile>,
     pub src: PathBuf,
     pub dst: PathBuf,
     pub sidecars: Vec<PlacedSidecar>,
@@ -35,6 +36,7 @@ pub(crate) struct Placed {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PlacedSidecar {
+    staged: Option<StagedFile>,
     pub src: PathBuf,
     pub dst: PathBuf,
     /// `false`: an identical sidecar was already there (the other half of a raw + JPEG pair).
@@ -232,7 +234,7 @@ pub(crate) fn place(src: &Path, dir: &Path, name: &str, owns_stem: bool) -> Resu
         }
     }
     let Some(dst) = dst else { return Err(format!("move {}: no free name in {}", src.display(), dir.display())) };
-    let mut placed = Placed { src: src.to_path_buf(), dst, sidecars: Vec::new() };
+    let mut placed = Placed { staged: staged_file(&dst), src: src.to_path_buf(), dst, sidecars: Vec::new() };
     for (sc, stem_named) in sidecars_of(src).into_iter().filter(|(_, stem_named)| owns_stem || !stem_named) {
         let sc_ext = sc.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "xmp".into());
         let sc_dst =
@@ -247,7 +249,7 @@ pub(crate) fn place(src: &Path, dir: &Path, name: &str, owns_stem: bool) -> Resu
             link_or_copy(&sc, &sc_dst).map(|()| true).map_err(|e| format!("move {}: {e} (the original is kept)", sc.display()))
         };
         match r {
-            Ok(created) => placed.sidecars.push(PlacedSidecar { src: sc, dst: sc_dst, created, stem: stem_named }),
+            Ok(created) => placed.sidecars.push(PlacedSidecar { staged: staged_file(&sc_dst), src: sc, dst: sc_dst, created, stem: stem_named }),
             Err(e) => {
                 rollback(&placed);
                 return Err(e);
@@ -342,9 +344,27 @@ pub(crate) fn backup_intact(p: &Placed, backup: &Path) -> Result<(), String> {
 /// Undo a [`place`]: remove what it created at the destination (the sources were never touched).
 pub(crate) fn rollback(p: &Placed) {
     for sc in p.sidecars.iter().filter(|s| s.created) {
-        let _ = fs::remove_file(&sc.dst);
+        remove_staged(&sc.src, &sc.dst, &sc.staged);
     }
-    let _ = fs::remove_file(&p.dst);
+    remove_staged(&p.src, &p.dst, &p.staged);
+}
+
+/// A queued batch can be dropped well after placement. Never delete a
+/// replacement, or the only remaining copy if the source disappeared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StagedFile {
+    identity: crate::originals::FileIdentity,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+fn staged_file(path: &Path) -> Option<StagedFile> {
+    let m = fs::symlink_metadata(path).ok()?;
+    m.is_file().then(|| StagedFile { identity: crate::originals::FileIdentity::of(path, &m), len: m.len(), modified: m.modified().ok() })
+}
+fn remove_staged(src: &Path, dst: &Path, expected: &Option<StagedFile>) {
+    if expected.is_some() && staged_file(dst) == *expected && fs::symlink_metadata(src).is_ok_and(|m| m.is_file()) {
+        let _ = fs::remove_file(dst);
+    }
 }
 
 /// Remove a placed photo's source (its catalog record is committed and saved): only when the
