@@ -11,14 +11,13 @@ pub(crate) fn naming_examples(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: 
     ui.add_space(6.);
     widgets::divider(ui);
     ui.label(egui::RichText::new(i18n::tr("File names before conflict handling")).font(t.semibold(12.)));
-    let mut seen = std::collections::HashSet::new();
+    let names = lightcraft_workspace_runtime::delivery::examples(&app.session, opts, &ids);
     let mut duplicate = false;
-    for (index, id) in ids.iter().take(4).enumerate() {
-        let Some(photo) = app.session.catalog.photo(*id) else { continue };
-        let dest = opts.file_name_for(photo, index + 1);
-        duplicate |= !seen.insert(dest.clone());
-        let caption = format!("{} → {dest}", photo.file_name);
-        let label = ui.add(egui::Label::new(egui::RichText::new(&caption).color(t.text_label)).truncate()).on_hover_text(&caption);
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        let index = name.index;
+        let label = lightcraft_workspace_ui::files::example(ui, t.text_label, &name);
+        duplicate |= !seen.insert(name.destination);
         widgets::register_response(format!("exportNameExample:{index}"), label.rect, &label);
     }
     if duplicate {
@@ -79,15 +78,9 @@ pub(crate) fn last_batch(app: &LightcraftApp, ui: &mut egui::Ui) {
     }
     ui.data_mut(|d| d.insert_temp(id, (selected, start)));
     for &idx in indices.iter().skip(start).take(PAGE) {
-        let Some(file) = files.get(idx) else { continue };
+        let Some(output) = lightcraft_workspace_runtime::delivery::line(files, idx) else { continue };
         widgets::divider(ui);
-        let line = if let Some(message) = file["error"].as_str() {
-            let name = file["file"].as_str().unwrap_or_else(|| i18n::tr("Export"));
-            ui.add(egui::Label::new(format!("{name} — {message}")).wrap())
-        } else {
-            let path = file["skipped"].as_str().or_else(|| file["path"].as_str()).unwrap_or_default();
-            ui.add(egui::Label::new(path).wrap())
-        };
+        let line = lightcraft_workspace_ui::files::output(ui, output, i18n::tr("Export"));
         widgets::register_response(format!("exportResult:file:{idx}"), line.rect, &line);
     }
 }
@@ -161,7 +154,9 @@ pub(crate) fn export_pages(ui: &mut egui::Ui, has_result: bool, mut form: impl F
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-use lightcraft_workspace_runtime::delivery::{CheckedFile, FileReview, Placement};
+use lightcraft_workspace_api::files::{CheckedFile, Placement};
+#[cfg(not(target_arch = "wasm32"))]
+use lightcraft_workspace_runtime::delivery::FileReview;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn show_review(review: &FileReview, ui: &mut egui::Ui, key: egui::Id) {
@@ -262,26 +257,10 @@ pub(crate) fn preflight(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &light
 
 #[cfg(not(target_arch = "wasm32"))]
 fn checked_row(ui: &mut egui::Ui, row: &CheckedFile, index: usize, t: &crate::theme::Tokens) {
-    let (label, ink) = match row.action {
-        Placement::Write => ("New", t.text_label),
-        Placement::Skip => ("Skip", t.text_dim),
-        Placement::Replace => ("Overwrite", t.caution),
-        Placement::Renumber => ("Renumber", t.accent),
-        Placement::Error(_) => ("Error", t.caution),
-    };
-    let value = if let Placement::Error(e) = &row.action {
-        i18n::tr(e).to_string()
-    } else {
-        std::path::Path::new(&row.path).file_name().map_or_else(|| row.path.clone(), |s| s.to_string_lossy().into_owned())
-    };
-    let caption = format!("{} → {value}", row.source_name);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size.y = 28.;
-        ui.add_sized([94., 28.], egui::Label::new(egui::RichText::new(i18n::tr(label)).color(ink)).truncate());
-        let hint = if matches!(row.action, Placement::Error(_)) { format!("{caption}\n{}", row.path) } else { row.path.clone() };
-        let line = ui.add(egui::Label::new(caption).truncate().selectable(true)).on_hover_text(hint);
-        widgets::register_response(format!("exportCheck:{index}"), line.rect, &line);
-    });
+    let labels = ["New", "Skip", "Overwrite", "Renumber", "Error"].map(i18n::tr);
+    let error = if let Placement::Error(e) = &row.action { Some(i18n::tr(e)) } else { None };
+    let line = lightcraft_workspace_ui::files::checked_row(ui, &super::sheet::palette(ui, t), row, labels, error);
+    widgets::register_response(format!("exportCheck:{index}"), line.rect, &line);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

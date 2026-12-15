@@ -1,9 +1,11 @@
 use craft::ui::contract::{Props as _, Show as _};
+use egui::pos2;
 use serde_json::json;
 
 use super::controls::{self, button, choice, register};
 use super::tags::{tag_field_width, tag_help, tag_toggle, unknown_tags_warning};
-use super::{Color32, ImportDialog, LightcraftApp, Rect, Sense, Slot, Stroke, StrokeKind, Tokens, Value, Vec2, pos2, vec2};
+use super::{ImportDialog, LightcraftApp, Rect, Sense, Slot, Tokens, Value, vec2};
+use lightcraft_workspace_ui::files::{self, Navigation};
 
 /// The review dialog's first size (points). It can be resized; the photo grid takes the height.
 pub(crate) const DIALOG_SIZE: [f32; 2] = [960.0, 720.0];
@@ -274,48 +276,6 @@ fn body_inner(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) 
     }
 }
 
-fn import_cell(i: usize) -> egui::Id {
-    egui::Id::unique(("import-cell", i))
-}
-
-// Read the last focused index, but only act if the tile still owns real focus.
-// In particular Cmd+A in a destination or keyword field must stay a text edit.
-fn grid_keys(ui: &mut egui::Ui, d: &mut ImportDialog, cols: usize) -> Option<usize> {
-    use egui::{Key, Modifiers};
-    let i = ui.data(|data| data.get_temp::<usize>(egui::Id::unique("import-grid-focus")))?;
-    if !ui.is_enabled() || i >= d.candidates.len() || !ui.memory(|m| m.has_focus(import_cell(i))) {
-        return None;
-    }
-    let end = d.candidates.len() - 1;
-    let target = ui.input_mut(|input| {
-        if input.consume_key(Modifiers::COMMAND, Key::A) {
-            d.check_all();
-            return None;
-        }
-        let mut pressed = |key| input.consume_key(Modifiers::NONE, key);
-        if pressed(Key::ArrowLeft) {
-            Some(i.saturating_sub(1))
-        } else if pressed(Key::ArrowRight) {
-            Some((i + 1).min(end))
-        } else if pressed(Key::ArrowUp) {
-            Some(i.checked_sub(cols).unwrap_or(i))
-        } else if pressed(Key::ArrowDown) {
-            Some(if i / cols < end / cols { (i + cols).min(end) } else { i })
-        } else if pressed(Key::Home) {
-            Some(0)
-        } else if pressed(Key::End) {
-            Some(end)
-        } else {
-            None
-        }
-    })?;
-    ui.memory_mut(|m| {
-        m.move_focus(egui::FocusDirection::None);
-        m.request_focus(import_cell(target));
-    });
-    Some(target)
-}
-
 fn candidate_grid(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog, height: Option<f32>) {
     // candidate grid
     let cell = thumb_size(app.ui.import_thumb_size).min(ui.available_width().max(1.0));
@@ -336,7 +296,18 @@ fn candidate_grid(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
     let available = room.map_or_else(|| ui.available_height(), |room| room - ui.spacing().item_spacing.y);
     let grid_h = height.unwrap_or_else(|| grid_height(available, below.unwrap_or(DEFAULT_BELOW_GRID), cell + 26.0));
     let mut visible = std::collections::HashSet::new();
-    let target = if controls::measuring(ui) { None } else { grid_keys(ui, d, cols) };
+    let target = if controls::measuring(ui) {
+        None
+    } else {
+        match files::grid_keys(ui, d.candidates.len(), cols) {
+            Some(Navigation::All) => {
+                d.check_all();
+                None
+            }
+            Some(Navigation::Focus(i)) => Some(i),
+            None => None,
+        }
+    };
     let mut scroll = egui::ScrollArea::vertical().id_salt("import-grid").max_height(grid_h).auto_shrink([false, false]);
     let pitch = cell + 26.;
     if let Some(i) = target {
@@ -808,63 +779,11 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
     let ok = d.importable(i);
     let img = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width()));
     let on = d.checked.get(i).copied().unwrap_or(false) && ok;
-    let clicked = if controls::measuring(ui) {
-        None
-    } else {
-        let resp = ui.interact(img, import_cell(i), Sense::click());
-        if resp.clicked() {
-            resp.request_focus();
-        }
-        if resp.has_focus() {
-            ui.data_mut(|data| data.insert_temp(egui::Id::unique("import-grid-focus"), i));
-            ui.memory_mut(|m| {
-                m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() })
-            });
-        }
-        let label = if c.error.is_some() {
-            format!("{} · {}", c.name, crate::i18n::tr("Unreadable"))
-        } else if !ok {
-            format!("{} · {}", c.name, crate::i18n::tr("Duplicate"))
-        } else {
-            c.name.clone()
-        };
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ok, on, &label));
+    let measuring = controls::measuring(ui);
+    if !measuring {
         register(ui, format!("import:{i}"), img);
-        Some(resp.on_hover_text(candidate_tip(&c)).clicked())
-    };
-    let p = ui.painter();
-    let workspace = app.ui.workflow.is_some();
-    p.rect_filled(img, if workspace { 0. } else { 3. }, if workspace && on { t.button } else { t.skeleton });
-    // thumbnail (background job; the grid only asks for the cells in view)
-    let slot = Slot::Import(slot_index);
-    let edge = thumb_edge(img.width(), ui.ctx().pixels_per_point());
-    if !controls::measuring(ui) {
+        let edge = thumb_edge(img.width(), ui.ctx().pixels_per_point());
         app.renderer.import_preview(&mut app.session, &c, slot_index, edge);
-    }
-    if let Some(tex) = app.renderer.textures.get(&slot) {
-        let [tw, th] = tex.size;
-        let s = ((img.width() - 8.0) / tw as f32).min((img.height() - 8.0) / th as f32);
-        let fit = Rect::from_center_size(img.center(), vec2(tw as f32 * s, th as f32 * s));
-        let tint = if ok { Color32::WHITE } else { Color32::from_gray(110) };
-        p.image(tex.id(), fit, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
-    }
-    if on {
-        p.rect_stroke(img, 3.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
-    }
-    // checkbox
-    let cb = Rect::from_min_size(img.min + vec2(6.0, 6.0), vec2(16.0, 16.0));
-    let mark = if workspace { crate::workspace::material::primary_ink() } else { Color32::WHITE };
-    let fill = if workspace { crate::workspace::material::primary_face() } else { t.accent };
-    p.rect(
-        cb,
-        2.0,
-        if on { fill } else { Color32::from_black_alpha(150) },
-        Stroke::new(1.0, if workspace && on { mark } else { Color32::from_gray(200) }),
-        StrokeKind::Inside,
-    );
-    if on {
-        p.line_segment([cb.left_center() + vec2(3.5, 0.5), cb.center_bottom() + vec2(-1.0, -4.0)], Stroke::new(2.0, mark));
-        p.line_segment([cb.center_bottom() + vec2(-1.0, -4.0), cb.right_top() + vec2(-3.5, 4.0)], Stroke::new(2.0, mark));
     }
     let in_trash = c.existing.is_some_and(|id| app.session.catalog.photo(lightcraft_catalog::PhotoId(id)).is_some_and(|p| p.deleted));
     let badge = match (&c.duplicate, &c.error) {
@@ -878,34 +797,26 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
         (None, Some(_)) => Some("Unreadable"),
         _ => None,
     };
-    if let Some(b) = badge {
-        let mut label = egui::text::LayoutJob::simple_singleline(crate::i18n::tr(b).to_string(), t.semibold(10.0), Color32::WHITE);
-        label.wrap.max_width = (img.width() - 16.0).max(1.0);
-        label.wrap.max_rows = 1;
-        let g = p.layout_job(label);
-        let br = badge_rect(img, cb, g.size());
-        p.rect_filled(br, 3.0, Color32::from_rgba_unmultiplied(170, 60, 50, 220));
-        p.galley(br.min + vec2(4.0, 2.0), g, Color32::WHITE);
-    }
-    let color = if ok { t.text_label } else { t.text_dim };
-    let mut name = egui::text::LayoutJob::simple_singleline(c.name.clone(), t.font(10.5), color);
-    name.wrap.max_width = (rect.width() - 4.0).max(1.0);
-    name.wrap.max_rows = 1;
-    let name = p.layout_job(name);
-    p.galley(pos2(rect.left() + 2.0, img.bottom() + 2.0), name, color);
-    if clicked == Some(true) && ok {
-        let shift = ui.input(|input| input.modifiers.shift);
+    let label = if c.error.is_some() {
+        format!("{} · {}", c.name, crate::i18n::tr("Unreadable"))
+    } else if !ok {
+        format!("{} · {}", c.name, crate::i18n::tr("Duplicate"))
+    } else {
+        c.name.clone()
+    };
+    let item = files::Candidate {
+        index: i,
+        name: &c.name,
+        label: &label,
+        tip: &candidate_tip(&c),
+        badge: badge.map(crate::i18n::tr),
+        enabled: ok,
+        checked: on,
+        texture: app.renderer.textures.get(&Slot::Import(slot_index)).map(|tex| (tex.id(), tex.size)),
+    };
+    if let Some(shift) = files::candidate(ui, &crate::workspace::sheet::palette(ui, &t), item, rect, app.ui.workflow.is_some(), measuring) {
         d.click(i, shift);
     }
-}
-
-/// Where a cell's badge goes: top right, or under the checkbox when the text is too wide to sit
-/// beside it — drawn over the checkbox it hid it (issue #1285).
-pub(super) fn badge_rect(img: Rect, cb: Rect, text: Vec2) -> Rect {
-    let size = text + vec2(8.0, 4.0);
-    let left = img.right() - size.x - 4.0;
-    let top = if left < cb.right() + 4.0 { cb.bottom() + 4.0 } else { img.top() + 6.0 };
-    Rect::from_min_size(pos2(left, top), size)
 }
 
 /// The folder template the Custom choice starts with (`2026/20260114/`).

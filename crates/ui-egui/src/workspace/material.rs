@@ -9,7 +9,9 @@ pub(crate) fn surround(ui: &Ui) -> Color32 {
 
 use super::sheet::palette;
 use lightcraft_workspace_ui::material;
-pub(crate) use material::{Join, key_face, primary_face, primary_ink, ramp};
+pub(crate) use material::{Join, key_face, ramp};
+#[cfg(test)]
+pub(crate) use material::{primary_face, primary_ink};
 pub(crate) fn rail(ui: &Ui, r: Rect, t: &Tokens) {
     let p = ui.painter();
     p.add(ramp(r, t.chrome.lerp_to_gamma(t.text, 0.034), t.chrome));

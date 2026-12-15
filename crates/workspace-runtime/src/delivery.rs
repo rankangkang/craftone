@@ -338,6 +338,31 @@ pub struct ExportRows {
     pub groups: [Vec<usize>; 3],
 }
 
+pub fn examples<'a>(
+    s: &'a Session,
+    opts: &'a ExportOptions,
+    ids: &'a [PhotoId],
+) -> impl Iterator<Item = lightcraft_workspace_api::files::NameExample> + 'a {
+    ids.iter().take(4).enumerate().filter_map(|(index, id)| {
+        let photo = s.catalog.photo(*id)?;
+        Some(lightcraft_workspace_api::files::NameExample {
+            index,
+            source: photo.file_name.clone(),
+            destination: opts.file_name_for(photo, index + 1),
+        })
+    })
+}
+
+pub fn line(files: &[Value], idx: usize) -> Option<lightcraft_workspace_api::files::OutputLine<'_>> {
+    use lightcraft_workspace_api::files::OutputLine;
+    let file = files.get(idx)?;
+    Some(if let Some(message) = file["error"].as_str() {
+        OutputLine::Failure(file["file"].as_str(), message)
+    } else {
+        OutputLine::Path(file["skipped"].as_str().or_else(|| file["path"].as_str()).unwrap_or_default())
+    })
+}
+
 impl ExportRows {
     pub fn index(&mut self, result: &Value, workspace: bool) {
         let rows = self;
@@ -361,7 +386,7 @@ impl ExportRows {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use lightcraft_engine::export::{CheckedFile, Placement};
+pub use lightcraft_workspace_api::files::{CheckedFile, Placement};
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
@@ -403,7 +428,25 @@ pub fn preflight(session: &mut Session, opts: &ExportOptions, dir: &str, wake: s
     let plan = lightcraft_engine::export::DestinationCheck::for_photos(session, &ids, opts.clone(), dir.to_string());
     let sink = result.clone();
     if let Err(e) = std::thread::Builder::new().name("export-check".into()).spawn(move || {
-        let result = lightcraft_engine::guard::catch("export-check", || FileReview::new(plan.check()));
+        let result = lightcraft_engine::guard::catch("export-check", || {
+            use lightcraft_engine::export::Placement as Action;
+            let rows = plan
+                .check()
+                .into_iter()
+                .map(|row| CheckedFile {
+                    source_name: row.source_name,
+                    path: row.path,
+                    action: match row.action {
+                        Action::Write => Placement::Write,
+                        Action::Renumber => Placement::Renumber,
+                        Action::Replace => Placement::Replace,
+                        Action::Skip => Placement::Skip,
+                        Action::Error(msg) => Placement::Error(msg),
+                    },
+                })
+                .collect();
+            FileReview::new(rows)
+        });
         let _ = sink.set(result);
         wake.wake();
     }) {

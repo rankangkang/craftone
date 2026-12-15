@@ -373,3 +373,36 @@ fn switching_precision_modes_invalidates_the_placed_layer() {
     assert_eq!(canvas.presented, DisplayMode::Standard);
     assert_eq!(canvas.requested, DisplayMode::Hdr);
 }
+
+#[test]
+fn import_grid_moves_real_focus_and_activates_only_the_focused_item() {
+    use lightcraft_workspace_ui::files::{Candidate, candidate, grid_keys};
+    let mut h = Harness::builder().with_size(vec2(340., 240.)).build_ui_state(
+        |ui, events: &mut Vec<usize>| {
+            let theme = palette(ui);
+            grid_keys(ui, 3, 2);
+            let origin = ui.min_rect().min;
+            for (index, name) in ["North", "East", "West"].into_iter().enumerate() {
+                let rect = egui::Rect::from_min_size(origin + vec2((index % 2) as f32 * 100., (index / 2) as f32 * 110.), vec2(85., 105.));
+                let item = Candidate { index, name, label: name, tip: name, badge: None, checked: false, enabled: true, texture: None };
+                if candidate(ui, &theme, item, rect, true, false).is_some() {
+                    events.push(index);
+                }
+            }
+        },
+        Vec::new(),
+    );
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_label("North").is_focused());
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    assert!(h.get_by_label("East").is_focused());
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    assert!(h.get_by_label("West").is_focused());
+    assert!(h.state().is_empty());
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().as_slice(), [2]);
+}

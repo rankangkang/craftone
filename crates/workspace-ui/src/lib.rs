@@ -105,6 +105,7 @@ pub mod compare;
 pub mod decisions;
 pub mod develop;
 pub mod edges;
+pub mod files;
 pub mod film;
 pub mod grid;
 pub mod layout;

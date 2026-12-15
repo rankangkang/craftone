@@ -10,7 +10,9 @@
 //! (files are probed, copied or moved there) and its batches join the catalog between frames, with
 //! a row and ✕ in the activity stack (issue #345); the whole import is one undo step.
 
-use egui::{Color32, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+#[cfg(test)]
+use egui::pos2;
+use egui::{Rect, Sense, vec2};
 use lightcraft_engine::import::{ImportCandidate, ImportUprightMode, ImportWarning, ImportWarningCode, ScanProgress};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,11 +37,13 @@ pub(crate) use body::scan_note;
 #[cfg(test)]
 pub(crate) use body::thumb_edge;
 #[cfg(test)]
-use body::{DEFAULT_BELOW_GRID, badge_rect, candidate_tip, dup_counts};
+use body::{DEFAULT_BELOW_GRID, candidate_tip, dup_counts};
 pub use body::{DEFAULT_FOLDER_TEMPLATE, body, example_destination, source_summary};
 pub(crate) use body::{DIALOG_SIZE, THUMB_SIZE_DEFAULT, note_body_room, note_dialog_bottom, thumb_size};
 #[cfg(test)]
 use body::{RECIPE_CONTROLS, note_recipe_value};
+#[cfg(test)]
+use lightcraft_workspace_ui::files::badge_rect;
 pub(crate) use scan::StoppingScans;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use scan::cards_seen;

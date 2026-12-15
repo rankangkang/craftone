@@ -80,6 +80,7 @@ pub mod edit;
 pub mod saved;
 pub mod tools;
 
+pub mod files;
 pub mod host;
 
 pub mod activity;
