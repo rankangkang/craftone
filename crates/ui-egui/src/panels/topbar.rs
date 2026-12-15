@@ -124,34 +124,20 @@ fn nav_buttons(app: &mut LightcraftApp, ui: &mut egui::Ui, search_left: f32) {
 
 /// The centred search field with its placeholder and focus ring.
 pub(crate) fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, sr: Rect) {
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-    if std::mem::take(&mut app.ui.focus_search) {
-        crate::text_field::focus(ui.ctx(), "field:search");
-    }
+    let focus = std::mem::take(&mut app.ui.focus_search);
     let library = app.current_library_id();
     let before = app.ui.search.clone();
     let carrying = app.ui.dragging_photos.is_some() && ui.input(|i| i.pointer.primary_down());
-    let (shown, record) = craft::ui::runtime::inspect::record(ui, crate::text_field::id("field:search").with("inspect"), |ui| {
-        let mut field = craft::ui::text::TextField::search(crate::i18n::tr("Search Photos"), Bind::bound(&mut app.ui.search))
-            .id(crate::text_field::id("field:search"))
-            .placeholder(crate::i18n::tr("Search Photos"))
-            .limit(None);
-        // A right-click while photos are carried (the primary button held) opens no Cut / Copy / Paste menu: the
-        // field's own menu is asked for and none is given.
-        if carrying {
-            field = field.own_context_menu();
-        }
-        field.show_at(ui, sr)
-    });
-    crate::text_field::register_field(ui, "field:search", &shown.response, record.as_deref());
-    // Escape (which clears the text) and Return leave the field, so the next key is a shortcut again. An Escape in the
-    // empty field is one the field leaves untaken (it goes on to the host): it lets go of the field too, and does
-    // nothing else.
-    let field = crate::text_field::id("field:search");
-    let left_escape = !shown.escaped && crate::shortcuts::take_focused_cancel(ui.ctx(), |rec| rec.stop.id == field || rec.stop.root == field);
-    if shown.escaped || shown.submitted || left_escape {
-        crate::text_field::blur(ui.ctx(), "field:search");
-    }
+    let ctx = ui.ctx().clone();
+    lightcraft_workspace_ui::text_field::search(
+        ui,
+        &mut app.ui.search,
+        sr,
+        crate::i18n::tr("Search Photos"),
+        focus,
+        carrying,
+        crate::text_field::options(&ctx).menu,
+    );
     if let Some(change) = lightcraft_workspace_ui::layout::search_change(library, &before, &app.ui.search)
         && let Ok(params) = lightcraft_workspace_runtime::photos::search(&app.session, change)
     {

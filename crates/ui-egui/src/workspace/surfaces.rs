@@ -162,3 +162,19 @@ impl LightcraftApp {
         self.session.loupe_job(id, w.max(8), h.max(8), true)
     }
 }
+
+impl LightcraftApp {
+    pub(crate) fn print_templates(&mut self) -> Arc<lightcraft_workspace_api::printing::Templates> {
+        self.caches.print_templates.read(&self.session)
+    }
+    pub(crate) fn print_template(&mut self, library: u64, action: lightcraft_workspace_api::printing::TemplateAction<'_>) -> Result<Value, String> {
+        let (id, params) = lightcraft_workspace_runtime::printing::template_command(&self.session, library, action)?;
+        self.run(id, params)
+    }
+}
+
+impl LightcraftApp {
+    pub(crate) fn import_presets(&mut self) -> Arc<lightcraft_workspace_api::saved::PresetMenu> {
+        self.caches.import_presets.read(&self.session)
+    }
+}

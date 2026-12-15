@@ -18,6 +18,7 @@ use lightcraft_engine::print::compose;
 use lightcraft_engine::print::layout::{self, Snap, Style, Unit};
 use lightcraft_engine::print::template::{DEFAULT_FOLDER, PrintSettings};
 use lightcraft_engine::print_color::{ManagedSpace, PrintColorSettings, PrintIntent, PrintMedia, PrintProfile, PrintSharpen};
+use lightcraft_workspace_api::printing::{Folder, TemplateAction};
 use lightcraft_workspace_runtime::printing;
 use serde_json::{Value, json};
 
@@ -81,6 +82,17 @@ pub struct FolderEdit {
 
 fn run(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Option<Value> {
     match app.run(id, params) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            app.toast(ctx, e);
+            None
+        }
+    }
+}
+
+fn template(app: &mut LightcraftApp, ctx: &egui::Context, action: TemplateAction<'_>) -> Option<Value> {
+    let library = app.print_templates().library;
+    match app.print_template(library, action) {
         Ok(v) => Some(v),
         Err(e) => {
             app.toast(ctx, e);
@@ -266,29 +278,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) -> bool {
     close
 }
 
-/// The folder the Folder selector was set to, and whether it was set at all.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum SaveFolder {
-    /// Nothing picked yet: Save over an existing name keeps that template's folder.
-    #[default]
-    Unpicked,
-    /// User Templates, picked: the template has no folder of its own.
-    User,
-    /// One of the user's folders, picked.
-    Named(String),
-}
-
-impl SaveFolder {
-    /// The folder a Save sends: `None` when nothing was picked (the engine then keeps a replaced template's folder, or
-    /// makes a new one with none), a name when one was, and `Some(None)` for User Templates — the explicit clear.
-    fn sent(&self) -> Option<Option<&str>> {
-        match self {
-            SaveFolder::Unpicked => None,
-            SaveFolder::User => Some(None),
-            SaveFolder::Named(name) => Some(Some(name.as_str())),
-        }
-    }
-}
+pub use lightcraft_workspace_ui::printing::SaveFolder;
 
 /// The folder a command names for `folder` (`None`: User Templates).
 fn folder_param(folder: Option<&str>) -> &str {
@@ -309,14 +299,21 @@ fn folder_label(folder: Option<&str>) -> String {
 
 /// The folder the Folder selector shows, where Save puts the template: the one picked, or until a
 /// folder is picked, the folder of the saved template with the typed name (any ASCII case).
-fn shown_save_folder(app: &LightcraftApp, pu: &PrintUi) -> Option<String> {
+fn shown_save_folder(app: &mut LightcraftApp, pu: &PrintUi) -> Option<String> {
     match &pu.save_folder {
         SaveFolder::Named(name) => return Some(name.clone()),
         SaveFolder::User => return None,
         SaveFolder::Unpicked => {}
     }
     let name = pu.template_name.trim();
-    app.session.print_templates.iter().find(|x| x.name.eq_ignore_ascii_case(name)).and_then(|x| x.folder.clone())
+    {
+        let view = app.print_templates();
+        view.rows
+            .iter()
+            .enumerate()
+            .find(|(_, rows)| rows.iter().any(|t| t.name.eq_ignore_ascii_case(name)))
+            .and_then(|(i, _)| view.folders[i].clone())
+    }
 }
 
 /// The print templates: save the settings as one into a folder, import, and the Template Browser:
@@ -327,7 +324,7 @@ fn templates_section(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, pu: &mut 
     heading(ui, t, "Templates");
     // a folder deleted or renamed by a command is no longer the one Save uses
     if let SaveFolder::Named(name) = &pu.save_folder
-        && !app.session.print_template_folders.contains(name)
+        && !app.print_templates().folders.iter().any(|f| f.as_ref() == Some(name))
     {
         pu.save_folder = SaveFolder::Unpicked;
     }
@@ -343,26 +340,24 @@ fn templates_section(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, pu: &mut 
         let folder = folder_param(shown_save_folder(app, pu).as_deref()).to_string();
         let sent = pu.save_folder.sent().map(|f| f.map(str::to_string));
         if text_button(ui, "printSaveTemplate", "Save", false).clicked() && !pu.template_name.trim().is_empty() {
-            let mut params = json!({"name": pu.template_name});
-            // The engine names User Templates by its label and reads that as "no folder" (`find_folder`), so an
-            // explicit User Templates is sent as the label: that is the clear. A null is refused there.
-            match &sent {
-                Some(Some(name)) => params["folder"] = json!(name),
-                Some(None) => params["folder"] = json!(crate::dialogs::print_view::DEFAULT_FOLDER),
-                None => {}
-            }
-            run(app, &ctx, "print.template.save", params);
+            let folder = match &sent {
+                None => Folder::Keep,
+                Some(None) => Folder::User,
+                Some(Some(n)) => Folder::Named(n),
+            };
+            template(app, &ctx, TemplateAction::Save { name: &pu.template_name, folder });
         }
         if app.services.pick_print_templates.is_some() && text_button(ui, "printTemplateImport", "Import…", false).clicked() {
             let paths = app.services.pick_print_templates.as_mut().map(|pick| pick()).unwrap_or_default();
             for path in paths {
-                if let Some(r) = run(app, &ctx, "print.template.import", json!({"path": path, "folder": folder})) {
+                if let Some(r) = template(app, &ctx, TemplateAction::Import { path: &path, folder: Some(&folder) }) {
                     app.toast(&ctx, crate::i18n::tr_format!("Imported {name}", name = r["name"].as_str().unwrap_or_default()));
                 }
             }
         }
     });
-    let folders: Vec<Option<String>> = std::iter::once(None).chain(app.session.print_template_folders.iter().cloned().map(Some)).collect();
+    let view = app.print_templates();
+    let folders = &view.folders;
     let shown = shown_save_folder(app, pu);
     // (a framework dropdown opens a menu, and a menu opened twice in one pass is two open stages with the same id: the
     // measuring and sizing passes draw this column too, so only the real pass opens it)
@@ -399,12 +394,12 @@ fn templates_section(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, pu: &mut 
     // Moving or deleting a template during the loop would change later rows' indices or draw a moved row twice.
     let mut change = None;
     for (j, _) in folders.iter().enumerate() {
-        folder_rows(app, ui, t, pu, j, &folders, &mut change);
+        folder_rows(app, ui, t, pu, j, folders, &mut change);
     }
     match change {
         Some(TemplateChange::Move { name, folder }) => move_template(app, &ctx, &name, folder.as_deref()),
         Some(TemplateChange::Delete { name }) => {
-            run(app, &ctx, "print.template.delete", json!({"name": name}));
+            template(app, &ctx, TemplateAction::Delete(&name));
         }
         None => {}
     }
@@ -440,11 +435,11 @@ fn folder_editor(app: &mut LightcraftApp, ui: &mut Ui, ctx: &egui::Context, pu: 
         return;
     }
     if confirm {
-        let (id, params) = match &edit.from {
-            None => ("print.template.folder.create", json!({"name": edit.name})),
-            Some(from) => ("print.template.folder.rename", json!({"name": from, "to": edit.name})),
+        let action = match &edit.from {
+            None => TemplateAction::CreateFolder(&edit.name),
+            Some(from) => TemplateAction::RenameFolder { from, to: &edit.name },
         };
-        if let Some(r) = run(app, ctx, id, params) {
+        if let Some(r) = template(app, ctx, action) {
             let made = r["name"].as_str().map(str::to_string);
             // a new folder is where the next Save goes; a renamed one keeps its place there and its closed state
             if edit.from.is_none() || pu.save_folder == SaveFolder::Named(edit.from.clone().unwrap_or_default()) {
@@ -474,7 +469,7 @@ fn folder_delete_confirmation(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, 
     ui.label(egui::RichText::new(question).color(t.text_label));
     ui.horizontal(|ui| {
         if text_button(ui, "printFolderDeleteConfirm", "Delete Folder", false).clicked()
-            && run(app, ctx, "print.template.folder.delete", json!({"name": name})).is_some()
+            && template(app, ctx, TemplateAction::DeleteFolder(&name)).is_some()
         {
             pu.delete_folder = None;
             pu.closed_folders.retain(|c| *c != folder_key(&name));
@@ -487,7 +482,7 @@ fn folder_delete_confirmation(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, 
 
 /// Moves the template `name` to `folder` and says so; nothing when it is there already.
 fn move_template(app: &mut LightcraftApp, ctx: &egui::Context, name: &str, folder: Option<&str>) {
-    if let Some(r) = run(app, ctx, "print.template.move", json!({"name": name, "folder": folder_param(folder)}))
+    if let Some(r) = template(app, ctx, TemplateAction::Move { name, folder })
         && r["moved"] == true
     {
         app.toast(ctx, crate::i18n::tr_format!("Moved {name} to {folder}", name = name, folder = folder_label(folder)));
@@ -516,7 +511,8 @@ fn folder_rows(
     let label = folder_label(folder);
     let key = folder_key(folder_param(folder));
     let open = !pu.closed_folders.contains(&key);
-    let count = app.session.print_templates.iter().filter(|x| x.folder.as_deref() == folder).count();
+    let view = app.print_templates();
+    let count = view.rows.get(j).map_or(0, Vec::len);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     crate::widgets::announce_disclosure(&resp, true, open, &label);
     register(ui, format!("printTemplateFolder-{j}"), r);
@@ -572,10 +568,9 @@ fn folder_rows(
     if !open {
         return;
     }
-    let rows: Vec<(usize, String)> =
-        app.session.print_templates.iter().enumerate().filter(|(_, x)| x.folder.as_deref() == folder).map(|(i, x)| (i, x.name.clone())).collect();
-    for (i, name) in &rows {
-        let (i, name) = (*i, name.as_str());
+    let Some(rows) = view.rows.get(j) else { return };
+    for item in rows {
+        let (i, name) = (item.index, item.name.as_str());
         ui.horizontal(|ui| {
             ui.add_space(20.0);
             let resp = ui.add(egui::Label::new(egui::RichText::new(name).color(t.text_label)).sense(Sense::click_and_drag()));
@@ -600,16 +595,15 @@ fn folder_rows(
                     *change = Some(TemplateChange::Delete { name: name.to_owned() });
                 }
                 if app.services.save_print_template.is_some() && text_button(ui, &format!("printTemplateExport-{i}"), "Export…", false).clicked() {
-                    let stem = lightcraft_engine::slide_template::file_stem(name).unwrap_or_else(|| "Print Template".into());
-                    let file = format!("{stem}.{}", lightcraft_engine::print::template::FILE_EXT);
+                    let file = printing::template_file(name);
                     if let Some(path) = app.services.save_print_template.as_mut().and_then(|save| save(&file))
-                        && let Some(r) = run(app, &ctx, "print.template.export", json!({"name": name, "path": path}))
+                        && let Some(r) = template(app, &ctx, TemplateAction::Export { name, path: &path })
                     {
                         app.toast(&ctx, crate::i18n::tr_format!("Exported to {path}", path = r["path"].as_str().unwrap_or_default()));
                     }
                 }
                 if text_button(ui, &format!("printTemplateApply-{i}"), "Apply", false).clicked() {
-                    run(app, &ctx, "print.template.apply", json!({"name": name}));
+                    template(app, &ctx, TemplateAction::Apply(name));
                     pu.page = 0;
                     pu.selected = None;
                 }

@@ -8,7 +8,9 @@ use super::{
     TOAST_SECONDS, UiState, Value, docking, drop_overlay, export_task, focus_scan, frame_rate, headless, i18n, import, lightroom_import, menus,
     merge, panels, pick, recheck, render, shortcuts, slideshow_export, state, sync, tasks, theme, updates_ui, widgets,
 };
-use craft::host::target::{Caps, ShellInfo};
+#[cfg(test)]
+use craft::host::target::Caps;
+use craft::host::target::ShellInfo;
 
 mod completion;
 mod control;
@@ -29,22 +31,10 @@ pub(crate) fn install_runtime(ctx: &egui::Context) -> Result<(), String> {
 }
 
 /// Installs the runtime once per context, with egui's wheel modifiers and the menu service the host provides.
-fn install_runtime_for_host(ctx: &egui::Context, mut shell: ShellInfo, native_menu: bool) -> Result<(), String> {
-    if !native_menu {
-        // macOS can provide a native menu, but this host needs the SDK to draw its in-window titles.
-        shell.caps.remove(Caps::NATIVE_MENU_BAR);
-    }
-    let mut spec = craft::ui::InstallSpec::new(shell, std::sync::Arc::new(craft::window::system::NoWindows));
-    ctx.options(|options| {
-        spec.wheel.zoom = options.input_options.zoom_modifier;
-        spec.wheel.sideways = options.input_options.horizontal_scroll_modifier;
-    });
-    // ahead of the runtime's own input hook, which takes the keys it routes out of egui's input
+fn install_runtime_for_host(ctx: &egui::Context, shell: ShellInfo, native_menu: bool) -> Result<(), String> {
+    // Register before the SDK consumes the focus-walk keys.
     ctx.add_plugin(crate::panels::scroll_focus::FocusWalkKeys);
-    match craft::ui::install(ctx, spec) {
-        Ok(()) | Err(craft::ui::InstallError::AlreadyInstalled) => Ok(()),
-        Err(error) => Err(format!("Cannot install the Craftone UI runtime: {error}")),
-    }
+    lightcraft_workspace_ui::install(ctx, shell, native_menu)
 }
 
 impl LightcraftApp {
@@ -324,6 +314,9 @@ impl LightcraftApp {
         self.selection_changes();
         let mask = self.session.active_mask;
         let r = self.run_command(id, params);
+        if r.is_ok() {
+            self.caches.print_templates.changed(id);
+        }
         if self.ui.stack_review.is_some() && crate::workspace::review::stack(self).is_none() {
             self.ui.stack_review = None;
         }

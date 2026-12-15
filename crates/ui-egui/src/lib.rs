@@ -661,6 +661,8 @@ pub fn split_presets(dropped: Vec<String>) -> (Vec<String>, Vec<String>) {
 /// Results recomputed only when the catalog (or their inputs) change.
 #[derive(Default)]
 pub struct Caches {
+    import_presets: lightcraft_workspace_runtime::saved::PresetCache,
+    print_templates: lightcraft_workspace_runtime::printing::TemplateCache,
     photos: lightcraft_workspace_runtime::photos::Index,
     photo_info: lightcraft_workspace_runtime::metadata::Cache,
     menu_selection: lightcraft_workspace_runtime::menu::Cache,

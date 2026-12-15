@@ -173,20 +173,22 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
 
 /// The import review's preset choices: None (""), then the presets under their group headings. Kept until the presets
 /// or the language change, since a library can hold thousands of presets.
-fn preset_entries(app: &LightcraftApp, ui: &egui::Ui) -> std::sync::Arc<Vec<craft::ui::contract::Entry<String>>> {
+fn preset_entries(app: &mut LightcraftApp, ui: &egui::Ui) -> std::sync::Arc<Vec<craft::ui::contract::Entry<String>>> {
     use craft::ui::contract::Entry;
     use std::sync::Arc;
     type Cached = (u64, crate::i18n::Locale, Arc<Vec<Entry<String>>>);
-    let generation = app.session.presets.generation();
+    let presets = app.import_presets();
+    let generation = presets.generation;
     let language = crate::i18n::language();
     let cache = egui::Id::unique("import-preset-entries");
-    if let Some((_, _, entries)) = ui.data(|data| data.get_temp::<Cached>(cache)).filter(|(old, locale, _)| *old == generation && *locale == language)
+    if let Some((_, _, entries)) =
+        ui.data(|data| data.get_temp::<Cached>(cache)).filter(|(old, locale, _)| *old == generation && *locale == language)
     {
         return entries;
     }
     let mut entries = vec![Entry::new(String::new(), crate::i18n::tr("None").to_owned())];
     let mut group = None;
-    for preset in app.session.presets.iter() {
+    for preset in &presets.entries {
         if group != Some(preset.group.as_str()) {
             group = Some(preset.group.as_str());
             entries.push(Entry::heading(crate::i18n::builtin_label(&preset.group, preset.builtin).to_owned()));
@@ -360,7 +362,7 @@ fn import_options(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
                     })
                 })
                 .flatten()
-                .map(|summary| summary.display())
+                .map(|summary| display_source(&summary))
                 .unwrap_or_else(|| crate::i18n::tr_format!("{} item{}", d.sources.len(), if d.sources.len() == 1 { "" } else { "s" }));
             let r = ui.label(egui::RichText::new(summary).color(t.text_label)).on_hover_text(joined);
             register(ui, "label:importSource", r.rect);
@@ -822,11 +824,7 @@ pub const DEFAULT_FOLDER_TEMPLATE: &str = "{date:%Y}/{date:%Y%m%d}";
 /// Where the first selected photo would be copied to (destination, folders, name), for the
 /// dialog's example line; `None` without a photo or with an unusable folder template.
 pub fn example_destination(app: &LightcraftApp, d: &ImportDialog) -> Option<String> {
-    let root = if d.destination.trim().is_empty() {
-        app.session.library.as_ref().map_or_else(|| "Originals".to_string(), |l| l.dir.join("Originals").to_string_lossy().to_string())
-    } else {
-        d.destination.trim().trim_end_matches(['/', '\\']).to_string()
-    };
+    let root = lightcraft_workspace_runtime::intake::destination_root(&app.session, &d.destination);
     example_under(app, d, root)
 }
 
@@ -842,73 +840,43 @@ pub fn example_backup(app: &LightcraftApp, d: &ImportDialog) -> Option<String> {
 /// The first selected photo's folders and name as the import gives them, under `root`.
 fn example_under(app: &LightcraftApp, d: &ImportDialog, root: String) -> Option<String> {
     let c = d.candidates.iter().zip(&d.checked).enumerate().find(|(i, (_, on))| **on && d.importable(*i)).map(|(_, (c, _))| c)?;
-    let organize = match d.organize_param().ok()? {
-        Some(o) => lightcraft_engine::import::Organize::parse(&o)?,
-        None => Default::default(),
-    };
-    let mut q = lightcraft_catalog::Photo::new(
-        lightcraft_catalog::PhotoId(0),
-        lightcraft_catalog::Source::File { path: c.path.clone() },
-        &c.name,
-        &c.format,
-        0,
-        0,
-        // a photo without a capture time is dated by the import (now)
-        &(app.session.clock)(),
-    );
-    q.captured = c.captured.clone();
-    // the probe's metadata, so {camera}, {title}… preview as they will import
-    if let Some(info) = app.session.import_probes.get(&c.path) {
-        q.meta = info.meta.clone();
-    }
-    let name = if d.rename.trim().is_empty() { c.name.clone() } else { lightcraft_engine::rename::expand(d.rename.trim(), &q, 1) };
-    let sep = std::path::MAIN_SEPARATOR_STR;
-    let mut parts = vec![root];
-    parts.extend(organize.folders(&q));
-    parts.push(name);
-    Some(parts.join(sep))
+    lightcraft_workspace_runtime::intake::name_preview(
+        &app.session,
+        lightcraft_workspace_api::files::NamePreview {
+            library: app.current_library_id(),
+            path: &c.path,
+            name: &c.name,
+            format: &c.format,
+            captured: c.captured.as_deref(),
+            destination: &d.destination,
+            organize: &d.organize,
+            folder_template: &d.folder_template,
+            rename: &d.rename,
+        },
+        root,
+    )
 }
 
 /// The import source in a few words: a folder's name, a file's name, or "N files and folders".
 pub fn source_summary(sources: &[String]) -> String {
-    inspect_sources(sources).display()
+    display_source(&inspect_sources(sources))
 }
 
-/// Facts cached by the filesystem worker, formatted in the UI thread's active language.
-/// Caching a translated String on the worker would always use its default language (English)
-/// and also retain that language after the user changes the UI language.
-#[derive(Clone)]
-enum SourceSummary {
-    Folder(String),
-    File(String),
-    Many { files: usize, folders: usize },
-}
+use lightcraft_workspace_api::files::SourceSummary;
 
-impl SourceSummary {
-    fn display(&self) -> String {
-        match self {
-            Self::Folder(name) => crate::i18n::tr_format!("Folder “{}” (and its subfolders)", name),
-            Self::File(name) => name.clone(),
-            Self::Many { files, folders } => match (files, folders) {
-                (_, 0) => crate::i18n::tr_format!("{} files", files),
-                (0, f) => crate::i18n::tr_format!("{f} folders (and their subfolders)", f = f),
-                (_, f) => crate::i18n::tr_format!("{} files and {f} folder{}", files, if *f == 1 { "" } else { "s" }, f = f),
-            },
-        }
+fn display_source(summary: &SourceSummary) -> String {
+    match summary {
+        SourceSummary::Folder(name) => crate::i18n::tr_format!("Folder “{}” (and its subfolders)", name),
+        SourceSummary::File(name) => name.clone(),
+        SourceSummary::Many { files, folders } => match (files, folders) {
+            (_, 0) => crate::i18n::tr_format!("{} files", files),
+            (0, f) => crate::i18n::tr_format!("{f} folders (and their subfolders)", f = f),
+            (_, f) => crate::i18n::tr_format!("{} files and {f} folder{}", files, if *f == 1 { "" } else { "s" }, f = f),
+        },
     }
 }
 
-fn inspect_sources(sources: &[String]) -> SourceSummary {
-    let name = |p: &str| std::path::Path::new(p).file_name().map_or_else(|| p.to_string(), |n| n.to_string_lossy().to_string());
-    match sources {
-        [one] if std::path::Path::new(one).is_dir() => SourceSummary::Folder(name(one)),
-        [one] => SourceSummary::File(name(one)),
-        many => {
-            let folders = many.iter().filter(|p| std::path::Path::new(p.as_str()).is_dir()).count();
-            SourceSummary::Many { files: many.len().saturating_sub(folders), folders }
-        }
-    }
-}
+use lightcraft_workspace_runtime::intake::inspect_sources;
 
 /// A labelled row (fixed label column).
 fn field<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
