@@ -26,11 +26,12 @@ pub struct StatusResponse {
     pub selection: Response,
     pub notice: Option<Response>,
     pub activity: Option<Response>,
+    pub running: Option<Response>,
 }
 
 /// Draw just the line. The surrounding panel, edge handle and the shared
 /// activity popover remain host-owned during the migration.
-pub fn status_line(ui: &mut Ui, status: Status, style: &Style, labels: Labels<'_>, tasks: impl FnOnce(&mut Ui)) -> StatusResponse {
+pub fn status_line(ui: &mut Ui, status: Status, style: &Style, labels: Labels<'_>, running: Option<(&str, &str)>) -> StatusResponse {
     let line = ui.max_rect();
     ui.spacing_mut().interact_size.y = 21.;
     ui.horizontal_centered(|ui| {
@@ -47,12 +48,18 @@ pub fn status_line(ui: &mut Ui, status: Status, style: &Style, labels: Labels<'_
         {
             ui.label(RichText::new(format!("{w} × {h}")).font(style.small.clone()).color(style.dim));
         }
-        let (activity, notice) = ui
+        let (activity, running, notice) = ui
             .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let activity = if status.has_tasks {
-                    tasks(ui);
+                let busy = if status.has_tasks {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                    running.map(|(label, short)| {
+                        let text = if ui.available_width() > 155. { label } else { short };
+                        ui.button(RichText::new(text).color(style.accent))
+                    })
+                } else {
                     None
-                } else if ui.available_width() > 160. {
+                };
+                let activity = if !status.has_tasks && ui.available_width() > 160. {
                     Some(ui.add(egui::Button::new(RichText::new(labels.activity).font(style.label.clone()).color(style.normal)).frame(false)))
                 } else {
                     None
@@ -65,10 +72,10 @@ pub fn status_line(ui: &mut Ui, status: Status, style: &Style, labels: Labels<'_
                     ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
                     response
                 });
-                (activity, notice)
+                (activity, busy, notice)
             })
             .inner;
-        StatusResponse { selection, notice, activity }
+        StatusResponse { selection, notice, activity, running }
     })
     .inner
 }
@@ -149,3 +156,14 @@ pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: 
 pub mod parameter;
 pub mod saved;
 pub mod tools;
+
+/// Delay brief tasks to avoid flashing the menu. A waiting task alone does
+/// not own the status line. Unknown totals show the number of tasks.
+pub fn activity_summary(tasks: &[lightcraft_workspace_api::activity::Task], delay: u64) -> Option<(&str, String)> {
+    let task = tasks.iter().find(|t| !t.waiting && t.age_ms >= delay)?;
+    let value = task.done.saturating_mul(100).checked_div(task.total).map_or_else(|| tasks.len().to_string(), |pct| format!("{pct}%"));
+    Some((&task.label, value))
+}
+pub fn cancellation(task: &lightcraft_workspace_api::activity::Task, library: u64) -> Option<lightcraft_workspace_api::activity::Cancel> {
+    (task.cancellable && !task.cancelling).then_some(lightcraft_workspace_api::activity::Cancel { library, id: task.id })
+}

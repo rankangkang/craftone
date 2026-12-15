@@ -49,3 +49,39 @@ pub fn precision_target(photo: PhotoRef, mode: DisplayMode, ctx: &egui::Context,
     .map(f64::from);
     Some(Target { request, rect })
 }
+
+#[derive(Default)]
+pub struct Canvas {
+    pub available: bool,
+    pub hdr_disabled: bool,
+    pub requested: DisplayMode,
+    pub presented: DisplayMode,
+    pub headroom: Option<f32>,
+    pub reason: Option<String>,
+    pub target: Option<Target>,
+}
+
+impl Canvas {
+    pub fn set_mode(&mut self, mode: DisplayMode, enabled: Option<bool>) -> Result<(), String> {
+        let on = enabled.unwrap_or(self.requested != mode);
+        if !on && self.requested != mode {
+            return Ok(());
+        }
+        if on && mode == DisplayMode::Hdr && self.hdr_disabled {
+            return Err("HDR display is switched off".into());
+        }
+        if on && !self.available {
+            return Err("Native high-precision display is unavailable in this window".into());
+        }
+        self.requested = if on { mode } else { DisplayMode::Standard };
+        self.target = None;
+        self.presented = DisplayMode::Standard;
+        self.reason = on.then(|| "Waiting for the single-photo preview".into());
+        self.headroom = None;
+        Ok(())
+    }
+
+    pub fn place(&mut self, photo: PhotoRef, ctx: &egui::Context, image: egui::Rect, clip: egui::Rect) {
+        self.target = precision_target(photo, self.requested, ctx, image, clip);
+    }
+}

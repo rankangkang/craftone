@@ -27,9 +27,7 @@ fn host(width: f32) -> Harness<'static, Host> {
             let summary = format!("{} selected · {} photos", host.model.selected, host.model.visible);
             let labels = Labels { selection: &summary, activity: "Activity", notice: Some("Ready") };
             egui::Panel::bottom("status").exact_size(25.).show(ui, |ui| {
-                let line = status_line(ui, host.model, &style, labels, |ui| {
-                    ui.label("Working");
-                });
+                let line = status_line(ui, host.model, &style, labels, Some(("Working", "Working")));
                 if line.activity.is_some_and(|b| b.clicked()) {
                     host.activity_opens += 1;
                 }
@@ -328,4 +326,50 @@ fn curve_drag_stays_between_neighbours_and_keeps_the_original_for_cancel() {
     let moved = with_moved(&points, i, 2., 0.7).unwrap();
     assert!(moved[i].x > points[i].x && moved[i].x < moved[i + 1].x);
     assert!(with_moved(&original, i + 1, 0.1, 0.1).is_none());
+}
+
+#[test]
+fn task_summary_and_cancellation_track_the_actual_row() {
+    use lightcraft_workspace_api::activity::{Task, Unit};
+    use lightcraft_workspace_ui::{activity_summary, cancellation};
+    let mut task = Task {
+        id: 9,
+        label: "Exporting".into(),
+        detail: String::new(),
+        done: 1,
+        total: 4,
+        unit: Unit::Count,
+        age_ms: 600,
+        waiting: true,
+        cancelling: false,
+        cancellable: true,
+    };
+    assert!(activity_summary(std::slice::from_ref(&task), 500).is_none());
+    task.waiting = false;
+    let (label, n) = activity_summary(std::slice::from_ref(&task), 500).unwrap();
+    assert_eq!(label, task.label);
+    assert_eq!(n, "25%");
+    let request = cancellation(&task, 7).unwrap();
+    assert_eq!((request.id, request.library), (task.id, 7));
+    task.cancelling = true;
+    assert!(cancellation(&task, 7).is_none());
+}
+
+#[test]
+fn switching_precision_modes_invalidates_the_placed_layer() {
+    use lightcraft_workspace_api::{DisplayMode, PhotoRef};
+    use lightcraft_workspace_ui::preview::Canvas;
+    let mut canvas = Canvas { available: true, ..Default::default() };
+    canvas.set_mode(DisplayMode::P3, Some(true)).unwrap();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let area = ui.max_rect();
+        canvas.place(PhotoRef { library: 1, id: 1 }, ui.ctx(), area, area);
+    });
+    output.textures_delta.clear();
+    assert!(canvas.target.is_some());
+    canvas.set_mode(DisplayMode::Hdr, Some(true)).unwrap();
+    assert!(canvas.target.is_none());
+    assert_eq!(canvas.presented, DisplayMode::Standard);
+    assert_eq!(canvas.requested, DisplayMode::Hdr);
 }

@@ -34,6 +34,24 @@ pub struct Tickets {
     applied: std::collections::BTreeMap<PhotoId, u64>,
 }
 
+pub enum Start {
+    Worker(Vec<Item>),
+    Complete(Value),
+}
+
+/// A no-file selection completes immediately with a single ticket.
+pub fn start(s: &mut Session, p: &Value) -> Result<Start> {
+    let id = "photo.reload";
+    let spec = s.checked_command(id, p)?;
+    let items = plan(s, p)?;
+    if !items.is_empty() {
+        return Ok(Start::Worker(items));
+    }
+    let reply = s.run_command(id, spec.journal.then_some(p), |_| Ok(to_json(&[])));
+    s.start_waiting();
+    reply.map(Start::Complete)
+}
+
 /// The photos `p` targets (`ids`, else the selection) that have a file, under a new ticket. No
 /// file-system calls.
 pub fn plan(s: &mut Session, p: &Value) -> Result<Vec<Item>> {

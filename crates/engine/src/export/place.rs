@@ -372,14 +372,16 @@ pub enum Placement {
 
 impl DestinationCheck {
     pub fn new(session: &mut crate::Session, opts: ExportOptions, dir: String) -> Self {
+        Self::for_photos(session, &session.selection.ids, opts, dir)
+    }
+    /// Use the same sequence numbers the caller will pass to prepare_batch.
+    pub fn for_photos(session: &crate::Session, ids: &[lightcraft_catalog::PhotoId], opts: ExportOptions, dir: String) -> Self {
         let album = match session.source {
             crate::LibrarySource::Album(id) => session.catalog.album(id).map(|a| a.name.as_str()),
             _ => None,
         };
         let subfolder = expand_subfolder(&opts.subfolder, album, local_now());
-        let photos = session
-            .selection
-            .ids
+        let photos = ids
             .iter()
             .enumerate()
             .filter_map(|(index, id)| {

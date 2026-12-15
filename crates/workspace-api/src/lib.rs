@@ -79,3 +79,7 @@ pub use photos::*;
 pub mod edit;
 pub mod saved;
 pub mod tools;
+
+pub mod host;
+
+pub mod activity;

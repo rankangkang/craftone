@@ -504,6 +504,24 @@ pub fn prepare_transfer(s: &mut Session, command: &str, p: &Value) -> Result<Pre
     })
 }
 
+/// Resolve the targets once. An inline edit must still follow the normal
+/// journal and waiting-command rules, with its original parameters.
+pub enum TransferStart {
+    Applied(Value),
+    Worker(Box<PreparedTransfer>),
+}
+
+pub fn start_transfer(s: &mut Session, command: &str, p: &Value) -> Result<TransferStart> {
+    let spec = s.checked_command(command, p)?;
+    let plan = prepare_transfer(s, command, p)?;
+    if plan.needs_worker() {
+        return Ok(TransferStart::Worker(Box::new(plan)));
+    }
+    let result = s.run_command(command, spec.journal.then_some(p), |s| plan.run(None)?.apply(s));
+    s.start_waiting();
+    result.map(TransferStart::Applied)
+}
+
 impl PreparedTransfer {
     pub fn len(&self) -> usize {
         self.targets.len()
@@ -597,6 +615,10 @@ impl PreparedTransfer {
 }
 
 impl CompletedTransfer {
+    pub fn submit(self, s: &mut Session) -> Result<Value> {
+        s.execute_fn(self.command, |s| self.apply(s))
+    }
+
     pub fn apply(self, s: &mut Session) -> Result<Value> {
         let Self { snapshot, command, label, preview, changes, report, previous } = self;
         if s.library_generation() != snapshot.library

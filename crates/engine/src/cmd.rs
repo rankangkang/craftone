@@ -53,7 +53,7 @@ pub mod similar;
 mod slideshow;
 mod sync;
 pub(crate) mod transfer;
-pub use transfer::{CompletedTransfer, PreparedTransfer, prepare_transfer};
+pub use transfer::{CompletedTransfer, PreparedTransfer, TransferStart, prepare_transfer, start_transfer};
 mod xmp;
 
 use serde::Serialize;

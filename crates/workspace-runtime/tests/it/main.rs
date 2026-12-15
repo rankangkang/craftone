@@ -1,4 +1,5 @@
-//! Real engine jobs with no egui, native window, files or platform display.
+//! Real engine jobs with procedural inputs and temporary libraries only.
+mod files;
 use lightcraft_engine::Session;
 use lightcraft_workspace_api::{DisplayMode, DisplayPixels, PhotoRef, PrecisionRequest, Thumbnail};
 use lightcraft_workspace_runtime::preview::{precision, thumbnail};

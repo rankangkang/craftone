@@ -1,4 +1,4 @@
-//! The existing renderer owns the thumbnail queue. The separate native display
+//! Thumbnail work goes to the shared runtime scheduler. The separate native display
 //! worker receives a single job with no UI or window handles.
 use lightcraft_engine::{
     RenderJob, Session,
@@ -8,7 +8,7 @@ use lightcraft_engine::{
 };
 use lightcraft_workspace_api::{DisplayMode, DisplayPixels, PrecisionRequest, Thumbnail};
 
-/// Hand the legacy queue its ordinary jobs, preserving embedded previews,
+/// Hand the scheduler its ordinary jobs, preserving embedded previews,
 /// monitor transforms, cache keys and cancellation. Never run a second queue.
 pub struct ThumbnailPlan {
     pub job: RenderJob,
