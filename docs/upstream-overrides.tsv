@@ -182,6 +182,7 @@ M	product	crates/engine/src/sidecar.rs
 M	product	crates/engine/src/slide_overlay.rs
 M	engine	crates/engine/src/slide_template.rs
 M	test	crates/engine/src/slide_template/tests.rs
+M	engine	crates/engine/src/slideshow.rs
 M	engine	crates/engine/src/sync_same.rs
 M	test	crates/engine/src/tests.rs
 M	test	crates/engine/src/tests/color.rs
@@ -268,6 +269,7 @@ M	bridge	crates/ui-egui/src/app.rs
 M	bridge	crates/ui-egui/src/app/frame.rs
 M	bridge	crates/ui-egui/src/app/prefs.rs
 M	bridge	crates/ui-egui/src/auto_settings.rs
+M	bridge	crates/ui-egui/src/caches.rs
 M	bridge	crates/ui-egui/src/channel.rs
 M	bridge	crates/ui-egui/src/control.rs
 M	panel	crates/ui-egui/src/dialogs.rs
@@ -282,6 +284,7 @@ M	panel	crates/ui-egui/src/dialogs/import/scan.rs
 M	panel	crates/ui-egui/src/dialogs/import/task.rs
 M	product	crates/ui-egui/src/dialogs/lightroom_destination.rs
 M	panel	crates/ui-egui/src/dialogs/merge.rs
+M	panel	crates/ui-egui/src/dialogs/print_view.rs
 M	panel	crates/ui-egui/src/dialogs/sam_model.rs
 M	panel	crates/ui-egui/src/dialogs/settings.rs
 M	product	crates/ui-egui/src/dialogs/settings/agents.rs
@@ -341,12 +344,16 @@ M	panel	crates/ui-egui/src/panels/grid.rs
 M	panel	crates/ui-egui/src/panels/histogram.rs
 M	panel	crates/ui-egui/src/panels/left.rs
 M	panel	crates/ui-egui/src/panels/library_problem.rs
+M	panel	crates/ui-egui/src/panels/map.rs
+M	panel	crates/ui-egui/src/panels/map/locations.rs
 M	test	crates/ui-egui/src/panels/mask_brush_settings_flow_tests.rs
 M	panel	crates/ui-egui/src/panels/mask_effects.rs
 M	test	crates/ui-egui/src/panels/mask_local_consumer_flow_tests.rs
 M	test	crates/ui-egui/src/panels/mask_range_controls_flow_tests.rs
 M	panel	crates/ui-egui/src/panels/masking.rs
 M	panel	crates/ui-egui/src/panels/notices.rs
+M	panel	crates/ui-egui/src/panels/people.rs
+M	panel	crates/ui-egui/src/panels/person.rs
 M	panel	crates/ui-egui/src/panels/presets.rs
 M	test	crates/ui-egui/src/panels/profile_tile_favorite_tests.rs
 M	panel	crates/ui-egui/src/panels/profiles.rs
@@ -358,8 +365,11 @@ M	panel	crates/ui-egui/src/panels/right/info.rs
 M	test	crates/ui-egui/src/panels/right/info_draft_tests.rs
 M	test	crates/ui-egui/src/panels/right/remove_controls_flow_tests.rs
 M	test	crates/ui-egui/src/panels/save_effect_flow_tests.rs
-M	product	crates/ui-egui/src/panels/second.rs
+M	panel	crates/ui-egui/src/panels/second.rs
+M	panel	crates/ui-egui/src/panels/slideshow.rs
 M	panel	crates/ui-egui/src/panels/topbar.rs
+M	panel	crates/ui-egui/src/panels/unnamed.rs
+M	test	crates/ui-egui/src/panels/unnamed_faces_port_tests.rs
 M	bridge	crates/ui-egui/src/pick.rs
 M	bridge	crates/ui-egui/src/recheck.rs
 M	bridge	crates/ui-egui/src/reload.rs

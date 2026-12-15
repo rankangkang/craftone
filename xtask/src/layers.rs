@@ -319,6 +319,36 @@ fn check_headless(meta: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The manifest rule above covers all direct dependencies (including tests).
+/// Also catch feature-specific transitive paths through external libraries.
+fn check_workspace_trees() -> Result<(), String> {
+    for target in [None, Some("wasm32-unknown-unknown")] {
+        for package in ["lightcraft-workspace-ui", "lightcraft-workspace-runtime"] {
+            let mut cmd = super::cargo();
+            cmd.args(["tree", "--locked", "-p", package, "-e", "normal,build", "--prefix", "none", "--format", "{p}"]);
+            if let Some(triple) = target {
+                cmd.args(["--target", triple]);
+            }
+            let result = cmd.output().map_err(|e| e.to_string())?;
+            if !result.status.success() {
+                return Err(String::from_utf8_lossy(&result.stderr).into_owned());
+            }
+            for line in String::from_utf8_lossy(&result.stdout).lines() {
+                let Some(name) = line.split_whitespace().next() else { continue };
+                let forbidden = if package == "lightcraft-workspace-ui" {
+                    name.starts_with("lightcraft-") && !matches!(name, "lightcraft-workspace-ui" | "lightcraft-workspace-api")
+                } else {
+                    is_ui_crate(name) || matches!(short_name(name), "ui-egui" | "workspace-ui")
+                };
+                if forbidden {
+                    return Err(format!("{package} reaches {name} on {}", target.unwrap_or("host")));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_host_sources(dir: &std::path::Path) -> Result<(), String> {
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
@@ -350,8 +380,17 @@ fn check_host_sources(dir: &std::path::Path) -> Result<(), String> {
 pub(crate) fn cmd_layers() -> Result<(), String> {
     let meta = metadata()?;
     check_headless(&meta)?;
+    check_workspace_trees()?;
     let root = super::root();
     check_host_sources(&root.join("crates/ui-egui/src"))?;
+    // These former session consumers now use scoped surface operations.
+    for panel in ["library_problem", "notices", "people", "person", "unnamed", "second", "slideshow"] {
+        let path = root.join(format!("crates/ui-egui/src/panels/{panel}.rs"));
+        let code = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        if code.lines().any(|l| !l.trim_start().starts_with("//") && l.contains(".session")) {
+            return Err(format!("{}: keep session access in the workspace adapter", path.display()));
+        }
+    }
     // The executable may construct a session, but must not reach inside
     // the live application after attaching it to the workspace.
     for file in [
