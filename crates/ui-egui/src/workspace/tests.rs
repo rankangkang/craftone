@@ -1357,3 +1357,124 @@ fn opening_a_grid_photo_does_not_submit_the_selection_twice() {
     assert_eq!(h.app.session.selected(), [id]);
     assert_eq!(h.app.session.journal[start..].iter().filter(|(cmd, _)| cmd == "library.select").count(), 1);
 }
+
+#[test]
+fn a_numeric_draft_cannot_cross_local_objects_on_the_same_photo() {
+    for eye in [false, true] {
+        let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+        app.run("workspace.develop", Value::Null).unwrap();
+        let id = app.session.active().unwrap();
+        for x in [0.25, 0.65] {
+            if eye {
+                app.run("redeye.add", json!({"center":[x,0.4],"rx":0.03,"ry":0.02})).unwrap();
+            } else {
+                app.run("spot.add", json!({"points":[[x,0.4]],"size":0.03,"source":[0.1,0.1]})).unwrap();
+            }
+        }
+        let control = if eye { "redEye.darken" } else { "ui.removeOpacity" };
+        app.run(if eye { "panel.redeye" } else { "panel.remove" }, json!({})).unwrap();
+        app.ui.eye = 0;
+        if !eye {
+            app.run("spot.select", json!({"index":0})).unwrap();
+        }
+        let mut h = Headless::new(app, [1560., 960.], 1.);
+        h.step();
+        h.step();
+        let before = h.app.session.develop_of(id).unwrap();
+        let undo = h.app.session.undo.len();
+        if eye {
+            let key = egui::Id::unique(("red-eye-field-record", id, 0usize, control));
+            let parts = h.view.ctx.data(|d| d.get_temp::<lightcraft_workspace_ui::parameter::Parts>(key)).unwrap();
+            assert!(h.app.widgets.iter().any(|(name, r)| *name == format!("sliderValue:{control}") && *r == parts.value));
+        }
+        request(&mut h, "ui.clickWidget", json!({"id":format!("sliderValue:{control}")}));
+        request(&mut h, "ui.text", json!({"text":"17"}));
+        if eye {
+            h.app.ui.eye = 1;
+        } else {
+            h.app.run("spot.select", json!({"index":1})).unwrap();
+        }
+        h.step();
+        request(&mut h, "ui.key", json!({"key":"Enter"}));
+        assert_eq!(h.app.session.undo.len(), undo, "{control} changed another object");
+        assert_eq!(h.app.session.develop_of(id).unwrap(), before);
+        assert!(h.app.session.interaction.is_none());
+    }
+}
+
+#[test]
+fn a_late_drag_update_and_release_leave_an_automation_client_in_control() {
+    use crate::widgets::SliderOut;
+    use lightcraft_workspace_api::edit::Adjustment;
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    let id = app.session.active().unwrap();
+    let spec = lightcraft_develop::controls::find("light.exposure").unwrap();
+    let mut out = SliderOut { drag_started: true, value: Some(0.8), ..Default::default() };
+    editing::apply(&mut app, spec, out, Adjustment::Global(spec.id));
+    app.run("develop.beginInteraction", json!({"label":spec.label})).unwrap();
+    app.run("develop.set", json!({"control":spec.id,"value":1.4})).unwrap();
+    let serial = app.session.interaction_serial().unwrap();
+    out.drag_started = false;
+    out.drag_stopped = true;
+    out.value = Some(-0.9);
+    editing::apply(&mut app, spec, out, Adjustment::Global(spec.id));
+    assert_eq!(app.session.interaction_serial(), Some(serial));
+    assert_eq!(app.session.develop_of(id).unwrap().light.exposure, 1.4);
+    app.run("develop.cancelInteraction", json!({})).unwrap();
+    assert_eq!(app.session.develop_of(id).unwrap().light.exposure, 0.8);
+}
+
+#[test]
+fn switching_masks_and_reading_the_accessibility_tree_cannot_apply_a_pending_amount() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.run("panel.masking", Value::Null).unwrap();
+    app.run("mask.add", json!({"kind":"radial"})).unwrap();
+    let first = app.session.active_mask.unwrap();
+    app.run("mask.add", json!({"kind":"linear"})).unwrap();
+    let id = app.session.active().unwrap();
+    let mut h = Headless::new(app, [1560., 1000.], 1.);
+    h.step();
+    h.step();
+    let before = h.app.session.develop_of(id).unwrap();
+    let undo = h.app.session.undo.len();
+    request(&mut h, "ui.clickWidget", json!({"id":"sliderValue:amount"}));
+    request(&mut h, "ui.text", json!({"text":"43"}));
+    request(&mut h, "ui.accessibility", json!({}));
+    h.app.run("mask.select", json!({"id":first})).unwrap();
+    h.step();
+    request(&mut h, "ui.key", json!({"key":"Enter"}));
+    request(&mut h, "ui.accessibility", json!({}));
+    assert_eq!(h.app.session.undo.len(), undo);
+    assert_eq!(h.app.session.develop_of(id).unwrap(), before);
+}
+
+#[test]
+fn escape_cancels_the_held_slider_without_back_navigation_or_a_late_commit() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1440., 900.], 1.);
+    h.step();
+    h.step();
+    let id = h.app.session.active().unwrap();
+    let before = h.app.session.develop_of(id).unwrap();
+    let undo = h.app.session.undo.len();
+    let r = h.app.widgets.iter().find(|(n, _)| n == "slider:light.exposure").unwrap().1;
+    let start = r.center();
+    let end = start + egui::vec2(r.width() * 0.25, 0.);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    for e in [egui::Event::PointerMoved(start), button(start, true), egui::Event::PointerMoved(end)] {
+        h.events.push(e);
+        h.step();
+    }
+    assert!(h.app.session.interaction_serial().is_some());
+    assert_ne!(h.app.session.develop_of(id).unwrap(), before);
+    request(&mut h, "ui.key", json!({"key":"Escape"}));
+    h.events.push(button(end, false));
+    h.step();
+    assert_eq!(mode(&h.app.ui), Some(Mode::Develop));
+    assert!(h.app.session.interaction_serial().is_none());
+    assert_eq!(h.app.session.develop_of(id).unwrap(), before);
+    assert_eq!(h.app.session.undo.len(), undo);
+}

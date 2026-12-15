@@ -20,6 +20,17 @@ pub(crate) fn escape(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
     {
         return false;
     }
+    // The live editor gets first refusal, even if a strip or a folded panel
+    // would normally respond to Escape. Never dismiss both with one key.
+    if let Some(g) = app.caches.parameter_drag
+        && (ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            || craft::ui::runtime::keys::with_window_intents(ctx, false, |w| w.take(craft::ui::runtime::keys::Intent::Cancel)))
+    {
+        super::editing::close(app, g.control, true);
+        ctx.stop_dragging();
+        widgets::take_escape(ctx);
+        return true;
+    }
     let restoring = app.ui.no_panel_shown() || app.ui.workflow.as_ref().is_some_and(|w| w.navigation.strip.manual_strip);
     if !ctx.input(|i| i.key_pressed(egui::Key::Escape))
         && !(restoring && craft::ui::runtime::keys::with_window_intents(ctx, false, |w| w.take(craft::ui::runtime::keys::Intent::Cancel)))
