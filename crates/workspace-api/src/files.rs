@@ -54,3 +54,38 @@ pub struct ImportReview<'a> {
     pub rename: &'a str,
     pub backup: &'a str,
 }
+
+/// A UI number descriptor. Import drafts do not borrow develop controls.
+pub struct Number<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub step: f64,
+    pub decimals: u8,
+}
+impl Number<'_> {
+    pub fn clamp(&self, v: f64) -> f64 {
+        if v.is_finite() { v.clamp(self.min, self.max) } else { self.default }
+    }
+}
+
+/// One checked candidate and draft strings. No library entity enters the form.
+pub struct NamePreview<'a> {
+    pub library: u64,
+    pub path: &'a str,
+    pub name: &'a str,
+    pub format: &'a str,
+    pub captured: Option<&'a str>,
+    pub destination: &'a str,
+    pub organize: &'a str,
+    pub folder_template: &'a str,
+    pub rename: &'a str,
+}
+#[derive(Clone)]
+pub enum SourceSummary {
+    Folder(String),
+    File(String),
+    Many { files: usize, folders: usize },
+}

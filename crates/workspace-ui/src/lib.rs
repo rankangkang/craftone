@@ -175,3 +175,28 @@ pub mod people;
 pub mod places;
 pub mod printing;
 pub mod slides;
+
+pub mod registry;
+pub mod text_field;
+
+pub mod form;
+pub mod target;
+
+pub mod icons;
+
+/// Install the shared control runtime before the first pass. Window handles
+/// remain with the executable that owns them.
+pub fn install(ctx: &egui::Context, mut shell: craft::host::target::ShellInfo, native_menu: bool) -> Result<(), String> {
+    if !native_menu {
+        shell.caps.remove(craft::host::target::Caps::NATIVE_MENU_BAR);
+    }
+    let mut spec = craft::ui::InstallSpec::new(shell, std::sync::Arc::new(craft::window::system::NoWindows));
+    ctx.options(|options| {
+        spec.wheel.zoom = options.input_options.zoom_modifier;
+        spec.wheel.sideways = options.input_options.horizontal_scroll_modifier;
+    });
+    match craft::ui::install(ctx, spec) {
+        Ok(()) | Err(craft::ui::InstallError::AlreadyInstalled) => Ok(()),
+        Err(error) => Err(format!("Cannot install the Craftone UI runtime: {error}")),
+    }
+}

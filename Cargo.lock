@@ -6261,6 +6261,7 @@ dependencies = [
 name = "lightcraft-workspace-ui"
 version = "0.1.0"
 dependencies = [
+ "craft",
  "egui",
  "egui_kittest",
  "lightcraft-workspace-api",

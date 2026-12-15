@@ -191,7 +191,7 @@ fn crosses_workspace_boundary(from: &str, dep: &Dep) -> bool {
             if dep.workspace {
                 to != "workspace-api"
             } else {
-                !matches!(to, "egui" | "egui_kittest")
+                !matches!(to, "egui" | "egui_kittest" | "craft")
             }
         }
         "workspace-runtime" => {

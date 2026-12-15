@@ -101,3 +101,31 @@ pub fn profiles(s: &Session) -> Vec<Profiles> {
     }
     sections
 }
+
+#[derive(Default)]
+pub struct PresetCache(Option<Arc<lightcraft_workspace_api::saved::PresetMenu>>);
+impl PresetCache {
+    pub fn read(&mut self, s: &Session) -> Arc<lightcraft_workspace_api::saved::PresetMenu> {
+        let library = s.library_generation();
+        let generation = s.presets.generation();
+        if let Some(list) = &self.0
+            && list.library == library
+            && list.generation == generation
+        {
+            return list.clone();
+        }
+        let entries = s
+            .presets
+            .iter()
+            .map(|p| lightcraft_workspace_api::saved::PresetOption {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                group: p.group.clone(),
+                builtin: p.builtin,
+            })
+            .collect();
+        let list = Arc::new(lightcraft_workspace_api::saved::PresetMenu { library, generation, entries });
+        self.0 = Some(list.clone());
+        list
+    }
+}

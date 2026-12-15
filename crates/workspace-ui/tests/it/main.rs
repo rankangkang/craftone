@@ -455,3 +455,60 @@ fn face_selection_uses_the_region_not_just_the_photo_and_ignores_an_old_anchor()
     toggle(&list, 2, false, &mut anchor, &mut selected);
     assert_eq!(selected, std::collections::HashSet::from([(17, 1), (17, 3)]));
 }
+
+#[test]
+fn independent_sdk_text_commits_and_escape_restore_the_draft_with_one_hit_owner() {
+    use lightcraft_workspace_ui::{
+        registry,
+        text_field::{self, Ending, Options, TextField},
+    };
+    #[derive(Default)]
+    struct Draft {
+        value: String,
+        focused: bool,
+        endings: Vec<Ending>,
+    }
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            lightcraft_workspace_ui::install(ctx, craft::host::target::ShellInfo::default(), false).unwrap();
+        })
+        .with_size(vec2(420., 220.))
+        .build_ui_state(
+            |ui, d: &mut Draft| {
+                let shown = TextField::singleline("draft", &mut d.value)
+                    .label("Template name")
+                    .hint("Template name")
+                    .select_on_focus(true)
+                    .width(220.)
+                    .show(ui, Options::default());
+                d.focused = text_field::focused(ui.ctx(), "draft");
+                if let Some(ending) = shown.ending {
+                    d.endings.push(ending);
+                }
+                let (rects, hits) = registry::take_registries(ui.ctx());
+                assert!(rects.iter().any(|(name, _)| name == "draft"));
+                assert_eq!(hits.iter().filter(|(name, _)| name == "draft").count(), 1);
+                let _ = ui.button("Apply");
+            },
+            Draft { value: "Original".into(), ..Default::default() },
+        );
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.state().focused);
+    h.event(egui::Event::Text("Replaced".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().value, "Replaced");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().value, "Original");
+    assert_eq!(h.state().endings, vec![Ending::Escape]);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    h.event(egui::Event::Text("Confirmed".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().value, "Confirmed");
+    assert_eq!(h.state().endings, vec![Ending::Escape, Ending::Return]);
+    assert!(!h.state().focused);
+}

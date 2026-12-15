@@ -45,3 +45,65 @@ pub fn image(s: &Session, st: &PrintSettings, photo: Option<PhotoId>, size: [f32
 
     Some(Image { size: [p.w as f32 / scale as f32, p.h as f32 / scale as f32], rotated: p.rotated })
 }
+
+use lightcraft_workspace_api::printing::{Folder, Template, TemplateAction, Templates};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub struct TemplateCache(Option<Arc<Templates>>);
+impl TemplateCache {
+    /// Called after the registered command, before another view can query.
+    pub fn changed(&mut self, id: &str) {
+        if id.starts_with("print.template.") || matches!(id, "edit.undo" | "edit.redo") {
+            self.0 = None;
+        }
+    }
+    pub fn read(&mut self, s: &Session) -> Arc<Templates> {
+        if let Some(view) = &self.0
+            && view.library == s.library_generation()
+        {
+            return view.clone();
+        }
+        let folders: Vec<_> = std::iter::once(None).chain(s.print_template_folders.iter().cloned().map(Some)).collect();
+        let mut rows = (0..folders.len()).map(|_| Vec::new()).collect::<Vec<_>>();
+        let lookup: std::collections::HashMap<_, _> = folders.iter().enumerate().map(|(i, n)| (n.as_deref(), i)).collect();
+        for (index, t) in s.print_templates.iter().enumerate() {
+            if let Some(group) = lookup.get(&t.folder.as_deref()).and_then(|i| rows.get_mut(*i)) {
+                group.push(Template { index, name: t.name.clone() });
+            }
+        }
+        let view = Arc::new(Templates { library: s.library_generation(), folders, rows });
+        self.0 = Some(view.clone());
+        view
+    }
+}
+pub fn template_command(s: &Session, library: u64, action: TemplateAction<'_>) -> Result<(&'static str, Value), String> {
+    if s.library_generation() != library {
+        return Err("The library changed before the template operation".into());
+    }
+    let folder = |f: Option<&str>| f.unwrap_or(lightcraft_engine::print::template::DEFAULT_FOLDER).to_owned();
+    Ok(match action {
+        TemplateAction::Save { name, folder: f } => {
+            let mut params = json!({"name":name});
+            match f {
+                Folder::Keep => {}
+                Folder::User => params["folder"] = json!(folder(None)),
+                Folder::Named(n) => params["folder"] = json!(n),
+            };
+            ("print.template.save", params)
+        }
+        TemplateAction::Apply(name) => ("print.template.apply", json!({"name":name})),
+        TemplateAction::Delete(name) => ("print.template.delete", json!({"name":name})),
+        TemplateAction::Move { name, folder: f } => ("print.template.move", json!({"name":name,"folder":folder(f)})),
+        TemplateAction::Import { path, folder: f } => ("print.template.import", json!({"path":path,"folder":folder(f)})),
+        TemplateAction::Export { name, path } => ("print.template.export", json!({"name":name,"path":path})),
+        TemplateAction::CreateFolder(name) => ("print.template.folder.create", json!({"name":name})),
+        TemplateAction::RenameFolder { from, to } => ("print.template.folder.rename", json!({"name":from,"to":to})),
+        TemplateAction::DeleteFolder(name) => ("print.template.folder.delete", json!({"name":name})),
+    })
+}
+pub fn template_file(name: &str) -> String {
+    let stem = lightcraft_engine::slide_template::file_stem(name).unwrap_or_else(|| "Print Template".into());
+    format!("{stem}.{}", lightcraft_engine::print::template::FILE_EXT)
+}

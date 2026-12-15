@@ -26,3 +26,27 @@ pub fn paint(painter: &egui::Painter, avail: Rect, shown: Rect, rotated: bool, t
         }
     }
 }
+
+/// The folder the Folder selector was set to, and whether it was set at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SaveFolder {
+    /// Nothing picked yet: Save over an existing name keeps that template's folder.
+    #[default]
+    Unpicked,
+    /// User Templates, picked: the template has no folder of its own.
+    User,
+    /// One of the user's folders, picked.
+    Named(String),
+}
+
+impl SaveFolder {
+    /// The folder a Save sends: `None` when nothing was picked (the engine then keeps a replaced template's folder, or
+    /// makes a new one with none), a name when one was, and `Some(None)` for User Templates — the explicit clear.
+    pub fn sent(&self) -> Option<Option<&str>> {
+        match self {
+            SaveFolder::Unpicked => None,
+            SaveFolder::User => Some(None),
+            SaveFolder::Named(name) => Some(Some(name.as_str())),
+        }
+    }
+}

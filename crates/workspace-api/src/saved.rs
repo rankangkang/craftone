@@ -53,3 +53,16 @@ pub enum ProfileAction<'a> {
     Favorite(&'a str),
     Apply(&'a str, Option<u8>),
 }
+
+/// Untranslated preset labels. The UI resolves built-in names per language.
+pub struct PresetOption {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub builtin: bool,
+}
+pub struct PresetMenu {
+    pub library: u64,
+    pub generation: u64,
+    pub entries: Vec<PresetOption>,
+}

@@ -1,6 +1,6 @@
 //! Import workers own prepared files until the library owner takes a batch.
 //! Only the owner changes selection, history or the catalog.
-use lightcraft_engine::{Session, import::ImportWarning};
+use lightcraft_engine::{Session, catalog as lightcraft_catalog, import::ImportWarning};
 use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, task::Waker};
 
@@ -485,5 +485,57 @@ impl ImportTask {
         }
 
         Self::reviewed(session, queue, params, d.new_album)
+    }
+}
+
+pub fn name_preview(session: &Session, draft: lightcraft_workspace_api::files::NamePreview<'_>, root: String) -> Option<String> {
+    if session.library_generation() != draft.library {
+        return None;
+    }
+    let organize = match organize(draft.organize, draft.folder_template).ok()? {
+        Some(o) => lightcraft_engine::import::Organize::parse(&o)?,
+        None => Default::default(),
+    };
+    let mut q = lightcraft_catalog::Photo::new(
+        lightcraft_catalog::PhotoId(0),
+        lightcraft_catalog::Source::File { path: draft.path.to_string() },
+        draft.name,
+        draft.format,
+        0,
+        0,
+        // a photo without a capture time is dated by the import (now)
+        &(session.clock)(),
+    );
+    q.captured = draft.captured.map(str::to_owned);
+    // the probe's metadata, so {camera}, {title}… preview as they will import
+    if let Some(info) = session.import_probes.get(draft.path) {
+        q.meta = info.meta.clone();
+    }
+    let name = if draft.rename.trim().is_empty() { draft.name.to_string() } else { lightcraft_engine::rename::expand(draft.rename.trim(), &q, 1) };
+    let sep = std::path::MAIN_SEPARATOR_STR;
+    let mut parts = vec![root];
+    parts.extend(organize.folders(&q));
+    parts.push(name);
+    Some(parts.join(sep))
+}
+
+pub fn destination_root(session: &Session, destination: &str) -> String {
+    if destination.trim().is_empty() {
+        session.library.as_ref().map_or_else(|| "Originals".to_string(), |l| l.dir.join("Originals").to_string_lossy().to_string())
+    } else {
+        destination.trim().trim_end_matches(['/', '\\']).to_string()
+    }
+}
+
+use lightcraft_workspace_api::files::SourceSummary;
+pub fn inspect_sources(sources: &[String]) -> SourceSummary {
+    let name = |p: &str| std::path::Path::new(p).file_name().map_or_else(|| p.to_string(), |n| n.to_string_lossy().to_string());
+    match sources {
+        [one] if std::path::Path::new(one).is_dir() => SourceSummary::Folder(name(one)),
+        [one] => SourceSummary::File(name(one)),
+        many => {
+            let folders = many.iter().filter(|p| std::path::Path::new(p.as_str()).is_dir()).count();
+            SourceSummary::Many { files: many.len().saturating_sub(folders), folders }
+        }
     }
 }

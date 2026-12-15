@@ -121,3 +121,76 @@ fn a_stale_import_review_cannot_create_an_album_in_the_next_library() {
     assert!(task.params["album"].is_u64());
     assert_eq!(task.params["keywords"], json!(["one", "two"]));
 }
+
+#[test]
+fn print_template_views_keep_indices_and_invalidate_without_rebuilding_on_each_frame() {
+    use lightcraft_workspace_api::printing::{Folder, TemplateAction as Action};
+    use lightcraft_workspace_runtime::printing::{TemplateCache, template_command};
+    let mut s = Session::with_demo();
+    let mut cache = TemplateCache::default();
+    fn run(s: &mut Session, cache: &mut TemplateCache, action: Action<'_>) {
+        let (id, params) = template_command(s, s.library_generation(), action).unwrap();
+        s.execute(id, &params).unwrap();
+        cache.changed(id);
+    }
+    run(&mut s, &mut cache, Action::CreateFolder("Album"));
+    run(&mut s, &mut cache, Action::Save { name: "Test", folder: Folder::Named("Album") });
+    let view = cache.read(&s);
+    assert!(Arc::ptr_eq(&view, &cache.read(&s)));
+    run(&mut s, &mut cache, Action::Save { name: "Test", folder: Folder::Keep });
+    assert_eq!(s.print_templates[0].folder.as_deref(), Some("Album"));
+    run(&mut s, &mut cache, Action::Save { name: "Other", folder: Folder::User });
+    let view = cache.read(&s);
+    let indices: Vec<_> = view.rows.iter().flatten().map(|r| r.index).collect();
+    assert_eq!(indices, vec![1, 0]);
+    run(&mut s, &mut cache, Action::Move { name: "Test", folder: None });
+    let next = cache.read(&s);
+    assert!(!Arc::ptr_eq(&view, &next));
+    assert_eq!(view.rows[1][0].name, "Test", "the old read-only snapshot stays stable");
+    assert!(next.rows[1].is_empty());
+    run(&mut s, &mut cache, Action::Delete("Other"));
+    assert_eq!(cache.read(&s).rows[0][0].index, 0);
+    let other = Session::with_demo();
+    assert!(template_command(&other, view.library, Action::Delete("Test")).is_err());
+}
+
+#[test]
+fn import_name_examples_use_engine_metadata_and_refuse_the_previous_library() {
+    use lightcraft_workspace_api::files::NamePreview;
+    use lightcraft_workspace_runtime::intake::name_preview;
+    let s = Session::with_demo();
+    let example = || NamePreview {
+        library: s.library_generation(),
+        path: "synthetic.png",
+        name: "synthetic.png",
+        format: "PNG",
+        captured: Some("2024-05-06T07:08:09"),
+        destination: "",
+        organize: "custom",
+        folder_template: "{date:%Y}/{date:%Y%m%d}",
+        rename: "frame-{seq}",
+    };
+    let result = name_preview(&s, example(), "out".into()).unwrap();
+    assert!(result.starts_with("out/2024/20240506/"), "{result}");
+    assert!(result.contains("frame-"));
+    let other = Session::with_demo();
+    assert!(name_preview(&other, example(), "out".into()).is_none());
+}
+
+#[test]
+fn import_preset_rows_follow_generation_and_cannot_reuse_another_library() {
+    use lightcraft_workspace_runtime::saved::PresetCache;
+    let mut a = Session::with_demo();
+    let mut cache = PresetCache::default();
+    let first = cache.read(&a);
+    assert!(Arc::ptr_eq(&first, &cache.read(&a)));
+    a.execute("preset.saveRecipe", &json!({"name":"Import Test","recipe":[{"id":"light.exposure","value":0.5}]})).unwrap();
+    let next = cache.read(&a);
+    assert!(!Arc::ptr_eq(&first, &next));
+    assert!(next.entries.iter().any(|p| p.name == "Import Test"));
+    let b = Session::with_demo();
+    let replaced = cache.read(&b);
+    assert_ne!(replaced.library, next.library);
+    assert!(!Arc::ptr_eq(&replaced, &next));
+    assert!(!replaced.entries.iter().any(|p| p.name == "Import Test"));
+}
