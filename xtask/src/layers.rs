@@ -201,7 +201,9 @@ fn crosses_workspace_boundary(from: &str, dep: &Dep) -> bool {
                 to != "serde_json"
             }
         }
-        _ => dep.workspace && to == "workspace-api" && from != "ui-egui",
+        // The old host is the only library that composes both halves.
+        // This also catches indirect imports via test helpers and build scripts.
+        _ => dep.workspace && matches!(to, "workspace-api" | "workspace-runtime" | "workspace-ui") && from != "ui-egui",
     }
 }
 
@@ -347,6 +349,13 @@ mod tests {
                 ("workspace-runtime", "egui", false),
                 ("workspace-runtime", "workspace-ui", true),
                 ("engine", "workspace-api", true),
+                ("engine", "workspace-ui", true),
+                ("testkit", "workspace-runtime", true),
+                ("workspace-ui", "ui-egui", true),
+                ("workspace-ui", "preview", true),
+                ("workspace-ui", "gpu", true),
+                ("workspace-ui", "serde_json", false),
+                ("workspace-runtime", "ui-egui", true),
             ] {
                 let bad = c(from, &[(to, kind, internal)]);
                 assert!(matches!(check(&[bad]).as_slice(), [Violation::WorkspaceBoundary { .. }]), "{from} -> {to}");

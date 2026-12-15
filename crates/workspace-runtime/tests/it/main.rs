@@ -126,3 +126,97 @@ fn native_surfaces_receive_the_same_samples_as_direct_full_and_region_renders() 
         }
     }
 }
+
+#[test]
+fn pages_and_selection_follow_the_registered_order_and_refuse_old_views() {
+    use lightcraft_workspace_api::{Request, SelectionMode::*};
+    use lightcraft_workspace_runtime::photos::{Index, command};
+    let mut s = Session::with_demo();
+    let mut index = Index::default();
+    let view = index.view(&mut s, 0, false);
+    let rows = view.page(&mut s, &mut index, 0, 2..6);
+    let keys: Vec<_> = rows.iter().map(|(_, p)| p.key).collect();
+    let expected: Vec<_> = view.ids[2..6].iter().map(|p| p.0).collect();
+    assert_eq!(keys.iter().map(|k| k.id).collect::<Vec<_>>(), expected);
+    let copies = s.visible_copies();
+    for _ in 0..3 {
+        let repeated = index.view(&mut s, 0, false);
+        assert!(std::sync::Arc::ptr_eq(&view.ids, &repeated.ids));
+        assert_eq!(repeated.page(&mut s, &mut index, 0, view.model.len - 1..usize::MAX).len(), 1);
+    }
+    assert_eq!(s.visible_copies(), copies);
+    for (epoch, request) in
+        [Request::Select(keys[0], Replace), Request::Select(keys[3], Range), Request::Select(keys[1], Toggle), Request::All, Request::None]
+            .into_iter()
+            .enumerate()
+    {
+        let model = index.view(&mut s, epoch as u64, false).model;
+        let (id, p) = command(&mut s, model, request).unwrap();
+        s.execute(id, &p).unwrap();
+        let selected = index.selected(&mut s, epoch as u64 + 1);
+        match request {
+            Request::Select(_, Replace) => assert_eq!(&*selected, &view.ids[2..3]),
+            Request::Select(_, Range) => assert_eq!(&*selected, &view.ids[2..6]),
+            Request::Select(_, Toggle) => assert_eq!(&*selected, &[view.ids[2], view.ids[4], view.ids[5]]),
+            Request::All => assert_eq!(selected, view.ids),
+            Request::None => assert!(selected.is_empty() && s.active().is_none()),
+            _ => unreachable!(),
+        }
+    }
+    let stale = Request::Select(keys[0], Replace);
+    s.execute("library.filter", &json!({"text":"no-such-demo-frame"})).unwrap();
+    assert!(view.page(&mut s, &mut index, 6, 0..1).is_empty());
+    assert!(command(&mut s, view.model, stale).is_err());
+    let mut other = Session::with_demo();
+    let current = index.view(&mut other, 0, false);
+    assert!(command(&mut other, current.model, stale).is_err());
+    assert!(view.page(&mut other, &mut index, 0, 0..1).is_empty());
+}
+
+#[test]
+fn typed_marks_edit_only_the_active_candidate_and_undo_individually() {
+    use lightcraft_workspace_api::{Flag, Label, Mark, Request};
+    use lightcraft_workspace_runtime::photos::{Index, command};
+    let mut s = Session::with_demo();
+    let mut index = Index::default();
+    let ids = s.visible_shared().1;
+    s.execute("library.select", &json!({"ids":[ids[0],ids[1]],"active":ids[1]})).unwrap();
+    let reference = index.row(&s, 1, ids[0]).unwrap().marks;
+    let before = index.row(&s, 1, ids[1]).unwrap().marks;
+    let changes = [
+        Mark::Rating(if before.rating == 5 { 1 } else { 5 }),
+        Mark::Flag(if before.flag == Flag::Pick { Flag::Reject } else { Flag::Pick }),
+        Mark::Label(Some(if before.label == Some(Label::Blue) { Label::Red } else { Label::Blue })),
+    ];
+    for value in changes {
+        let order = index.view(&mut s, 1, true).model;
+        let request = Request::Mark { active: order.active.unwrap(), batch: false, value };
+        let (cmd, p) = command(&mut s, order, request).unwrap();
+        s.execute(cmd, &p).unwrap();
+        assert_ne!(index.row(&s, 1, ids[1]).unwrap().marks, before);
+        assert_eq!(index.row(&s, 1, ids[0]).unwrap().marks, reference);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(index.row(&s, 1, ids[1]).unwrap().marks, before);
+    }
+}
+
+#[test]
+fn info_reuses_one_target_snapshot_and_invalidates_mixed_values_without_retargeting_a_draft() {
+    use lightcraft_workspace_runtime::metadata::Cache;
+    let mut s = Session::with_demo();
+    s.execute("library.selectAll", &json!({})).unwrap();
+    s.execute("photo.setMeta", &json!({"title":"Shared"})).unwrap();
+    let mut cache = Cache::default();
+    let original = cache.read(&s, 1, true).unwrap();
+    assert!(!original.mixed.contains(&"title"));
+    assert!(std::sync::Arc::ptr_eq(&original, &cache.read(&s, 1, true).unwrap()));
+    let id = original.targets[1];
+    s.execute("photo.setMeta", &json!({"ids":[id],"title":"Different"})).unwrap();
+    assert!(cache.read(&s, 1, true).unwrap().mixed.contains(&"title"));
+    let one = cache.read(&s, 1, false).unwrap();
+    assert_eq!(one.targets.as_ref(), &[s.active().unwrap()]);
+    s.execute("library.select", &json!({"ids":[id]})).unwrap();
+    assert_eq!(cache.read(&s, 2, false).unwrap().targets.as_ref(), &[id]);
+    assert_eq!(original.targets.len(), s.visible().len());
+    assert_eq!(original.values.title, "Shared");
+}

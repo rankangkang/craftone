@@ -73,3 +73,6 @@ pub enum DisplayPixels<'a> {
     DisplayP3(&'a [u16]),
     ExtendedLinearP3(&'a [f32]),
 }
+
+mod photos;
+pub use photos::*;

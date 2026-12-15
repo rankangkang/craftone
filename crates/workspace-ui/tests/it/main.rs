@@ -115,3 +115,164 @@ fn navigator_uses_one_host_texture_and_the_native_view_only_requests_the_visible
     });
     h.run_steps(2);
 }
+
+#[test]
+fn keyboard_activation_of_a_film_cell_emits_one_scoped_selection() {
+    use lightcraft_workspace_api::{Photo, PhotoRef, Request, SelectionMode};
+    use lightcraft_workspace_ui::{film, sheet};
+    let key = PhotoRef { library: 7, id: 23 };
+    let mut h = Harness::builder().with_size(vec2(420., 160.)).build_ui_state(
+        move |ui, events: &mut Vec<sheet::Action>| {
+            let photo = Photo { key, name: "Frame 23", format: "JPEG", copy: None, active: true, selected: true, marks: Default::default() };
+            let r = egui::Rect::from_min_size(ui.min_rect().min, vec2(120., 90.));
+            let response = film::target(ui, r, photo, photo.name);
+            if let Some(action) = sheet::interaction(ui, &response, key, sheet::Input::Film) {
+                events.push(action);
+            }
+        },
+        Vec::new(),
+    );
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_label("Frame 23").is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().as_slice(), [sheet::Action::Select(Request::Select(key, SelectionMode::Replace))]);
+}
+
+#[test]
+fn virtual_rows_and_a_scrolled_strip_keep_work_local_to_the_window() {
+    use lightcraft_workspace_api::Order;
+    use lightcraft_workspace_ui::{film, grid};
+    let mut h = Harness::builder().with_size(vec2(880., 560.)).build_ui(|ui| {
+        let n = 85000;
+        let vp = egui::Rect::from_min_size(egui::pos2(42000., 42000.), vec2(800., 480.));
+        let order = Order { len: n, library: 1, generation: 1, active: None, position: None, selected: 0, filtered: false };
+        let range = film::window(ui, vp, vp, order, false, egui::Vec2::ZERO).range;
+        assert!(range.start > 0 && range.end < n && range.len() < n / 100);
+        for square in [false, true] {
+            let layout = grid::arrange(&vec![1.5; n], &[], 800., 150., square, true);
+            let rows = grid::rows_between(&layout.rows, vp.top(), vp.bottom());
+            let first = rows.first().unwrap();
+            assert!(first.start > 0 && rows.last().unwrap().end < n);
+            assert!(rows.len() < layout.rows.len() / 100);
+            assert!(grid::vertical_neighbor(&layout, first.start, true).unwrap() >= first.end);
+        }
+    });
+    h.run_steps(1);
+}
+
+#[test]
+fn a_reused_photo_number_cannot_restore_a_scroll_offset_in_another_library() {
+    use lightcraft_workspace_api::PhotoRef;
+    use lightcraft_workspace_ui::layout::{Mode, Navigation, Switch};
+    let mut nav = Navigation::default();
+    let key = PhotoRef { library: 1, id: 3 };
+    let plan = Switch::plan(Mode::Library, Mode::Develop, true, true, true, false).unwrap();
+    assert!(plan.finish_edit);
+    nav.switch(plan, Some(key), Some(150.));
+    assert!(nav.restore(Some(PhotoRef { library: 2, ..key }), true).is_none());
+    assert!(nav.restore(Some(key), true).is_none());
+    assert!(Switch::plan(Mode::Library, Mode::Develop, false, true, false, false).is_none());
+}
+
+fn palette(ui: &egui::Ui) -> lightcraft_workspace_ui::Palette {
+    let v = ui.visuals();
+    let ink = v.text_color();
+    let face = v.panel_fill;
+    lightcraft_workspace_ui::Palette {
+        cell: face,
+        cell_selected: v.selection.bg_fill,
+        ring_active: ink,
+        hover: face,
+        canvas: face,
+        divider: ink,
+        inset: face,
+        text_dim: ink,
+        skeleton: face,
+        text: ink,
+        text_label: ink,
+        text_disabled: ink,
+        button: face,
+        chrome: face,
+        tool_active: face,
+        accent: ink,
+        caution: ink,
+        star: ink,
+        icon: ink,
+        pick: ink,
+        reject: ink,
+        field: face,
+        ink,
+        bold: egui::FontFamily::Proportional,
+    }
+}
+
+#[test]
+fn title_and_compare_actions_are_navigable_without_a_session() {
+    use lightcraft_workspace_api::ReviewAction;
+    use lightcraft_workspace_ui::{bar, compare};
+    #[derive(Default)]
+    struct State {
+        titles: Vec<bar::Action>,
+        actions: Vec<ReviewAction>,
+    }
+    for width in [510., 1200.] {
+        let mut h = Harness::builder().with_size(vec2(width, 160.)).build_ui_state(
+            |ui, state: &mut State| {
+                let t = palette(ui);
+                egui::Panel::top("title").exact_size(36.).show(ui, |ui| {
+                    let model = bar::Title {
+                        library: true,
+                        has_photo: true,
+                        arranging: false,
+                        library_label: "Library",
+                        develop_label: "Develop",
+                        export_label: "Export",
+                        panels_label: "Panels",
+                        done_label: "Done",
+                    };
+                    let (_, outputs) = bar::title(ui, &t, model);
+                    for (action, shown) in outputs {
+                        if shown.response.clicked() {
+                            state.titles.push(action);
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let model = compare::Toolbar {
+                        labels: ["Selected only", "100%", "Fit", "Link views"],
+                        scoped: false,
+                        linked: true,
+                        fit: true,
+                        actual: false,
+                        position: None,
+                        name: Some("Synthetic"),
+                    };
+                    for (action, r) in compare::toolbar(ui, &t, model).0 {
+                        if r.clicked() {
+                            state.actions.push(action);
+                        }
+                    }
+                });
+            },
+            State::default(),
+        );
+        h.run_steps(2);
+        h.get_by_label("Develop").click();
+        h.run_steps(2);
+        assert_eq!(h.state().titles, [bar::Action::Develop]);
+        for _ in 0..10 {
+            if h.get_by_label("Selected only").is_focused() {
+                break;
+            }
+            h.key_press(Key::Tab);
+            h.run_steps(2);
+        }
+        assert!(h.get_by_label("Selected only").is_focused());
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().actions, [ReviewAction::Scope]);
+    }
+}

@@ -93,4 +93,55 @@ pub fn quick_filters<'a>(
     action
 }
 
+pub mod bar;
+pub mod compare;
+pub mod decisions;
+pub mod edges;
+pub mod film;
+pub mod grid;
+pub mod layout;
+pub mod material;
 pub mod preview;
+pub mod sheet;
+pub mod survey;
+
+#[derive(Clone, Debug)]
+pub struct Palette {
+    pub cell: egui::Color32,
+    pub cell_selected: egui::Color32,
+    pub ring_active: egui::Color32,
+    pub hover: egui::Color32,
+    pub canvas: egui::Color32,
+    pub divider: egui::Color32,
+    pub inset: egui::Color32,
+    pub text_dim: egui::Color32,
+    pub skeleton: egui::Color32,
+    pub text: egui::Color32,
+    pub text_label: egui::Color32,
+    pub text_disabled: egui::Color32,
+    pub button: egui::Color32,
+    pub chrome: egui::Color32,
+    pub tool_active: egui::Color32,
+    pub accent: egui::Color32,
+    pub caution: egui::Color32,
+    pub star: egui::Color32,
+    pub icon: egui::Color32,
+    pub pick: egui::Color32,
+    pub reject: egui::Color32,
+    pub field: egui::Color32,
+    pub ink: egui::Color32,
+    pub bold: egui::FontFamily,
+}
+impl Palette {
+    pub fn font(&self, size: f32) -> FontId {
+        FontId::proportional(size)
+    }
+    pub fn semibold(&self, size: f32) -> FontId {
+        FontId::new(size, self.bold.clone())
+    }
+}
+pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, max: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max.max(1.0));
+    painter.layout_job(job)
+}
