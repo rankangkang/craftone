@@ -1282,3 +1282,5 @@ fn deferred_upgrade_protects_workspace_edits_without_a_denoiser_pin() {
     let old_reader: serde_json::Value = serde_json::from_str(line).unwrap();
     assert!(serde_json::from_value::<Op>(old_reader["op"].clone()).is_err());
 }
+
+mod workspace;
