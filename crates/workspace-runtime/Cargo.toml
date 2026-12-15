@@ -1,0 +1,16 @@
+[package]
+name = "lightcraft-workspace-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Session adapter for the Craftone photo workspace"
+
+[lints]
+workspace = true
+
+[dependencies]
+lightcraft-workspace-api = { workspace = true }
+lightcraft-engine = { workspace = true }
+serde_json = { workspace = true }

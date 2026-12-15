@@ -102,18 +102,17 @@ pub(crate) fn navigator(app: &mut LightcraftApp, ui: &mut Ui) {
         if !open {
             return;
         }
-        let h = (ui.available_width() * 0.62).clamp(72., 172.).min(ui.available_height() * 0.26);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h + 6.), Sense::hover());
-        crate::panels::grid::request_thumb(app, id, 256, 10);
-        let Some(tex) = app.renderer.thumb(id) else { return };
-        let size = vec2(tex.size[0] as f32, tex.size[1] as f32);
-        let scale = (r.shrink(3.).size() / size).min_elem();
-        let frame = Rect::from_center_size(r.center(), size * scale);
+        let photo = lightcraft_workspace_api::PhotoRef { library: app.session.library_generation(), id: id.0 };
+        let Some(frame) = lightcraft_workspace_ui::preview::navigator(ui, photo, |request| {
+            crate::panels::grid::request_thumbnail(app, request, 10);
+            app.renderer.thumb(id).map(|tex| (tex.id(), tex.size))
+        }) else {
+            return;
+        };
         if ui.clip_rect().contains_rect(frame) {
             let current = ui.ctx().cumulative_frame_nr();
             ui.data_mut(|d| d.insert_temp(shelf_map_id(), (id, current)));
         }
-        ui.painter().image(tex.id(), frame, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
         let response = ui.interact(frame, ui.make_persistent_id(("navigator-map", id)), Sense::click_and_drag());
         widgets::announce(&response, format!("{} · {caption} · {zoom}", i18n::tr("Navigator")));
         widgets::register_response("workspace:navigator", frame, &response);

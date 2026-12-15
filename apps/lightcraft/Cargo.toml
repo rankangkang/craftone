@@ -56,6 +56,8 @@ zbus = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { workspace = true }
+lightcraft-workspace-api = { workspace = true }
+lightcraft-workspace-runtime = { workspace = true }
 lightcraft-wincolor = { workspace = true }
 raw-window-handle = "0.6"
 objc2 = { workspace = true }

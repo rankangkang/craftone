@@ -786,6 +786,17 @@ fn group_header(app: &mut LightcraftApp, ui: &mut egui::Ui, run: &DateRun, ids: 
 /// [`lightcraft_engine::media::Session::embedded_thumb_is_final`]), which for a folder of raws on a
 /// network share is the difference between reading every file whole and reading a preview each.
 pub fn request_thumb(app: &mut LightcraftApp, id: PhotoId, size: usize, priority: u32) {
+    use lightcraft_workspace_api::{PhotoRef, Thumbnail};
+    let photo = PhotoRef { library: app.session.library_generation(), id: id.0 };
+    request_thumbnail(app, Thumbnail { photo, long_edge: size }, priority);
+}
+
+pub(crate) fn request_thumbnail(app: &mut LightcraftApp, request: lightcraft_workspace_api::Thumbnail, priority: u32) {
+    if request.photo.library != app.session.library_generation() {
+        return;
+    }
+    let id = PhotoId(request.photo.id);
+    let size = request.long_edge;
     // Equal priorities run newest first. Keep the active photo ahead of later
     // grid cells, and don't let the filmstrip demote the navigator's request.
     let priority = if app.ui.workflow.is_some() && app.session.active() == Some(id) { priority.max(10) } else { priority };
@@ -817,16 +828,16 @@ pub fn request_thumb(app: &mut LightcraftApp, id: PhotoId, size: usize, priority
     {
         return;
     }
-    let Some(job) = app.session.thumb_job(id, size) else { return };
+    let needs_stand_in = !app.renderer.textures.contains_key(&Slot::Thumb(id));
+    let Some(plan) = lightcraft_workspace_runtime::preview::thumbnail(&mut app.session, request, needs_stand_in) else { return };
+    let (job, quick) = (plan.job, plan.quick);
     #[cfg(test)]
     {
         app.renderer.thumb_jobs_built += 1;
     }
-    let quick = if app.renderer.textures.contains_key(&Slot::Thumb(id)) { None } else { app.session.quick_thumb_job(&job) };
     // A cached render is a stand-in for whatever comes next; an embedded camera preview of an
     // unedited raw is the picture itself, so no sensor decode is scheduled behind it.
-    let embedded_is_final =
-        quick.is_some() && app.session.catalog.photo(id).is_some_and(|p| skips_the_real_render(app.session.embedded_thumb_is_final(p), true));
+    let embedded_is_final = skips_the_real_render(plan.embedded_is_final, quick.is_some());
     if let Some(photo) = app.session.catalog.photo(id) {
         if embedded_is_final {
             app.renderer.remember_embedded_thumb(photo, bucket, job.key, priority);

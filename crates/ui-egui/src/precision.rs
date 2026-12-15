@@ -1,29 +1,9 @@
 //! The native layer receives only a settled, unobstructed single-photo view.
 //! The regular preview stays underneath while the high-depth frame renders.
-use lightcraft_engine::{
-    RenderJob, Session,
-    catalog::PhotoId,
-    pipeline::{OutputDepth, OutputSpace, PixelWindow, Quality},
-};
+pub use lightcraft_workspace_api::DisplayMode as Mode;
+use lightcraft_workspace_api::PhotoRef;
+pub use lightcraft_workspace_ui::preview::Target;
 use serde_json::{Value, json};
-
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub enum Mode {
-    #[default]
-    Standard,
-    Hdr,
-    P3,
-}
-
-impl Mode {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Hdr => "hdr",
-            Self::P3 => "p3",
-        }
-    }
-}
 
 #[derive(Default)]
 pub struct Canvas {
@@ -34,32 +14,6 @@ pub struct Canvas {
     pub headroom: Option<f32>,
     pub reason: Option<String>,
     pub target: Option<Target>,
-}
-
-pub struct Target {
-    pub photo: PhotoId,
-    pub rect: [f64; 4],
-    pub size: [usize; 2],
-    pub window: PixelWindow,
-}
-
-impl Target {
-    pub fn job(&self, s: &mut Session, mode: Mode) -> Option<RenderJob> {
-        let [w, h] = self.size;
-        let mut job = if (w, h) == (self.window.w, self.window.h) {
-            s.render_job(self.photo, w, h, false, true)?
-        } else {
-            s.region_job(self.photo, w, h, self.window, true)?
-        };
-        job.request.depth = match mode {
-            Mode::Standard => return None,
-            Mode::Hdr => OutputDepth::F32Hdr,
-            Mode::P3 => OutputDepth::U16,
-        };
-        job.request.quality = Quality::Full;
-        job.request.space = OutputSpace::DisplayP3;
-        Some(job)
-    }
 }
 
 impl Canvas {
@@ -86,50 +40,38 @@ impl Canvas {
         Ok(self.status())
     }
 
-    pub fn place(&mut self, photo: PhotoId, ctx: &egui::Context, image: egui::Rect, clip: egui::Rect) {
-        let screen = ctx.content_rect();
-        let area = image.intersect(clip).intersect(screen);
-        let scale = ctx.pixels_per_point();
-        if !area.is_positive() || !area.is_finite() || !image.is_finite() || !screen.is_positive() {
-            return;
-        }
-        let size = |f: f32| (f * scale).round().max(1.0) as usize;
-        let (w, h) = (size(image.width()), size(image.height()));
-        if w.max(h) > 65536 || size(area.width()).max(size(area.height())) > 8192 {
-            return;
-        }
-        let window = PixelWindow {
-            x: ((area.left() - image.left()) * scale).round() as usize,
-            y: ((area.top() - image.top()) * scale).round() as usize,
-            w: size(area.width()),
-            h: size(area.height()),
-        }
-        .clamped(w, h);
-        let rect = [
-            (area.left() - screen.left()) / screen.width(),
-            (area.top() - screen.top()) / screen.height(),
-            area.width() / screen.width(),
-            area.height() / screen.height(),
-        ]
-        .map(f64::from);
-        self.target = Some(Target { photo, rect, size: [w, h], window });
+    pub fn place(&mut self, photo: PhotoRef, ctx: &egui::Context, image: egui::Rect, clip: egui::Rect) {
+        self.target = lightcraft_workspace_ui::preview::precision_target(photo, self.requested, ctx, image, clip);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lightcraft_engine::pipeline::DeepSamples;
+    use lightcraft_engine::Session;
+    use lightcraft_workspace_api::{DisplayPixels, PrecisionRequest};
+    use lightcraft_workspace_runtime::preview::precision;
+
+    fn request(s: &Session, mode: Mode, size: [usize; 2]) -> PrecisionRequest {
+        let photo = PhotoRef { library: s.library_generation(), id: s.active().unwrap().0 };
+        PrecisionRequest { photo, mode, size, origin: [0; 2], extent: size }
+    }
 
     #[test]
     fn native_p3_requests_high_depth_and_keeps_hdr_opt_out_independent() {
         let mut s = Session::with_demo();
-        let target =
-            Target { photo: s.active().unwrap(), rect: [0.0, 0.0, 1.0, 1.0], size: [320, 200], window: PixelWindow { x: 0, y: 0, w: 320, h: 200 } };
-        let image = target.job(&mut s, Mode::P3).unwrap().run().rendered.unwrap().deep.unwrap();
-        let DeepSamples::U16(v) = image.samples else { panic!("missing encoded channels") };
-        assert_eq!(image.space, OutputSpace::DisplayP3);
-        assert!(v.iter().any(|c| !c.is_multiple_of(257)));
+        let target = request(&s, Mode::P3, [320, 200]);
+        let job = precision(&mut s, target).unwrap();
+        let key = job.key();
+        let image = job
+            .render(|w, h, pixels| {
+                let DisplayPixels::DisplayP3(v) = pixels else { panic!("missing encoded channels") };
+                assert_eq!(v.len(), w * h * 3);
+                assert!(v.iter().any(|c| !c.is_multiple_of(257)));
+                Ok(())
+            })
+            .unwrap();
+        assert!(image.accept(&mut s, key).is_some());
         let mut canvas = Canvas { available: true, hdr_disabled: true, ..Default::default() };
         canvas.toggle(Mode::P3, &json!({"enabled":true})).unwrap();
         assert!(canvas.toggle(Mode::Hdr, &json!({"enabled":true})).is_err());
@@ -141,13 +83,20 @@ mod tests {
     #[test]
     fn hdr_target_delivers_linear_highlights_without_claiming_a_screen() {
         let mut s = Session::with_demo();
-        let id = s.active().unwrap();
         s.execute("develop.hdr", &json!({"enabled":true,"maxEv":3.0})).unwrap();
         s.execute("develop.set", &json!({"control":"light.exposure","value":3.0})).unwrap();
-        let target = Target { photo: id, rect: [0.0, 0.0, 1.0, 1.0], size: [360, 240], window: PixelWindow { x: 0, y: 0, w: 360, h: 240 } };
-        let image = target.job(&mut s, Mode::Hdr).unwrap().run().rendered.unwrap().deep.unwrap();
-        let DeepSamples::F32(v) = image.samples else { panic!("lost floating-point samples") };
-        assert!(v.iter().all(|c| c.is_finite()) && v.iter().any(|&c| c > 1.0));
+        let target = request(&s, Mode::Hdr, [360, 240]);
+        let job = precision(&mut s, target).unwrap();
+        let key = job.key();
+        let image = job
+            .render(|w, h, pixels| {
+                let DisplayPixels::ExtendedLinearP3(v) = pixels else { panic!("lost floating-point samples") };
+                assert_eq!(v.len(), w * h * 3);
+                assert!(v.iter().all(|c| c.is_finite()) && v.iter().any(|&c| c > 1.0));
+                Ok(())
+            })
+            .unwrap();
+        assert!(image.accept(&mut s, key).is_some());
         let mut canvas = Canvas::default();
         assert!(canvas.toggle(Mode::Hdr, &json!({"enabled":true})).is_err());
         assert_eq!(canvas.presented, Mode::Standard);

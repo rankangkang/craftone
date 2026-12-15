@@ -1,28 +1,32 @@
 //! Reserve the controls and counts before laying out unbounded file and source names.
 use crate::{LightcraftApp, i18n, state::ViewMode, theme::Tokens, widgets};
 use egui::{Align, Frame, Layout, Margin, Rect, RichText, Ui, pos2, vec2};
-use lightcraft_catalog::{Flag, RatingOp};
+use lightcraft_workspace_api::QuickFilter;
 use serde_json::json;
 
 fn filters(app: &mut LightcraftApp, ui: &mut Ui) {
-    let f = &app.session.filter;
-    let pick = f.flag == Some(Flag::Pick);
-    let four = f.rating == 4 && f.rating_op == RatingOp::AtLeast;
-    let unrated = f.rating == 0 && f.rating_op == RatingOp::Exactly;
-    for (id, label, on, patch) in [
-        ("picks", "Picks", pick, json!({"flag":if pick{None}else{Some("pick")},"flags":[]})),
-        ("four", "★★★★+", four, json!({"rating":if four{0}else{4},"ratingOp":"atLeast"})),
-        ("unrated", "Unrated", unrated, json!({"rating":0,"ratingOp":if unrated{"atLeast"}else{"exactly"}})),
-    ] {
-        let t = Tokens::get(ui.ctx());
-        let response = ui.selectable_label(on, RichText::new(i18n::tr(label)).font(t.font(12.)).color(if on { t.accent } else { t.text_label }));
-        super::material::key_edges(ui, &t, &response, on);
-        widgets::register_response(format!("workspace:filter:{id}"), response.rect, &response);
-        if response.clicked()
-            && let Err(e) = app.run("library.filter", patch)
-        {
-            app.toast_error(ui.ctx(), e);
-        }
+    let t = Tokens::get(ui.ctx());
+    let keys = lightcraft_workspace_runtime::quick_filters(&app.session).map(|key| {
+        let label = match key.filter {
+            QuickFilter::Picks => "Picks",
+            QuickFilter::FourOrMore => "★★★★+",
+            QuickFilter::Unrated => "Unrated",
+        };
+        (key, i18n::tr(label))
+    });
+    let clicked = lightcraft_workspace_ui::quick_filters(ui, &super::console::status_style(&t), keys, |ui, key, r| {
+        let id = match key.filter {
+            QuickFilter::Picks => "picks",
+            QuickFilter::FourOrMore => "four",
+            QuickFilter::Unrated => "unrated",
+        };
+        super::material::key_edges(ui, &t, r, key.selected);
+        widgets::register_response(format!("workspace:filter:{id}"), r.rect, r);
+    });
+    if let Some(key) = clicked
+        && let Err(e) = app.run("library.filter", lightcraft_workspace_runtime::toggle_filter(key))
+    {
+        app.toast_error(ui.ctx(), e);
     }
 }
 

@@ -1,0 +1,18 @@
+[package]
+name = "lightcraft-workspace-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Engine-independent egui surfaces of the Craftone photo workspace"
+
+[lints]
+workspace = true
+
+[dependencies]
+lightcraft-workspace-api = { workspace = true }
+egui = { workspace = true }
+
+[dev-dependencies]
+egui_kittest = { workspace = true }

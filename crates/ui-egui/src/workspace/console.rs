@@ -545,19 +545,31 @@ pub(crate) fn footer(app: &mut LightcraftApp, ui: &mut Ui, left: bool) {
         });
 }
 
-fn panel_notice(app: &LightcraftApp, ui: &mut Ui, line: egui::Rect, t: &Tokens) {
-    let Some((message, until)) = app.ui.workflow.as_ref().and_then(|w| w.panel_notice.as_ref()) else { return };
-    if app.tick_now() >= *until {
-        return;
+pub(super) fn status_style(t: &Tokens) -> lightcraft_workspace_ui::Style {
+    lightcraft_workspace_ui::Style {
+        normal: t.text_label,
+        dim: t.text_dim,
+        accent: t.accent,
+        label: t.font(11.5),
+        small: t.font(11.),
+        key: t.font(12.),
     }
-    let max = (ui.available_rect_before_wrap().right() - line.center().x - 38.).min(ui.available_width());
-    if max < 45. {
-        return;
+}
+
+fn selection_text(status: lightcraft_workspace_api::Status, panel: RightPanel) -> String {
+    if status.syncing {
+        match panel {
+            RightPanel::Masking => i18n::tr("Auto Sync · Only linked masks without individual edits").to_owned(),
+            RightPanel::Remove | RightPanel::RedEye => i18n::tr("Auto Sync · Repairs stay on this photo").to_owned(),
+            _ => i18n::tr_format!("Auto Sync: edits apply to {n} photos", n = status.selected),
+        }
+    } else {
+        i18n::tr_format!(
+            "{sel_n} selected · {counted}",
+            sel_n = status.selected,
+            counted = crate::panels::chips::count_text(status.visible, status.filtered_total, status.filtered_total.is_some())
+        )
     }
-    let text = widgets::one_line(ui.painter(), message, t.font(11.5), t.text_label, max);
-    let r = ui.label(text).on_hover_text(message);
-    ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
-    widgets::register_response("workspace:toolStatus", r.rect, &r);
 }
 
 pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
@@ -571,57 +583,36 @@ pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
     egui::Panel::bottom("workspace-status-line").exact_size(25.).frame(Frame::NONE.fill(t.inset).inner_margin(Margin::symmetric(10, 0))).show(
         ui,
         |ui| {
-            let line = ui.max_rect();
-            ui.spacing_mut().interact_size.y = 21.;
-            ui.horizontal_centered(|ui| {
-                let count = app.session.visible_shared().1.len();
-                let selected = app.session.selection.ids.len();
-                let summary = i18n::tr_format!(
-                    "{sel_n} selected · {counted}",
-                    sel_n = selected,
-                    counted = crate::panels::chips::count_text(count, app.session.source_total(), app.session.filter != Default::default())
-                );
-                let text = if selected > 1 && app.session.auto_sync {
-                    match app.ui.right {
-                        RightPanel::Masking => i18n::tr("Auto Sync · Only linked masks without individual edits").to_owned(),
-                        RightPanel::Remove | RightPanel::RedEye => i18n::tr("Auto Sync · Repairs stay on this photo").to_owned(),
-                        _ => i18n::tr_format!("Auto Sync: edits apply to {n} photos", n = selected),
-                    }
-                } else {
-                    summary
-                };
-                let color = if selected > 1 && app.session.auto_sync { t.accent } else { t.text_label };
-                let limit = (line.width() / 2. - 40.).max(1.);
-                let rr = ui
-                    .add_sized(
-                        vec2(limit.min(ui.painter().layout_no_wrap(text.clone(), t.font(11.5), color).size().x + 2.), 21.),
-                        egui::Label::new(RichText::new(&text).font(t.font(11.5)).color(color)).truncate(),
-                    )
-                    .on_hover_text(text);
-                ui.ctx().accesskit_node_builder(rr.id, |node| node.set_live(egui::accesskit::Live::Polite));
-                widgets::register_response("workspace:selection", rr.rect, &rr);
-                if super::mode(&app.ui) == Some(Mode::Library) {
-                    widgets::register_response("grid:count", rr.rect, &rr);
-                }
-                if line.width() > 800.
-                    && rr.rect.right() + 135. < line.center().x
-                    && let Some(ph) = app.session.active().and_then(|id| app.session.catalog.photo(id))
-                {
-                    let dimensions = format!("{} × {}", ph.width, ph.height);
-                    ui.label(RichText::new(dimensions).font(t.font(11.)).color(t.text_dim));
-                }
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if !app.session.activity.list().is_empty() {
-                        super::bar::activity(app, ui, &t);
-                    } else if ui.available_width() > 160. {
-                        let r = ui.add(egui::Button::new(RichText::new(i18n::tr("Activity")).font(t.font(11.5)).color(t.text_label)).frame(false));
-                        if r.clicked() {
-                            execute(app, ui, "panel.activity");
-                        }
-                    }
-                    panel_notice(app, ui, line, &t);
-                });
+            let (status, tasks) = lightcraft_workspace_runtime::status(&mut app.session);
+            let selection = selection_text(status, app.ui.right);
+            let notice = app
+                .ui
+                .workflow
+                .as_ref()
+                .and_then(|w| w.panel_notice.as_ref())
+                .filter(|(_, until)| app.tick_now() < *until)
+                .map(|(message, _)| message.as_str());
+            let labels = lightcraft_workspace_ui::Labels { selection: &selection, activity: i18n::tr("Activity"), notice };
+            let mut cancel = None;
+            let line = lightcraft_workspace_ui::status_line(ui, status, &status_style(&t), labels, |ui| {
+                cancel = super::bar::activity(&tasks, ui, &t);
             });
+            widgets::register_response("workspace:selection", line.selection.rect, &line.selection);
+            if super::mode(&app.ui) == Some(Mode::Library) {
+                widgets::register_response("grid:count", line.selection.rect, &line.selection);
+            }
+            if let Some(r) = line.notice {
+                widgets::register_response("workspace:toolStatus", r.rect, &r);
+            }
+            if let Some(r) = line.activity {
+                widgets::register_response("workspace:showActivity", r.rect, &r);
+                if r.clicked() {
+                    execute(app, ui, "panel.activity");
+                }
+            }
+            if let Some(id) = cancel {
+                crate::panels::activity::cancel(app, id);
+            }
             super::edges::bottom(app, ui);
         },
     );

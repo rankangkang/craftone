@@ -2826,3 +2826,44 @@ fn a_thumbnail_error_after_an_online_only_quick_answer_replaces_it() {
     finish(&mut app, &work, &ctx, slot, result);
     assert_eq!(app.renderer.thumb_failure(id), Some("bad header"));
 }
+
+#[test]
+fn workspace_navigator_and_precision_display_reuse_a_decoded_source_without_reediting() {
+    use lightcraft_workspace_api::{DisplayMode, DisplayPixels, PhotoRef, PrecisionRequest};
+    use lightcraft_workspace_runtime::preview::precision;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (mut app, work, ctx) = fixture();
+    let decodes = Arc::new(AtomicUsize::new(0));
+    let calls = decodes.clone();
+    app.session.media.file_loader = Some(Arc::new(move |_, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok((lightcraft_raster::Rgb32f::filled(128, 96, [0.25, 0.5, 0.75]), Default::default()))
+    }));
+    let original = app.session.catalog.to_snapshot();
+    let id = PhotoId(1);
+    request(&mut app);
+    request(&mut app);
+    assert_eq!(work.borrow().jobs.len(), 1);
+    let (slot, job) = take_job(&work);
+    finish(&mut app, &work, &ctx, slot, job.run());
+    let texture = app.renderer.thumb(id).unwrap().id();
+    request(&mut app);
+    assert_eq!(app.renderer.thumb(id).unwrap().id(), texture);
+    assert!(work.borrow().jobs.is_empty());
+    let photo = PhotoRef { library: app.session.library_generation(), id: id.0 };
+    let target = PrecisionRequest { photo, mode: DisplayMode::P3, size: [128, 96], origin: [0, 0], extent: [128, 96] };
+    for _ in 0..2 {
+        let job = precision(&mut app.session, target).unwrap();
+        let key = job.key();
+        let image = job
+            .render(|w, h, samples| {
+                let DisplayPixels::DisplayP3(rgb) = samples else { panic!("expected P3") };
+                assert_eq!(rgb.len(), w * h * 3);
+                Ok(rgb[0])
+            })
+            .unwrap();
+        assert!(image.accept(&mut app.session, key).is_some());
+    }
+    assert_eq!(decodes.load(Ordering::SeqCst), 1, "a compatible preview source was already decoded");
+    assert_eq!(app.session.catalog.to_snapshot(), original);
+}

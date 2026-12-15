@@ -1182,3 +1182,48 @@ fn individual_people_are_reachable_before_and_after_the_first_mask() {
     assert!(rail.contains_rect(find) && find.left() >= brush.right() && brush.y_range().contains(find.center().y));
     assert!(find.bottom() <= workspace_rect(&h, "mask:1").top());
 }
+
+#[test]
+fn status_and_quick_filters_share_one_session_and_dispatch_once() {
+    let app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let mut h = Headless::new(app, [1920., 960.], 1.);
+    assert!(h.settle(Duration::from_secs(20)));
+    let (before, _) = lightcraft_workspace_runtime::status(&mut h.app.session);
+    let filter_commands = |app: &LightcraftApp| app.session.journal.iter().filter(|(id, _)| id == "library.filter").count();
+    let initial = filter_commands(&h.app);
+    request(&mut h, "ui.clickWidget", json!({"id":"workspace:filter:four"}));
+    let (filtered, _) = lightcraft_workspace_runtime::status(&mut h.app.session);
+    assert!(filtered.visible < before.visible);
+    assert_eq!(filter_commands(&h.app), initial + 1);
+    assert_eq!(filtered.filtered_total, Some(before.visible));
+    request(&mut h, "ui.clickWidget", json!({"id":"workspace:filter:four"}));
+    let (restored, _) = lightcraft_workspace_runtime::status(&mut h.app.session);
+    assert_eq!(restored.visible, before.visible);
+    assert_eq!(filter_commands(&h.app), initial + 2);
+    assert!(workspace_rect(&h, "workspace:selection").is_positive());
+}
+
+#[test]
+fn the_auto_button_and_shortcut_keep_custom_color_and_undo_in_one_step() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let id = app.session.active().unwrap();
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.run("develop.set", json!({"values":{"color.vibrance":-22.0,"color.saturation":13.0}})).unwrap();
+    let original = app.session.develop_of(id).unwrap();
+    let mut h = Headless::new(app, [1440., 900.], 1.);
+    let mut edits = Vec::new();
+    for (method, params) in [("ui.clickWidget", json!({"id":"button:auto"})), ("ui.key", json!({"key":"A","shift":true}))] {
+        assert!(h.settle(Duration::from_secs(20)));
+        let count = h.app.session.commits();
+        request(&mut h, method, params);
+        assert!(h.settle(Duration::from_secs(20)));
+        assert_eq!(h.app.session.commits(), count + 1);
+        let edited = h.app.session.develop_of(id).unwrap();
+        assert_eq!(edited.color, original.color);
+        assert_ne!(edited.light, original.light);
+        edits.push(edited);
+        h.app.run("edit.undo", Value::Null).unwrap();
+        assert_eq!(h.app.session.develop_of(id).unwrap(), original);
+    }
+    assert_eq!(edits[0], edits[1]);
+}

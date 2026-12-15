@@ -34,6 +34,7 @@ impl Class {
 /// The layering table. Names are package names without the `lightcraft-`
 /// prefix.
 pub const TABLE: &[(&str, Class)] = &[
+    ("workspace-api", Class::Standalone),
     ("geom", Class::Layer(0)),
     ("color", Class::Layer(0)),
     ("raster", Class::Layer(0)),
@@ -61,6 +62,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("merge", Class::Layer(3)),
     ("segment", Class::Layer(3)),
     ("engine", Class::Layer(4)),
+    ("workspace-runtime", Class::Layer(5)),
+    ("workspace-ui", Class::Layer(5)),
     ("ui-egui", Class::Layer(5)),
     ("mcp", Class::Layer(5)),
     ("testkit", Class::Testkit),
@@ -84,6 +87,10 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["develop", "scenes"],
     &["codecs", "raw"],
     &["segment", "gpu"],
+    // The existing egui shell composes both sides during migration. Neither side
+    // may call back into the shell or the other side, including in its tests.
+    &["workspace-ui", "ui-egui"],
+    &["workspace-runtime", "ui-egui"],
 ];
 
 fn intra_layer_allowed(from: &str, to: &str) -> bool {
@@ -141,6 +148,7 @@ pub struct Crate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Violation {
     Unregistered { krate: String },
+    WorkspaceBoundary { krate: String, dep: String },
     Upward { krate: String, dep: String, from: u8, to: u8, kind: DepKind },
     StandaloneHasWorkspaceDep { krate: String, dep: String },
     TestkitAsNormalDep { krate: String },
@@ -150,6 +158,9 @@ pub enum Violation {
 impl std::fmt::Display for Violation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Violation::WorkspaceBoundary { krate, dep } => {
+                write!(f, "{krate} -> {dep}: crosses the workspace UI/session boundary")
+            }
             Violation::Unregistered { krate } => {
                 write!(f, "{krate}: unknown workspace crate; register it in xtask/src/layers.rs TABLE (see plan/architecture.md §3)")
             }
@@ -169,6 +180,31 @@ impl std::fmt::Display for Violation {
     }
 }
 
+/// Layer numbers alone would let an egui component take the engine as a
+/// normal, build or test dependency and let the engine consume the UI contract.
+fn crosses_workspace_boundary(from: &str, dep: &Dep) -> bool {
+    let from = short_name(from);
+    let to = short_name(&dep.name);
+    match from {
+        "workspace-api" => true, // std only
+        "workspace-ui" => {
+            if dep.workspace {
+                to != "workspace-api"
+            } else {
+                !matches!(to, "egui" | "egui_kittest")
+            }
+        }
+        "workspace-runtime" => {
+            if dep.workspace {
+                !matches!(to, "workspace-api" | "engine")
+            } else {
+                to != "serde_json"
+            }
+        }
+        _ => dep.workspace && to == "workspace-api" && from != "ui-egui",
+    }
+}
+
 /// Check all rules. Returns violations sorted for stable output.
 pub fn check(crates: &[Crate]) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -184,6 +220,10 @@ pub fn check(crates: &[Crate]) -> Vec<Violation> {
         for d in &c.deps {
             // Self dev-dependencies (e.g. to enable features in tests) are fine.
             if d.name == c.name {
+                continue;
+            }
+            if crosses_workspace_boundary(&c.name, d) {
+                out.push(Violation::WorkspaceBoundary { krate: c.name.clone(), dep: d.name.clone() });
                 continue;
             }
             if d.workspace {
@@ -295,6 +335,24 @@ mod tests {
         Crate { name: name.into(), deps: deps.iter().map(|(n, k, w)| Dep { name: (*n).into(), kind: *k, workspace: *w }).collect() }
     }
     use DepKind::*;
+
+    #[test]
+    fn the_workspace_contract_is_independent_even_for_test_and_build_dependencies() {
+        for kind in [Normal, Dev, Build] {
+            for (from, to, internal) in [
+                ("workspace-api", "engine", true),
+                ("workspace-ui", "catalog", true),
+                ("workspace-ui", "engine", true),
+                ("workspace-ui", "workspace-runtime", true),
+                ("workspace-runtime", "egui", false),
+                ("workspace-runtime", "workspace-ui", true),
+                ("engine", "workspace-api", true),
+            ] {
+                let bad = c(from, &[(to, kind, internal)]);
+                assert!(matches!(check(&[bad]).as_slice(), [Violation::WorkspaceBoundary { .. }]), "{from} -> {to}");
+            }
+        }
+    }
 
     #[test]
     fn clean_downward_graph_passes() {

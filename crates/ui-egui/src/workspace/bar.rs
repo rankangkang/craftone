@@ -309,25 +309,20 @@ fn more(app: &mut LightcraftApp, ui: &mut Ui) {
 
 /// Keep the photograph and its readout clear while previews are built. The popover
 /// reuses each task's accessible progress bar, details and cancellation command.
-pub(super) fn activity(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) {
+pub(super) fn activity(tasks: &[lightcraft_engine::activity::TaskInfo], ui: &mut Ui, t: &Tokens) -> Option<u64> {
     use crate::panels::activity;
-    let tasks = app.session.activity.list();
-    if tasks.is_empty() {
-        return;
-    }
+    let mut cancel = None;
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-    let Some(task) = tasks.iter().find(|task| !task.waiting && task.age_ms >= activity::SHOW_AFTER_MS) else {
-        return;
-    };
+    let task = tasks.iter().find(|task| !task.waiting && task.age_ms >= activity::SHOW_AFTER_MS)?;
     let count = task.done.saturating_mul(100).checked_div(task.total).map_or_else(|| tasks.len().to_string(), |percent| format!("{percent}%"));
     let text = if ui.available_width() > 155. { i18n::tr_format!("Activity · {count}", count = count) } else { count };
     let r = ui
         .menu_button(RichText::new(text).color(t.accent), |ui| {
             ui.set_min_width(activity::WIDTH);
             egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.6).show(ui, |ui| {
-                for task in &tasks {
+                for task in tasks {
                     if activity::row_with_hover(ui, t, task, activity::WIDTH).0 {
-                        activity::cancel(app, task.id);
+                        cancel = Some(task.id);
                     }
                     ui.separator();
                 }
@@ -336,4 +331,5 @@ pub(super) fn activity(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) {
         .response;
     widgets::register_response("workspace:activity", r.rect, &r);
     r.on_hover_text(i18n::tr(&task.label));
+    cancel
 }

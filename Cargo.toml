@@ -80,6 +80,9 @@ lightcraft-preview = { path = "crates/preview" }
 lightcraft-merge = { path = "crates/merge" }
 lightcraft-engine = { path = "crates/engine" }
 lightcraft-ui-egui = { path = "crates/ui-egui" }
+lightcraft-workspace-api = { path = "crates/workspace-api" }
+lightcraft-workspace-ui = { path = "crates/workspace-ui" }
+lightcraft-workspace-runtime = { path = "crates/workspace-runtime" }
 lightcraft-mcp = { path = "crates/mcp" }
 lightcraft-fetch = { path = "crates/fetch" }
 # HEIC/HEIF: the shared decoder (moved from crates/heif; craft-libs#784).

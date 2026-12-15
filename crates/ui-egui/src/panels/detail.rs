@@ -462,7 +462,8 @@ fn photo_layer(app: &mut LightcraftApp, ui: &egui::Ui, o: &OverPhoto, unobstruct
     {
         return;
     }
-    app.precision.place(o.photo.id, ui.ctx(), o.img_rect, o.canvas);
+    let photo = lightcraft_workspace_api::PhotoRef { library: app.session.library_generation(), id: o.photo.id.0 };
+    app.precision.place(photo, ui.ctx(), o.img_rect, o.canvas);
 }
 
 /// Names the loupe for screen readers as the grid names the same photo (file, rating, flag, label), not

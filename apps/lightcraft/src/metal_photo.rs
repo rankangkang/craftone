@@ -1,15 +1,13 @@
 //! A single in-flight high-depth render. The 8-bit preview and its histogram
 //! stay available whenever the native layer cannot show this exact edit.
 use eframe::egui;
-use lightcraft_engine::{
-    RenderJob,
-    pipeline::{DeepSamples, OutputSpace},
-};
 use lightcraft_ui_egui::{
     LightcraftApp,
     precision::{Mode, Target},
 };
 use lightcraft_wincolor::apple::{Canvas, Format, Pixels};
+use lightcraft_workspace_api::DisplayPixels;
+use lightcraft_workspace_runtime::preview::{PrecisionKey, Ready, precision};
 use raw_window_handle::HasWindowHandle;
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -18,15 +16,11 @@ use std::{
 
 #[derive(PartialEq)]
 struct Key {
-    photo: u64,
-    generation: u64,
-    source: Option<String>,
-    edit: u64,
+    preview: PrecisionKey,
     headroom: u32,
-    mode: Mode,
 }
 
-type Response = (Key, Result<Pixels, String>);
+type Response = (Key, Result<Ready<Pixels>, String>);
 
 #[derive(Default)]
 pub(crate) struct Presenter {
@@ -37,27 +31,21 @@ pub(crate) struct Presenter {
     notice: Option<String>,
 }
 
-fn render(job: RenderJob, mode: Mode, headroom: f32) -> Result<Pixels, String> {
-    let result = job.run().rendered?;
-    let deep = result.deep.ok_or("No high-depth rendition was returned")?;
-    if deep.space != OutputSpace::DisplayP3 {
-        return Err("The preview is outside the requested display space".into());
-    }
-    match (mode, deep.samples) {
-        (Mode::Hdr, DeepSamples::F32(rgb)) => Pixels::extended(deep.width, deep.height, &rgb, headroom),
-        (Mode::P3, DeepSamples::U16(rgb)) => Pixels::p3(deep.width, deep.height, &rgb),
-        _ => Err("The preview sample format does not match the native surface"),
-    }
-    .map_err(str::to_owned)
-}
-
 impl Presenter {
+    // Keep at most one worker, even across toggles. Do not leave a finished
+    // upload buffer and its decoded source in the channel behind a hidden view.
+    fn discard_finished(&mut self) {
+        if self.pending.as_ref().is_some_and(|rx| !matches!(rx.try_recv(), Err(TryRecvError::Empty))) {
+            self.pending = None;
+        }
+    }
+
     fn draw(&mut self, app: &mut LightcraftApp, frame: &eframe::Frame, ctx: &egui::Context, target: Target) -> Result<bool, String> {
         let mode = app.precision.requested;
-        let job = target.job(&mut app.session, mode).ok_or("This image area is unavailable in high precision")?;
-        if mode == Mode::Hdr && !job.settings.hdr.enabled {
-            return Err("Enable HDR editing for this photo to use HDR display".into());
+        if mode != target.request.mode {
+            return Ok(false);
         }
+        let job = precision(&mut app.session, target.request)?;
         let format = if mode == Mode::Hdr { Format::Extended } else { Format::DisplayP3 };
         if self.surface.as_ref().is_none_or(|s| s.format() != format) {
             self.uploaded = None;
@@ -75,21 +63,19 @@ impl Presenter {
         } else {
             1.0
         };
-        let key = Key {
-            photo: target.photo.0,
-            generation: job.cache_generation,
-            source: job.source_key.map(|s| s.to_string()),
-            edit: job.key,
-            headroom: h.to_bits(),
-            mode,
-        };
+        let key = Key { preview: job.key(), headroom: h.to_bits() };
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok((done, result)) => {
                     self.pending = None;
                     if done == key {
-                        match result.and_then(|pixels| surface.upload(&pixels).map_err(str::to_owned)) {
-                            Ok(()) => {
+                        match result.and_then(|ready| {
+                            let Some(pixels) = ready.accept(&mut app.session, key.preview) else { return Ok(false) };
+                            surface.upload(&pixels).map_err(str::to_owned)?;
+                            Ok(true)
+                        }) {
+                            Ok(false) => return Ok(false),
+                            Ok(true) => {
                                 self.uploaded = Some(done);
                                 self.failure = None;
                             }
@@ -119,7 +105,13 @@ impl Presenter {
             std::thread::Builder::new()
                 .name("photo-display".into())
                 .spawn(move || {
-                    let result = render(job, mode, h);
+                    let result = job.render(|width, height, pixels| {
+                        match pixels {
+                            DisplayPixels::ExtendedLinearP3(rgb) => Pixels::extended(width, height, rgb, h),
+                            DisplayPixels::DisplayP3(rgb) => Pixels::p3(width, height, rgb),
+                        }
+                        .map_err(str::to_owned)
+                    });
                     let _ = tx.send((key, result));
                     ctx.request_repaint();
                 })
@@ -134,6 +126,7 @@ impl Presenter {
         app.precision.presented = Mode::Standard;
         app.precision.headroom = None;
         if app.precision.requested == Mode::Standard {
+            self.discard_finished();
             self.surface = None;
             self.uploaded = None;
             self.failure = None;
@@ -144,6 +137,7 @@ impl Presenter {
         let result = if let Some(target) = target.filter(|_| app.ui.dialog.is_none() && !egui::Popup::is_any_open(ctx)) {
             self.draw(app, frame, ctx, target)
         } else {
+            self.discard_finished();
             if let Some(s) = &self.surface {
                 s.hide();
             }
@@ -163,6 +157,8 @@ impl Presenter {
             }
             Ok(false) => app.precision.reason = Some("Rendering the high-precision preview".into()),
             Err(e) => {
+                // A display that lost HDR headroom can fail before draw() polls its worker.
+                self.discard_finished();
                 if self.notice.as_ref() != Some(&e) {
                     app.toast(ctx, lightcraft_ui_egui::i18n::tr(&e).to_owned());
                     self.notice = Some(e.clone());

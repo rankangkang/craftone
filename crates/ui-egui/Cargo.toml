@@ -10,6 +10,9 @@ description = "Craftone egui frontend (Lightroom-style UI); swappable — nothin
 workspace = true
 
 [dependencies]
+lightcraft-workspace-api = { workspace = true }
+lightcraft-workspace-ui = { workspace = true }
+lightcraft-workspace-runtime = { workspace = true }
 craft = { workspace = true }
 craft-window = { workspace = true }
 lightcraft-geom = { workspace = true }
