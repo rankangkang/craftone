@@ -1,5 +1,7 @@
 //! Default photo workspace. The host opts into this shell at construction. Its two
 //! workspaces exchange panel arrangements around the same engine session.
+mod host;
+pub use host::Host;
 mod actions;
 pub(crate) mod auxiliary;
 mod layout;

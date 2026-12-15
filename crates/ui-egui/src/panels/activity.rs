@@ -7,7 +7,7 @@ use craft::ui::buttons::{IconButton, Link};
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::primitives::IconSpec;
 use egui::{Align, Layout, Margin, RichText, Sense, Stroke, pos2, vec2};
-use lightcraft_engine::activity::{TaskInfo, Unit};
+use lightcraft_workspace_api::activity::{Task as TaskInfo, Unit};
 use serde_json::json;
 
 use crate::LightcraftApp;
@@ -71,7 +71,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
         return;
     }
     // Waiting tasks have no visible progress yet; automation still sees them in activity.list.
-    let all: Vec<TaskInfo> = app.session.activity.list().into_iter().filter(|t| !t.waiting).collect();
+    let all: Vec<TaskInfo> = app.session.activity.list().into_iter().filter(|t| !t.waiting).map(lightcraft_workspace_runtime::task).collect();
     if all.is_empty() {
         app.activity_expanded = false;
         return;

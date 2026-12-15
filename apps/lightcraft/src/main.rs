@@ -695,14 +695,12 @@ fn main() -> eframe::Result {
                 session = session.with_default_sam3_model();
                 // HDR display: SDR unless the surface, platform and display all allow HDR
                 hdr_display::report(cc.wgpu_render_state.as_ref().map(|r| r.target_format));
-                let mut app = LightcraftApp::new_workspace(session, services(cc, app_log_file.as_deref()));
-                #[cfg(target_os = "macos")]
-                {
-                    app.precision.available = true;
-                    app.precision.hdr_disabled = hdr_display::disabled();
-                    // The SDK needs the same menu choice at install time as the desktop host uses below.
-                    app.native_menu = std::env::var_os("LIGHTCRAFT_NO_NATIVE_MENU").is_none();
-                }
+                let host = lightcraft_ui_egui::workspace::Host::Desktop {
+                    native_menu: cfg!(target_os = "macos") && std::env::var_os("LIGHTCRAFT_NO_NATIVE_MENU").is_none(),
+                    precision: cfg!(target_os = "macos"),
+                    hdr_disabled: cfg!(target_os = "macos") && hdr_display::disabled(),
+                };
+                let mut app = host.attach(session, services(cc, app_log_file.as_deref()));
                 app.try_install_framework(&cc.egui_ctx)?;
                 if let Some(ui) = prefs {
                     app.restore_workspace(ui);
@@ -715,13 +713,10 @@ fn main() -> eframe::Result {
                 }
                 app.alt_asks_for_library = matches!(launch, Launch::Open { alt_asks: true, .. });
                 lightcraft_ui_egui::i18n::set_language(app.ui.language);
-                app.integrated_titlebar = cfg!(target_os = "macos");
                 app.notices.extend(prefs_warning);
                 app.notices.extend(launch_notices);
                 app.notices.extend(window_notice);
                 app.notices.extend(restart_notice);
-                app.gpu_notice = true;
-                app.disk_space_notice = true;
                 if session_broken {
                     app.notices.push(
                         "Craftone Nightly could not record this session's exit, so an unexpected close will not be reported next time.".to_string(),

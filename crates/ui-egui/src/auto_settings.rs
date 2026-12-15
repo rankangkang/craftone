@@ -1,6 +1,6 @@
 //! Only schedule Auto and present its outcome. All edits, including undo and save, belong to the engine.
 use crate::{CommandError, LightcraftApp};
-use lightcraft_engine::{EngineError, cmd::auto};
+use lightcraft_engine::cmd::auto;
 use serde_json::{Value, json};
 
 const LABEL: &str = "Auto Settings";
@@ -16,40 +16,31 @@ pub(crate) fn command(app: &mut LightcraftApp, params: &Value) -> Result<Value, 
     let plan = auto::prepare(&mut app.session, params)?;
     let count = plan.photo_count();
     let library = app.session.library_generation();
-    crate::tasks::spawn_tracked(
-        app,
-        LABEL,
-        "auto",
-        Default::default(),
-        move |progress| lightcraft_engine::guard::catch(LABEL, || plan.run(Some(progress))).map_err(EngineError::Other)?,
-        move |app, ctx, result| {
-            // A discarded library has neither a toast nor a result in its successor.
-            if library != app.session.library_generation() {
-                return;
-            }
-            let reply = match result.and_then(|done| done.finish(&mut app.session)) {
-                Ok(report) => {
-                    let skipped = report["skipped"].as_array().map_or(0, Vec::len);
-                    if skipped == 0 {
-                        app.toast(ctx, crate::i18n::tr("Auto Settings").to_owned());
-                    } else {
-                        app.toast(ctx, crate::i18n::tr_format!("Auto Settings skipped {count} photos that could not be analyzed.", count = skipped));
-                    }
-                    crate::control::success(report)
-                }
-                Err(error) => {
-                    app.toast_error(ctx, error.to_string());
-                    crate::control::failure(error)
-                }
-            };
-            app.auto_result = Some((library, reply));
-        },
-    )?;
+    crate::tasks::submit(app, LABEL, crate::tasks::Work::Auto(Box::new(plan)), Default::default())?;
     let pending = json!({"pending":true,"photos":count});
     app.auto_result = Some((library, pending.clone()));
     Ok(pending)
 }
 
+pub(crate) fn present(app: &mut LightcraftApp, ctx: &egui::Context, result: lightcraft_engine::Result<Value>) {
+    let library = app.session.library_generation();
+    let reply = match result {
+        Ok(report) => {
+            let skipped = report["skipped"].as_array().map_or(0, Vec::len);
+            if skipped == 0 {
+                app.toast(ctx, crate::i18n::tr("Auto Settings").to_owned());
+            } else {
+                app.toast(ctx, crate::i18n::tr_format!("Auto Settings skipped {count} photos that could not be analyzed.", count = skipped));
+            }
+            crate::control::success(report)
+        }
+        Err(error) => {
+            app.toast_error(ctx, error.to_string());
+            crate::control::failure(error)
+        }
+    };
+    app.auto_result = Some((library, reply));
+}
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

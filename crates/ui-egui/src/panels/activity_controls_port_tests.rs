@@ -67,7 +67,7 @@ impl Harness {
                         ui.disable();
                     }
                     let mut draw = |ui: &mut egui::Ui| {
-                        let task = app.session.activity.list().into_iter().next().unwrap();
+                        let task = lightcraft_workspace_runtime::task(app.session.activity.list().into_iter().next().unwrap());
                         let tokens = Tokens::get(ui.ctx());
                         if row(ui, &tokens, &task, WIDTH - 18.0) {
                             cancel(app, task.id);
@@ -85,7 +85,7 @@ impl Harness {
                 Pass::Sizing => {
                     let mut child = ui.new_child(egui::UiBuilder::new().sizing_pass().invisible());
                     let tokens = Tokens::get(child.ctx());
-                    for task in app.session.activity.list() {
+                    for task in app.session.activity.list().into_iter().map(lightcraft_workspace_runtime::task) {
                         assert!(!row(&mut child, &tokens, &task, WIDTH - 18.0), "sizing cannot activate a Cancel");
                     }
                     assert!(!more_control(&mut child, &tokens, "+2 more"));
@@ -356,7 +356,7 @@ fn activity_controls_port_sdk_owns_controls_and_progress_helpers_are_unchanged()
         );
     }
     h.check_owner("activity:more", egui::Id::unique("activity-more"), egui::accesskit::Role::Link, "+1 more", true);
-    let task = h.app.session.activity.list().remove(0);
+    let task = lightcraft_workspace_runtime::task(h.app.session.activity.list().remove(0));
     assert_eq!(count_text(&task), "2 of 5");
     assert_eq!(detail_line(&task), "2 of 5 · fake-photo.raw");
 }

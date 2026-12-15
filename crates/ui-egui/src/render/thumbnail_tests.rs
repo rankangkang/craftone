@@ -50,7 +50,7 @@ fn each_render_request_and_how_it_ended_is_a_debug_line_with_its_file() {
     let quick = Slot::ThumbQuick(PhotoId(1));
     let mut j = job(&mut app, 64);
     j.request_id = lightcraft_preview::next_tick();
-    app.renderer.requests.insert(quick, Requested { look: None, id: j.request_id, source: Some(j.origin.clone()) });
+    app.renderer.schedule.requests.insert(quick, Requested { photo: Some(j.photo), look: None, id: j.request_id, source: Some(j.origin.clone()) });
     finish(&mut app, &work, &ctx, quick, j.run());
     // a render still running when everything is forgotten says so once, when it comes back
     let j = job(&mut app, 200);
@@ -133,13 +133,13 @@ fn each_render_request_and_how_it_ended_is_a_debug_line_with_its_file() {
     raw.kind = lightcraft_catalog::MediaKind::Raw;
     raw.develop = Arc::new(raw.camera_defaults());
     let (mut app, _, _) = fixture_with(s, raw);
-    app.renderer.pool = JobPool::new(0); // nothing starts until run_inline
+    app.renderer.schedule.replace_workers(0); // nothing starts until run_inline
     crate::panels::grid::request_thumb(&mut app, PhotoId(1), 384, 5);
     crate::panels::grid::request_thumb(&mut app, PhotoId(1), 384, 10);
     assert_eq!(ends(&app.renderer.decisions), ["stand-in requested", "still waiting, moved to priority 11"]);
     named(&app);
     // a view shows whichever photo is open: its file names it
-    let main = Requested { look: None, id: 1, source: Some(Source::File { path: "trip/IMG_1.nef".into() }) };
+    let main = Requested { photo: Some(PhotoId(1)), look: None, id: 1, source: Some(Source::File { path: "trip/IMG_1.nef".into() }) };
     assert_eq!(
         abandoned_line(Slot::Main, Some(&main), "a newer request replaced it"),
         "render Main, file \"trip/IMG_1.nef\": abandoned, a newer request replaced it"
@@ -165,7 +165,7 @@ fn capture_readiness_excludes_prefetch_but_keeps_photo_and_thumbnail_work() {
     let mut session = Session::new();
     session.catalog.apply(Op::AddPhoto { photo: Box::new((*p).clone()) }).unwrap();
     // Keep real requests queued without starting native workers.
-    let mut renderer = Renderer { pool: JobPool::new(0), ..Default::default() };
+    let mut renderer = Renderer { schedule: Schedule::new(0), ..Default::default() };
     renderer.prefetch(Slot::Prefetch(0), session.thumb_job(p.id, 384).unwrap(), 1);
     renderer.prefetch(Slot::Prefetch(1), session.thumb_job(p.id, 384).unwrap(), 1);
     assert_eq!(renderer.in_flight(), 2);
@@ -175,7 +175,7 @@ fn capture_readiness_excludes_prefetch_but_keeps_photo_and_thumbnail_work() {
         assert_eq!(renderer.in_flight_without_prefetch(), index + 1);
         assert_eq!(renderer.in_flight(), index + 3);
     }
-    assert_eq!(renderer.pool.run_inline(7), 7);
+    assert_eq!(renderer.schedule.run_inline(7), 7);
     // Waiting observes a completed job without swallowing the result needed by poll.
     assert!(renderer.wait_for_worker(std::time::Duration::ZERO));
     renderer.poll(&egui::Context::default(), &mut session);
@@ -189,7 +189,7 @@ fn snapshot_tracks_cow_edits_undo_reload_and_replacement() {
     let old = catalog.photo(PhotoId(1)).unwrap().clone();
     let mut r = Renderer::default();
     r.remember_thumb(&old, 384, 77, false, 10);
-    r.pending.insert(Slot::Thumb(PhotoId(1)), (77, 10));
+    r.schedule.pending.insert(Slot::Thumb(PhotoId(1)), (77, 10));
     assert!(r.thumb_current(&old, 384, 10));
     assert!(!r.thumb_current(&old, 512, 10));
     let mut settings = lightcraft_develop::DevelopSettings::default();
@@ -229,10 +229,10 @@ fn queue_promotions_running_work_and_cancellation() {
     assert!(r.thumb_current(&p, 384, 5));
     assert!(!r.thumb_current(&p, 384, 10));
     r.request(slot, session.thumb_job(p.id, 384).unwrap(), 10);
-    assert_eq!(r.pending.get(&slot), Some(&(key, 10)));
-    r.queue.clear(); // running work: cannot reprioritize, just as Renderer::request
+    assert_eq!(r.schedule.pending.get(&slot), Some(&(key, 10)));
+    r.schedule.clear_offload_queue(); // running work: cannot reprioritize, just as Renderer::request
     assert!(r.thumb_current(&p, 384, 5));
-    r.pending.clear();
+    r.schedule.pending.clear();
     assert!(!r.thumb_current(&p, 384, 10));
     r.evict_thumbs(&Default::default(), 600);
     assert!(r.thumb_inputs.is_empty());
@@ -256,27 +256,27 @@ fn queued_standin_promotes_from_prefetch_to_visible_without_restarting() {
     let (_, other) = queued_quick_thumbnail(PhotoId(2));
     let slot = Slot::ThumbQuick(p.id);
     // Deterministic queue: no native worker starts.
-    let mut r = Renderer { pool: JobPool::new(0), ..Default::default() };
+    let mut r = Renderer { schedule: Schedule::new(0), ..Default::default() };
     r.remember_thumb(&p, 384, quick.key, true, 5);
     r.request_quick(slot, quick.clone(), 6); // grid prefetch: 5 + 1
     r.request_quick(Slot::ThumbQuick(PhotoId(2)), other, 9); // filmstrip: 8 + 1
-    let request_id = r.requests[&slot].id;
+    let request_id = r.schedule.requests[&slot].id;
     assert!(r.thumb_current(&p, 384, 5));
     assert!(!r.thumb_current(&p, 384, 10));
     r.request_quick(slot, quick.clone(), 11); // visible grid: 10 + 1
     assert!(r.thumb_current(&p, 384, 10));
     r.request_quick(slot, quick.clone(), 11);
-    assert_eq!(r.requests[&slot].id, request_id);
-    assert_eq!(r.pool.queued(), 2);
-    r.pool.run_inline(1);
-    let done = r.pool.try_recv().unwrap();
-    assert_eq!(done.slot, slot);
-    assert_eq!(done.result.result.request_id, request_id);
-    assert_eq!(done.result.result.quick, Some(QuickSource::Embedded));
+    assert_eq!(r.schedule.requests[&slot].id, request_id);
+    assert_eq!(r.schedule.native_queued(), 2);
+    r.schedule.run_inline(1);
+    let (done_slot, done, _) = r.schedule.next_native().unwrap();
+    assert_eq!(done_slot, slot);
+    assert_eq!(done.result.request_id, request_id);
+    assert_eq!(done.result.quick, Some(QuickSource::Embedded));
     // A finished result awaiting collection also must not start another extraction.
     r.request_quick(slot, quick, 6);
     assert!(r.thumb_current(&p, 384, 5));
-    assert_eq!(r.pool.queued(), 1);
+    assert_eq!(r.schedule.native_queued(), 1);
 }
 
 #[test]
@@ -284,15 +284,15 @@ fn queued_standin_demotes_when_it_leaves_the_visible_grid() {
     let (p, quick) = queued_quick_thumbnail(PhotoId(1));
     let (_, other) = queued_quick_thumbnail(PhotoId(2));
     let slot = Slot::ThumbQuick(p.id);
-    let mut r = Renderer { pool: JobPool::new(0), ..Default::default() };
+    let mut r = Renderer { schedule: Schedule::new(0), ..Default::default() };
     r.remember_thumb(&p, 384, quick.key, true, 10);
     r.request_quick(slot, quick.clone(), 11);
     r.request_quick(Slot::ThumbQuick(PhotoId(2)), other, 9);
     assert!(!r.thumb_current(&p, 384, 5));
     r.request_quick(slot, quick, 6);
     assert!(r.thumb_current(&p, 384, 5));
-    r.pool.run_inline(1);
-    assert_eq!(r.pool.try_recv().unwrap().slot, Slot::ThumbQuick(PhotoId(2)));
+    r.schedule.run_inline(1);
+    assert_eq!(r.schedule.next_native().unwrap().0, Slot::ThumbQuick(PhotoId(2)));
 }
 
 #[test]
@@ -301,7 +301,7 @@ fn failures_retry_after_revision_and_quick_only_is_not_final() {
     let slot = Slot::Thumb(p.id);
     let mut r = Renderer::default();
     r.remember_thumb(&p, 384, 77, false, 10);
-    r.pending.insert(Slot::ThumbQuick(p.id), (77, 11));
+    r.schedule.pending.insert(Slot::ThumbQuick(p.id), (77, 11));
     assert!(!r.thumb_current(&p, 384, 10));
     r.failed.insert(slot, (77, "no decoder".into(), 0, p.id));
     assert!(r.thumb_current(&p, 384, 10));
@@ -353,9 +353,9 @@ fn a_failed_thumbnail_gives_no_size_to_ask_at() {
     let quick = Slot::ThumbQuick(p.id);
     let mut r = Renderer::default();
     r.remember_embedded_thumb(&p, 512, 77, 10);
-    r.pending.insert(quick, (77, 11));
+    r.schedule.pending.insert(quick, (77, 11));
     assert_eq!(r.thumb_bucket(p.id), Some(512), "on its way");
-    r.pending.remove(&quick);
+    r.schedule.pending.remove(&quick);
     r.failed.insert(quick, (77, "unrecognised image format".into(), r.catalog_rev, p.id));
     assert_eq!(r.thumb_bucket(p.id), None, "failed");
 }
@@ -563,7 +563,7 @@ fn compare_and_the_filmstrip_settle_on_a_healthy_thumbnail() {
 #[test]
 fn a_failed_camera_preview_is_asked_once_at_each_size() {
     let (mut app, _work, ctx) = raw_quick_fixture();
-    app.renderer.pool = JobPool::new(0);
+    app.renderer.schedule.replace_workers(0);
     app.session.media.preview_loader = Some(Arc::new(|_, _| None));
     app.session.media.file_loader = Some(Arc::new(|_, _, _| Err("No such file or directory (os error 2)".into())));
     let id = PhotoId(1);
@@ -571,7 +571,7 @@ fn a_failed_camera_preview_is_asked_once_at_each_size() {
     for _ in 0..30 {
         for size in [512, 256] {
             crate::panels::grid::request_thumb(&mut app, id, size, 10);
-            asked += app.renderer.pool.run_inline(8);
+            asked += app.renderer.schedule.run_inline(8);
             app.renderer.poll(&ctx, &mut app.session);
         }
     }
@@ -957,7 +957,7 @@ fn superseded_failure_does_not_take_the_new_requests_source() {
     let message = app.renderer.failure_messages.last().expect("new failure is reported");
     assert!(message.contains("lc-render-relinked-"), "{message}");
     assert!(!message.contains("audit.jpg"), "{message}");
-    assert!(app.renderer.requests.is_empty(), "completed request identity is released");
+    assert!(app.renderer.schedule.requests.is_empty(), "completed request identity is released");
     std::fs::remove_file(replacement).unwrap();
 }
 
@@ -969,36 +969,36 @@ fn grid_queued_standin_changes_priority_without_restarting() {
     raw.kind = lightcraft_catalog::MediaKind::Raw;
     raw.develop = Arc::new(raw.camera_defaults());
     let (mut app, work, ctx) = fixture_with(s, raw);
-    app.renderer.pool = JobPool::new(0); // deterministic: no quick job starts until run_inline
+    app.renderer.schedule.replace_workers(0); // deterministic: no quick job starts until run_inline
     let id = PhotoId(1);
     let slot = Slot::ThumbQuick(id);
 
     crate::panels::grid::request_thumb(&mut app, id, 384, 5);
-    let request_id = app.renderer.requests[&slot].id;
-    assert_eq!(app.renderer.pending[&slot].1, 6);
-    assert_eq!(app.renderer.pool.queued(), 1);
+    let request_id = app.renderer.schedule.requests[&slot].id;
+    assert_eq!(app.renderer.schedule.pending[&slot].1, 6);
+    assert_eq!(app.renderer.schedule.native_queued(), 1);
     crate::panels::grid::request_thumb(&mut app, id, 384, 10);
-    assert_eq!(app.renderer.pending[&slot].1, 11, "the grid must promote its queued stand-in");
-    assert_eq!(app.renderer.requests[&slot].id, request_id);
-    assert_eq!(app.renderer.pool.queued(), 1);
+    assert_eq!(app.renderer.schedule.pending[&slot].1, 11, "the grid must promote its queued stand-in");
+    assert_eq!(app.renderer.schedule.requests[&slot].id, request_id);
+    assert_eq!(app.renderer.schedule.native_queued(), 1);
 
     crate::panels::grid::request_thumb(&mut app, id, 384, 5);
-    assert_eq!(app.renderer.pending[&slot].1, 6, "the grid must demote its queued stand-in");
-    assert_eq!(app.renderer.requests[&slot].id, request_id);
-    assert_eq!(app.renderer.pool.queued(), 1);
+    assert_eq!(app.renderer.schedule.pending[&slot].1, 6, "the grid must demote its queued stand-in");
+    assert_eq!(app.renderer.schedule.requests[&slot].id, request_id);
+    assert_eq!(app.renderer.schedule.native_queued(), 1);
     let built = app.renderer.thumb_jobs_built;
-    app.renderer.pool.run_inline(1);
+    app.renderer.schedule.run_inline(1);
     crate::panels::grid::request_thumb(&mut app, id, 384, 10);
-    assert_eq!(app.renderer.pending[&slot].1, 6, "completed work must not be restarted");
-    assert_eq!(app.renderer.requests[&slot].id, request_id);
-    assert_eq!(app.renderer.pool.queued(), 0);
+    assert_eq!(app.renderer.schedule.pending[&slot].1, 6, "completed work must not be restarted");
+    assert_eq!(app.renderer.schedule.requests[&slot].id, request_id);
+    assert_eq!(app.renderer.schedule.native_queued(), 0);
     app.renderer.poll(&ctx, &mut app.session);
     assert_eq!(app.renderer.textures[&slot].quick, Some(QuickSource::Embedded));
 
     crate::panels::grid::request_thumb(&mut app, id, 384, 10);
     crate::panels::grid::request_thumb(&mut app, id, 384, 5);
     assert_eq!(app.renderer.thumb_jobs_built, built);
-    assert_eq!(app.renderer.pool.queued(), 0);
+    assert_eq!(app.renderer.schedule.native_queued(), 0);
     assert!(!app.renderer.is_pending(Slot::Thumb(id)));
     assert!(!app.renderer.textures.contains_key(&Slot::Thumb(id)));
     assert!(work.borrow().jobs.is_empty(), "the final embedded thumbnail needs no real render");
@@ -1051,10 +1051,10 @@ fn the_active_grid_photo_is_dispatched_before_other_visible_cells() {
     app.renderer.set_offload(Box::new(Blocked));
     let mut h = crate::headless::Headless::new(app, [1440., 900.], 1.);
     // The font setup pass precedes the first frame that lays out the grid.
-    assert!(h.step_until(std::time::Duration::from_secs(4), |h| h.app.renderer.queue.len() > 1));
+    assert!(h.step_until(std::time::Duration::from_secs(4), |h| h.app.renderer.schedule.offload_queued() > 1));
     let work = std::rc::Rc::new(std::cell::RefCell::new(Work::default()));
     h.app.renderer.set_offload(Box::new(Manual(work.clone())));
-    h.app.renderer.dispatch();
+    h.app.renderer.schedule.dispatch();
     let jobs = &work.borrow().jobs;
     assert!(jobs.len() > 1);
     assert_eq!(jobs[0].0, Slot::Thumb(active));
@@ -1069,7 +1069,7 @@ fn unchanged_queued_frames_build_no_jobs() {
         request(&mut app);
     }
     assert_eq!(app.renderer.thumb_jobs_built, 1);
-    assert_eq!(app.renderer.queue.len(), 1);
+    assert_eq!(app.renderer.schedule.offload_queued(), 1);
 }
 
 /// Issue #2682: the grid sent each video to the image decoder for a thumbnail, which failed with
@@ -1096,7 +1096,7 @@ fn a_video_asks_the_decoders_for_no_thumbnail() {
             app.renderer.poll(&ctx, &mut app.session);
         }
         assert_eq!(app.renderer.thumb_jobs_built, 0, "{name}");
-        assert!(work.borrow().jobs.is_empty() && app.renderer.queue.is_empty(), "{name}: nothing is decoded");
+        assert!(work.borrow().jobs.is_empty() && app.renderer.schedule.offload_queued() == 0, "{name}: nothing is decoded");
         assert_eq!(app.renderer.failure(Slot::Thumb(PhotoId(1))), None, "{name}: nothing failed, so the cell has no \"!\"");
     }
     // a photo is still asked for
@@ -1142,7 +1142,7 @@ fn resizing_the_disk_cache_keeps_textures_and_skips_rebuilds() {
 fn a_panicking_render_is_a_failure_not_a_dead_worker() {
     let (mut app, _, ctx) = fixture_with(Session::new(), (*photo()).clone());
     app.session.media.file_loader = Some(Arc::new(|_, _, _| panic!("decoder bug")));
-    app.renderer.offload = None; // the real job pool
+    app.renderer.schedule.set_offload(None); // the real job pool
     let slot = Slot::Thumb(PhotoId(1));
     let ask = |app: &mut crate::LightcraftApp| {
         if let Some(job) = app.session.thumb_job(PhotoId(1), 256) {
@@ -1173,7 +1173,7 @@ fn a_panicking_render_is_a_failure_not_a_dead_worker() {
 #[test]
 fn a_test_app_renders_on_two_workers() {
     let (mut app, _, ctx) = fixture_with(Session::new(), (*photo()).clone());
-    app.renderer.offload = None; // the real job pool
+    app.renderer.schedule.set_offload(None); // the real job pool
     let slot = Slot::Thumb(PhotoId(1));
     let job = app.session.thumb_job(PhotoId(1), 256).unwrap();
     app.renderer.request(slot, job, 30);
@@ -1225,7 +1225,7 @@ fn raw_quick_path_frames_build_no_jobs() {
         request(&mut app);
     }
     assert_eq!(app.renderer.thumb_jobs_built, 1, "an unedited raw's embedded preview is the thumbnail");
-    assert!(app.renderer.queue.is_empty(), "nothing is decoded behind it");
+    assert!(app.renderer.schedule.offload_queued() == 0, "nothing is decoded behind it");
     assert!(!app.renderer.is_pending(Slot::Thumb(PhotoId(1))));
 
     // an edit takes the embedded preview out of the picture: the real thumbnail is rendered then
@@ -1242,7 +1242,7 @@ fn raw_quick_path_frames_build_no_jobs() {
         request(&mut app);
     }
     assert_eq!(app.renderer.thumb_jobs_built, 1);
-    assert!(app.renderer.is_pending(Slot::Thumb(PhotoId(1))) || !app.renderer.queue.is_empty(), "an edited raw renders its thumbnail");
+    assert!(app.renderer.is_pending(Slot::Thumb(PhotoId(1))) || app.renderer.schedule.offload_queued() != 0, "an edited raw renders its thumbnail");
 }
 
 #[test]
@@ -1256,7 +1256,7 @@ fn closing_import_review_cancels_queued_and_running_identities() {
     app.renderer.forget_imports();
     assert!(!app.renderer.is_pending(Slot::Import(0)));
     assert!(!app.renderer.is_pending(Slot::Import(1)));
-    assert!(app.renderer.queue.is_empty());
+    assert!(app.renderer.schedule.offload_queued() == 0);
     work.borrow_mut().finished.push((slot, running.run(), 0.0));
     app.renderer.set_offload(Box::new(Manual(work.clone())));
     app.renderer.poll(&ctx, &mut app.session);
@@ -1300,7 +1300,7 @@ fn loupe_shows_superseded_drafts_newer_than_its_pixels_during_a_drag() {
     finish(&mut app, &work, &ctx, Slot::Main, second.run());
     assert_eq!(app.renderer.textures.get(&Slot::Main).map(|t| t.key), Some(keys[2]));
     assert!(!app.renderer.is_pending(Slot::Main));
-    assert!(app.renderer.offload_looks.is_empty(), "completed offload identities are released");
+    assert!(app.renderer.schedule.active_offloads() == 0, "completed offload identities are released");
 }
 
 #[test]
@@ -1470,7 +1470,7 @@ fn thumb_buckets_pending_request(app: &mut crate::LightcraftApp, work: &std::rc:
     }
     assert_eq!(app.renderer.thumb_jobs_built, built, "another bucket must not replace the pending thumbnail");
     assert!(work.borrow().jobs.is_empty(), "the pending render is not restarted");
-    assert_eq!(app.renderer.pending[&slot].0, pending.key);
+    assert_eq!(app.renderer.schedule.pending[&slot].0, pending.key);
     let pending_key = pending.key;
     finish(app, work, ctx, slot, pending.run());
     assert_eq!(app.renderer.textures[&slot].key, pending_key);
@@ -1496,7 +1496,7 @@ fn thumb_buckets_larger_upgrades(
     let (submitted, larger) = take_job(work);
     assert_eq!(submitted, slot);
     assert_ne!(larger.key, pending_key);
-    let larger_key = app.renderer.pending[&slot].0;
+    let larger_key = app.renderer.schedule.pending[&slot].0;
     assert_eq!(larger_key, larger.key);
     for _ in 0..12 {
         crate::panels::grid::request_thumb(app, id, 512, 10);
@@ -1505,7 +1505,7 @@ fn thumb_buckets_larger_upgrades(
     }
     assert_eq!(app.renderer.thumb_jobs_built, built + 1, "smaller cells keep the larger render in flight");
     assert!(work.borrow().jobs.is_empty(), "the larger render is not restarted");
-    assert_eq!(app.renderer.pending[&slot].0, larger_key);
+    assert_eq!(app.renderer.schedule.pending[&slot].0, larger_key);
     assert_eq!(app.renderer.thumb_inputs[&id].1, 512, "the in-flight bucket is still the larger one");
     finish(app, work, ctx, slot, larger.run());
     assert_eq!(app.renderer.textures[&slot].key, larger_key);
@@ -1608,7 +1608,7 @@ fn an_evicted_larger_thumbnail_is_rebuilt_for_a_smaller_cell() {
     let (submitted, rebuilt) = take_job(&work);
     assert_eq!(submitted, slot);
     assert_ne!(rebuilt.key, larger_key);
-    assert_eq!(app.renderer.pending[&slot].0, rebuilt.key);
+    assert_eq!(app.renderer.schedule.pending[&slot].0, rebuilt.key);
     assert_eq!(app.renderer.thumb_inputs[&id].1, 256);
     let rebuilt_key = rebuilt.key;
     finish(&mut app, &work, &ctx, slot, rebuilt.run());
@@ -1620,14 +1620,14 @@ fn a_coalesced_thumbnail_promotes_once_for_a_higher_priority_caller() {
     let mut s = Session::new();
     s.catalog.apply(Op::AddPhoto { photo: Box::new((*photo()).clone()) }).unwrap();
     let mut app = crate::LightcraftApp::new(s, crate::Services::default());
-    app.renderer.pool = JobPool::new(0); // deterministic: nothing starts
+    app.renderer.schedule.replace_workers(0); // deterministic: nothing starts
     let slot = Slot::Thumb(PhotoId(1));
     crate::panels::grid::request_thumb(&mut app, PhotoId(1), 256, 5);
-    assert_eq!(app.renderer.pending[&slot].1, 5);
-    let first = app.renderer.pending[&slot].0;
+    assert_eq!(app.renderer.schedule.pending[&slot].1, 5);
+    let first = app.renderer.schedule.pending[&slot].0;
     // An on-screen caller at another bucket takes over the off-screen request once...
     crate::panels::grid::request_thumb(&mut app, PhotoId(1), 512, 10);
-    let promoted = app.renderer.pending[&slot];
+    let promoted = app.renderer.schedule.pending[&slot];
     assert_eq!(promoted.1, 10);
     assert_ne!(promoted.0, first, "the promoted bucket is the one rendered");
     assert_eq!(app.renderer.thumb_jobs_built, 2, "one promotion");
@@ -1638,8 +1638,8 @@ fn a_coalesced_thumbnail_promotes_once_for_a_higher_priority_caller() {
         crate::panels::grid::request_thumb(&mut app, PhotoId(1), 384, 8);
         crate::panels::grid::request_thumb(&mut app, PhotoId(1), 512, 10);
     }
-    assert_eq!(app.renderer.pending[&slot], promoted);
-    assert_eq!(app.renderer.pool.queued(), 1);
+    assert_eq!(app.renderer.schedule.pending[&slot], promoted);
+    assert_eq!(app.renderer.schedule.native_queued(), 1);
     assert_eq!(app.renderer.thumb_jobs_built, 2, "a promoted request is not replaced in turn");
 }
 
@@ -1661,7 +1661,7 @@ fn a_stale_texture_does_not_disable_cross_bucket_coalescing() {
     crate::panels::grid::request_thumb(&mut app, id, 384, 10);
     assert_eq!(app.renderer.thumb_jobs_built, built + 1);
     let (_, edited) = take_job(&work);
-    let new_key = app.renderer.pending[&slot].0;
+    let new_key = app.renderer.schedule.pending[&slot].0;
     assert_ne!(new_key, old_key);
     assert_eq!(app.renderer.textures[&slot].key, old_key, "the old picture stays until the replacement arrives");
 
@@ -1672,7 +1672,7 @@ fn a_stale_texture_does_not_disable_cross_bucket_coalescing() {
         crate::panels::grid::request_thumb(&mut app, id, 512, 10);
     }
     assert_eq!(app.renderer.thumb_jobs_built, built + 1, "a stale texture must not disable coalescing");
-    assert_eq!(app.renderer.pending[&slot].0, new_key);
+    assert_eq!(app.renderer.schedule.pending[&slot].0, new_key);
     assert!(work.borrow().jobs.is_empty());
 
     // Once the recorded key has arrived, smaller cells reuse it; a larger cell upgrades.
@@ -1683,7 +1683,7 @@ fn a_stale_texture_does_not_disable_cross_bucket_coalescing() {
     assert!(!app.renderer.is_pending(slot));
     crate::panels::grid::request_thumb(&mut app, id, 512, 10);
     assert_eq!(app.renderer.thumb_jobs_built, built + 2);
-    assert_ne!(app.renderer.pending[&slot].0, new_key, "the larger bucket is requested once");
+    assert_ne!(app.renderer.schedule.pending[&slot].0, new_key, "the larger bucket is requested once");
 }
 
 #[test]
@@ -1694,19 +1694,19 @@ fn raw_quick_preview_coalesces_across_buckets_without_priority_ping_pong() {
     raw.kind = lightcraft_catalog::MediaKind::Raw;
     raw.develop = Arc::new(raw.camera_defaults());
     let (mut app, work, ctx) = fixture_with(s, raw);
-    app.renderer.pool = JobPool::new(0); // deterministic quick renders via run_inline
+    app.renderer.schedule.replace_workers(0); // deterministic quick renders via run_inline
     let id = PhotoId(1);
     let quick = Slot::ThumbQuick(id);
     let full = Slot::Thumb(id);
 
     crate::panels::grid::request_thumb(&mut app, id, 384, 5);
-    assert_eq!(app.renderer.pending[&quick].1, 6);
-    let first = app.renderer.pending[&quick].0;
+    assert_eq!(app.renderer.schedule.pending[&quick].1, 6);
+    let first = app.renderer.schedule.pending[&quick].0;
     assert!(work.borrow().jobs.is_empty(), "the stand-in renders before the real thumbnail");
 
     // The on-screen caller at another bucket promotes the queued stand-in once.
     crate::panels::grid::request_thumb(&mut app, id, 512, 10);
-    let promoted = app.renderer.pending[&quick];
+    let promoted = app.renderer.schedule.pending[&quick];
     assert_eq!(promoted.1, 11);
     assert_ne!(promoted.0, first);
     assert_eq!(app.renderer.thumb_jobs_built, 2);
@@ -1716,11 +1716,11 @@ fn raw_quick_preview_coalesces_across_buckets_without_priority_ping_pong() {
         crate::panels::grid::request_thumb(&mut app, id, 384, 5);
         crate::panels::grid::request_thumb(&mut app, id, 512, 10);
     }
-    assert_eq!(app.renderer.pending[&quick], promoted);
-    assert_eq!(app.renderer.pool.queued(), 1);
+    assert_eq!(app.renderer.schedule.pending[&quick], promoted);
+    assert_eq!(app.renderer.schedule.native_queued(), 1);
     assert_eq!(app.renderer.thumb_jobs_built, 2);
 
-    assert_eq!(app.renderer.pool.run_inline(1), 1);
+    assert_eq!(app.renderer.schedule.run_inline(1), 1);
     app.renderer.poll(&ctx, &mut app.session);
     assert_eq!(app.renderer.textures[&quick].key, promoted.0);
     assert!(!app.renderer.is_pending(quick));
@@ -1752,11 +1752,11 @@ fn raw_quick_preview_coalesces_across_buckets_without_priority_ping_pong() {
 fn missing_or_failed_larger_embedded_preview_does_not_cover_a_smaller_cell() {
     for failed_larger in [false, true] {
         let (mut app, _work, ctx) = raw_quick_fixture();
-        app.renderer.pool = JobPool::new(0); // deterministic quick renders via run_inline
+        app.renderer.schedule.replace_workers(0); // deterministic quick renders via run_inline
         let id = PhotoId(1);
         let quick = Slot::ThumbQuick(id);
         crate::panels::grid::request_thumb(&mut app, id, 512, 10);
-        assert_eq!(app.renderer.pool.run_inline(1), 1);
+        assert_eq!(app.renderer.schedule.run_inline(1), 1);
         app.renderer.poll(&ctx, &mut app.session);
         assert!(app.renderer.textures.contains_key(&quick));
         assert_eq!(app.renderer.embedded_thumbs[&id].1, 512);
@@ -1771,9 +1771,9 @@ fn missing_or_failed_larger_embedded_preview_does_not_cover_a_smaller_cell() {
         let built = app.renderer.thumb_jobs_built;
         crate::panels::grid::request_thumb(&mut app, id, 256, 10);
         assert_eq!(app.renderer.thumb_jobs_built, built + 1, "a smaller cell must request its own quick render");
-        let smaller_key = app.renderer.pending[&quick].0;
+        let smaller_key = app.renderer.schedule.pending[&quick].0;
         assert_ne!(smaller_key, key);
-        assert_eq!(app.renderer.pool.run_inline(1), 1);
+        assert_eq!(app.renderer.schedule.run_inline(1), 1);
         app.renderer.poll(&ctx, &mut app.session);
         assert_eq!(app.renderer.textures[&quick].key, smaller_key);
     }
@@ -1824,14 +1824,14 @@ fn undo_to_embedded_thumb_rejects_late_full_render() {
     raw.kind = lightcraft_catalog::MediaKind::Raw;
     raw.develop = Arc::new(raw.camera_defaults());
     let (mut app, work, ctx) = fixture_with(s, raw);
-    app.renderer.pool = JobPool::new(0);
+    app.renderer.schedule.replace_workers(0);
     let id = PhotoId(1);
     let quick_slot = Slot::ThumbQuick(id);
     let full_slot = Slot::Thumb(id);
     let settings_a = app.session.catalog.photo(id).unwrap().develop.clone();
 
     crate::panels::grid::request_thumb(&mut app, id, 384, 10);
-    assert_eq!(app.renderer.pool.run_inline(1), 1);
+    assert_eq!(app.renderer.schedule.run_inline(1), 1);
     app.renderer.poll(&ctx, &mut app.session);
     let (key_a, pixels_a) = {
         let shown = app.renderer.thumb(id).unwrap();
@@ -1865,7 +1865,7 @@ fn undo_to_embedded_thumb_rejects_late_full_render() {
         assert_eq!(restored.quick, Some(QuickSource::Embedded));
     }
     assert!(work.borrow().jobs.is_empty(), "restoring embedded-final A needs no full render");
-    assert_eq!(app.renderer.pool.queued(), 0);
+    assert_eq!(app.renderer.schedule.native_queued(), 0);
 
     let result_b = held_b.run();
     assert_eq!(result_b.key, key_b);
@@ -1940,7 +1940,7 @@ fn curve_input_cache_generation_discards_pending_work_and_recovers() {
     app.session.media.rendered.clear();
     app.renderer.poll(&ctx, &mut app.session);
     assert!(app.renderer.curve_input_request.is_none());
-    assert!(!app.renderer.requests.contains_key(&slot));
+    assert!(!app.renderer.schedule.requests.contains_key(&slot));
     finish(&mut app, &work, &ctx, slot, obsolete.run());
     assert!(app.renderer.curve_histogram.is_none());
     let job = app.session.thumb_job(PhotoId(1), 32).unwrap();
@@ -1959,8 +1959,8 @@ fn curve_input_native_worker_keeps_request_identity_through_failure_and_recovery
     use std::sync::{Mutex, mpsc};
     use std::time::Duration;
     let (mut app, _, ctx) = fixture();
-    app.renderer.offload = None;
-    app.renderer.pool = JobPool::new(1);
+    app.renderer.schedule.set_offload(None);
+    app.renderer.schedule.replace_workers(1);
     let slot = Slot::CurveHistogram;
     let timeout = Duration::from_secs(10);
     let (entered, started) = mpsc::channel();
@@ -1982,28 +1982,28 @@ fn curve_input_native_worker_keeps_request_identity_through_failure_and_recovery
     let replacement = relink_destination();
     app.session.execute("photo.relink", &serde_json::json!({"id": 1, "path": replacement})).unwrap();
     ask(&mut app);
-    let current_id = app.renderer.requests[&slot].id;
+    let current_id = app.renderer.schedule.requests[&slot].id;
     release.send(()).unwrap();
-    assert!(app.renderer.pool.wait(timeout));
+    assert!(app.renderer.schedule.wait(timeout));
     app.renderer.poll(&ctx, &mut app.session);
     assert!(app.renderer.failure_messages.is_empty(), "obsolete failures cannot take the current request's identity");
-    assert_eq!(app.renderer.requests[&slot].id, current_id);
+    assert_eq!(app.renderer.schedule.requests[&slot].id, current_id);
     assert!(app.renderer.curve_histogram.is_none());
     assert_eq!(started.recv_timeout(timeout).unwrap(), replacement.to_str().unwrap());
     let later = relink_destination();
     app.session.execute("photo.relink", &serde_json::json!({"id": 1, "path": later})).unwrap();
     release.send(()).unwrap();
-    assert!(app.renderer.pool.wait(timeout));
+    assert!(app.renderer.schedule.wait(timeout));
     app.renderer.poll(&ctx, &mut app.session);
     let message = app.renderer.failure_messages.last().unwrap();
     assert!(message.contains(&format!("{:?}", replacement.to_str().unwrap())), "{message}");
     assert!(!message.contains(&format!("{:?}", later.to_str().unwrap())), "the catalog changed after submission: {message}");
-    assert!(!app.renderer.requests.contains_key(&slot));
+    assert!(!app.renderer.schedule.requests.contains_key(&slot));
     assert!(!app.renderer.is_pending(slot));
     app.session.media.file_loader =
         Some(Arc::new(|_, _, _| Ok((lightcraft_raster::Rgb32f::from_fn(32, 16, |x, _| [0.02 + x as f32 / 100.0; 3]), Default::default()))));
     let key = ask(&mut app);
-    assert!(app.renderer.pool.wait(timeout));
+    assert!(app.renderer.schedule.wait(timeout));
     app.renderer.poll(&ctx, &mut app.session);
     assert_eq!(app.renderer.curve_histogram.as_ref().map(|h| (h.0, h.1)), Some((PhotoId(1), key)));
     assert!(app.renderer.failure_of(slot, PhotoId(1)).is_none());
@@ -2044,7 +2044,7 @@ fn curve_input_relink_retries_current_file_with_retained_content_hash() {
     }));
     session.media.reduced_loader = None;
     let mut app = crate::LightcraftApp::new(session, crate::Services::default());
-    app.renderer.pool = JobPool::new(1);
+    app.renderer.schedule.replace_workers(1);
     let ctx = egui::Context::default();
     let slot = Slot::CurveHistogram;
     let timeout = Duration::from_secs(10);
@@ -2054,7 +2054,7 @@ fn curve_input_relink_retries_current_file_with_retained_content_hash() {
     let job = app.renderer.curve_input_job(incoming, CurveInput::Master);
     let key = job.key;
     app.renderer.request(slot, job, 90);
-    assert!(app.renderer.pool.wait(timeout));
+    assert!(app.renderer.schedule.wait(timeout));
     app.renderer.poll(&ctx, &mut app.session);
     assert_eq!(paths.recv_timeout(timeout).unwrap(), original.to_str().unwrap());
     assert!(app.renderer.failure_of(slot, id).is_some());
@@ -2072,7 +2072,7 @@ fn curve_input_relink_retries_current_file_with_retained_content_hash() {
     let job = app.renderer.curve_input_job(incoming, CurveInput::Master);
     let prepared = job.clone();
     app.renderer.request(slot, job, 90);
-    assert!(app.renderer.pool.wait(timeout));
+    assert!(app.renderer.schedule.wait(timeout));
     app.renderer.poll(&ctx, &mut app.session);
     let retried_path = paths.recv_timeout(timeout).unwrap();
     eprintln!(
@@ -2156,14 +2156,14 @@ fn a_step_takes_over_the_camera_preview_made_ahead() {
     let jobs = vec![job(&mut app, 3), job(&mut app, 4)];
     app.renderer.look_ahead(jobs, 96);
     assert!(ahead_of(&app.renderer, 3), "a photo still wanted keeps what was made for it");
-    let pending_ahead: Vec<Slot> = app.renderer.pending.keys().copied().filter(|s| matches!(s, Slot::QuickAhead(_))).collect();
+    let pending_ahead: Vec<Slot> = app.renderer.schedule.pending.keys().copied().filter(|s| matches!(s, Slot::QuickAhead(_))).collect();
     assert_eq!(pending_ahead.len(), 1, "only photo 4 is being made: {pending_ahead:?}");
     // the step to photo 4 while its stand-in is still being made: shown when it arrives
     let q = job(&mut app, 4);
     app.renderer.request_quick(Slot::Preview, q, 110);
     drop(held);
     wait(&mut app, &|r| r.textures.get(&Slot::Preview).is_some_and(|t| t.photo == PhotoId(4)) && !r.is_pending(Slot::Preview));
-    wait(&mut app, &|r| !r.pending.keys().any(|s| matches!(s, Slot::QuickAhead(_) | Slot::Preview)));
+    wait(&mut app, &|r| !r.schedule.pending.keys().any(|s| matches!(s, Slot::QuickAhead(_) | Slot::Preview)));
     assert_eq!(app.renderer.textures.get(&Slot::Preview).map(|t| t.photo), Some(PhotoId(4)));
 }
 
@@ -2182,7 +2182,7 @@ fn raw_loupe(n: u64) -> (crate::LightcraftApp, egui::Context) {
     for id in 2..=n {
         app.session.catalog.apply(Op::AddPhoto { photo: Box::new(raw(id)) }).unwrap();
     }
-    app.renderer.pool = JobPool::new(0);
+    app.renderer.schedule.replace_workers(0);
     (app, ctx)
 }
 
@@ -2247,13 +2247,13 @@ fn a_kept_ahead_job_moves_to_its_new_place_in_the_order() {
     app.renderer.look_ahead(jobs, 96);
     let priority_of = |r: &Renderer, key: u64| {
         let slot = r.quick_tried.iter().find(|(s, k)| matches!(s, Slot::QuickAhead(_)) && **k == key).map(|(s, _)| *s).unwrap();
-        r.pending[&slot].1
+        r.schedule.pending[&slot].1
     };
     assert_eq!((priority_of(&app.renderer, k2), priority_of(&app.renderer, k3)), (96, 95));
     let jobs = vec![quick(&mut app, 3, 64), quick(&mut app, 2, 64)];
     app.renderer.look_ahead(jobs, 96);
     assert_eq!((priority_of(&app.renderer, k3), priority_of(&app.renderer, k2)), (96, 95));
-    assert_eq!(app.renderer.pool.queued(), 2, "nothing is queued twice");
+    assert_eq!(app.renderer.schedule.native_queued(), 2, "nothing is queued twice");
 }
 
 /// A stand-in made ahead that is no longer wanted while it is being made is thrown away when it
@@ -2287,10 +2287,10 @@ fn an_ahead_stand_in_no_longer_wanted_is_dropped_when_it_arrives() {
     let held = gate.lock().unwrap();
     let job = quick(&mut app, 2, 64);
     app.renderer.look_ahead(vec![job], 96);
-    wait(&mut app, &|r| r.pool.queued() == 0, "the stand-in never started");
+    wait(&mut app, &|r| r.schedule.native_queued() == 0, "the stand-in never started");
     // not wanted any more (the user went elsewhere) while it is being made
     app.renderer.look_ahead(Vec::new(), 96);
-    assert!(!app.renderer.pending.keys().any(|s| matches!(s, Slot::QuickAhead(_))));
+    assert!(!app.renderer.schedule.pending.keys().any(|s| matches!(s, Slot::QuickAhead(_))));
     let done = app.renderer.completed;
     drop(held);
     wait(&mut app, &|r| r.completed > done, "the stand-in never finished");
@@ -2299,7 +2299,7 @@ fn an_ahead_stand_in_no_longer_wanted_is_dropped_when_it_arrives() {
     let held = gate.lock().unwrap();
     let job = quick(&mut app, 2, 32);
     app.renderer.look_ahead(vec![job], 96);
-    wait(&mut app, &|r| r.pool.queued() == 0, "the stand-in never started");
+    wait(&mut app, &|r| r.schedule.native_queued() == 0, "the stand-in never started");
     let job = quick(&mut app, 2, 32);
     app.renderer.request_quick(Slot::Preview, job, 110);
     app.renderer.look_ahead(Vec::new(), 96);
@@ -2334,7 +2334,7 @@ fn a_running_stand_in_the_loupe_waits_for_keeps_its_slot() {
     for id in 2..=3 {
         app.session.catalog.apply(Op::AddPhoto { photo: Box::new(raw(id)) }).unwrap();
     }
-    app.renderer.pool = JobPool::new(4);
+    app.renderer.schedule.replace_workers(4);
     let wait = |app: &mut crate::LightcraftApp, done: &dyn Fn(&Renderer) -> bool, what: &str| {
         let t0 = std::time::Instant::now();
         while !done(&app.renderer) {
@@ -2347,7 +2347,7 @@ fn a_running_stand_in_the_loupe_waits_for_keeps_its_slot() {
     let held_later = later.lock().unwrap();
     let job = quick(&mut app, 2, 64);
     app.renderer.look_ahead(vec![job], 96);
-    wait(&mut app, &|r| r.pool.queued() == 0, "photo 2's stand-in never started");
+    wait(&mut app, &|r| r.schedule.native_queued() == 0, "photo 2's stand-in never started");
     wait(&mut app, &|_| calls.load(std::sync::atomic::Ordering::SeqCst) == 1, "photo 2's preview was never read");
     // the step to photo 2, then the next look-ahead, for photos 3 and 1
     let job = quick(&mut app, 2, 64);
@@ -2360,7 +2360,11 @@ fn a_running_stand_in_the_loupe_waits_for_keeps_its_slot() {
     wait(&mut app, &|r| r.completed > done, "photo 2's stand-in never finished");
     assert_eq!(app.renderer.textures.get(&Slot::Preview).map(|t| t.photo), Some(PhotoId(2)), "the loupe lost the stand-in it waited for");
     drop(held_later);
-    wait(&mut app, &|r| r.pool.queued() == 0 && !r.pending.keys().any(|s| matches!(s, Slot::QuickAhead(_))), "the look-ahead never finished");
+    wait(
+        &mut app,
+        &|r| r.schedule.native_queued() == 0 && !r.schedule.pending.keys().any(|s| matches!(s, Slot::QuickAhead(_))),
+        "the look-ahead never finished",
+    );
 }
 
 /// The stand-in made ahead still shows when the loupe's own request for it failed first
@@ -2377,7 +2381,7 @@ fn a_stand_in_made_ahead_shows_after_the_loupes_own_request_failed() {
     // the loupe's request fails (its job never runs)
     assert!(app.renderer.drop_queued(Slot::Preview));
     app.renderer.failed.insert(Slot::Preview, (key, "unreadable".into(), 0, PhotoId(2)));
-    assert_eq!(app.renderer.pool.run_inline(1), 1);
+    assert_eq!(app.renderer.schedule.run_inline(1), 1);
     app.renderer.poll(&ctx, &mut app.session);
     assert_eq!(app.renderer.textures.get(&Slot::Preview).map(|t| t.photo), Some(PhotoId(2)));
     assert!(!app.renderer.failed.contains_key(&Slot::Preview));
@@ -2394,11 +2398,11 @@ fn a_stand_in_made_ahead_shows_after_the_loupes_own_request_failed() {
     let key3 = job.key;
     // (queued behind the stand-in made ahead, so that one arrives first)
     app.renderer.request_quick(Slot::Preview, job, 50);
-    let ahead = app.renderer.pool.run_inline(1);
+    let ahead = app.renderer.schedule.run_inline(1);
     assert_eq!(ahead, 1);
     app.renderer.poll(&ctx, &mut app.session);
     assert!(app.renderer.textures.get(&Slot::Preview).is_none_or(|t| t.photo != PhotoId(2)), "photo 2 took photo 3's place");
-    assert_eq!(app.renderer.pending.get(&Slot::Preview).map(|p| p.0), Some(key3), "photo 3's request is kept");
+    assert_eq!(app.renderer.schedule.pending.get(&Slot::Preview).map(|p| p.0), Some(key3), "photo 3's request is kept");
 }
 
 /// A stand-in made ahead for a smaller loupe isn't taken over when the loupe has grown: the
@@ -2410,7 +2414,7 @@ fn a_stand_in_made_ahead_for_a_smaller_loupe_is_not_taken_over() {
     let large = quick(&mut app, 2, 64);
     assert_eq!(small.key, large.key, "the same stand-in, at another size");
     app.renderer.look_ahead(vec![small], 96);
-    assert_eq!(app.renderer.pool.run_inline(1), 1);
+    assert_eq!(app.renderer.schedule.run_inline(1), 1);
     app.renderer.poll(&ctx, &mut app.session);
     assert!(app.renderer.textures.keys().any(|s| matches!(s, Slot::QuickAhead(_))));
     app.renderer.request_quick(Slot::Preview, large, 110);
@@ -2420,7 +2424,7 @@ fn a_stand_in_made_ahead_for_a_smaller_loupe_is_not_taken_over() {
     let (mut app, ctx) = raw_loupe(2);
     let job = quick(&mut app, 2, 64);
     app.renderer.look_ahead(vec![job], 96);
-    assert_eq!(app.renderer.pool.run_inline(1), 1);
+    assert_eq!(app.renderer.schedule.run_inline(1), 1);
     app.renderer.poll(&ctx, &mut app.session);
     let job = quick(&mut app, 2, 64);
     app.renderer.request_quick(Slot::Preview, job, 110);
@@ -2438,10 +2442,10 @@ fn a_thumbnail_replacing_its_stand_in_is_not_counted_again() {
     raw.kind = lightcraft_catalog::MediaKind::Raw;
     raw.develop = Arc::new(raw.camera_defaults());
     let (mut app, work, ctx) = fixture_with(s, raw);
-    app.renderer.pool = JobPool::new(0);
+    app.renderer.schedule.replace_workers(0);
     let id = PhotoId(1);
     crate::panels::grid::request_thumb(&mut app, id, 384, 10);
-    assert_eq!(app.renderer.pool.run_inline(1), 1);
+    assert_eq!(app.renderer.schedule.run_inline(1), 1);
     app.renderer.poll(&ctx, &mut app.session);
     assert!(app.renderer.textures.contains_key(&Slot::ThumbQuick(id)));
     assert_eq!(app.renderer.thumbs_made, 1);
@@ -2866,4 +2870,27 @@ fn workspace_navigator_and_precision_display_reuse_a_decoded_source_without_reed
     }
     assert_eq!(decodes.load(Ordering::SeqCst), 1, "a compatible preview source was already decoded");
     assert_eq!(app.session.catalog.to_snapshot(), original);
+}
+
+#[test]
+fn an_old_main_draft_cannot_follow_a_photo_change_or_cancel_the_new_request() {
+    let (mut app, work, ctx) = fixture();
+    let mut other = (*photo()).clone();
+    other.id = PhotoId(2);
+    other.source = Source::File { path: "synthetic/second.raw".into() };
+    app.session.catalog.apply(Op::AddPhoto { photo: Box::new(other) }).unwrap();
+    let a = app.session.loupe_job(PhotoId(1), 8, 8, true).unwrap().draft();
+    app.renderer.request(Slot::Main, a, 100);
+    let (_, a) = take_job(&work);
+    let b = app.session.loupe_job(PhotoId(2), 8, 8, true).unwrap().draft();
+    app.renderer.request(Slot::Main, b, 100);
+    let (_, b) = take_job(&work);
+    let previous = app.session.media.source_usage();
+    finish(&mut app, &work, &ctx, Slot::Main, a.run());
+    assert!(app.renderer.is_pending(Slot::Main));
+    assert!(!app.renderer.textures.contains_key(&Slot::Main));
+    assert_eq!(app.session.media.source_usage(), previous);
+    finish(&mut app, &work, &ctx, Slot::Main, b.run());
+    assert_eq!(app.renderer.textures[&Slot::Main].photo, PhotoId(2));
+    assert!(!app.renderer.is_pending(Slot::Main));
 }

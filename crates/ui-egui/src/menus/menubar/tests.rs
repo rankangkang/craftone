@@ -236,11 +236,11 @@ fn library_backup_items_follow_the_host() {
     let calls = std::rc::Rc::new(std::cell::Cell::new(0));
     let c = calls.clone();
     let services = crate::Services {
-        backup_library: Some(Box::new(move |s: &mut lightcraft_engine::Session| {
+        backup_library: Some(Box::new(move |s: crate::BackupRequest| {
             c.set(c.get() + 1);
-            Ok(json!({"photos": s.catalog.len()}))
+            Ok(crate::BackupStarted { photos: Some(s.photos) })
         })),
-        restore_library: Some(Box::new(|_: &mut lightcraft_engine::Session| Ok(json!({"started": true})))),
+        restore_library: Some(Box::new(|| Ok(()))),
         ..Default::default()
     };
     let mut web = LightcraftApp::new(lightcraft_engine::Session::with_demo(), services);
@@ -640,8 +640,7 @@ fn in_window_menu_headings_are_spaced_apart() {
 fn a_refused_backup_from_the_menu_shows_why() {
     // the host refuses, as the web one does while changes are still unsaved (issue #1508)
     let refusal = "Backup not started: 1 change could not be saved to browser storage yet";
-    let services =
-        crate::Services { backup_library: Some(Box::new(move |_: &mut lightcraft_engine::Session| Err(refusal.to_string()))), ..Default::default() };
+    let services = crate::Services { backup_library: Some(Box::new(move |_| Err(refusal.to_string()))), ..Default::default() };
     let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), services);
     let mut h = crate::headless::Headless::new(app, [1400.0, 900.0], 1.0);
     let t = std::time::Duration::from_secs(30);

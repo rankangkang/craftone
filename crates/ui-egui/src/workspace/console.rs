@@ -573,10 +573,15 @@ pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
                 .filter(|(_, until)| app.tick_now() < *until)
                 .map(|(message, _)| message.as_str());
             let labels = lightcraft_workspace_ui::Labels { selection: &selection, activity: i18n::tr("Activity"), notice };
-            let mut cancel = None;
-            let line = lightcraft_workspace_ui::status_line(ui, status, &status_style(&t), labels, |ui| {
-                cancel = super::bar::activity(&tasks, ui, &t);
-            });
+            let summary = lightcraft_workspace_ui::activity_summary(&tasks, crate::panels::activity::SHOW_AFTER_MS);
+            let text = summary.as_ref().map(|(_, count)| i18n::tr_format!("Activity · {count}", count = count));
+            let running = summary.as_ref().zip(text.as_ref()).map(|((_, count), label)| (label.as_str(), count.as_str()));
+            let line = lightcraft_workspace_ui::status_line(ui, status, &status_style(&t), labels, running);
+            if let (Some(button), Some((hover, _))) = (line.running, summary)
+                && let Some(cancel) = super::bar::activity(&tasks, app.session.library_generation(), button, &t, hover)
+            {
+                let _ = lightcraft_workspace_runtime::cancel(&mut app.session, cancel);
+            }
             widgets::register_response("workspace:selection", line.selection.rect, &line.selection);
             if super::mode(&app.ui) == Some(Mode::Library) {
                 widgets::register_response("grid:count", line.selection.rect, &line.selection);
@@ -589,9 +594,6 @@ pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
                 if r.clicked() {
                     execute(app, ui, "panel.activity");
                 }
-            }
-            if let Some(id) = cancel {
-                crate::panels::activity::cancel(app, id);
             }
             super::edges::bottom(app, ui);
         },

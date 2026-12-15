@@ -2,9 +2,9 @@ use crate::{LightcraftApp, i18n, widgets};
 
 /// Examples use batch order and the engine's actual template expansion, before
 /// collision handling. Don't stat a network destination on every keystroke.
-pub(crate) fn naming_examples(app: &LightcraftApp, ui: &mut egui::Ui, opts: &lightcraft_engine::export::ExportOptions) {
+pub(crate) fn naming_examples(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &lightcraft_engine::export::ExportOptions) {
     let t = crate::theme::Tokens::get(ui.ctx());
-    let ids = &app.session.selection.ids;
+    let ids = app.caches.photos.selected(&mut app.session, app.selection_seen.1);
     if ids.is_empty() {
         return;
     }
@@ -27,34 +27,9 @@ pub(crate) fn naming_examples(app: &LightcraftApp, ui: &mut egui::Ui, opts: &lig
     }
 }
 
-/// Group the most recent result once, without copying paths or diagnostics.
-/// The original result remains available to automation in its original order.
-#[derive(Default)]
-pub(crate) struct ExportRows {
-    batch: u64,
-    groups: [Vec<usize>; 3],
-}
-
+pub(crate) use lightcraft_workspace_runtime::delivery::ExportRows;
 pub(crate) fn record_export(app: &mut LightcraftApp, result: serde_json::Value) {
-    let rows = &mut app.caches.export_rows;
-    rows.batch = rows.batch.wrapping_add(1);
-    rows.groups = Default::default();
-    if app.ui.workflow.is_some()
-        && let Some(files) = result["files"].as_array()
-    {
-        for (idx, file) in files.iter().enumerate() {
-            let group = if file["error"].is_string() {
-                0
-            } else if file["skipped"].is_string() {
-                1
-            } else if file["path"].is_string() {
-                2
-            } else {
-                continue;
-            };
-            rows.groups[group].push(idx);
-        }
-    }
+    app.caches.export_rows.index(&result, app.ui.workflow.is_some());
     app.last_export_result = Some(result);
 }
 
@@ -186,98 +161,66 @@ pub(crate) fn export_pages(ui: &mut egui::Ui, has_result: bool, mut form: impl F
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-use lightcraft_engine::export::{CheckedFile, Placement};
+use lightcraft_workspace_runtime::delivery::{CheckedFile, FileReview, Placement};
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
-struct FileReview {
-    rows: Vec<CheckedFile>,
-    numbered: Vec<usize>,
-    replaced: Vec<usize>,
-    skipped: Vec<usize>,
-    errors: Vec<usize>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl FileReview {
-    fn new(rows: Vec<CheckedFile>) -> Self {
-        let mut report = Self { rows, ..Self::default() };
-        for (index, row) in report.rows.iter().enumerate() {
-            match row.action {
-                Placement::Write => (),
-                Placement::Skip => report.skipped.push(index),
-                Placement::Replace => report.replaced.push(index),
-                Placement::Renumber => report.numbered.push(index),
-                Placement::Error(_) => report.errors.push(index),
+fn show_review(review: &FileReview, ui: &mut egui::Ui, key: egui::Id) {
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let filters = [
+        ("All", None),
+        ("Renumber", Some(&review.numbered)),
+        ("Overwrite", Some(&review.replaced)),
+        ("Skip", Some(&review.skipped)),
+        ("Errors", Some(&review.errors)),
+    ];
+    let id = ui.make_persistent_id("check-filter");
+    let mut active = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
+    if filters.get(active).is_none_or(|(_, items)| items.is_some_and(Vec::is_empty)) {
+        active = 0;
+    }
+    let summary = format!("{} {}", i18n::tr("Will write"), review.writes());
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        let r = ui.label(egui::RichText::new(summary).font(t.semibold(12.)).color(t.text));
+        ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        for (i, (name, items)) in filters.iter().enumerate() {
+            let count = items.map_or(review.rows.len(), Vec::len);
+            let text = format!("{} {count}", i18n::tr(name));
+            if count == 0 {
+                ui.label(egui::RichText::new(text).font(t.font(11.5)).color(t.text_dim));
+            } else if widgets::text_button(ui, &format!("checkFilter:{i}"), &text, i == active).clicked() {
+                active = i;
             }
         }
-        report
-    }
-
-    fn writes(&self) -> usize {
-        self.rows.len() - self.skipped.len() - self.errors.len()
-    }
-
-    fn show(&self, ui: &mut egui::Ui, key: egui::Id) {
-        let t = crate::theme::Tokens::get(ui.ctx());
-        let filters = [
-            ("All", None),
-            ("Renumber", Some(&self.numbered)),
-            ("Overwrite", Some(&self.replaced)),
-            ("Skip", Some(&self.skipped)),
-            ("Errors", Some(&self.errors)),
-        ];
-        let id = ui.make_persistent_id("check-filter");
-        let mut active = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
-        if filters.get(active).is_none_or(|(_, items)| items.is_some_and(Vec::is_empty)) {
-            active = 0;
-        }
-        let summary = format!("{} {}", i18n::tr("Will write"), self.writes());
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            let r = ui.label(egui::RichText::new(summary).font(t.semibold(12.)).color(t.text));
-            ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
-            for (i, (name, items)) in filters.iter().enumerate() {
-                let count = items.map_or(self.rows.len(), Vec::len);
-                let text = format!("{} {count}", i18n::tr(name));
-                if count == 0 {
-                    ui.label(egui::RichText::new(text).font(t.font(11.5)).color(t.text_dim));
-                } else if widgets::text_button(ui, &format!("checkFilter:{i}"), &text, i == active).clicked() {
-                    active = i;
-                }
+    });
+    ui.data_mut(|d| d.insert_temp(id, active));
+    widgets::divider(ui);
+    let indices = filters[active].1;
+    let count = indices.map_or(review.rows.len(), Vec::len);
+    let height = ui.available_height().clamp(80., 290.);
+    ui.spacing_mut().item_spacing.y = 0.;
+    egui::ScrollArea::vertical().id_salt(("checked-files", key, active)).max_height(height).auto_shrink([false, false]).show_rows(
+        ui,
+        28.,
+        count,
+        |ui, range| {
+            for i in range {
+                let at = indices.map_or(i, |order| order[i]);
+                checked_row(ui, &review.rows[at], at, &t);
             }
-        });
-        ui.data_mut(|d| d.insert_temp(id, active));
-        widgets::divider(ui);
-        let indices = filters[active].1;
-        let count = indices.map_or(self.rows.len(), Vec::len);
-        let height = ui.available_height().clamp(80., 290.);
-        ui.spacing_mut().item_spacing.y = 0.;
-        egui::ScrollArea::vertical().id_salt(("checked-files", key, active)).max_height(height).auto_shrink([false, false]).show_rows(
-            ui,
-            28.,
-            count,
-            |ui, range| {
-                for i in range {
-                    let at = indices.map_or(i, |order| order[i]);
-                    checked_row(ui, &self.rows[at], at, &t);
-                }
-            },
-        );
-    }
+        },
+    );
 }
-
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn preflight(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &lightcraft_engine::export::ExportOptions, dir: &str) {
-    use lightcraft_engine::export::DestinationCheck;
-    use std::sync::{Arc, OnceLock};
-    type Results = Arc<OnceLock<Result<FileReview, String>>>;
+    use lightcraft_workspace_runtime::delivery::ReviewResult as Results;
     let cache = ui.make_persistent_id("file-check");
     let key = egui::Id::unique((
         app.session.library_generation(),
         app.session.catalog.revision,
         format!("{:?}", app.session.source),
-        app.session.selection.ids.as_slice(),
+        app.selection_seen.1,
+        app.session.visible_shared().0,
         opts.to_json().to_string(),
         dir,
     ));
@@ -298,16 +241,7 @@ pub(crate) fn preflight(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &light
     let result = if let Some((_, result)) = stored.filter(|(id, _)| *id == key && !refresh) {
         result
     } else {
-        let result = Results::default();
-        let plan = DestinationCheck::new(&mut app.session, opts.clone(), dir.to_string());
-        let sink = result.clone();
-        let ctx = ui.ctx().clone();
-        if let Err(e) = std::thread::Builder::new().name("export-check".into()).spawn(move || {
-            let _ = sink.set(Ok(FileReview::new(plan.check())));
-            ctx.request_repaint();
-        }) {
-            let _ = result.set(Err(e.to_string()));
-        }
+        let result = lightcraft_workspace_runtime::delivery::preflight(&mut app.session, opts, dir, crate::tasks::waker(ui.ctx()));
         ui.data_mut(|d| d.insert_temp(cache, (key, result.clone())));
         result
     };
@@ -323,7 +257,7 @@ pub(crate) fn preflight(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &light
             return;
         }
     };
-    rows.show(ui, key);
+    show_review(rows, ui, key);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

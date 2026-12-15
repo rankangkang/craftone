@@ -8,14 +8,60 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use crate::LightcraftApp;
 
+/// Workers can request a frame without knowing the window or gaining access
+/// to the session.
+pub(crate) fn waker(ctx: &egui::Context) -> std::task::Waker {
+    struct Repaint(egui::Context);
+    impl std::task::Wake for Repaint {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.request_repaint()
+        }
+        fn wake_by_ref(self: &std::sync::Arc<Self>) {
+            self.0.request_repaint()
+        }
+    }
+    std::sync::Arc::new(Repaint(ctx.clone())).into()
+}
+
 /// Applies a task's result to the app (on the UI thread).
 type Finish = Box<dyn FnOnce(&mut LightcraftApp, &egui::Context) + Send>;
 
+pub(crate) use lightcraft_workspace_runtime::worker::Work;
+use lightcraft_workspace_runtime::worker::{Running, Update};
+
+#[derive(Default)]
+pub(crate) struct Presentation {
+    pub preview: Option<egui::Id>,
+    pub reply: Option<std::sync::mpsc::Sender<serde_json::Value>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub copy: Option<crate::menus::archive::Action>,
+}
+enum Receipt {
+    Host(Receiver<Finish>, Option<lightcraft_engine::activity::TaskGuard>),
+    Workspace(Running, Presentation),
+}
 struct Task {
     label: String,
-    rx: Receiver<Finish>,
-    /// Its row in the activity stack (none for quiet tasks); goes with the task.
-    _guard: Option<lightcraft_engine::activity::TaskGuard>,
+    receipt: Receipt,
+}
+
+pub(crate) fn submit(app: &mut LightcraftApp, label: &str, work: Work, presentation: Presentation) -> Result<(), String> {
+    let running = work.start(&app.session, label, app.tasks.repaint.as_ref().map(waker))?;
+    app.tasks.running.push(Task { label: label.to_owned(), receipt: Receipt::Workspace(running, presentation) });
+    Ok(())
+}
+
+fn present(app: &mut LightcraftApp, ctx: &egui::Context, update: Update, route: Presentation) {
+    match update {
+        Update::Obsolete => {}
+        Update::Transfer(result) => crate::transfer::present(app, ctx, result, route.preview),
+        Update::Reload(count, result) => crate::reload::present(app, ctx, count, result),
+        Update::Similar(end) => crate::find_similar::present(app, ctx, end, route.reply),
+        Update::Auto(result) => crate::auto_settings::present(app, ctx, result),
+        Update::Outputs(result) => crate::export_task::present(app, ctx, result),
+        #[cfg(not(target_arch = "wasm32"))]
+        Update::Copy(result) => crate::menus::archive::present(app, ctx, result, route.copy),
+    }
 }
 
 /// The background tasks in flight.
@@ -92,7 +138,7 @@ fn start<T: Send + 'static>(
     std::thread::Builder::new().name(format!("lc-task-{label}")).spawn(job).map_err(|e| format!("{label}: could not start: {e}"))?;
     #[cfg(target_arch = "wasm32")]
     job();
-    app.tasks.running.push(Task { label: label.to_string(), rx, _guard: guard });
+    app.tasks.running.push(Task { label: label.to_string(), receipt: Receipt::Host(rx, guard) });
     Ok(())
 }
 
@@ -101,10 +147,21 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     app.tasks.repaint = Some(ctx.clone());
     let mut i = 0;
     while i < app.tasks.running.len() {
-        match app.tasks.running[i].rx.try_recv() {
-            Ok(finish) => {
+        enum Ready {
+            Host(Finish),
+            Workspace(Update, Presentation),
+        }
+        let result = match &mut app.tasks.running[i].receipt {
+            Receipt::Host(rx, _guard) => rx.try_recv().map(Ready::Host),
+            Receipt::Workspace(job, route) => job.poll(&mut app.session).map(|update| Ready::Workspace(update, std::mem::take(route))),
+        };
+        match result {
+            Ok(ready) => {
                 app.tasks.running.remove(i);
-                finish(app, ctx);
+                match ready {
+                    Ready::Host(finish) => finish(app, ctx),
+                    Ready::Workspace(update, route) => present(app, ctx, update, route),
+                }
             }
             Err(TryRecvError::Empty) => i += 1,
             Err(TryRecvError::Disconnected) => {

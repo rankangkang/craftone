@@ -4,27 +4,15 @@
 //! the scan the dialog showed (see `lightcraft_engine::sync`). Both the scan and the run show a row in the activity
 //! stack (issue #345); its ✕ stops them like the dialog's Cancel.
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-
-use lightcraft_engine::activity::{Cancel, TaskGuard};
-use lightcraft_engine::sync::{FolderChanges, SyncChoice, SyncCommit, SyncInput, SyncJob, SyncProgress, SyncStep, scan_with};
+use lightcraft_engine::sync::{SyncChoice, SyncProgress};
+use lightcraft_workspace_runtime::folders::SyncEnd;
+pub use lightcraft_workspace_runtime::folders::{SyncRun, SyncTask};
 use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
 
 use crate::LightcraftApp;
 use crate::state::{Dialog, SyncCounts};
 use crate::theme::Tokens;
-
-/// A running scan of the dialog's folder.
-pub struct SyncTask {
-    path: String,
-    /// What the dialog calls the folder (its row's detail).
-    name: String,
-    progress: Arc<SyncProgress>,
-    rx: std::sync::mpsc::Receiver<FolderChanges>,
-    /// Its row in the activity stack; ✕ cancels the scan and closes the dialog.
-    guard: TaskGuard,
-}
 
 /// What a scan's row shows: (done, of how many, detail). While the folder is listed, which comes
 /// first and on a network share can take minutes, a bar that moves on its own and how many
@@ -47,20 +35,7 @@ fn listing_text(folders: usize, files: usize) -> String {
 /// Open the dialog for folder `path` (called `name` in it) and start scanning.
 pub fn open(app: &mut LightcraftApp, path: &str, name: &str, disk: bool) -> Result<(), String> {
     cancel(app);
-    let input = SyncInput::new(&mut app.session, path, disk).map_err(|e| e.to_string())?;
-    let progress = Arc::new(SyncProgress::default());
-    let (tx, rx) = std::sync::mpsc::channel();
-    let p = progress.clone();
-    let job = move || {
-        let _ = tx.send(scan_with(input, &p));
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(job);
-    #[cfg(target_arch = "wasm32")]
-    job();
-    let guard = app.session.activity.start("sync", "Looking for changes", Cancel::Flag(progress.files.cancel.clone()));
-    guard.detail(name);
-    app.sync = Some(SyncTask { path: path.to_string(), name: name.to_string(), progress, rx, guard });
+    app.sync = Some(SyncTask::scan(&mut app.session, path, name, disk)?);
     let d = SyncChoice::default();
     app.ui.dialog = Some(Dialog::SynchronizeFolder {
         path: path.to_string(),
@@ -104,7 +79,7 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
         cancel(app);
         return;
     }
-    if task.guard.is_cancelled() {
+    if task.library != app.session.library_generation() || task.guard.is_cancelled() {
         // ✕ on its row: a scan stopped part-way has nothing to show
         cancel(app);
         app.ui.dialog = None;
@@ -256,12 +231,8 @@ pub fn confirm(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, String> {
     }
     let choice = SyncChoice { import_new: *import_new, relink_moved: *relink_moved, remove_missing: *remove_missing, read_metadata: *read_metadata };
     app.sync_owns_changes = false;
-    let started = match app.session.take_folder_changes(path) {
-        Some(changes) => SyncJob::start(&mut app.session, changes, choice).map_err(|e| e.to_string()),
-        None => Err(format!("{path} changed since it was scanned: scan again")),
-    };
-    let (work, commit) = match started {
-        Ok(halves) => halves,
+    match SyncRun::start(&mut app.session, path, name, choice) {
+        Ok(run) => app.sync_run = Some(run),
         Err(e) => {
             // look again, in the background, keeping what was ticked
             if open(app, path, name, *disk).is_ok()
@@ -273,61 +244,7 @@ pub fn confirm(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, String> {
             return Err(e);
         }
     };
-    let progress = Arc::new(SyncProgress::default());
-    let crashed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (p, c) = (progress.clone(), crashed.clone());
-    let job = move || {
-        // (a panic in the work ends it; what was handed over is still committed, and the end
-        // says it failed)
-        if lightcraft_engine::guard::catch("synchronize", || work.run(&p, |step| tx.send(step).is_ok())).is_err() {
-            c.store(true, Ordering::Relaxed);
-        }
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(job);
-    #[cfg(target_arch = "wasm32")]
-    job();
-    let guard = app.session.activity.start("sync", "Synchronizing folder", Cancel::Flag(progress.files.cancel.clone()));
-    guard.detail(name);
-    app.sync_run = Some(SyncRun { name: name.clone(), progress, crashed, rx, commit: Some(commit), stopping: false, not_saved: Vec::new(), guard });
     Ok(json!({"started": true}))
-}
-
-/// A synchronize at work: the file-system half on a worker thread, its steps committed here
-/// between frames ([`poll_run`]).
-pub struct SyncRun {
-    name: String,
-    progress: Arc<SyncProgress>,
-    /// The work ended in a panic (logged).
-    crashed: Arc<std::sync::atomic::AtomicBool>,
-    rx: std::sync::mpsc::Receiver<SyncStep>,
-    /// Steps that went into the catalog but could not be saved (a full disk…), and why.
-    not_saved: Vec<String>,
-    commit: Option<SyncCommit>,
-    /// Cancel was pressed: nothing new is started; what was readied is still committed.
-    stopping: bool,
-    /// Its row in the activity stack (its ✕ is Cancel).
-    guard: TaskGuard,
-}
-
-impl SyncRun {
-    /// (done, of how many) — for a progress row.
-    pub fn counts(&self) -> (usize, usize) {
-        self.progress.counts()
-    }
-    /// Stop after the piece in progress.
-    pub fn cancel(&mut self) {
-        self.stopping = true;
-        self.progress.files.cancel.store(true, Ordering::Relaxed);
-    }
-}
-
-impl Drop for SyncRun {
-    /// A dropped run (the app closing) stops its worker at the next piece.
-    fn drop(&mut self) {
-        self.progress.files.cancel.store(true, Ordering::Relaxed);
-    }
 }
 
 /// Tests: a synchronize that stays running while the returned sender lives, so a drop that is
@@ -335,20 +252,8 @@ impl Drop for SyncRun {
 /// (without waiting for a real folder's walk). The caller clears `sync_run` when done.
 #[cfg(test)]
 pub(crate) fn stall_run(app: &mut LightcraftApp, name: &str) -> Box<dyn std::any::Any> {
-    let progress = Arc::new(SyncProgress::default());
-    let (tx, rx) = std::sync::mpsc::channel();
-    let guard = app.session.activity.start("sync", "Synchronizing folder", Cancel::Flag(progress.files.cancel.clone()));
-    guard.detail(name);
-    app.sync_run = Some(SyncRun {
-        name: name.to_string(),
-        progress,
-        crashed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        rx,
-        commit: None,
-        stopping: false,
-        not_saved: Vec::new(),
-        guard,
-    });
+    let (run, tx) = SyncRun::channel(&app.session, name);
+    app.sync_run = Some(run);
     Box::new(tx)
 }
 
@@ -357,47 +262,12 @@ pub(crate) fn stall_run(app: &mut LightcraftApp, name: &str) -> Box<dyn std::any
 pub fn poll_run(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(run) = app.sync_run.as_mut() else { return };
     ctx.request_repaint_after(std::time::Duration::from_millis(100));
-    if run.guard.is_cancelled() {
-        run.stopping = true;
-    }
-    let (done, total) = run.counts();
-    run.guard.progress(done as u64, total as u64);
-    let mut steps = Vec::new();
-    let finished = loop {
-        match run.rx.try_recv() {
-            Ok(step) => steps.push(step),
-            Err(std::sync::mpsc::TryRecvError::Empty) => break false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => break true,
-        }
-    };
-    let Some(mut commit) = run.commit.take() else { return };
-    let mut not_saved = Vec::new();
-    for step in steps {
-        // (a step that went in but couldn't be saved — a full disk — is said at the end)
-        if let Err(e) = app.session.execute_fn("folder.synchronize", |s| {
-            commit.apply(s, step);
-            Ok(Value::Null)
-        }) {
-            not_saved.push(e.to_string());
-        }
-    }
-    let Some(run) = app.sync_run.as_mut() else { return };
-    run.not_saved.extend(not_saved);
-    if !finished {
-        run.commit = Some(commit);
+    if !run.current(&app.session) {
+        app.sync_run = None;
         return;
     }
-    let (name, stopped, crashed, mut not_saved) =
-        (run.name.clone(), run.stopping, run.crashed.load(Ordering::Relaxed), std::mem::take(&mut run.not_saved));
+    let Some(SyncEnd { name, stopped, crashed, not_saved, report: r }) = run.advance(&mut app.session) else { return };
     app.sync_run = None;
-    let mut report = None;
-    if let Err(e) = app.session.execute_fn("folder.synchronize", |s| {
-        report = Some(commit.finish(s));
-        Ok(Value::Null)
-    }) {
-        not_saved.push(e.to_string());
-    }
-    let r = report.unwrap_or_default();
     for (path, e) in &r.failed {
         log::warn!("synchronize {name}: {path}: {e}");
     }

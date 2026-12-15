@@ -270,20 +270,14 @@ fn services(
         pick_display_profile: None,
         screen_profile: None,
         system_reduce_motion: None,
-        backup_library: Some(Box::new(move |session: &mut Session| {
+        backup_library: Some(Box::new(move |request| {
             let Some(b) = backup_backend.clone() else { return Err("nothing is stored in this browser session (?store=memory)".into()) };
-            if let Some(why) = crate::backup::unsaved_refusal(session.unsaved()) {
+            if let Some(why) = crate::backup::unsaved_refusal(request.unsaved) {
                 return Err(why);
             }
             // the photos' own names for the originals in the zip
-            let names: std::collections::HashMap<String, String> = session
-                .catalog
-                .photos()
-                .filter_map(|p| match &p.source {
-                    Source::File { path } => crate::store::hash_of_path(path).map(|h| (h.to_string(), p.file_name.clone())),
-                    _ => None,
-                })
-                .collect();
+            let names =
+                request.originals.filter_map(|(path, name)| crate::store::hash_of_path(path).map(|h| (h.to_string(), name.to_owned()))).collect();
             let files = backup_files.clone();
             // awaited by `backup`: "backed up" is said only once the page has the file
             let deliver: safety::Deliver = match backup_bridge.clone() {
@@ -305,14 +299,14 @@ fn services(
                     Err(e) => notice(format!("Backup failed: {e}")),
                 }
             });
-            Ok(json!({"started": true}))
+            Ok(lightcraft_ui_egui::BackupStarted { photos: None })
         })),
-        restore_library: Some(Box::new(move |_session: &mut Session| {
+        restore_library: Some(Box::new(move || {
             let Some(b) = restore_backend.clone() else { return Err("nothing is stored in this browser session (?store=memory)".into()) };
             let frozen = frozen.clone();
             // once the backup is in place, stop saving the old library (the page reloads)
             safety::pick_and_restore(b, move || frozen.set(true));
-            Ok(json!({"started": true}))
+            Ok(())
         })),
         pick_files: Some(Box::new(move || {
             open_picker(originals.clone(), backend.clone(), ctx.clone());
@@ -623,12 +617,10 @@ impl WebApp {
                  elsewhere and back up with File → Back Up Library….",
             );
         }
-        // previews are large (≤ 2560 px, f32): keep few in a 32-bit address space
-        session.media.preview_capacity = 3;
         // nothing is saved while the stored library couldn't be read
         let frozen = Rc::new(Cell::new(read_failed));
         let services = services(originals.clone(), backend.clone(), files.clone(), frozen.clone(), cc.egui_ctx.clone(), bridge.clone());
-        let mut app = LightcraftApp::new_workspace(session, services).with_chinese_font(chinese_font);
+        let mut app = lightcraft_ui_egui::workspace::Host::Browser { chinese_font }.attach(session, services);
         app.try_install_framework(&cc.egui_ctx)?;
         let ui_written = files.get("ui.json").unwrap_or_default();
         // an arrangement from an older docking version starts again from the default

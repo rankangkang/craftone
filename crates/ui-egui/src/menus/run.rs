@@ -945,13 +945,7 @@ fn ui_commands_4(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
         "file.backupLibrary" if app.services.backup_library.is_none() => super::archive::start(app, id),
         #[cfg(not(target_arch = "wasm32"))]
         "file.restoreLibrary" if app.services.restore_library.is_none() => super::archive::start(app, id),
-        "file.backupLibrary" | "file.restoreLibrary" => {
-            let action = if id == "file.backupLibrary" { app.services.backup_library.as_mut() } else { app.services.restore_library.as_mut() };
-            match action {
-                Some(f) => f(&mut app.session),
-                None => Err("No library backup service is available".into()),
-            }
-        }
+        "file.backupLibrary" | "file.restoreLibrary" => browser_storage(app, id),
         "view.filmstrip" => {
             if let Some(w) = app.ui.workflow.as_mut().filter(|w| w.bars.bottom_hidden) {
                 w.bars.bottom_hidden = false;
@@ -1176,9 +1170,9 @@ fn ui_commands_5(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.hdr_visualize = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.hdr_visualize);
             Ok(json!({"on": app.ui.hdr_visualize}))
         }
-        "view.p3Display" => app.precision.toggle(crate::precision::Mode::P3, p),
-        "view.hdrDisplay" => app.precision.toggle(crate::precision::Mode::Hdr, p),
-        "view.displayStatus" => Ok(app.precision.status()),
+        "view.p3Display" => crate::precision::toggle(&mut app.precision, crate::precision::Mode::P3, p),
+        "view.hdrDisplay" => crate::precision::toggle(&mut app.precision, crate::precision::Mode::Hdr, p),
+        "view.displayStatus" => Ok(crate::precision::status(&app.precision)),
         "view.softProof" => view_soft_proof_command(app, id, p),
         "view.histogram" => {
             app.ui.histogram = !app.ui.histogram;
@@ -2989,4 +2983,23 @@ fn show_right_panel(app: &mut LightcraftApp, to_detail: bool) {
         app.ui.view = ViewMode::Detail;
     }
     remove_brush(app);
+}
+
+fn browser_storage(app: &mut LightcraftApp, command: &str) -> Result<Value, String> {
+    match command {
+        "file.backupLibrary" => {
+            let backup = app.services.backup_library.as_mut().ok_or("No library backup service is available")?;
+            let started = backup(lightcraft_workspace_runtime::host::backup_request(&app.session))?;
+            let mut result = json!({"started":true});
+            if let Some(n) = started.photos {
+                result["photos"] = json!(n)
+            }
+            Ok(result)
+        }
+        _ => {
+            let restore = app.services.restore_library.as_mut().ok_or("No library backup service is available")?;
+            restore()?;
+            Ok(json!({"started":true}))
+        }
+    }
 }

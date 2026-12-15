@@ -609,7 +609,7 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
 }
 
 /// Shown when an export has nowhere to go (no folder typed or chosen, and no home folder to default to).
-pub const NO_EXPORT_FOLDER: &str = "Choose an export folder first.";
+pub use lightcraft_workspace_runtime::delivery::NO_EXPORT_FOLDER;
 
 /// Default export folder: `~/Pictures/LightCraft Exports` (`%USERPROFILE%\Pictures\LightCraft Exports`
 /// on Windows, where `HOME` usually isn't set). Empty when no home folder is known.
@@ -631,87 +631,7 @@ pub fn export_active(app: &mut LightcraftApp, p: &Value) -> Result<Value, String
     if p.get("variants").is_some() || p.get("variantSet").is_some() || p.get("resume").is_some() {
         return crate::export_task::variants(app, p);
     }
-    use lightcraft_engine::export::{Destination, ExportOptions, export_batch};
-    let p = &app.session.export_params(p)?;
-    // the format follows `path` (JPEG when it names none), and `bitDepth` is checked against it
-    let opts = ExportOptions::from_params(p).map_err(|e| e.to_string())?;
-    let ids: Vec<_> = match p.get("ids").filter(|v| !v.is_null()) {
-        // `ids` that aren't photo ids are an error, not "export the selection"
-        Some(v) => v
-            .as_array()
-            .ok_or("app.export: `ids` must be a list of photo ids")?
-            .iter()
-            .map(|v| v.as_u64().map(lightcraft_catalog::PhotoId).ok_or("app.export: `ids` must be photo ids (whole numbers)"))
-            .collect::<Result<_, _>>()?,
-        None if !app.session.selection.ids.is_empty() => {
-            // Batch order (and `{seq}`) follows the grid order.
-            let sel: std::collections::HashSet<_> = app.session.selection.ids.iter().copied().collect();
-            let mut v: Vec<_> = app.session.visible().iter().copied().filter(|id| sel.contains(id)).collect();
-            let shown: std::collections::HashSet<_> = v.iter().copied().collect();
-            v.extend(app.session.selection.ids.iter().filter(|id| !shown.contains(id)));
-            v
-        }
-        None => app.session.active().into_iter().collect(),
-    };
-    if ids.is_empty() {
-        return Err("no photo selected".into());
-    }
-    // An exact output file needs no folder. A folder given but left blank (the Export dialog's Folder
-    // field cleared) is an error, like Lightroom refusing to export to an unspecified folder, rather
-    // than a silent write into the working directory. No folder at all (e.g. File → Export with
-    // Preset): the last export's, else the default. "Same folder as original photo" needs none:
-    // each photo goes to its own folder.
-    let exact = p.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string);
-    let dir = match p.get("dir").and_then(Value::as_str) {
-        Some(d) => d.trim().to_string(),
-        None => {
-            let last_dir =
-                app.session.last_export.as_ref().and_then(|l| l.get("dir")).and_then(Value::as_str).map(str::trim).filter(|d| !d.is_empty());
-            last_dir.map(str::to_string).unwrap_or_else(default_export_dir)
-        }
-    };
-    let own_folders = opts.destination_mode == lightcraft_engine::export::DestinationMode::SameAsOriginal;
-    if dir.is_empty() && exact.is_none() && !own_folders {
-        return Err(NO_EXPORT_FOLDER.into());
-    }
-    let to = Destination { dir: dir.clone(), exact };
-    // Add to Apple Photos: refused here, before anything is written, when it can't be done
-    let after = app.session.after_export(&opts)?;
-    let background = p.get("background").and_then(Value::as_bool).unwrap_or(false) && app.services.write_shared.is_some();
-    // `{album}` in the subfolder that comes out empty: in the result, and in what the background export says when
-    // it ends (the Export dialog, Export with Previous, Export with Preset)
-    let warning = lightcraft_engine::export::subfolder_album_warning(&app.session, &opts, Some(&to), ids.len());
-    let mut out = if background {
-        let items = lightcraft_engine::export::prepare_batch(&mut app.session, &ids, &opts)?;
-        crate::export_task::start(app, items, opts, to, after, warning.clone())?
-    } else {
-        let w = app.services.export_writer(to.create_new(&opts, ids.len()))?;
-        let files = export_batch(&mut app.session, &ids, &opts, &to, &mut |path, bytes| w(path, bytes), lightcraft_engine::export::Disk::native())?;
-        let mut out = json!({"files": files});
-        // Photos may take minutes (and waits for the permission prompt): in the desktop app on a
-        // worker, never on this (UI) thread; the app announces the outcome and
-        // `export.photosImports` reports it. A window-less run (snapshot scripts) waits.
-        if let Some(photos) = after.finish(&app.session, &files) {
-            out["applePhotos"] = photos;
-        }
-        out
-    };
-    if let Some(w) = warning {
-        out["warning"] = json!(w);
-    }
-    if !background && app.ui.workflow.is_some() {
-        crate::workspace::record_export(app, out.clone());
-    }
-    // remember for Export with Previous (and to prefill the dialog)
-    let mut last = p.clone();
-    if let Some(o) = last.as_object_mut() {
-        o.remove("ids");
-        o.remove("path");
-        o.insert("dir".into(), json!(dir));
-    }
-    app.session.last_export = Some(last);
-    let _ = app.session.save_prefs();
-    Ok(out)
+    crate::export_task::images(app, p)
 }
 
 /// The largest coordinate or offset a gesture takes, in points (far past any screen).

@@ -1,4 +1,4 @@
-use super::{Session, Value, pick};
+use super::pick;
 
 pub type PickFiles = Box<dyn FnMut() -> Vec<String>>;
 
@@ -11,7 +11,7 @@ pub type SaveFile = Box<dyn FnMut(&str) -> Option<String>>;
 pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 
 /// A writer other threads can use (background export).
-pub type SharedWrite = std::sync::Arc<dyn Fn(&str, &[u8]) -> Result<(), String> + Send + Sync>;
+pub use lightcraft_workspace_runtime::delivery::SharedWrite;
 
 pub type PngEncode = Box<dyn Fn(&lightcraft_raster::Rgba8) -> Vec<u8>>;
 
@@ -63,9 +63,9 @@ pub type SystemReduceMotionFn = Box<dyn FnMut() -> Option<bool>>;
 /// error says why not and what to do (e.g. PhotoCraft isn't installed).
 pub type CheckEditorFn = Box<dyn Fn(&str) -> Result<(), String>>;
 
-/// Something the host does with the session (web: back up or restore the library in browser
-/// storage); the work may finish asynchronously.
-pub type HostAction = Box<dyn FnMut(&mut Session) -> Result<Value, String>>;
+pub use lightcraft_workspace_api::host::{BackupRequest, BackupStarted};
+pub type BackupLibrary = Box<dyn FnMut(BackupRequest<'_>) -> Result<BackupStarted, String>>;
+pub type RestoreLibrary = Box<dyn FnMut() -> Result<(), String>>;
 
 /// The system's dark/light appearance where egui doesn't report one (Linux desktops whose
 /// windowing layer says nothing, e.g. many Wayland compositors). The host answers from what it
@@ -160,9 +160,9 @@ pub struct Services {
     /// File ▸ Back Up Library…: save the whole library (catalog and originals) as one file the
     /// user keeps (web only: there the library lives in browser storage, which the browser may
     /// clear; on the desktop it is a folder backed up like any other).
-    pub backup_library: Option<HostAction>,
+    pub backup_library: Option<BackupLibrary>,
     /// File ▸ Restore Library from Backup… (web only; keeps the current library).
-    pub restore_library: Option<HostAction>,
+    pub restore_library: Option<RestoreLibrary>,
     /// The system appearance for Appearance Mode ▸ Auto, ahead of egui's own report.
     pub system_theme: Option<SystemThemeFn>,
 }

@@ -11,9 +11,7 @@
 //! a row and ✕ in the activity stack (issue #345); the whole import is one undo step.
 
 use egui::{Color32, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
-use lightcraft_engine::import::{
-    ImportCandidate, ImportUprightMode, ImportWarning, ImportWarningCode, ScanInput, ScanOutput, ScanProgress, scan_with,
-};
+use lightcraft_engine::import::{ImportCandidate, ImportUprightMode, ImportWarning, ImportWarningCode, ScanProgress};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -100,12 +98,12 @@ pub struct ImportDialog {
     /// (imported as a new photo, the old record deleted) or "" (leave them) — the `onDeleted` param.
     pub on_deleted: String,
     /// The scan's folder walk stopped at a depth or entry limit: there may be more photos than the
-    /// review lists ([`ScanOutput::truncated`]; `scanLimited` in the `library.importPreview` reply).
+    /// review lists ([`lightcraft_engine::import::ScanOutput::truncated`]; `scanLimited` in the `library.importPreview` reply).
     pub scan_limited: bool,
-    /// Folders the scan couldn't list ([`ScanOutput::unreadable`]).
+    /// Folders the scan couldn't list ([`lightcraft_engine::import::ScanOutput::unreadable`]).
     pub unreadable: usize,
     /// Files in the scanned folders that are not a supported photo type, XMP sidecars not counted
-    /// ([`ScanOutput::unsupported`]).
+    /// ([`lightcraft_engine::import::ScanOutput::unsupported`]).
     pub unsupported: usize,
     /// The candidate clicked last: where a Shift-click range starts ([`ImportDialog::click`]).
     #[serde(skip)]

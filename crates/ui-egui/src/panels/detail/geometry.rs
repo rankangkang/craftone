@@ -247,19 +247,7 @@ pub(crate) fn texture_side(ctx: &egui::Context) -> usize {
     ctx.input(|i| i.max_texture_side)
 }
 
-/// The photo's own pixels as it is shown: its size after the crop and the user's rotation (what
-/// 100 % zoom and the render size limit are measured against), at least 1 × 1.
-pub(crate) fn output_px(frame: &Frame) -> [usize; 2] {
-    let (w, h) = frame.native_size();
-    let px = |v: f64| if v.is_finite() { v.round().clamp(1.0, 1e9) as usize } else { 1 };
-    [px(w), px(h)]
-}
-
-/// Render dimensions at a rounded long edge, preserving the frame's aspect to rounding.
-pub(crate) fn render_size(edge: usize, aspect: f32) -> (usize, usize) {
-    let short = |a: f32| ((edge as f32 / a).round() as usize).max(1);
-    if aspect >= 1.0 { (edge, short(aspect)) } else { (short(1.0 / aspect), edge) }
-}
+pub(crate) use lightcraft_workspace_runtime::render::{output_px, render_size};
 
 /// The camera's focus point of `photo` in the displayed frame (its crop, rotation and flips), as the
 /// normalized box over the drawn image: `None` when the photo has none or it is cropped away.

@@ -3,9 +3,8 @@ use crate::{
     LightcraftApp,
     i18n::{tr, tr_format},
 };
-use lightcraft_engine::library::archive::{Archive, restore};
+use lightcraft_workspace_runtime::host::CopyPlan;
 use serde_json::{Value, json};
-use std::path::Path;
 
 pub(super) fn start(app: &mut LightcraftApp, cmd: &str) -> Result<Value, String> {
     if cmd != "file.restoreLibrary" && !super::desktop_library(app) {
@@ -55,23 +54,35 @@ pub(crate) fn chosen(app: &mut LightcraftApp, context: &Value, paths: &[String])
     } else {
         "Archiving library"
     };
-    let archive = if restoring {
-        None
+    let plan = CopyPlan::prepare(&mut app.session, command, source, folder)?;
+    let action = if restoring {
+        Action::Restore
+    } else if backup {
+        Action::Backup
     } else {
-        app.session.end_interaction().map_err(|e| e.to_string())?;
-        Some(Archive::capture(&app.session).map_err(|e| e.to_string())?)
+        Action::Archive
     };
-    let work = move |task| match (archive, source) {
-        (Some(plan), _) if backup => plan.backup(Path::new(&folder), &task),
-        (Some(plan), _) => plan.run(Path::new(&folder), &task),
-        (_, Some(dir)) => restore(Path::new(&dir), Path::new(&folder), &task),
-        _ => Err(std::io::Error::other("No library was selected")),
-    };
-    crate::tasks::spawn_tracked(app, label, "archive", Default::default(), work, move |app, ctx, result| match result {
-        Ok(report) if restoring => {
+    crate::tasks::submit(app, label, crate::tasks::Work::Copy(plan), crate::tasks::Presentation { copy: Some(action), ..Default::default() })?;
+    Ok(json!({"started":true}))
+}
+pub(crate) enum Action {
+    Archive,
+    Backup,
+    Restore,
+}
+pub(crate) fn present(
+    app: &mut LightcraftApp,
+    ctx: &egui::Context,
+    result: std::io::Result<lightcraft_engine::library::archive::ArchiveReport>,
+    action: Option<Action>,
+) {
+    match result {
+        Ok(report) if matches!(action, Some(Action::Restore)) => {
             app.toast(ctx, tr_format!("Restored a new library at {path}. Originals remain at their saved paths.", path = report.path.display()))
         }
-        Ok(report) if backup => app.toast(ctx, tr_format!("Library backup saved to {path}. Originals are excluded.", path = report.path.display())),
+        Ok(report) if matches!(action, Some(Action::Backup)) => {
+            app.toast(ctx, tr_format!("Library backup saved to {path}. Originals are excluded.", path = report.path.display()))
+        }
         Ok(report) => app.toast(
             ctx,
             tr_format!(
@@ -83,6 +94,5 @@ pub(crate) fn chosen(app: &mut LightcraftApp, context: &Value, paths: &[String])
             ),
         ),
         Err(e) => app.toast_error(ctx, e.to_string()),
-    })?;
-    Ok(json!({"started":true}))
+    }
 }
