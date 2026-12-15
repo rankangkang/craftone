@@ -120,23 +120,23 @@ macro_rules! language_table {
 // catalog (`locales/<code>.json`).
 language_table! {
     En, "en";
-    ZhHans, "zh-hans", "简体中文", "Hans", include_str!("../locales/zh-hans.json");
-    ZhHant, "zh-hant", "繁體中文（台灣）", "Hant", include_str!("../locales/zh-hant.json");
-    Ja, "ja", "日本語", "Jpan", include_str!("../locales/ja.json");
-    PtBr, "pt-br", "Português (Brasil)", "Latn", include_str!("../locales/pt-br.json");
-    Es, "es", "Español", "Latn", include_str!("../locales/es.json");
-    De, "de", "Deutsch", "Latn", include_str!("../locales/de.json");
-    Ru, "ru", "Русский", "Cyrl", include_str!("../locales/ru.json");
-    Fr, "fr", "Français", "Latn", include_str!("../locales/fr.json");
-    Uk, "uk", "Українська", "Cyrl", include_str!("../locales/uk.json");
-    Pl, "pl", "Polski", "Latn", include_str!("../locales/pl.json");
-    Cs, "cs", "Čeština", "Latn", include_str!("../locales/cs.json");
-    It, "it", "Italiano", "Latn", include_str!("../locales/it.json");
-    Ka, "ka", "ქართული", "Geor", include_str!("../locales/ka.json");
-    Sv, "sv", "Svenska", "Latn", include_str!("../locales/sv.json");
-    Fi, "fi", "Suomi", "Latn", include_str!("../locales/fi.json");
-    Id, "id", "Bahasa Indonesia", "Latn", include_str!("../locales/id.json");
-    Vi, "vi", "Tiếng Việt", "Latn", include_str!("../locales/vi.json");
+    ZhHans, "zh-hans", "简体中文", "Hans", include_str!(concat!(env!("OUT_DIR"), "/zh-hans.json"));
+    ZhHant, "zh-hant", "繁體中文（台灣）", "Hant", include_str!(concat!(env!("OUT_DIR"), "/zh-hant.json"));
+    Ja, "ja", "日本語", "Jpan", include_str!(concat!(env!("OUT_DIR"), "/ja.json"));
+    PtBr, "pt-br", "Português (Brasil)", "Latn", include_str!(concat!(env!("OUT_DIR"), "/pt-br.json"));
+    Es, "es", "Español", "Latn", include_str!(concat!(env!("OUT_DIR"), "/es.json"));
+    De, "de", "Deutsch", "Latn", include_str!(concat!(env!("OUT_DIR"), "/de.json"));
+    Ru, "ru", "Русский", "Cyrl", include_str!(concat!(env!("OUT_DIR"), "/ru.json"));
+    Fr, "fr", "Français", "Latn", include_str!(concat!(env!("OUT_DIR"), "/fr.json"));
+    Uk, "uk", "Українська", "Cyrl", include_str!(concat!(env!("OUT_DIR"), "/uk.json"));
+    Pl, "pl", "Polski", "Latn", include_str!(concat!(env!("OUT_DIR"), "/pl.json"));
+    Cs, "cs", "Čeština", "Latn", include_str!(concat!(env!("OUT_DIR"), "/cs.json"));
+    It, "it", "Italiano", "Latn", include_str!(concat!(env!("OUT_DIR"), "/it.json"));
+    Ka, "ka", "ქართული", "Geor", include_str!(concat!(env!("OUT_DIR"), "/ka.json"));
+    Sv, "sv", "Svenska", "Latn", include_str!(concat!(env!("OUT_DIR"), "/sv.json"));
+    Fi, "fi", "Suomi", "Latn", include_str!(concat!(env!("OUT_DIR"), "/fi.json"));
+    Id, "id", "Bahasa Indonesia", "Latn", include_str!(concat!(env!("OUT_DIR"), "/id.json"));
+    Vi, "vi", "Tiếng Việt", "Latn", include_str!(concat!(env!("OUT_DIR"), "/vi.json"));
 }
 
 impl Locale {

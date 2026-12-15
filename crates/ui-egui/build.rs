@@ -22,12 +22,17 @@ use std::{
     path::PathBuf,
 };
 
+#[path = "workspace-locales/catalogs.rs"]
+mod catalogs;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     // The directory itself, so a catalog added or removed reruns this script.
     println!("cargo:rerun-if-changed=locales");
     let out = PathBuf::from(env::var("OUT_DIR")?);
-    fs::write(out.join("tr-formats.rs"), generate()?)?;
+    println!("cargo:rerun-if-changed=workspace-locales");
+    catalogs::prepare(&out)?;
+    fs::write(out.join("tr-formats.rs"), generate(&out)?)?;
     let (json, people) = credits::load();
     fs::write(out.join("credits.rs"), credits::generate(&json, &people))?;
     Ok(())
@@ -52,7 +57,7 @@ fn capitalize(part: &str) -> String {
     }
 }
 
-fn generate() -> Result<String, Box<dyn std::error::Error>> {
+fn generate(out: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
     let mut catalogs: Vec<(String, String, BTreeMap<String, String>)> = Vec::new();
     for entry in fs::read_dir("locales")? {
         let path = entry?.path();
@@ -62,7 +67,7 @@ fn generate() -> Result<String, Box<dyn std::error::Error>> {
         println!("cargo:rerun-if-changed=locales/{name}");
         let variant = variant_for(code)?;
         let mut messages: BTreeMap<String, String> =
-            serde_json::from_str(&fs::read_to_string(&path)?).map_err(|error| format!("locales/{name}: {error}"))?;
+            serde_json::from_str(&fs::read_to_string(out.join(&name))?).map_err(|error| format!("locales/{name}: {error}"))?;
         messages.retain(|_, translated| !translated.is_empty());
         catalogs.push((code.to_string(), variant, messages));
     }

@@ -77,7 +77,9 @@ fn every_language_has_a_name_a_script_and_its_own_code() {
 fn catalogs_load() {
     let files = catalog_files();
     assert_eq!(files.len(), 2 * (Locale::ALL.len() - 1), "a plain and a formats catalog per translation");
-    for path in files {
+    let additions = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("workspace-locales");
+    let overlays = std::fs::read_dir(additions).unwrap().map(|entry| entry.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "json"));
+    for path in files.into_iter().chain(overlays) {
         let repeated = repeated_keys(&path);
         assert_eq!(repeated, Ok(Vec::new()), "{}", path.display());
     }
@@ -1434,7 +1436,7 @@ fn whats_new_lines() -> Vec<&'static str> {
 /// `locales/<code>-formats.json` (the catalog `build.rs` compiles into `tr_format!`), without
 /// empty translations.
 fn formats_catalog(code: &str) -> BTreeMap<String, String> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("locales/{code}-formats.json"));
+    let path = std::path::Path::new(env!("OUT_DIR")).join(format!("{code}-formats.json"));
     let mut messages: BTreeMap<String, String> =
         std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     messages.retain(|_, text| !text.is_empty());
