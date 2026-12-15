@@ -60,7 +60,7 @@ app.language.ukrainian	Українська	UI command (panel, shortcut or autom
 app.language.vietnamese	Tiếng Việt	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
 app.memoryBudget	Memory Budget	Engine command (panel or automation)	Engine command (panel or automation)		Registered			Engine	—	crates/engine/src/cmd/query.rs
 app.newLibrary	New Library…	File	File		Registered / menu model	crates/ui-egui/src/tests/switch_library.rs::switching_libraries_restarts_the_brief_info_overlay		UI	File	crates/ui-egui/src/menus/ui_commands.rs
-app.openLibrary	Open Library…	File / File/Open Recent Library	File / File/Open Recent Library	Cmd+O	Registered / menu model	crates/ui-egui/src/tests/move_folder.rs::move_folder_to_waits_for_open_library_to_finish	Cmd+O	UI	File	crates/ui-egui/src/menus/ui_commands.rs
+app.openLibrary	Open Library…	File / File/Open Recent Library	File / File/Open Recent Library · workspace/reset_library	Cmd+O	Registered / menu model	crates/ui-egui/src/tests/move_folder.rs::move_folder_to_waits_for_open_library_to_finish	Cmd+O	UI	File	crates/ui-egui/src/menus/ui_commands.rs
 app.openLogFolder	Open Log Folder	Help	Help		Registered / menu model			UI	Help	crates/ui-egui/src/menus/ui_commands.rs
 app.openSamModelFolder	Show in File Manager	dialogs/sam_model	dialogs/sam_model		Registered	crates/ui-egui/src/tests/sam_setup.rs::folder_opener_failure_can_be_retried_without_dismissing_setup		UI	—	crates/ui-egui/src/menus/ui_commands.rs
 app.print	Print to PDF	dialogs/confirm	dialogs/confirm		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
@@ -88,9 +88,9 @@ brush.smaller	Decrease Brush Size	Window/Tools	Window/Tools	[	Registered / menu 
 cameraStyles.list	List Camera Styles	Added	Automation / Develop > Profiles			crates/engine/src/tests/library.rs::camera_style_changes_render_but_not_the_users_sliders_and_survives_reopen		Engine	—	crates/engine/src/cmd/query.rs
 catalog.query	Query Photos	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/organize.rs::virtual_copies_are_independent_and_persist		Engine read-only	—	crates/engine/src/cmd/query.rs
 catalog.stats	Catalog Statistics	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests.rs::demo_library_loads		Engine read-only	—	crates/engine/src/cmd/query.rs
-compare.makeSelect	Make Candidate the Select	View	View		Registered / menu model			UI	View	crates/ui-egui/src/menus/ui_commands.rs
-compare.set	Show in Compare	panels/detail	panels/detail		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
-compare.swap	Swap Compare Photos	View	View		Registered / menu model			UI	View	crates/ui-egui/src/menus/ui_commands.rs
+compare.makeSelect	Make Candidate the Select	View	View · workspace-ui/compare + workspace-runtime/review		Registered / menu model			UI	View	crates/ui-egui/src/menus/ui_commands.rs
+compare.set	Show in Compare	panels/detail	panels/detail · workspace-ui/compare + workspace-runtime/review		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
+compare.swap	Swap Compare Photos	View	View · workspace-ui/compare + workspace-runtime/review		Registered / menu model			UI	View	crates/ui-egui/src/menus/ui_commands.rs
 crop.aspect	Crop Aspect	panels/right	panels/right		Registered	crates/engine/src/tests.rs::masks_crop_and_render		Engine	—	crates/engine/src/cmd/develop.rs
 crop.autoStraighten	Auto Straighten	Engine command (panel or automation)	Engine command (panel or automation)		Registered			Engine	—	crates/engine/src/cmd/develop.rs
 crop.drag	Drag Crop Handle	panels/detail	panels/detail		Registered	crates/engine/src/tests.rs::crop_drag_rejects_non_numeric_points		Engine	—	crates/engine/src/cmd/develop.rs
@@ -279,13 +279,13 @@ library.autoImportScan	Auto Import Now	Engine command (panel or automation)	Engi
 library.browse	Browse Folder	panels/grid, panels/left	panels/grid, panels/left		Registered	crates/engine/src/tests/forget_local.rs::upgraded_catalogs_forget_nothing_at_first		Engine	—	crates/engine/src/cmd/browse.rs
 library.buildPreviews	Build Previews	File/Previews	File/Previews		Registered / menu model	crates/engine/src/tests/task_queue.rs::the_line_is_bounded		Engine	—	crates/engine/src/cmd/previews.rs
 library.cancelPreviews	Cancel Preview Build	File/Previews	File/Previews		Registered / menu model			Engine	—	crates/engine/src/cmd/previews.rs
-library.clearFilter	Clear Filters	View	View		Registered / menu model / exercised in desktop	crates/engine/src/tests.rs::filters_and_delete_restore		Engine	View	crates/engine/src/cmd/library/specs.rs
+library.clearFilter	Clear Filters	View	View · workspace-runtime/review + workspace-ui quick filters		Registered / menu model / exercised in desktop	crates/engine/src/tests.rs::filters_and_delete_restore		Engine	View	crates/engine/src/cmd/library/specs.rs
 library.clearPreviews	Discard Preview Cache	File/Previews	File/Previews		Registered / menu model	crates/engine/src/tests/library.rs::thumbnails_come_from_the_disk_cache_after_restart		Engine	File	crates/engine/src/cmd/library/specs.rs
 library.compact	Optimize Library	File	File		Registered / menu model	crates/engine/src/tests/library.rs::new_library_without_seed_is_empty_and_compacts		Engine	File	crates/engine/src/cmd/library/specs.rs
 library.devices	Cameras and Cards	Engine command (panel or automation)	Engine command (panel or automation)		Registered			Engine read-only	—	crates/engine/src/cmd/library/specs.rs
-library.down	Photo Below	Engine command (panel or automation)	Engine command (panel or automation)	Down	Registered	crates/engine/src/tests/spots.rs::up_and_down_move_by_rows_and_stop_at_the_ends	Down	Engine	—	crates/engine/src/cmd/library/specs.rs
+library.down	Photo Below	Engine command (panel or automation)	Engine command (panel or automation) · workspace-ui/grid + workspace-runtime/photos	Down	Registered	crates/engine/src/tests/spots.rs::up_and_down_move_by_rows_and_stop_at_the_ends	Down	Engine	—	crates/engine/src/cmd/library/specs.rs
 library.emptyRecentlyDeleted	Empty Recently Deleted	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/import.rs::empty_recently_deleted_removes_only_trashed_photos		Engine	Photo	crates/engine/src/cmd/library/specs.rs
-library.filter	Filter	dialogs/confirm, panels/chips, panels/detail, panels/filterbar, panels/keyword_list, panels/keywording, panels/left, panels/person, panels/topbar	dialogs/confirm, panels/chips, panels/detail, panels/filterbar, panels/keyword_list, panels/keywording, panels/left, panels/person, panels/topbar		Registered / exercised in desktop	crates/engine/src/tests.rs::filters_and_delete_restore		Engine	—	crates/engine/src/cmd/library/specs.rs
+library.filter	Filter	dialogs/confirm, panels/chips, panels/detail, panels/filterbar, panels/keyword_list, panels/keywording, panels/left, panels/person, panels/topbar	dialogs/confirm, panels/chips, panels/detail, panels/filterbar, panels/keyword_list, panels/keywording, panels/left, panels/person, panels/topbar · workspace-runtime/review + workspace-ui quick filters		Registered / exercised in desktop	crates/engine/src/tests.rs::filters_and_delete_restore		Engine	—	crates/engine/src/cmd/library/specs.rs
 library.findMissing	Find Missing Photos	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/import.rs::find_missing_plan_is_rechecked_when_applied		Engine	—	crates/engine/src/cmd/missing.rs
 library.findSimilar	Find Similar Photos	Photo	Photo		Registered / menu model	crates/engine/src/tests.rs::find_similar_filters_to_look_alikes		Engine	Photo	crates/engine/src/cmd/cull.rs
 library.folders	Library Folders	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/folders.rs::the_folders_command_lists_where_the_photos_were_imported_from		Engine	—	crates/engine/src/cmd/library/specs.rs
@@ -299,19 +299,19 @@ library.info	Library Info	Engine command (panel or automation)	Engine command (p
 library.inspectLightroom	Inspect Lightroom Catalog	Engine command (panel or automation)	Engine command (panel or automation)		Registered			Engine	—	crates/engine/src/cmd/library/specs.rs
 library.memory	Memory Usage	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests.rs::memory_report_counts_decoded_sources_and_renders		Engine read-only	—	crates/engine/src/cmd/query.rs
 library.missing	Missing Photos	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/import.rs::find_missing_planned_on_a_worker_matches_the_command		Engine	—	crates/engine/src/cmd/missing.rs
-library.next	Next Photo	panels/compare	panels/compare	Right	Registered / exercised in desktop	crates/engine/src/tests/spots.rs::spots_select_move_edit_refresh_and_delete	Right	Engine	—	crates/engine/src/cmd/library/specs.rs
+library.next	Next Photo	panels/compare	panels/compare · workspace-ui/grid + workspace-runtime/photos	Right	Registered / exercised in desktop	crates/engine/src/tests/spots.rs::spots_select_move_edit_refresh_and_delete	Right	Engine	—	crates/engine/src/cmd/library/specs.rs
 library.preferences	Library Preferences	dialogs/settings	dialogs/settings		Registered	crates/engine/src/tests/prefs.rs::preferences_persist_with_the_library		Engine	—	crates/engine/src/cmd/prefs.rs
 library.previewProgress	Preview Build Progress	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests.rs::build_previews_fills_the_cache		Engine read-only	—	crates/engine/src/cmd/previews.rs
-library.previous	Previous Photo	Engine command (panel or automation)	Engine command (panel or automation)	Left	Registered		Left	Engine	—	crates/engine/src/cmd/library/specs.rs
+library.previous	Previous Photo	Engine command (panel or automation)	Engine command (panel or automation) · workspace-ui/grid + workspace-runtime/photos	Left	Registered		Left	Engine	—	crates/engine/src/cmd/library/specs.rs
 library.recheckPreviewOnly	Recheck Preview-Only Raws	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/recheck.rs::virtual_copies_follow_their_photo		Engine	—	crates/engine/src/cmd/recheck.rs
 library.refresh	Refresh View	View/Sort	View/Sort		Registered / menu model	crates/engine/src/tests/view_follow.rs::relative_clock_source_total_expires_before_or_after_visible_refresh		Engine	View > Sort	crates/engine/src/cmd/library/specs.rs
 library.refreshLensProfiles	Look Up Lens Profiles Again	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/lens_refresh.rs::photos_get_their_profile_when_the_database_arrives		Engine	—	crates/engine/src/cmd/lens_refresh.rs
 library.removeFolder	Remove Folder from Library	dialogs/confirm	dialogs/confirm		Registered	crates/engine/src/tests/folders.rs::a_path_that_names_no_folder_removes_nothing		Engine	—	crates/engine/src/cmd/library/specs.rs
 library.retrySidecars	Write Waiting XMP Sidecars	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/xmp.rs::a_failed_auto_write_waits_and_is_written_on_retry		Engine	—	crates/engine/src/cmd/xmp.rs
-library.select	Select Photos	dialogs/confirm, dialogs/import, panels/bursts, panels/compare, panels/detail, panels/grid, panels/person, panels/presets, panels/slideshow, panels/unnamed, shortcuts	dialogs/confirm, dialogs/import, panels/bursts, panels/compare, panels/detail, panels/grid, panels/person, panels/presets, panels/slideshow, panels/unnamed, shortcuts		Registered / exercised in desktop	crates/engine/src/tests.rs::stacks_move_and_split		Engine	—	crates/engine/src/cmd/library/specs.rs
-library.selectAll	Select All	Edit	Edit	Cmd+A	Registered / menu model	crates/engine/src/tests.rs::albums_crud	Cmd+A	Engine	Edit	crates/engine/src/cmd/library/specs.rs
+library.select	Select Photos	dialogs/confirm, dialogs/import, panels/bursts, panels/compare, panels/detail, panels/grid, panels/person, panels/presets, panels/slideshow, panels/unnamed, shortcuts	dialogs/confirm, dialogs/import, panels/bursts, panels/compare, panels/detail, panels/grid, panels/person, panels/presets, panels/slideshow, panels/unnamed, shortcuts · workspace-ui/sheet + workspace-runtime/photos		Registered / exercised in desktop	crates/engine/src/tests.rs::stacks_move_and_split		Engine	—	crates/engine/src/cmd/library/specs.rs
+library.selectAll	Select All	Edit	Edit · workspace-runtime/photos	Cmd+A	Registered / menu model	crates/engine/src/tests.rs::albums_crud	Cmd+A	Engine	Edit	crates/engine/src/cmd/library/specs.rs
 library.selectBy	Select by Flag, Rating or Label	Edit/Select by	Edit/Select by		Registered / menu model	crates/engine/src/tests.rs::presets_versions_history_and_select_by		Engine	—	crates/engine/src/cmd/library/specs.rs
-library.selectNone	Deselect All	Edit	Edit	Cmd+Shift+A	Registered / menu model		Cmd+Shift+A	Engine	Edit	crates/engine/src/cmd/library/specs.rs
+library.selectNone	Deselect All	Edit	Edit · Engine retains the active photo on deselect, empty results use library.select []	Cmd+Shift+A	Registered / menu model	crates/ui-egui/src/menus/menubar/in_window_title_flow_tests.rs	Cmd+Shift+A	Engine	Edit	crates/engine/src/cmd/library/specs.rs
 library.selectOnlyActive	Select Only Active Photo	Edit	Edit	Cmd+Shift+D	Registered / menu model	crates/ui-egui/src/shortcuts/tests.rs::select_only_active_without_active_photo_does_not_change_selection	Cmd+Shift+D	UI	Edit	crates/ui-egui/src/menus/ui_commands.rs
 library.shuffle	Reshuffle	View/Sort	View/Sort		Registered / menu model	crates/engine/src/tests/libops.rs::random_sort_rejects_bad_params		Engine	View > Sort	crates/engine/src/cmd/library/specs.rs
 library.smartPreviews	Build Smart Previews	File/Previews	File/Previews		Registered / menu model	crates/engine/src/tests/import.rs::smart_previews_folder_is_chosen_per_library		Engine	—	crates/engine/src/cmd/previews.rs
@@ -320,8 +320,8 @@ library.sort	Sort	View/Sort	View/Sort		Registered / menu model / exercised in de
 library.source	Show Source	dialogs/confirm, dialogs/import, panels/left	dialogs/confirm, dialogs/import, panels/left		Registered	crates/engine/src/tests.rs::albums_crud		Engine	—	crates/engine/src/cmd/library/specs.rs
 library.state	Library State	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/spots.rs::spots_select_move_edit_refresh_and_delete		Engine read-only	—	crates/engine/src/cmd/query.rs
 library.toggleAutoWriteXmp	Automatically Write Changes into XMP	File	File		Registered / menu model	crates/engine/src/tests/xmp.rs::auto_write_and_naming_preference		Engine	File	crates/engine/src/cmd/xmp.rs
-library.toggleFilters	Enable Filters	View	View	Cmd+L	Registered / menu model	crates/engine/src/tests/shelved_folder.rs::a_folder_in_the_filter_put_aside_follows_a_move	Cmd+L	Engine	View	crates/engine/src/cmd/library/specs.rs
-library.up	Photo Above	Engine command (panel or automation)	Engine command (panel or automation)	Up	Registered	crates/engine/src/tests/spots.rs::up_and_down_move_by_rows_and_stop_at_the_ends	Up	Engine	—	crates/engine/src/cmd/library/specs.rs
+library.toggleFilters	Enable Filters	View	View · workspace-runtime/review + workspace-ui quick filters	Cmd+L	Registered / menu model	crates/engine/src/tests/shelved_folder.rs::a_folder_in_the_filter_put_aside_follows_a_move	Cmd+L	Engine	View	crates/engine/src/cmd/library/specs.rs
+library.up	Photo Above	Engine command (panel or automation)	Engine command (panel or automation) · workspace-ui/grid + workspace-runtime/photos	Up	Registered	crates/engine/src/tests/spots.rs::up_and_down_move_by_rows_and_stop_at_the_ends	Up	Engine	—	crates/engine/src/cmd/library/specs.rs
 library.xmpPreferences	XMP Sidecar Preferences	dialogs/settings	dialogs/settings		Registered	crates/engine/src/tests/xmp.rs::auto_write_and_naming_preference		Engine	—	crates/engine/src/cmd/xmp.rs
 local.addRoot	Add Folder to Local	panels/left	panels/left		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
 local.hide	Remove from Local	panels/left	panels/left		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
@@ -397,25 +397,25 @@ photo.allMetadata	All Metadata	Engine command (panel or automation)	Engine comma
 photo.analyze	Assisted Culling	dialogs/confirm	dialogs/confirm		Registered	crates/engine/src/tests/import.rs::assisted_culling_ignores_repeated_ids		Engine	—	crates/engine/src/cmd/cull.rs
 photo.autoPair	Find RAW and JPEG Pairs	Added	Photo > RAW and JPEG / Info			crates/engine/src/cmd/pairs.rs::automatic_pair_preview_finds_a_peer_outside_selection_without_changing_it		Engine	Photo > RAW and JPEG	crates/engine/src/cmd/organize.rs
 photo.autoTagTracklog	Auto-Tag Photos from Tracklog	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/libops.rs::tracklog_auto_tag		Engine	—	crates/engine/src/cmd/manage.rs
-photo.clearLabel	Clear Color Label	Photo/Set Color Label	Photo/Set Color Label		Registered / menu model	crates/engine/src/cmd/library/tests_clear_label.rs::it_does_what_photo_label_none_does		Engine	Photo > Set Color Label	crates/engine/src/cmd/library/specs.rs
+photo.clearLabel	Clear Color Label	Photo/Set Color Label	Photo/Set Color Label · workspace-ui/decisions + workspace-runtime/photos		Registered / menu model	crates/engine/src/cmd/library/tests_clear_label.rs::it_does_what_photo_label_none_does		Engine	Photo > Set Color Label	crates/engine/src/cmd/library/specs.rs
 photo.convertToDng	Convert to DNG	Photo	Photo		Registered / menu model	crates/engine/src/tests/xmp.rs::convert_to_dng_is_verified_and_atomic		Engine	Photo	crates/engine/src/cmd/convert.rs
 photo.copyMetadata	Copy Metadata	Photo/Metadata	Photo/Metadata	Cmd+Alt+Shift+C	Registered / menu model	crates/engine/src/tests.rs::paste_from_previous_and_copy_paste_metadata	Cmd+Alt+Shift+C	Engine	Photo > Metadata	crates/engine/src/cmd/library/specs.rs
-photo.cycleFlag	Cycle Flag	Photo/Set Flag	Photo/Set Flag	`	Registered / menu model	crates/engine/src/cmd/library/tests_flag_cycle.rs::cycle_steps_unflagged_pick_reject_and_wraps	`	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
-photo.decreaseFlag	Decrease Flag Status	Photo/Set Flag	Photo/Set Flag	Cmd+Down	Registered / menu model	crates/engine/src/cmd/library/tests_flag_cycle.rs::increase_and_decrease_clamp_without_wrapping	Cmd+Down	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
-photo.decreaseRating	Decrease Rating	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/cmd/library/tests_rated_out.rs::a_star_taken_off_goes_on_to_the_next_photo		Engine	—	crates/engine/src/cmd/library/specs.rs
+photo.cycleFlag	Cycle Flag	Photo/Set Flag	Photo/Set Flag · workspace/actions + Engine	`	Registered / menu model	crates/engine/src/cmd/library/tests_flag_cycle.rs::cycle_steps_unflagged_pick_reject_and_wraps	`	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
+photo.decreaseFlag	Decrease Flag Status	Photo/Set Flag	Photo/Set Flag · workspace/actions + Engine	Cmd+Down	Registered / menu model	crates/engine/src/cmd/library/tests_flag_cycle.rs::increase_and_decrease_clamp_without_wrapping	Cmd+Down	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
+photo.decreaseRating	Decrease Rating	Engine command (panel or automation)	Engine command (panel or automation) · workspace/actions + Engine		Registered	crates/engine/src/cmd/library/tests_rated_out.rs::a_star_taken_off_goes_on_to_the_next_photo		Engine	—	crates/engine/src/cmd/library/specs.rs
 photo.delete	Delete Photo	Photo	Photo	Delete	Registered / menu model	crates/engine/src/tests.rs::filters_and_delete_restore	Delete	Engine	Photo	crates/engine/src/cmd/library/specs.rs
 photo.deletePermanently	Delete Permanently	panels/grid	panels/grid		Registered	crates/engine/src/tests.rs::malformed_photo_targets_are_refused_not_widened		Engine	Photo	crates/engine/src/cmd/library/specs.rs
 photo.duplicate	Duplicate	Photo	Photo		Registered / menu model	crates/engine/src/tests/sync.rs::renamed_duplicates_are_each_relinked		Engine	Photo	crates/engine/src/cmd/convert.rs
 photo.editExternal	Edit Copy for External Editor	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/xmp.rs::external_edit_copy_is_stacked		Engine	—	crates/engine/src/cmd/convert.rs
 photo.editInExternal	Edit in Other Editor	Photo/Edit In	Photo/Edit In	Cmd+Alt+E	Registered / menu model		Cmd+Alt+E	UI	Photo > Edit In	crates/ui-egui/src/menus/ui_commands.rs
 photo.editInPhotoCraft	Edit in PhotoCraft	Photo/Edit In	Photo/Edit In	Cmd+Shift+E	Registered / menu model		Cmd+Shift+E	UI	Photo > Edit In	crates/ui-egui/src/menus/ui_commands.rs
-photo.flag	Set Flag	Photo/Set Flag	Photo/Set Flag		Registered / menu model / exercised in desktop	crates/engine/src/tests.rs::rating_flag_undo_redo		Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
+photo.flag	Set Flag	Photo/Set Flag	Photo/Set Flag · workspace-ui/decisions + workspace-runtime/photos		Registered / menu model / exercised in desktop	crates/engine/src/tests.rs::rating_flag_undo_redo		Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
 photo.flipHorizontal	Flip Horizontal	Photo	Photo		Registered / menu model			Engine	Photo	crates/engine/src/cmd/library/specs.rs
 photo.flipVertical	Flip Vertical	Photo	Photo		Registered / menu model			Engine	Photo	crates/engine/src/cmd/library/specs.rs
-photo.increaseFlag	Increase Flag Status	Photo/Set Flag	Photo/Set Flag	Cmd+Up	Registered / menu model	crates/engine/src/cmd/library/tests_flag_cycle.rs::increase_and_decrease_clamp_without_wrapping	Cmd+Up	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
-photo.increaseRating	Increase Rating	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/cmd/library/tests_relative_ratings.rs::relative_ratings_clamp_each_photo_and_form_one_history_step		Engine	—	crates/engine/src/cmd/library/specs.rs
+photo.increaseFlag	Increase Flag Status	Photo/Set Flag	Photo/Set Flag · workspace/actions + Engine	Cmd+Up	Registered / menu model	crates/engine/src/cmd/library/tests_flag_cycle.rs::increase_and_decrease_clamp_without_wrapping	Cmd+Up	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
+photo.increaseRating	Increase Rating	Engine command (panel or automation)	Engine command (panel or automation) · workspace/actions + Engine		Registered	crates/engine/src/cmd/library/tests_relative_ratings.rs::relative_ratings_clamp_each_photo_and_form_one_history_step		Engine	—	crates/engine/src/cmd/library/specs.rs
 photo.inspect	Inspect Photo	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/organize.rs::stacks_group_collapse_and_replay		Engine read-only	—	crates/engine/src/cmd/query.rs
-photo.label	Set Color Label	Photo/Set Color Label	Photo/Set Color Label		Registered / menu model / exercised in desktop	crates/engine/src/tests/library.rs::filter_any_of_several_labels		Engine	Photo > Set Color Label	crates/engine/src/cmd/library/specs.rs
+photo.label	Set Color Label	Photo/Set Color Label	Photo/Set Color Label · workspace-ui/decisions + workspace-runtime/photos		Registered / menu model / exercised in desktop	crates/engine/src/tests/library.rs::filter_any_of_several_labels		Engine	Photo > Set Color Label	crates/engine/src/cmd/library/specs.rs
 photo.locate	Locate Missing File…	panels/grid	panels/grid		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
 photo.moveToBurst	Move to Burst	panels/bursts	panels/bursts		Registered	crates/engine/src/tests/bursts.rs::photos_move_between_bursts_into_new_ones_and_out		Engine	—	crates/engine/src/cmd/cull.rs
 photo.moveToFolder	Move to Folder	panels/grid, panels/left	panels/grid, panels/left		Registered	crates/ui-egui/src/tests/folder_drop.rs::dont_ask_again_is_kept_only_when_a_photo_moved		Engine	—	crates/engine/src/cmd/browse.rs
@@ -423,11 +423,11 @@ photo.openOriginalInExternal	Open Original in Other Editor (RAW, no copy)	Photo/
 photo.pairInfo	Check Paired Original	Added	Photo > RAW and JPEG			crates/ui-egui/src/menus/menubar/tests.rs::checking_an_unpaired_original_reports_the_result_without_editing_it		Engine	Photo > RAW and JPEG	crates/engine/src/cmd/pairs.rs
 photo.pairOriginals	Pair Selected Originals	Added	Photo > RAW and JPEG / Info			crates/engine/src/cmd/pairs.rs::manual_pairs_require_review_and_unpair_does_not_touch_either_edit		Engine	Photo > RAW and JPEG	crates/engine/src/cmd/pairs.rs
 photo.pasteMetadata	Paste Metadata	Photo/Metadata	Photo/Metadata	Cmd+Alt+Shift+V	Registered / menu model	crates/engine/src/tests.rs::paste_from_previous_and_copy_paste_metadata	Cmd+Alt+Shift+V	Engine	Photo > Metadata	crates/engine/src/cmd/library/specs.rs
-photo.pick	Flag as Pick	Engine command (panel or automation)	Engine command (panel or automation)	P	Registered	crates/engine/src/tests/xmp.rs::save_delete_library_reimport_restores_edits	P	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
-photo.rate	Set Rating	Photo/Set Rating	Photo/Set Rating		Registered / menu model / exercised in desktop	crates/engine/src/tests.rs::rating_flag_undo_redo		Engine	Photo > Set Rating	crates/engine/src/cmd/library/specs.rs
+photo.pick	Flag as Pick	Engine command (panel or automation)	Engine command (panel or automation) · workspace-ui/decisions + workspace-runtime/photos	P	Registered	crates/engine/src/tests/xmp.rs::save_delete_library_reimport_restores_edits	P	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
+photo.rate	Set Rating	Photo/Set Rating	Photo/Set Rating · workspace-ui/decisions + workspace/actions		Registered / menu model / exercised in desktop	crates/engine/src/tests.rs::rating_flag_undo_redo		Engine	Photo > Set Rating	crates/engine/src/cmd/library/specs.rs
 photo.readFocusPoints	Read Focus Points	Photo/Metadata	Photo/Metadata		Registered / menu model	crates/engine/src/tests/focus_scan.rs::changes_under_a_running_job_are_respected		Engine	Photo > Metadata	crates/engine/src/cmd/focus.rs
 photo.readMetadataFromFile	Read Metadata from File	Photo/Metadata	Photo/Metadata		Registered / menu model	crates/engine/src/tests/xmp.rs::saving_merges_into_another_apps_sidecar		Engine	Photo > Metadata	crates/engine/src/cmd/xmp.rs
-photo.reject	Flag as Reject	Engine command (panel or automation)	Engine command (panel or automation)	X	Registered		X	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
+photo.reject	Flag as Reject	Engine command (panel or automation)	Engine command (panel or automation) · workspace-ui/decisions + workspace-runtime/photos	X	Registered		X	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
 photo.relink	Locate Photo	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/recheck.rs::photo_changed_while_probing_is_skipped		Engine	—	crates/engine/src/cmd/missing.rs
 photo.reload	Reload from Disk	Photo	Photo		Registered / menu model	crates/engine/src/tests/xmp.rs::reload_picks_up_changed_files		Engine	Photo	crates/engine/src/cmd/convert.rs
 photo.removeRegion	Remove Face Box	panels/detail	panels/detail		Registered	crates/engine/src/tests/xmp.rs::removing_a_region_is_undoable_and_leaves_the_sidecar_alone		Engine	—	crates/engine/src/cmd/library/specs.rs
@@ -440,11 +440,11 @@ photo.rotateRight	Rotate Right	Photo	Photo	Cmd+]	Registered / menu model	crates/
 photo.saveMetadataToFile	Save Metadata to File	Photo/Metadata	Photo/Metadata	Cmd+S	Registered / menu model	crates/engine/src/tests/xmp.rs::demo_photos_have_no_sidecar	Cmd+S	Engine	Photo > Metadata	crates/engine/src/cmd/xmp.rs
 photo.setCaptureTime	Edit Capture Time	dialogs/confirm	dialogs/confirm		Registered	crates/engine/src/tests/library.rs::capture_time_shift_is_bounded		Engine	—	crates/engine/src/cmd/manage.rs
 photo.setMeta	Edit Info	panels/grid, panels/keyword_list, panels/keywording, panels/left, panels/right	panels/grid, panels/keyword_list, panels/keywording, panels/left, panels/right		Registered	crates/engine/src/tests/libops.rs::tracklog_auto_tag		Engine	—	crates/engine/src/cmd/library/specs.rs
-photo.setReference	Set as Reference Photo	dialogs/settings, panels/grid	dialogs/settings, panels/grid		Registered	crates/ui-egui/src/tests/switch_library.rs::reference_photo_ids_do_not_cross_library_boundaries		UI	—	crates/ui-egui/src/menus/ui_commands.rs
+photo.setReference	Set as Reference Photo	dialogs/settings, panels/grid	dialogs/settings, panels/grid · workspace-ui/compare + host pin		Registered	crates/ui-egui/src/tests/switch_library.rs::reference_photo_ids_do_not_cross_library_boundaries		UI	—	crates/ui-egui/src/menus/ui_commands.rs
 photo.setRegion	Resize Face Box	panels/detail	panels/detail		Registered	crates/engine/src/tests/xmp.rs::resizing_a_region_validates_clamps_undoes_and_leaves_the_sidecar_alone		Engine	—	crates/engine/src/cmd/library/specs.rs
 photo.smartPreview	Smart Preview Status	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/import.rs::smart_previews_folder_is_chosen_per_library		Engine read-only	—	crates/engine/src/cmd/previews.rs
 photo.tagFromTracklog	Auto-Tag from Tracklog…	Photo/Metadata	Photo/Metadata		Registered / menu model			UI	Photo > Metadata	crates/ui-egui/src/menus/ui_commands.rs
-photo.unflag	Unflag	Engine command (panel or automation)	Engine command (panel or automation)	U	Registered		U	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
+photo.unflag	Unflag	Engine command (panel or automation)	Engine command (panel or automation) · workspace-ui/decisions + workspace-runtime/photos	U	Registered		U	Engine	Photo > Set Flag	crates/engine/src/cmd/library/specs.rs
 photo.unpairOriginals	Unpair Selected Originals	Added	Photo > RAW and JPEG / Info			crates/engine/src/cmd/pairs.rs::manual_pairs_require_review_and_unpair_does_not_touch_either_edit		Engine	Photo > RAW and JPEG	crates/engine/src/cmd/pairs.rs
 photo.virtualCopy	Create Virtual Copy	Photo	Photo	Cmd+'	Registered / menu model	crates/engine/src/tests/recheck.rs::virtual_copies_follow_their_photo	Cmd+'	Engine	Photo	crates/engine/src/cmd/organize.rs
 pointColor.delete	Delete Point Color Sample	panels/edit	panels/edit		Registered	crates/engine/src/tests/color.rs::point_color_pick_and_adjust		Engine	—	crates/engine/src/cmd/color.rs
@@ -562,9 +562,9 @@ version.delete	Delete Version	panels/right	panels/right		Registered	crates/engin
 version.rename	Rename Version	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests.rs::presets_versions_history_and_select_by		Engine	—	crates/engine/src/cmd/develop.rs
 version.restore	Restore Version	panels/right	panels/right		Registered / exercised in desktop	crates/engine/src/tests.rs::versions_history_and_reset		Engine	—	crates/engine/src/cmd/develop.rs
 version.update	Update Version with Current Settings	panels/right	panels/right		Registered	crates/engine/src/tests.rs::presets_versions_history_and_select_by		Engine	—	crates/engine/src/cmd/develop.rs
-view.allPanels	Hide All Panels	Window	Window		Registered / menu model	crates/ui-egui/src/tests/panel_keys.rs::the_window_menu_lists_the_panel_commands_with_their_state		UI	Window	crates/ui-egui/src/menus/ui_commands.rs
+view.allPanels	Hide All Panels	Window	Window · workspace-ui/edges + layout		Registered / menu model	crates/ui-egui/src/tests/panel_keys.rs::the_window_menu_lists_the_panel_commands_with_their_state		UI	Window	crates/ui-egui/src/menus/ui_commands.rs
 view.appearance	Next Appearance Mode	View/Appearance	View/Appearance		Registered / menu model	crates/ui-egui/src/tests/appearance.rs::auto_follows_the_system_and_falls_back_to_dark		UI	—	crates/ui-egui/src/menus/ui_commands.rs
-view.autoAdvance	Auto Advance	Photo	Library toolbar / View		Registered / menu model / exercised in desktop			UI	Photo	crates/ui-egui/src/menus/ui_commands.rs
+view.autoAdvance	Auto Advance	Photo	Library toolbar / View · workspace-ui/decisions + workspace/actions		Registered / menu model / exercised in desktop	crates/ui-egui/src/workspace/tests.rs::filtered_compare_advances_once_from_menu_key_and_star		UI	Photo	crates/ui-egui/src/menus/ui_commands.rs
 view.back	Back to Grid	panels/topbar	panels/topbar	Escape	Registered		Escape	UI	—	crates/ui-egui/src/menus/ui_commands.rs
 view.beforeAfter	Before/After Side by Side	View/Before/After	View/Before/After	Y	Registered / menu model		Y	UI	View > Before/After	crates/ui-egui/src/menus/ui_commands.rs
 view.beforeAfterSplit	Before/After Split	View/Before/After	View/Before/After	Shift+Y	Registered / menu model		Shift+Y	UI	View > Before/After	crates/ui-egui/src/menus/ui_commands.rs
@@ -574,20 +574,20 @@ view.chooseLayoutImage	Choose Layout Image…	View/Loupe Overlay	View/Loupe Over
 view.clickZoom	Click Zoom Ratio	panels/bottombar	panels/bottombar		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
 view.clipping	Clipping	View	Histogram corners / View	J	Registered / menu model		J	UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.colorMixer	Color Mixer Layout	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)		Registered	crates/ui-egui/src/tests/docking_acceptance.rs::the_color_mixer_command_brings_tools_forward		UI	—	crates/ui-egui/src/menus/ui_commands.rs
-view.compare	Compare	View	Library toolbar / View	Shift+C	Registered / menu model / exercised in desktop	crates/ui-egui/src/tests/filmstrip_drag.rs::a_filmstrip_drag_in_compare_keeps_the_active_photo_on_screen	C	UI	View	crates/ui-egui/src/menus/ui_commands.rs
+view.compare	Compare	View	Library toolbar / View · workspace-ui/compare + workspace-runtime/review	Shift+C	Registered / menu model / exercised in desktop	crates/ui-egui/src/tests/filmstrip_drag.rs::a_filmstrip_drag_in_compare_keeps_the_active_photo_on_screen	C	UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.cropOverlay	Cycle Crop Overlay	View/Crop Overlay	View/Crop Overlay	Shift+O	Registered / menu model		Shift+O	UI	View > Crop Overlay	crates/ui-egui/src/menus/ui_commands.rs
 view.cropOverlayOrientation	Cycle Crop Overlay Orientation	View/Crop Overlay	View/Crop Overlay		Registered / menu model			UI	View > Crop Overlay	crates/ui-egui/src/menus/ui_commands.rs
-view.detail	Detail View	View	Library toolbar / View	D	Registered / menu model / exercised in desktop			UI	View	crates/ui-egui/src/menus/ui_commands.rs
+view.detail	Detail View	View	Library toolbar / View · workspace-ui/sheet	D	Registered / menu model / exercised in desktop	crates/ui-egui/src/workspace/tests.rs::opening_a_grid_photo_does_not_submit_the_selection_twice		UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.enterFullScreen	Enter Full Screen	View	View	Cmd+Shift+F	Registered / menu model		Cmd+Shift+F	UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.faceBoxes	Face Boxes	View/Loupe Overlay	View/Loupe Overlay		Registered / menu model			UI	View > Loupe Overlay	crates/ui-egui/src/menus/ui_commands.rs
-view.filmstrip	Filmstrip	Window	View menu / Pin Filmstrip	/	Registered / menu model	crates/ui-egui/src/workspace/tests.rs::returning_to_the_grid_restores_its_position_only_for_the_same_photo	/	UI	Window	crates/ui-egui/src/menus/ui_commands.rs
+view.filmstrip	Filmstrip	Window	View menu / Pin Filmstrip · workspace-ui/film	/	Registered / menu model	crates/ui-egui/src/workspace/tests.rs::returning_to_the_grid_restores_its_position_only_for_the_same_photo	/	UI	Window	crates/ui-egui/src/menus/ui_commands.rs
 view.filterBar	Filter Bar	View	View	Shift+F	Registered / menu model		Shift+F	UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.focusPoint	Focus Point	View/Loupe Overlay	View/Loupe Overlay	Alt+F	Registered / menu model		Alt+F	UI	View > Loupe Overlay	crates/ui-egui/src/menus/ui_commands.rs
 view.focusSearch	Find…	Edit	Edit	Cmd+F	Registered / menu model		Cmd+F	UI	Edit	crates/ui-egui/src/menus/ui_commands.rs
 view.frameRate	Frame Rate	Help/Debug	Help/Debug		Registered / menu model			UI	Help > Debug	crates/ui-egui/src/menus/ui_commands.rs
 view.fullScreenPreview	Full Screen Preview	View	View	F	Registered / menu model	crates/ui-egui/src/tests/keywording.rs::cmd_alt_k_leaves_the_full_screen_preview	F	UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.gridInfo	Grid Info	View/Grid Info	View/Grid Info		Registered / menu model			UI	—	crates/ui-egui/src/menus/ui_commands.rs
-view.gridToggle	Grid	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)	G	Registered		G	UI	—	crates/ui-egui/src/menus/ui_commands.rs
+view.gridToggle	Grid	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation) · workspace-ui/grid + sheet	G	Registered	crates/workspace-ui/tests/it/main.rs::virtual_rows_and_a_scrolled_strip_keep_work_local_to_the_window	G	UI	—	crates/ui-egui/src/menus/ui_commands.rs
 view.histogram	Histogram	Window	Window	Cmd+Shift+H	Registered / menu model		Cmd+Shift+H	UI	Window	crates/ui-egui/src/menus/ui_commands.rs
 view.importThumbSize	Import Thumbnail Size	dialogs/import	dialogs/import		Registered	crates/ui-egui/src/tests/import_thumbnails.rs::import_thumbnail_size_rejects_bad_commands_and_restores_old_preferences		UI	—	crates/ui-egui/src/menus/ui_commands.rs
 view.infoOverlay	Cycle Info Overlay	View/Loupe Overlay	View/Loupe Overlay	Cmd+I	Registered / menu model		Cmd+I	UI	View > Loupe Overlay	crates/ui-egui/src/menus/ui_commands.rs
@@ -595,7 +595,7 @@ view.infoSelectedPhotos	Show Metadata for Selected Photos	panels/right	panels/ri
 view.layoutImage	Layout Image	View/Loupe Overlay	View/Loupe Overlay	Cmd+Alt+O	Registered / menu model		Cmd+Alt+O	UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.layoutImageMatte	Layout Image Matte	View/Loupe Overlay	View/Loupe Overlay		Registered / menu model			UI	—	crates/ui-egui/src/menus/ui_commands.rs
 view.layoutImageOpacity	Layout Image Opacity	View/Loupe Overlay	View/Loupe Overlay		Registered / menu model			UI	—	crates/ui-egui/src/menus/ui_commands.rs
-view.leftPanel	My Photos Panel	Window	Window	Cmd+Shift+L	Registered / menu model	crates/ui-egui/src/tests/docking_acceptance.rs::window_menu_reopens_closed_panels_in_their_dock_columns	Cmd+Shift+L	UI	Window	crates/ui-egui/src/menus/ui_commands.rs
+view.leftPanel	My Photos Panel	Window	Window · workspace-ui/edges + layout	Cmd+Shift+L	Registered / menu model	crates/ui-egui/src/tests/docking_acceptance.rs::window_menu_reopens_closed_panels_in_their_dock_columns	Cmd+Shift+L	UI	Window	crates/ui-egui/src/menus/ui_commands.rs
 view.lightsOut	Lights Out	View	View	Shift+L	Registered / menu model		Shift+L	UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.maskOverlay	Mask Overlay	View/Mask Overlay	View/Mask Overlay	O	Registered / menu model		O	UI	View > Mask Overlay	crates/ui-egui/src/menus/ui_commands.rs
 view.maskOverlayAll	All Mask Overlays	View/Mask Overlay	View/Mask Overlay	Cmd+Shift+O	Registered / menu model		Cmd+Shift+O	UI	View > Mask Overlay	crates/ui-egui/src/menus/ui_commands.rs
@@ -607,10 +607,10 @@ view.navigator	Navigator	Window	Window		Registered / menu model			UI	Window	crat
 view.people	People	View	View		Registered / menu model / exercised in desktop			UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.person	Show Person	panels/people	panels/people		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
 view.photoCounts	Photo Counts	Window	Window		Registered / menu model			UI	Window	crates/ui-egui/src/menus/ui_commands.rs
-view.photoGrid	Photo Grid	View	Library toolbar / View		Registered / menu model / exercised in desktop			UI	View	crates/ui-egui/src/menus/ui_commands.rs
+view.photoGrid	Photo Grid	View	Library toolbar / View · workspace-ui/grid + sheet		Registered / menu model / exercised in desktop	crates/workspace-ui/tests/it/main.rs::virtual_rows_and_a_scrolled_strip_keep_work_local_to_the_window		UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.reduceMotion	Reduce Motion	UI command (panel, shortcut or automation)	UI command (panel, shortcut or automation)		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
-view.reference	Reference View	View	View	Shift+R	Registered / menu model / exercised in desktop	crates/ui-egui/src/tests/switch_library.rs::reference_photo_ids_do_not_cross_library_boundaries	Shift+R	UI	View	crates/ui-egui/src/menus/ui_commands.rs
-view.rightPanel	Right Panel	Window	Window		Registered / menu model	crates/ui-egui/src/tests/panel_keys.rs::the_window_menu_lists_the_panel_commands_with_their_state		UI	Window	crates/ui-egui/src/menus/ui_commands.rs
+view.reference	Reference View	View	View · workspace-ui/compare + host pin	Shift+R	Registered / menu model / exercised in desktop	crates/ui-egui/src/tests/switch_library.rs::reference_photo_ids_do_not_cross_library_boundaries	Shift+R	UI	View	crates/ui-egui/src/menus/ui_commands.rs
+view.rightPanel	Right Panel	Window	Window · workspace-ui/edges + layout		Registered / menu model	crates/ui-egui/src/tests/panel_keys.rs::the_window_menu_lists_the_panel_commands_with_their_state		UI	Window	crates/ui-egui/src/menus/ui_commands.rs
 view.secondWindow	Second Window	Window	Window	Cmd+F11	Registered / menu model / exercised in desktop		Cmd+F11	UI	Window	crates/ui-egui/src/menus/ui_commands.rs
 view.showOriginal	Show Original	View/Before/After	View/Before/After	\	Registered / menu model		\	UI	View > Before/After	crates/ui-egui/src/menus/ui_commands.rs
 view.sidebarMoveSection	Move Sidebar Section	panels/left	panels/left		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
@@ -620,8 +620,8 @@ view.slideshow	Slideshow	View/Slideshow	View/Slideshow	Cmd+Alt+Enter	Registered 
 view.slideshowOptions	Slideshow Options…	View/Slideshow	View/Slideshow		Registered / menu model			UI	View > Slideshow	crates/ui-egui/src/menus/ui_commands.rs
 view.softProof	Soft Proofing	View	View	S	Registered / menu model		S	UI	View > Photo Display	crates/ui-egui/src/menus/ui_commands.rs
 view.soloSections	Solo Mode	Window/Edit Sections	Window/Edit Sections		Registered / menu model			UI	Window > Edit Sections	crates/ui-egui/src/menus/ui_commands.rs
-view.squareGrid	Square Grid	View	Library toolbar / View		Registered / menu model / exercised in desktop	crates/ui-egui/src/workspace/tests.rs::returning_to_the_grid_restores_its_position_only_for_the_same_photo		UI	View	crates/ui-egui/src/menus/ui_commands.rs
-view.survey	Survey	View	Library toolbar / View	N	Registered / menu model / exercised in desktop		N	UI	View	crates/ui-egui/src/menus/ui_commands.rs
+view.squareGrid	Square Grid	View	Library toolbar / View · workspace-ui/grid + sheet		Registered / menu model / exercised in desktop	crates/ui-egui/src/workspace/tests.rs::returning_to_the_grid_restores_its_position_only_for_the_same_photo		UI	View	crates/ui-egui/src/menus/ui_commands.rs
+view.survey	Survey	View	Library toolbar / View · workspace-ui/survey + workspace-runtime/review	N	Registered / menu model / exercised in desktop	crates/ui-egui/src/workspace/tests.rs::a_scoped_review_preserves_the_selection_but_judges_one_frame	N	UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.theme	Theme	View/Appearance	View/Appearance		Registered / menu model	crates/ui-egui/src/tests/appearance.rs::view_menu_lists_modes_and_themes_with_checks		UI	—	crates/ui-egui/src/menus/ui_commands.rs
 view.thumbSizeDown	Decrease Grid Thumbnail Size	View	View	-	Registered / menu model		-	UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.thumbSizeUp	Increase Grid Thumbnail Size	View	View	=	Registered / menu model		=	UI	View	crates/ui-egui/src/menus/ui_commands.rs
@@ -635,27 +635,27 @@ view.zoomIn	Zoom In	View	View	Cmd+=	Registered / menu model	crates/ui-egui/src/h
 view.zoomOut	Zoom Out	View	View	Cmd+-	Registered / menu model	crates/ui-egui/src/headless/tests.rs::navigation_rejects_invalid_input_and_preserves_old_zoom_state	Cmd+-	UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.zoomToFocus	Zoom to Focus Point	View/Loupe Overlay	View/Loupe Overlay		Registered / menu model			UI	View > Loupe Overlay	crates/ui-egui/src/menus/ui_commands.rs
 view.zoomToggle	Toggle Zoom	View	View	Z	Registered / menu model		Z	UI	View	crates/ui-egui/src/menus/ui_commands.rs
-workspace.arrange	Arrange Panels	Added	More / Window > Workspace					UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
-workspace.compareLink	Link views	Added	Compare header / View			crates/ui-egui/src/workspace/tests.rs::short_compare_keeps_scope_and_link_controls_clear_of_the_photos		UI	—	crates/ui-egui/src/menus/ui_commands.rs
-workspace.compareScope	Selected only	Added	Compare header / View			crates/ui-egui/src/workspace/tests.rs::compare_strip_and_range_clicks_never_widen_a_scoped_group		UI	—	crates/ui-egui/src/menus/ui_commands.rs
-workspace.develop	Develop	Added	Title bar / Window > Workspace				Alt+D	UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
-workspace.editActive	Develop Active Photo	Added	Photo area shortcut				D	UI	—	crates/ui-egui/src/menus/ui_commands.rs
-workspace.filmstrip	Show Filmstrip	Added	Develop toolbar / Window > Workspace					UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
+workspace.arrange	Arrange Panels	Added	More / Window > Workspace · workspace-ui/layout + host docking					UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
+workspace.compareLink	Link views	Added	Compare header / View · workspace-ui/compare + workspace-runtime/review			crates/ui-egui/src/workspace/tests.rs::short_compare_keeps_scope_and_link_controls_clear_of_the_photos		UI	—	crates/ui-egui/src/menus/ui_commands.rs
+workspace.compareScope	Selected only	Added	Compare header / View · workspace-ui/compare + workspace-runtime/review			crates/ui-egui/src/workspace/tests.rs::compare_strip_and_range_clicks_never_widen_a_scoped_group		UI	—	crates/ui-egui/src/menus/ui_commands.rs
+workspace.develop	Develop	Added	Title bar / Window > Workspace · workspace-ui/bar + layout			crates/ui-egui/src/workspace/tests.rs::returning_to_the_grid_restores_its_position_only_for_the_same_photo	Alt+D	UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
+workspace.editActive	Develop Active Photo	Added	Photo area shortcut · workspace-ui/bar + layout			crates/ui-egui/src/workspace/tests.rs::returning_to_the_grid_restores_its_position_only_for_the_same_photo	D	UI	—	crates/ui-egui/src/menus/ui_commands.rs
+workspace.filmstrip	Show Filmstrip	Added	Develop toolbar / Window > Workspace · workspace-ui/film			crates/ui-egui/src/workspace/tests.rs::opening_and_dismissing_the_keyboard_strip_preserves_fit_and_restores_focus		UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
 workspace.filterMetadata	Metadata	Added	Library grid filter bar					UI	—	crates/ui-egui/src/menus/ui_commands.rs
 workspace.filterOff	None	Added	Library grid filter bar					UI	—	crates/ui-egui/src/menus/ui_commands.rs
 workspace.filterProperties	Properties	Added	Library grid filter bar					UI	—	crates/ui-egui/src/menus/ui_commands.rs
 workspace.filterText	Text	Added	Library grid filter bar					UI	—	crates/ui-egui/src/menus/ui_commands.rs
-workspace.focusReview	Focus review	Added	Library toolbar / View					UI	—	crates/ui-egui/src/menus/ui_commands.rs
-workspace.library	Library	Added	Title bar / Window > Workspace				Alt+L	UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
-workspace.loupe	Library Loupe	Added	View / Window > Workspace				E	UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
-workspace.next	Next Photo	Added	Photo toolbar					UI	—	crates/ui-egui/src/menus/ui_commands.rs
-workspace.previous	Previous Photo	Added	Photo toolbar					UI	—	crates/ui-egui/src/menus/ui_commands.rs
-workspace.removeCandidate	Remove from survey	Added	Survey / View			crates/ui-egui/src/workspace/tests.rs::a_scoped_review_preserves_the_selection_but_judges_one_frame	/ (Survey)	UI	—	crates/ui-egui/src/menus/ui_commands.rs
+workspace.focusReview	Focus review	Added	Library toolbar / View · workspace-ui/layout + host docking					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+workspace.library	Library	Added	Title bar / Window > Workspace · workspace-ui/bar + layout			crates/ui-egui/src/workspace/tests.rs::returning_to_the_grid_restores_its_position_only_for_the_same_photo	Alt+L	UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
+workspace.loupe	Library Loupe	Added	View / Window > Workspace · workspace-ui/bar + layout			crates/ui-egui/src/workspace/tests.rs::returning_to_the_grid_restores_its_position_only_for_the_same_photo	E	UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
+workspace.next	Next Photo	Added	Photo toolbar · workspace-runtime/review + photos					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+workspace.previous	Previous Photo	Added	Photo toolbar · workspace-runtime/review + photos					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+workspace.removeCandidate	Remove from survey	Added	Survey / View · workspace-ui/survey + workspace-runtime/review			crates/ui-egui/src/workspace/tests.rs::a_scoped_review_preserves_the_selection_but_judges_one_frame	/ (Survey)	UI	—	crates/ui-egui/src/menus/ui_commands.rs
 workspace.syncSelection	Synchronize Selected Photos…	Added	Develop inspector footer / View / Edit					UI	Edit	crates/ui-egui/src/menus/ui_commands.rs
 camera.check	Check RAW Compatibility		Command registry					Engine	—	crates/engine/src/cmd/query.rs
-compare.finishStack	Finish Stack Comparison		View > Stacks					UI	View > Stacks	crates/ui-egui/src/menus/ui_commands.rs
-compare.nextStack	Next Stack		View > Stacks					UI	View > Stacks	crates/ui-egui/src/menus/ui_commands.rs
-compare.previousStack	Previous Stack		View > Stacks					UI	View > Stacks	crates/ui-egui/src/menus/ui_commands.rs
+compare.finishStack	Finish Stack Comparison		View > Stacks · workspace-ui/compare + workspace-runtime/review + Engine StackReview			crates/ui-egui/src/workspace/tests.rs::collapsed_stack_strip_and_navigation_share_the_engine_group		UI	View > Stacks	crates/ui-egui/src/menus/ui_commands.rs
+compare.nextStack	Next Stack		View > Stacks · workspace-ui/compare + workspace-runtime/review + Engine StackReview			crates/ui-egui/src/workspace/tests.rs::collapsed_stack_strip_and_navigation_share_the_engine_group		UI	View > Stacks	crates/ui-egui/src/menus/ui_commands.rs
+compare.previousStack	Previous Stack		View > Stacks · workspace-ui/compare + workspace-runtime/review + Engine StackReview			crates/ui-egui/src/workspace/tests.rs::collapsed_stack_strip_and_navigation_share_the_engine_group		UI	View > Stacks	crates/ui-egui/src/menus/ui_commands.rs
 crop.box	Draw Crop Box		Command registry					Engine	—	crates/engine/src/cmd/develop.rs
 denoise.photo.info	Photo Denoise Model		Command registry					Engine	—	crates/engine/src/cmd/denoise.rs
 denoise.photo.model	Choose Photo Denoise Model		Command registry					Engine	—	crates/engine/src/cmd/denoise.rs
@@ -724,9 +724,9 @@ photo.showInMap	Show in Map		Photo					UI	Photo	crates/ui-egui/src/menus/ui_comm
 photo.vectorscope	Vectorscope		Command registry					Engine read-only	—	crates/engine/src/cmd/query.rs
 photo.waveform	Waveform		Command registry					Engine read-only	—	crates/engine/src/cmd/query.rs
 section.channelMixer	Channel Mixer		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
-stack.review	Inspect Stack Comparison		Command registry					Engine	—	crates/engine/src/cmd/organize.rs
+stack.review	Inspect Stack Comparison		Command registry · workspace-ui/compare + workspace-runtime/review + Engine StackReview			crates/ui-egui/src/workspace/tests.rs::collapsed_stack_strip_and_navigation_share_the_engine_group		Engine	—	crates/engine/src/cmd/organize.rs
 tool.mixerPicker	Channel Mixer Neutral		Window > Tools					UI	Window > Tools	crates/ui-egui/src/menus/ui_commands.rs
-view.compareStack	Compare Stack		View > Stacks					UI	View > Stacks	crates/ui-egui/src/menus/ui_commands.rs
+view.compareStack	Compare Stack		View > Stacks · workspace-ui/compare + workspace-runtime/review + Engine StackReview			crates/ui-egui/src/workspace/tests.rs::collapsed_stack_strip_and_navigation_share_the_engine_group		UI	View > Stacks	crates/ui-egui/src/menus/ui_commands.rs
 view.displayStatus	Photo Display Status		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
 view.hdrDisplay	HDR Photo Display		View > Photo Display					UI	View > Photo Display	crates/ui-egui/src/menus/ui_commands.rs
 view.map	Map		View				Cmd+Alt+3	UI	View	crates/ui-egui/src/menus/ui_commands.rs
@@ -736,5 +736,5 @@ view.scopeFront	Bring Scope to Front		Command registry					UI	—	crates/ui-egui
 view.toggleMapFilter	Toggle Map Filter Bar		View					UI	View	crates/ui-egui/src/menus/ui_commands.rs
 view.vectorscope	Vectorscope		Window					UI	Window	crates/ui-egui/src/menus/ui_commands.rs
 view.waveform	Waveform		Window					UI	Window	crates/ui-egui/src/menus/ui_commands.rs
-workspace.bottomBar	Bottom bar		Window > Workspace					UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
-workspace.topBar	Top bar		Window > Workspace					UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
+workspace.bottomBar	Bottom bar		Window > Workspace · workspace-ui/edges + layout			crates/ui-egui/src/workspace/tests.rs::folding_each_outer_edge_returns_space_and_keeps_the_handle_reachable		UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
+workspace.topBar	Top bar		Window > Workspace · workspace-ui/edges + layout			crates/ui-egui/src/workspace/tests.rs::folding_each_outer_edge_returns_space_and_keeps_the_handle_reachable		UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
