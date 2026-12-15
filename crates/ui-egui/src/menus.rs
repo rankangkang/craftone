@@ -58,7 +58,7 @@ fn thumb_size_view(app: &LightcraftApp) -> bool {
 
 pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
     match id {
-        "workspace.topBar" | "workspace.bottomBar" => app.ui.workflow.is_some(),
+        "workspace.topBar" | "workspace.bottomBar" => app.ui.presentation().workspace_controls,
         "workspace.syncSelection" => app.session.selection.ids.len() > 1,
         "workspace.filmstrip" => crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop),
         "workspace.develop" | "workspace.editActive" | "workspace.loupe" => app.session.active().is_some(),
@@ -95,11 +95,7 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         }
         "app.showInFinder" => {
             (app.services.reveal.is_some() || app.services.reveal_many.is_some())
-                && app
-                    .session
-                    .selected()
-                    .iter()
-                    .any(|id| app.session.catalog.photo(*id).is_some_and(|p| matches!(p.source, lightcraft_engine::catalog::Source::File { .. })))
+                && app.caches.menu_selection.facts(&app.session, app.selection_seen.1).file
         }
         "app.showInFolders" => show_in_folders_enabled(app, None),
         "app.openSamModelFolder" => app.session.segmenter.dir.is_some() && app.services.open_with.is_some(),
@@ -114,7 +110,9 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         "compare.nextStack" => crate::panels::compare::tour(app).is_some_and(|t| t.group.next),
         "compare.finishStack" => crate::panels::compare::tour(app).is_some(),
         "dialog.cameraCheck" => {
-            !app.session.selected().is_empty() && app.ui.camera_report.is_none() && !app.session.activity.any_of(&["cameraCheck"])
+            !lightcraft_workspace_runtime::menu::targets(&app.session).is_empty()
+                && app.ui.camera_report.is_none()
+                && !app.session.activity.any_of(&["cameraCheck"])
         }
         "view.fullScreenPreview" | "view.infoOverlay" | "view.navigator" => app.session.active().is_some() || app.ui.fullscreen,
         "app.openLibrary" | "app.newLibrary" => app.services.pick_folder.is_some() && crate::panels::settings::can_switch_library(app).is_ok(),
@@ -127,7 +125,7 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         "compare.swap" | "compare.makeSelect" | "compare.set" => app.ui.view == ViewMode::Compare,
         "slideshow.togglePause" | "slideshow.next" | "slideshow.previous" | "slideshow.end" => app.ui.slideshow.is_some(),
         s if s.starts_with("dialog.merge") || (s.starts_with("merge.") && s.ends_with("Last")) => {
-            app.session.selected().len() >= 2 && app.merge.final_task.is_none()
+            app.session.selection.ids.len() >= 2 && app.merge.final_task.is_none()
         }
         _ => true,
     }
@@ -154,14 +152,14 @@ pub fn menu_entries(app: &LightcraftApp) -> Vec<MenuEntry> {
             enabled: ui_enabled(app, id),
         })
         .collect();
-    for c in app.session.commands() {
+    for c in lightcraft_engine::command_specs() {
         if !c.menu.is_empty() {
             v.push(MenuEntry {
                 id: c.id.into(),
                 label: c.label.into(),
                 menu: c.menu.iter().map(|s| s.to_string()).collect(),
                 shortcut: crate::shortcuts::shortcut_of(&app.ui.settings.keymap, c.id).map(str::to_string),
-                enabled: c.enabled,
+                enabled: app.caches.menu_selection.enabled(&app.session, app.selection_seen.1, c),
             });
         }
     }

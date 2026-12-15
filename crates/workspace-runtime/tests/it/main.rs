@@ -220,3 +220,24 @@ fn info_reuses_one_target_snapshot_and_invalidates_mixed_values_without_retarget
     assert_eq!(original.targets.len(), s.visible().len());
     assert_eq!(original.values.title, "Shared");
 }
+
+#[test]
+fn menu_enablement_follows_stack_edits_and_same_size_selection_changes() {
+    let mut s = Session::with_demo();
+    let ids = s.visible_shared().1;
+    let menu = lightcraft_workspace_runtime::menu::Cache::default();
+    let spec = lightcraft_engine::find_command("stack.ungroup").unwrap();
+    let first = &ids[..17];
+    s.execute("library.select", &json!({"ids":first,"active":ids[2]})).unwrap();
+    let enabled = |s: &Session, epoch| {
+        let cached = menu.enabled(s, epoch, spec);
+        assert_eq!(cached, spec.info(s).enabled);
+        cached
+    };
+    assert!(!enabled(&s, 1));
+    s.execute("stack.group", &json!({"ids":&ids[..2],"top":ids[0]})).unwrap();
+    s.execute("library.select", &json!({"ids":first,"active":ids[2]})).unwrap();
+    assert!(enabled(&s, 1));
+    s.execute("library.select", &json!({"ids":&ids[2..19],"active":ids[2]})).unwrap();
+    assert!(!enabled(&s, 2));
+}

@@ -449,8 +449,7 @@ const HIDDEN: &[&str] = &[
 
 /// The selection includes a photo in Recently Deleted.
 pub(crate) fn selection_deleted(app: &LightcraftApp) -> bool {
-    let s = &app.session;
-    s.selection.ids.iter().copied().chain(s.selection.active).any(|id| s.catalog.photo(id).is_some_and(|p| p.deleted))
+    app.caches.menu_selection.facts(&app.session, app.selection_seen.1).deleted
 }
 
 /// Items only some hosts have are left out of the others' menus (the web build's library backup);
@@ -1015,12 +1014,12 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             v
         }
         "Add to Album" => {
-            let targets = app.session.selected();
+            let targets = lightcraft_workspace_runtime::menu::targets(&app.session);
             let sel = !targets.is_empty();
             // albums hold library photos (issue #684): a Local-only selection finds them off, and Add to My
             // Photos is the Photo menu's own item right below this submenu (not repeated in it: one command,
             // one row)
-            let local_only = crate::panels::grid::local_only(app, &targets);
+            let local_only = app.caches.menu_selection.facts(&app.session, app.selection_seen.1).local_only;
             let mut v: Vec<MenuNode> = vec![];
             let mut albums: Vec<_> = app.session.catalog.albums().filter(|a| !a.folder && !a.is_smart()).map(|a| (a.name.clone(), a.id.0)).collect();
             albums.sort_by_key(|(n, _)| n.to_lowercase());
