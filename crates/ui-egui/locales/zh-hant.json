@@ -2499,7 +2499,7 @@
   "File › Export…": "檔案 › 匯出…",
   "Put agents to work": "讓代理程式開始工作",
   "Everything in Craftone is a command, so AI agents can drive the running app over MCP: culling, editing, exporting on your word.": "Craftone 中的所有功能都是指令，因此 AI 代理程式可透過 MCP 操控正在執行的應用程式：依您的指示挑片、編輯與匯出。",
-  "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then lightcraft-cli mcp --connect attaches one to it.": "先以 --control 7980 (或 LIGHTCRAFT_CONTROL_PORT) 啟動應用程式，lightcraft-cli mcp --connect 即可將一個代理程式連接到其中。",
+  "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then craftone-cli mcp --connect attaches one to it.": "先以 --control 7980 (或 LIGHTCRAFT_CONTROL_PORT) 啟動應用程式，craftone-cli mcp --connect 即可將一個代理程式連接到其中。",
   "Welcome": "歡迎",
   "Next": "下一步",
   "Get Started": "開始使用",

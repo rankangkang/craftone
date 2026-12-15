@@ -2374,7 +2374,7 @@
   "File › Export…": "Fil › Exportera…",
   "Put agents to work": "Sätt agenterna i arbete",
   "Everything in Craftone is a command, so AI agents can drive the running app over MCP: culling, editing, exporting on your word.": "Allting i Craftone är ett kommando, så AI-agenter kan styra det körande programmet över MCP: gallring, utveckling och exportering på ditt ord.",
-  "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then lightcraft-cli mcp --connect attaches one to it.": "Starta programmet med --control 7980 (eller LIGHTCRAFT_CONTROL_PORT), så kopplar lightcraft-cli mcp --connect en agent till det.",
+  "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then craftone-cli mcp --connect attaches one to it.": "Starta programmet med --control 7980 (eller LIGHTCRAFT_CONTROL_PORT), så kopplar craftone-cli mcp --connect en agent till det.",
   "Welcome": "Välkommen",
   "Next": "Nästa",
   "Get Started": "Kom igång",

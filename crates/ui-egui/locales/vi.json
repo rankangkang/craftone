@@ -2001,7 +2001,7 @@
   "File › Export…": "Tệp › Xuất…",
   "Put agents to work": "Cho agent vào việc",
   "Everything in Craftone is a command, so AI agents can drive the running app over MCP: culling, editing, exporting on your word.": "Mọi thứ trong Craftone đều là lệnh, nên agent AI có thể điều khiển ứng dụng đang chạy qua MCP: sàng lọc, phát triển và xuất ảnh theo lời bạn.",
-  "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then lightcraft-cli mcp --connect attaches one to it.": "Khởi chạy ứng dụng với --control 7980 (hoặc LIGHTCRAFT_CONTROL_PORT), rồi lightcraft-cli mcp --connect sẽ gắn một agent vào đó.",
+  "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then craftone-cli mcp --connect attaches one to it.": "Khởi chạy ứng dụng với --control 7980 (hoặc LIGHTCRAFT_CONTROL_PORT), rồi craftone-cli mcp --connect sẽ gắn một agent vào đó.",
   "Welcome": "Chào mừng",
   "Next": "Tiếp theo",
   "Get Started": "Bắt đầu",

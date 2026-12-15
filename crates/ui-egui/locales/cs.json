@@ -2544,7 +2544,7 @@
   "File › Export…": "Soubor › Exportovat…",
   "Put agents to work": "Nechte agenty pracovat",
   "Everything in Craftone is a command, so AI agents can drive the running app over MCP: culling, editing, exporting on your word.": "Vše v Craftone je příkaz, takže AI agenti mohou přes MCP ovládat běžící aplikaci: třídit, upravovat a exportovat podle vašich pokynů.",
-  "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then lightcraft-cli mcp --connect attaches one to it.": "Aplikaci spusťte s --control 7980 (nebo LIGHTCRAFT_CONTROL_PORT), poté lightcraft-cli mcp --connect připojí jednoho agenta.",
+  "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then craftone-cli mcp --connect attaches one to it.": "Aplikaci spusťte s --control 7980 (nebo LIGHTCRAFT_CONTROL_PORT), poté craftone-cli mcp --connect připojí jednoho agenta.",
   "Welcome": "Vítejte",
   "Next": "Další",
   "Get Started": "Začít",

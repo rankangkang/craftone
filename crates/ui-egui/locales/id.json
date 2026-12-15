@@ -2185,7 +2185,7 @@
   "File › Export…": "File › Ekspor…",
   "Put agents to work": "Pekerjakan agen",
   "Everything in Craftone is a command, so AI agents can drive the running app over MCP: culling, editing, exporting on your word.": "Semua di Craftone adalah perintah, sehingga agen AI dapat mengendalikan aplikasi yang berjalan melalui MCP: seleksi, pengembangan, dan ekspor atas perintah Anda.",
-  "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then lightcraft-cli mcp --connect attaches one to it.": "Jalankan aplikasi dengan --control 7980 (atau LIGHTCRAFT_CONTROL_PORT), lalu lightcraft-cli mcp --connect menghubungkan satu agen kepadanya.",
+  "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then craftone-cli mcp --connect attaches one to it.": "Jalankan aplikasi dengan --control 7980 (atau LIGHTCRAFT_CONTROL_PORT), lalu craftone-cli mcp --connect menghubungkan satu agen kepadanya.",
   "Welcome": "Selamat Datang",
   "Next": "Berikutnya",
   "Get Started": "Mulai",
