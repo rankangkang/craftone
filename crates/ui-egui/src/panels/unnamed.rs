@@ -11,99 +11,31 @@ use craft::ui::buttons::Button;
 use craft::ui::contract::{Props, Show};
 
 use egui::{Align2, Color32, Rect, RichText, Stroke, StrokeKind, pos2, vec2};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::Value;
+use serde_json::json;
 
 use crate::LightcraftApp;
 use crate::theme::Tokens;
 
-/// One unnamed face: which photo and region, the box to show it by, and a suggested name.
-#[derive(Clone, Debug, PartialEq)]
-pub struct UnnamedFace {
-    pub photo: u64,
-    pub index: usize,
-    pub view: lightcraft_geom::Rect,
-    pub suggestion: Option<String>,
-}
-
-/// What `faces.unnamed` said.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Unnamed {
-    /// Unnamed faces in the library (more than are listed when the list was cut).
-    pub total: usize,
-    pub faces: Vec<UnnamedFace>,
-    /// Look-alikes are next to each other.
-    pub ordered: bool,
-    /// Recognition is running.
-    pub ready: bool,
-}
-
-fn rect_of(v: &Value) -> Option<lightcraft_geom::Rect> {
-    Some(lightcraft_geom::Rect { x0: v["x0"].as_f64()?, y0: v["y0"].as_f64()?, x1: v["x1"].as_f64()?, y1: v["y1"].as_f64()? })
-}
-
-fn face_of(v: &Value) -> Option<UnnamedFace> {
-    Some(UnnamedFace {
-        photo: v["photo"].as_u64()?,
-        index: usize::try_from(v["index"].as_u64()?).ok()?,
-        view: rect_of(&v["view"]).or_else(|| rect_of(&v["rect"]))?,
-        suggestion: v["suggestion"]["name"].as_str().map(str::to_string),
-    })
-}
-
-/// The engine's answer as a list (anything that does not make sense is left out).
-pub fn parse(v: &Value) -> Unnamed {
-    Unnamed {
-        total: v["total"].as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(0)),
-        faces: v["faces"].as_array().map(|a| a.iter().filter_map(face_of).collect()).unwrap_or_default(),
-        ordered: v["ordered"] == true,
-        ready: v["ready"] == true,
-    }
-}
-
+pub use lightcraft_workspace_api::people::{Unnamed, UnnamedFace};
+pub use lightcraft_workspace_runtime::people::unnamed::parse;
 /// The unnamed faces, asked for again only when the catalog changed, or (while the scan runs and learns more faces) at
 /// most every few seconds, since putting look-alikes together looks at every pair.
 pub fn faces(app: &mut LightcraftApp, now: f64) -> Arc<Unnamed> {
-    let (rev, indexed) = (app.session.catalog.revision, app.caches.faces_indexed);
-    if let Some((r, i, at, list)) = &app.caches.unnamed
-        && *r == rev
-        && (*i == indexed || now - *at < 3.0)
-    {
-        return list.clone();
-    }
-    let v = app.session.execute("faces.unnamed", &json!({})).unwrap_or(Value::Null);
-    let list = Arc::new(parse(&v));
-    // what was selected and has since been named (or removed) is no longer selected
-    let present: std::collections::HashSet<(u64, usize)> = list.faces.iter().map(|f| (f.photo, f.index)).collect();
-    app.ui.unnamed_selected.retain(|k| present.contains(k));
-    app.caches.unnamed = Some((rev, indexed, now, list.clone()));
-    list
+    app.unknown_faces(now)
 }
 
 /// A click on face number `i` of `list`: select it (or deselect it), or with Shift every face from the last one clicked.
 fn click(app: &mut LightcraftApp, list: &Unnamed, i: usize, shift: bool) {
-    let Some(f) = list.faces.get(i) else { return };
-    match app.ui.unnamed_anchor.filter(|_| shift) {
-        Some(a) => {
-            for f in list.faces.get(a.min(i)..=a.max(i)).unwrap_or_default() {
-                app.ui.unnamed_selected.insert((f.photo, f.index));
-            }
-        }
-        None => {
-            let key = (f.photo, f.index);
-            if !app.ui.unnamed_selected.remove(&key) {
-                app.ui.unnamed_selected.insert(key);
-            }
-            app.ui.unnamed_anchor = Some(i);
-        }
-    }
+    lightcraft_workspace_ui::people::toggle(list, i, shift, &mut app.ui.unnamed_anchor, &mut app.ui.unnamed_selected);
     // typing goes to the name box at once
     app.ui.unnamed_focus = !app.ui.unnamed_selected.is_empty();
 }
 
 /// Name `faces` (photo, region) `name`, as one undo step.
 fn name(app: &mut LightcraftApp, faces: &[(u64, usize)], name: &str) {
-    let list: Vec<Value> = faces.iter().map(|(photo, index)| json!({"photo": photo, "index": index})).collect();
-    let _ = app.run("faces.nameFaces", json!({"faces": list, "name": name}));
+    let _ = app.name_faces(name, faces);
 }
 
 /// The bar above the faces while some are selected: how many, a box to name them all, and the people already named.
@@ -163,7 +95,7 @@ pub fn naming_bar(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     // the people already named, matching what is typed (a click names the faces)
     let typed = app.ui.unnamed_name.trim().to_lowercase();
     if !typed.is_empty() {
-        let people = app.caches.person_names(&app.session.catalog);
+        let people = app.known_names();
         let matching: Vec<&String> = people.iter().filter(|p| p.to_lowercase().starts_with(&typed) && p.to_lowercase() != typed).take(6).collect();
         if !matching.is_empty() {
             ui.horizontal(|ui| {
@@ -269,10 +201,8 @@ pub fn tile(app: &mut LightcraftApp, ui: &mut egui::Ui, list: &Unnamed, i: usize
     let hovered = host.hovered() || accept.as_ref().is_some_and(|a| a.hovered());
     let p = ui.painter();
     p.rect_filled(r, 3.0, t.canvas);
-    if let Some(job) = app.session.face_job(lightcraft_catalog::PhotoId(f.photo), f.view, (r.width() * ppp).ceil() as usize)
-        && let Some(tex) = app.renderer.variant(job)
-    {
-        p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    if let Some(tex) = app.face_texture(f.photo, f.view, (r.width() * ppp).ceil() as usize) {
+        p.image(tex, r, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
     }
     if selected {
         p.rect_filled(r, 3.0, Color32::from_rgba_unmultiplied(70, 130, 255, 55));

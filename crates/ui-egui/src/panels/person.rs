@@ -10,7 +10,9 @@ use craft::ui::buttons::Button;
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::primitives::IconSpec;
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::Value;
+use serde_json::json;
 
 use crate::LightcraftApp;
 use crate::theme::Tokens;
@@ -19,66 +21,12 @@ use crate::widgets::register_response;
 const PAD: f32 = 20.0;
 const SECTION_H: f32 = 56.0;
 
-/// One face: which photo, which of its regions, the box to show it by, and (for the "More" faces) how alike.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Face {
-    pub photo: u64,
-    pub index: usize,
-    pub rect: lightcraft_geom::Rect,
-    pub score: f32,
-}
-
-/// What `faces.person` said about one person.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PersonPage {
-    pub name: String,
-    pub total: usize,
-    pub confirmed: Vec<Face>,
-    pub more: Vec<Face>,
-    /// Recognition is on, so an empty "More" means "none yet" and not "not looking".
-    pub ready: bool,
-    pub pending: usize,
-}
-
-fn face_of(v: &Value) -> Option<Face> {
-    let rect = |r: &Value| Some(lightcraft_geom::Rect { x0: r["x0"].as_f64()?, y0: r["y0"].as_f64()?, x1: r["x1"].as_f64()?, y1: r["y1"].as_f64()? });
-    Some(Face {
-        photo: v["photo"].as_u64()?,
-        index: usize::try_from(v["index"].as_u64()?).ok()?,
-        // shown by the detector's box when the scan has one: every face equally close
-        rect: rect(&v["view"]).or_else(|| rect(&v["rect"]))?,
-        score: v["score"].as_f64().unwrap_or(0.0) as f32,
-    })
-}
-
-/// The engine's answer as a page (anything that does not make sense is left out).
-pub fn parse(v: &Value) -> PersonPage {
-    let faces = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(face_of).collect()).unwrap_or_default();
-    PersonPage {
-        name: v["name"].as_str().unwrap_or("").to_string(),
-        total: v["total"].as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(0)),
-        confirmed: faces("confirmed"),
-        more: faces("more"),
-        ready: v["ready"] == true,
-        pending: v["pendingPhotos"].as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(0)),
-    }
-}
-
+pub use lightcraft_workspace_api::people::{Face, PersonPage};
+pub use lightcraft_workspace_runtime::people::person::parse;
 /// The page for `name`, asked for again only when the catalog changed, or (while the scan runs) at most once a second
 /// as it learns more faces.
 fn page_for(app: &mut LightcraftApp, name: &str, now: f64) -> Arc<PersonPage> {
-    let (rev, indexed) = (app.session.catalog.revision, app.caches.faces_indexed);
-    if let Some((n, r, i, at, page)) = &app.caches.person_page
-        && n == name
-        && *r == rev
-        && (*i == indexed || now - *at < 1.0)
-    {
-        return page.clone();
-    }
-    let v = app.session.execute("faces.person", &json!({"name": name})).unwrap_or(Value::Null);
-    let page = Arc::new(parse(&v));
-    app.caches.person_page = Some((name.to_string(), rev, indexed, now, page.clone()));
-    page
+    app.person_details(name, now)
 }
 
 #[derive(PartialEq)]
@@ -90,16 +38,11 @@ enum Hit {
     Dismiss,
 }
 
-/// The current, session-visible candidates at or above the selected score. The score, not the tile position, is the
-/// boundary: a later tile with an equal score belongs to the batch too.
-fn at_or_above(more: &[&Face], score: f32) -> Vec<(u64, usize)> {
-    more.iter().filter(|f| f.score >= score).map(|f| (f.photo, f.index)).collect()
-}
-
+use lightcraft_workspace_runtime::people::at_or_above;
 fn confirm_above(app: &mut LightcraftApp, ctx: &egui::Context, name: &str, more: &[&Face], score: f32) {
-    let faces: Vec<Value> = at_or_above(more, score).into_iter().map(|(photo, index)| json!({"photo": photo, "index": index})).collect();
+    let faces = at_or_above(more, score);
     if !faces.is_empty()
-        && let Err(error) = app.run("faces.nameFaces", json!({"faces": faces, "name": name}))
+        && let Err(error) = app.name_faces(name, &faces)
     {
         app.toast(ctx, error);
     }
@@ -116,11 +59,7 @@ pub(crate) fn handle_bulk_key(app: &mut LightcraftApp, ctx: &egui::Context) -> b
         return false;
     }
 
-    let Some((cached_name, cached_revision, _, _, page)) = &app.caches.person_page else { return false };
-    if *cached_name != name || *cached_revision != app.session.catalog.revision {
-        return false;
-    }
-    let page = page.clone();
+    let Some(page) = app.current_person_page(&name) else { return false };
     let pointer = ctx.pointer_hover_pos();
     let target = page
         .more
@@ -367,10 +306,8 @@ fn tile(app: &mut LightcraftApp, ui: &mut egui::Ui, spec: &TileSpec) -> Hit {
     let hovered = resp.hovered() || x_resp.as_ref().is_some_and(|x| x.hovered()) || above_resp.as_ref().is_some_and(|x| x.hovered());
     let p = ui.painter();
     p.rect_filled(r, 3.0, t.canvas);
-    if let Some(job) = app.session.face_job(lightcraft_catalog::PhotoId(f.photo), f.rect, (r.width() * ppp).ceil() as usize)
-        && let Some(tex) = app.renderer.variant(job)
-    {
-        p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    if let Some(tex) = app.face_texture(f.photo, f.rect, (r.width() * ppp).ceil() as usize) {
+        p.image(tex, r, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
     }
     if hovered {
         p.rect_stroke(r, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
@@ -419,7 +356,8 @@ mod tests {
 
     #[test]
     fn all_above_uses_score_including_later_ties_and_only_visible_faces() {
-        let face = |photo, score| Face { photo, index: 0, rect: lightcraft_geom::Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }, score };
+        let face =
+            |photo, score| Face { photo, index: 0, rect: lightcraft_workspace_api::people::Bounds { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 }, score };
         // The tie is deliberately after a lower-score tile: an index slice would miss it.
         let candidates = [face(1, 0.95), face(2, 0.80), face(3, 0.70), face(4, 0.80), face(5, 0.60)];
         let dismissed = (2_u64, 0_usize);

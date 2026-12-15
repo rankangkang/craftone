@@ -29,12 +29,10 @@ pub mod locations;
 pub mod tiles;
 pub mod tracks;
 
-use std::collections::HashSet;
-
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_catalog::rules::GpsArea;
-use lightcraft_engine::map::{Bounds, CLUSTER_CELL, Cluster, LocationFilter, MapPoint, Viewport, fit_bounds};
+use lightcraft_engine::map::{Bounds, Cluster, LocationFilter, Viewport, fit_bounds};
 use lightcraft_geom::{LatLon, Point};
 use serde_json::{Value, json};
 
@@ -72,36 +70,9 @@ pub const AREA_SETTLE_S: f64 = 0.25;
 /// The photos of the current list (before the location filter) that have a valid position,
 /// projected once per change of the list (its generation from
 /// [`lightcraft_engine::Session::visible_base_shared`]).
-#[derive(Default)]
-pub struct Points {
-    generation: Option<u64>,
-    pub points: Vec<MapPoint>,
-    /// Photos of the list without a valid position.
-    pub without: usize,
-    /// Each saved location's photos among [`Points::points`] (by location id), and the saved
-    /// locations' revision they were found for: found again only when the points (a new
-    /// [`Points`]) or the locations change, not every frame.
-    inside: Option<(u64, std::collections::HashMap<u64, Vec<u64>>)>,
-}
-
-/// The current list's points (recomputed only when the list changed).
+pub use lightcraft_workspace_runtime::places::Points;
 fn refresh_points(app: &mut LightcraftApp) {
-    let (generation, list) = app.session.visible_base_shared();
-    if app.map_points.generation == Some(generation) {
-        return;
-    }
-    let mut points = Vec::new();
-    let mut without = 0;
-    for id in list.iter() {
-        match app.session.catalog.photo(*id).and_then(|p| lightcraft_engine::map::from_gps(p.meta.gps)) {
-            Some(pos) => points.push(MapPoint::new(id.0, pos)),
-            None => without += 1,
-        }
-    }
-    // the same photos at the same places (a rating or a label changed the list): what each saved
-    // location holds is still right, so it isn't counted again
-    let inside = if points == app.map_points.points { app.map_points.inside.take() } else { None };
-    app.map_points = Points { generation: Some(generation), points, without, inside };
+    app.map_points.refresh(&mut app.session);
 }
 
 /// The area the map shows now (`None` before it was first drawn): the whole world's width when the
@@ -121,29 +92,12 @@ fn view_area(m: &crate::state::MapUi) -> Option<GpsArea> {
     Some(GpsArea { south: south.min(north), west, north: north.max(south), east })
 }
 
-/// The rules the location filter narrows the photos in view with (`None`: no filter). Visible on
-/// Map takes the area it was last applied to (none yet: no narrowing).
-fn location_rules(m: &crate::state::MapUi) -> Option<lightcraft_catalog::RuleSet> {
-    let rule = |field: &str, op: &str, value: Value| lightcraft_catalog::RuleSet {
-        mode: lightcraft_catalog::Match::All,
-        rules: vec![lightcraft_catalog::Rule::Field { field: field.into(), op: op.into(), value }],
-    };
-    match m.filter {
-        LocationFilter::None => None,
-        LocationFilter::Tagged => Some(rule("hasGps", "is", json!(true))),
-        LocationFilter::Untagged => Some(rule("hasGps", "is", json!(false))),
-        LocationFilter::VisibleOnMap => m.applied_area.map(|a| rule("gpsArea", "inside", a.to_value())),
-    }
-}
-
 /// Narrow the photos in view by the location filter while the Map view is shown, and drop it once
 /// it isn't: the library's own filter is never touched, so leaving the view brings back exactly
 /// what the grid showed. Called every frame and after the map's commands.
 pub fn sync_location_filter(app: &mut LightcraftApp) {
-    let want = if app.ui.view == ViewMode::Map { location_rules(&app.ui.map) } else { None };
-    if app.session.narrow != want {
-        app.session.narrow = want;
-    }
+    let filter = if app.ui.view == ViewMode::Map { app.ui.map.filter } else { LocationFilter::None };
+    lightcraft_workspace_runtime::places::narrow(&mut app.session, filter, app.ui.map.applied_area);
 }
 
 /// The filter bar's counts: `{mode, visible, tagged, untagged, all, area, countMs}` (`area`: what
@@ -177,8 +131,8 @@ fn choose_location(m: &mut crate::state::MapUi, mode: LocationFilter) {
 /// The pins on the map: none with the Untagged filter (the filmstrip holds the photos without a
 /// position) or with Hide Pins. Drawing and the drag that moves a pin both use this, so a pin that
 /// isn't drawn can't be clicked, hovered or dragged.
-fn shown_points<'a>(points: &'a [MapPoint], map_ui: &crate::state::MapUi) -> &'a [MapPoint] {
-    if map_ui.filter == LocationFilter::Untagged || !map_ui.show_pins { &[] } else { points }
+fn show_points(m: &crate::state::MapUi) -> bool {
+    m.filter != LocationFilter::Untagged && m.show_pins
 }
 
 /// The location filter's choices as the menus list them: (mode, label).
@@ -212,12 +166,13 @@ pub struct MapDrawn {
     pub filmstrip: bool,
     /// Each pin or cluster: its photos, how many of them are selected, and where it is.
     pub pins: Vec<DrawnPin>,
+    clusters: std::sync::Arc<[Cluster]>,
     /// Photos carried over the map: how many, the pointer, and where they would land.
     pub drop: Option<(usize, Pos2, LatLon)>,
     /// A pin being moved: its photo and where it is drawn.
     pub moving: Option<(u64, Pos2)>,
     /// The photos of the pin under the pointer (its thumbnail is shown).
-    pub hovered: Option<Vec<u64>>,
+    pub hovered: Option<usize>,
     /// Photos with and without a position in the current list.
     pub with_gps: usize,
     pub without_gps: usize,
@@ -231,7 +186,7 @@ pub struct MapDrawn {
 /// position.
 #[derive(Clone, Debug)]
 pub struct DrawnPin {
-    pub ids: Vec<u64>,
+    cluster: usize,
     pub selected: usize,
     pub at: Pos2,
     pub pos: LatLon,
@@ -246,7 +201,11 @@ pub fn state(app: &LightcraftApp) -> Value {
         .pins
         .iter()
         .take(500)
-        .map(|p| json!({"ids": p.ids, "count": p.ids.len(), "selected": p.selected, "x": p.at.x, "y": p.at.y, "lat": p.pos.lat, "lon": p.pos.lon}))
+        .filter_map(|p| {
+            d.clusters.get(p.cluster).map(
+                |c| json!({"ids": c.ids, "count": c.len(), "selected": p.selected, "x": p.at.x, "y": p.at.y, "lat": p.pos.lat, "lon": p.pos.lon}),
+            )
+        })
         .collect();
     let mut out = json!({
         "lat": app.ui.map.center_lat,
@@ -268,7 +227,7 @@ pub fn state(app: &LightcraftApp) -> Value {
         "showPins": app.ui.map.show_pins,
         "showLocations": app.ui.map.navigator_open,
         "movingPin": d.moving.map(|(id, at)| json!({"id": id, "x": at.x, "y": at.y})),
-        "hovered": d.hovered,
+        "hovered": d.hovered.and_then(|i|d.clusters.get(i)).map(|c|&c.ids),
         "drop": d.drop.map(|(n, at, to)| json!({"count": n, "x": at.x, "y": at.y, "lat": to.lat, "lon": to.lon})),
         "locationFilter": location_state(app),
         "locations": locations::state(app),
@@ -552,8 +511,8 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 
     // 2. Cluster the pins of the view (world-anchored cells: panning never regroups them)
     let started = web_time::Instant::now();
-    let shown = shown_points(&app.map_points.points, &map_ui);
-    let clusters = lightcraft_engine::map::cluster::cluster(shown, &vp, CLUSTER_CELL);
+    let clusters = app.map_points.project(&vp, show_points(&map_ui));
+    app.map_drawn.clusters = clusters.clone();
     app.map_drawn.cluster_ms = started.elapsed().as_secs_f64() * 1e3;
     app.map_drawn.with_gps = app.map_points.points.len();
     app.map_drawn.without_gps = app.map_points.without;
@@ -575,7 +534,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     pin_menu(app, &canvas_response, &clusters, local, &mut map_ui);
     if let Some(d) = map_ui.pin_drag {
         app.map_drawn.moving = Some((d.id, d.at));
-        render_single_pin(&painter, &t, d.at, app.session.selection.contains(PhotoId(d.id)), true);
+        places::render_single_pin(&painter, &pin_ink(&t), d.at, app.session.selection.contains(PhotoId(d.id)), true);
     }
 
     // 4. Render Active Pin Loupe Popover Card
@@ -598,14 +557,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 
     // the hovered pin's thumbnail, else the focused one's (not while something is carried)
     // (the focused one's not when its loupe is drawn: the card already shows it)
-    let focused = focused.filter(|(ids, _)| loupe_shown.is_none_or(|a| !ids.contains(&a)));
-    let preview = match (&hovered, focused) {
-        (Some(ids), _) => app.map_drawn.pins.iter().find(|p| &p.ids == ids).map(|p| (ids.clone(), p.at)),
-        // where the focused copy is (the world repeats at low zoom)
-        (None, focused) => focused,
-    };
-    if let Some((ids, at)) = preview.filter(|_| !carrying && map_ui.pin_drag.is_none()) {
-        hover_thumbnail(app, ui, &t, at, &ids);
+    let focused = focused.filter(|(i, _)| loupe_shown.is_none_or(|a| !clusters[*i].ids.contains(&a)));
+    let preview = hovered.and_then(|i| app.map_drawn.pins.get(i).map(|p| (i, p.at))).or(focused);
+    if let Some((i, at)) = preview.filter(|_| !carrying && map_ui.pin_drag.is_none()) {
+        hover_thumbnail(app, ui, &t, at, &clusters[i].ids);
     }
     app.map_drawn.hovered = hovered;
 
@@ -673,8 +628,7 @@ fn navigate(
     // the active saved location's handles come first; then a drag that starts on a single photo's
     // pin moves it (unless markers are locked); any other drag (the empty map, a cluster) pans
     let busy = drag_location(app, ui, canvas_response, &vp, (canvas_rect, zone), map_ui);
-    let pins = shown_points(&app.map_points.points, map_ui);
-    let before = lightcraft_engine::map::cluster::cluster(pins, &vp, CLUSTER_CELL);
+    let before = app.map_points.project(&vp, show_points(map_ui));
     if canvas_response.drag_started() {
         map_ui.pin_drag = None;
         if !map_ui.locked
@@ -808,7 +762,7 @@ pub fn mini_map(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, pos:
     // the pin (near the poles the map stops short of the photo's place: keep it on the map)
     let p = vp.to_screen(pos);
     let pin = keep_on_map(pos2(rect.min.x + p.x as f32, rect.min.y + p.y as f32), rect);
-    render_single_pin(&painter, &t, pin, true, false);
+    places::render_single_pin(&painter, &pin_ink(&t), pin, true, false);
     // the tile provider's credit, always visible (tile licences require it)
     let credit = app.session.map.attribution();
     if !credit.is_empty() {
@@ -953,19 +907,28 @@ struct PinInput {
     /// A double-clicked cluster: zoom in on it.
     zoom_target: Option<(LatLon, f64)>,
     /// The photos of the pin under the pointer.
-    hovered: Option<Vec<u64>>,
+    hovered: Option<usize>,
     /// The photos of the pin with the keyboard focus, and where that copy of it is drawn.
-    focused: Option<(Vec<u64>, Pos2)>,
+    focused: Option<(usize, Pos2)>,
     /// An arrow key pressed on the focused pin: where it is and the direction.
     move_from: Option<(Pos2, egui::Vec2)>,
 }
 
-/// The egui id of the pin (or cluster) whose first photo is `first`: pins take the keyboard focus
-/// (Tab reaches them, the arrow keys move between them), never the pointer, which the canvas keeps.
-pub(crate) fn pin_focus_id(first: u64) -> egui::Id {
-    egui::Id::unique(("map-pin", first))
+use lightcraft_workspace_ui::places;
+#[cfg(test)]
+pub(crate) use places::pin_focus_id;
+fn pin_ink(t: &Tokens) -> places::Ink {
+    places::Ink {
+        map_badge: t.map_badge,
+        map_edge: t.map_edge,
+        map_edge_hover: t.map_edge_hover,
+        map_mark_text: t.map_mark_text,
+        map_mark_text_on_light: t.map_mark_text_on_light,
+        map_pin: t.map_pin,
+        map_pin_selected: t.map_pin_selected,
+        map_selected_bubble: t.map_selected_bubble,
+    }
 }
-
 /// What a screen reader says for a pin of `n` photos, `selected` of them selected.
 fn pin_name(n: usize, selected: usize) -> String {
     match n {
@@ -983,7 +946,7 @@ fn draw_pins(
     app: &mut LightcraftApp,
     ui: &egui::Ui,
     painter: &Painter,
-    clusters: &[Cluster],
+    clusters: &std::sync::Arc<[Cluster]>,
     (canvas, canvas_response): (Rect, &egui::Response),
     map_ui: &crate::state::MapUi,
 ) -> PinInput {
@@ -993,7 +956,7 @@ fn draw_pins(
     let accent = t.accent;
     // while photos are carried over the map, or a pin is moved, pins are not hovered or clicked
     let busy = app.ui.dragging_photos.is_some() || map_ui.pin_drag.is_some();
-    let selected: HashSet<u64> = app.session.selection.ids.iter().map(|p| p.0).collect();
+    let selected = app.map_points.selected(&app.session, &mut app.caches.photos, app.selection_seen.1, clusters);
     let moving = map_ui.pin_drag.map(|d| d.id);
     let to_screen = |c: &Cluster| pos2(canvas.min.x + c.center.x as f32, canvas.min.y + c.center.y as f32);
     let local = pointer.filter(|p| canvas.contains(*p)).map(|p| Point::new(f64::from(p.x - canvas.min.x), f64::from(p.y - canvas.min.y)));
@@ -1001,10 +964,11 @@ fn draw_pins(
     // the pins the keyboard reaches: on the canvas (clusters reach a cell past it), and one copy of
     // a pin the world repeats at low zoom (one focus id per pin)
     let mut focusable: Vec<(u64, Pos2)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for (i, c) in clusters.iter().enumerate() {
         let at = to_screen(c);
-        let n_selected = c.ids.iter().filter(|id| selected.contains(id)).count();
-        app.map_drawn.pins.push(DrawnPin { ids: c.ids.clone(), selected: n_selected, at, pos: c.pos });
+        let n_selected = selected[i];
+        app.map_drawn.pins.push(DrawnPin { cluster: i, selected: n_selected, at, pos: c.pos });
         if let Some(first) = c.ids.first() {
             crate::widgets::register(ui, format!("map:pin:{first}"), Rect::from_center_size(at, vec2(32.0, 32.0)));
         }
@@ -1012,56 +976,20 @@ fn draw_pins(
         // keyboard: focus, Return selects (Cmd/Ctrl+Return adds), as a click does
         if let Some(&first) = c.ids.first()
             && canvas.contains(at)
-            && !focusable.iter().any(|(f, _)| *f == first)
+            && seen.insert(first)
         {
             focusable.push((first, at));
-            let focus = ui.interact(
-                Rect::from_center_size(pos2(at.x, at.y - 10.0), vec2(28.0, 28.0)),
-                pin_focus_id(first),
-                Sense::focusable_noninteractive(),
-            );
             let name = pin_name(c.len(), n_selected);
-            focus.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, n_selected > 0, &name));
-            // a screen reader's Click selects the pin, as Return does
-            ui.ctx().accesskit_node_builder(focus.id, |node| node.add_action(egui::accesskit::Action::Click));
-            if !busy && ui.input(|inp| inp.has_accesskit_action_request(focus.id, egui::accesskit::Action::Click)) {
-                input.clicked = Some((c.ids.iter().map(|id| PhotoId(*id)).collect(), egui::Modifiers::NONE));
+            let hit = places::target(ui, painter, first, at, (&name, n_selected), busy, accent);
+            if let Some(id) = hit.focus {
+                crate::canvas_keys::mark_focused(ui.ctx(), id);
+                input.focused = Some((i, at));
+                if let Some(dir) = hit.direction {
+                    input.move_from = Some((at, dir));
+                }
             }
-            if focus.has_focus() && !busy {
-                // the app's shortcuts leave this pin its arrows, Return and Space
-                crate::canvas_keys::mark_focused(ui.ctx(), focus.id);
-                painter.circle_stroke(pos2(at.x, at.y - 12.0), 13.0, Stroke::new(2.0, accent));
-                input.focused = Some((c.ids.clone(), at));
-                // the arrow keys move between pins (not to whatever widget is nearest)
-                ui.memory_mut(|m| {
-                    m.set_focus_lock_filter(
-                        focus.id,
-                        egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false },
-                    );
-                });
-                let arrow = ui.input_mut(|inp| {
-                    [
-                        (egui::Key::ArrowLeft, vec2(-1.0, 0.0)),
-                        (egui::Key::ArrowRight, vec2(1.0, 0.0)),
-                        (egui::Key::ArrowUp, vec2(0.0, -1.0)),
-                        (egui::Key::ArrowDown, vec2(0.0, 1.0)),
-                    ]
-                    .into_iter()
-                    .find(|(k, _)| inp.consume_key(egui::Modifiers::NONE, *k))
-                    .map(|(_, d)| d)
-                });
-                if let Some(d) = arrow {
-                    // egui may have picked a neighbour to focus from the same key: cancel that
-                    ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-                    input.move_from = Some((at, d));
-                }
-                let enter = ui.input_mut(|inp| {
-                    let m = inp.modifiers;
-                    (inp.consume_key(m, egui::Key::Enter) || inp.consume_key(egui::Modifiers::NONE, egui::Key::Space)).then_some(m)
-                });
-                if let Some(m) = enter {
-                    input.clicked = Some((c.ids.iter().map(|id| PhotoId(*id)).collect(), m));
-                }
+            if let Some(modifiers) = hit.select {
+                input.clicked = Some((c.ids.iter().copied().map(PhotoId).collect(), modifiers));
             }
         }
         if let [id] = c.ids[..] {
@@ -1070,14 +998,14 @@ fn draw_pins(
                 painter.circle_stroke(pos2(at.x, at.y - 12.0), 7.0, Stroke::new(1.5, t.map_edge_hover.gamma_multiply(0.5)));
                 continue;
             }
-            render_single_pin(painter, &t, at, n_selected > 0, is_hovered);
+            places::render_single_pin(painter, &pin_ink(&t), at, n_selected > 0, is_hovered);
         } else {
-            render_cluster_badge(painter, &t, at, c.len(), n_selected, is_hovered);
+            places::render_cluster_badge(painter, &pin_ink(&t), at, c.len(), n_selected, is_hovered);
         }
         if !is_hovered {
             continue;
         }
-        input.hovered = Some(c.ids.clone());
+        input.hovered = Some(i);
         let movable = c.len() == 1 && !map_ui.locked;
         ui.ctx().set_cursor_icon(if movable { egui::CursorIcon::Grab } else { egui::CursorIcon::PointingHand });
         if canvas_response.double_clicked() {
@@ -1090,22 +1018,7 @@ fn draw_pins(
             input.clicked = Some((c.ids.iter().map(|id| PhotoId(*id)).collect(), ui.input(|i| i.modifiers)));
         }
     }
-    // the nearest pin that way (straight ahead counts more than off to the side)
-    if let Some((from, d)) = input.move_from {
-        let next = focusable
-            .iter()
-            .filter_map(|&(first, at)| {
-                let v = at - from;
-                let ahead = v.x * d.x + v.y * d.y;
-                let side = (v.x * d.y - v.y * d.x).abs();
-                (ahead > 1.0).then_some((ahead + 2.0 * side, first))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, first)| first);
-        if let Some(first) = next {
-            ui.memory_mut(|m| m.request_focus(pin_focus_id(first)));
-        }
-    }
+    places::move_focus(ui, &focusable, input.move_from);
     input
 }
 
@@ -1178,58 +1091,16 @@ fn select_pin(app: &mut LightcraftApp, ui: &egui::Ui, ids: &[PhotoId], m: egui::
     }
 }
 
-fn render_single_pin(p: &Painter, t: &Tokens, pos: Pos2, selected: bool, hovered: bool) {
-    let pin_color = if selected { t.map_pin_selected } else { t.map_pin };
-    let border_color = if hovered { t.map_edge_hover } else { t.map_edge };
-
-    // Pin head circle
-    let head_center = pos2(pos.x, pos.y - 12.0);
-    p.circle_filled(head_center, 7.0, pin_color);
-    p.circle_stroke(head_center, 7.0, Stroke::new(1.5, border_color));
-
-    // Center dot
-    p.circle_filled(head_center, 2.5, t.map_mark_text);
-
-    // Pin point
-    p.line_segment([pos2(pos.x, pos.y - 5.0), pos], Stroke::new(2.0, pin_color));
-}
-
-/// A cluster's badge: its photo count, yellow when some of them are selected, and then a small
-/// bubble at its top right with how many are selected.
-fn render_cluster_badge(p: &Painter, t: &Tokens, pos: Pos2, count: usize, selected_count: usize, hovered: bool) {
-    let selected = selected_count > 0;
-    let badge_color = if selected { t.map_pin_selected } else { t.map_badge };
-    // (dark on the light yellow, white on the orange)
-    let text_color = if selected { t.map_mark_text_on_light } else { t.map_mark_text };
-    let border_stroke = Stroke::new(if hovered { 2.0 } else { 1.2 }, if hovered { t.map_edge_hover } else { t.map_edge });
-
-    let label = count.to_string();
-    let badge_w = (label.len() as f32 * 8.0 + 16.0).max(28.0);
-    let badge_rect = Rect::from_center_size(pos, vec2(badge_w, 22.0));
-
-    p.rect_filled(badge_rect, 11.0, badge_color);
-    p.rect_stroke(badge_rect, 11.0, border_stroke, StrokeKind::Inside);
-    p.text(pos, Align2::CENTER_CENTER, label, FontId::proportional(12.0), text_color);
-    if selected {
-        let text = selected_count.to_string();
-        let w = (text.len() as f32 * 6.5 + 8.0).max(16.0);
-        let bubble = Rect::from_center_size(pos2(badge_rect.right() - 2.0, badge_rect.top() - 2.0), vec2(w, 16.0));
-        p.rect_filled(bubble, 8.0, t.map_selected_bubble);
-        p.rect_stroke(bubble, 8.0, Stroke::new(1.0, t.map_edge_hover), StrokeKind::Inside);
-        p.text(bubble.center(), Align2::CENTER_CENTER, text, FontId::proportional(10.0), t.map_mark_text);
-    }
-}
-
 /// Photos carried from the filmstrip over the map (`zone`: not over its filter bar or toolbar):
 /// returns how many, the pointer and where they would land (`place`: the latitude stays inside
 /// Web Mercator's ±85.05°, the longitude wraps), and on the release frame sets their position
 /// there (`photo.setGps`, one undo step, overwriting a position they had).
 fn drop_photos(app: &mut LightcraftApp, ui: &egui::Ui, zone: Rect, place: impl Fn(Pos2) -> LatLon) -> Option<(usize, Pos2, LatLon)> {
-    let ids = app.ui.dragging_photos.clone()?;
+    let ids = app.ui.dragging_photos.as_ref()?;
     let at = ui.input(|i| i.pointer.latest_pos()).filter(|p| zone.contains(*p))?;
     let to = place(at);
     if ui.input(|i| i.pointer.primary_released()) {
-        app.ui.dragging_photos = None;
+        let ids = app.ui.dragging_photos.take()?;
         if let Err(e) = app.run("photo.setGps", json!({"ids": ids, "lat": to.lat, "lon": to.lon})) {
             app.toast(ui.ctx(), e);
         }
@@ -1248,7 +1119,7 @@ fn drop_photos(app: &mut LightcraftApp, ui: &egui::Ui, zone: Rect, place: impl F
 /// Where carried photos would land: a pin at the point with the photo count, and a ring.
 fn drop_indicator(p: &Painter, t: &Tokens, at: Pos2, n: usize) {
     p.circle_stroke(at, 20.0, Stroke::new(2.0, t.accent.gamma_multiply(0.8)));
-    render_single_pin(p, t, at, true, true);
+    places::render_single_pin(p, &pin_ink(t), at, true, true);
     if n > 1 {
         let text = if n > 9999 { format!("{}k", n / 1000) } else { n.to_string() };
         let w = (text.len() as f32 * 6.5 + 10.0).max(18.0);

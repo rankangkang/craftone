@@ -115,13 +115,9 @@ pub fn drop_drag(app: &mut LightcraftApp, ctx: &egui::Context, d: &LocationDrag,
 pub fn draw(app: &mut LightcraftApp, painter: &Painter, canvas: Rect, vp: &Viewport, m: &MapUi) {
     let origin = canvas.min;
     let t = Tokens::get(painter.ctx());
-    let list: Vec<SavedLocation> = app.session.map.locations.list().to_vec();
-    for l in &list {
-        let shown = match m.location_drag {
-            Some(d) if d.id == l.id => dragged(l, &d, vp, origin),
-            _ => l.clone(),
-        };
-        let Some((c, r)) = placed(&shown, vp, origin) else { continue };
+    for l in app.session.map.locations.list() {
+        let moving = m.location_drag.filter(|d| d.id == l.id).map(|d| dragged(l, &d, vp, origin));
+        let Some((c, r)) = placed(moving.as_ref().unwrap_or(l), vp, origin) else { continue };
         if !canvas.expand(r).contains(c) && !canvas.intersects(Rect::from_center_size(c, vec2(2.0 * r, 2.0 * r))) {
             continue;
         }
@@ -162,18 +158,7 @@ pub fn list(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &mut MapUi, center: &
         });
     });
     ui.add_space(6.0);
-    let selected: std::collections::HashSet<u64> = app.session.selection.ids.iter().map(|p| p.0).collect();
-    // which photos each location holds: found again only when the points or the locations change
-    let revision = app.session.map.locations.revision();
-    if app.map_points.inside.as_ref().is_none_or(|(r, _)| *r != revision) {
-        // one index of the points by latitude: each circle looks only at those in its band
-        let index = lightcraft_engine::locations::PositionIndex::new(app.map_points.points.iter().map(|p| (p.id, Some((p.pos.lat, p.pos.lon)))));
-        let inside = app.session.map.locations.list().iter().map(|l| (l.id, index.inside(&l.circle()))).collect();
-        app.map_points.inside = Some((revision, inside));
-    }
-    let held = app.map_points.inside.as_ref().map(|(_, m)| m);
-    let rows: Vec<(SavedLocation, Vec<u64>)> =
-        app.session.map.locations.list().iter().map(|l| (l.clone(), held.and_then(|m| m.get(&l.id)).cloned().unwrap_or_default())).collect();
+    let rows = app.map_points.saved(&app.session, &mut app.caches.photos, app.selection_seen.1);
     let mut action: Option<(u64, &'static str, Value)> = None;
     egui::ScrollArea::vertical().id_salt("map-locations").show(ui, |ui| {
         if rows.is_empty() {
@@ -182,12 +167,15 @@ pub fn list(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &mut MapUi, center: &
                 ui.label(egui::RichText::new(crate::i18n::tr("No saved locations. Click + to save.")).small().italics().color(t.text_dim));
             });
         }
-        for (l, inside) in &rows {
+        // Membership rows have the same revision and order as this slice.
+        // Searching by ID per row would make a long list quadratic.
+        for (l, &(id, count, selected)) in app.session.map.locations.list().iter().zip(rows.iter()) {
+            debug_assert_eq!(l.id, id);
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
                 // the checkbox: all its photos in view selected
-                let mut all = !inside.is_empty() && inside.iter().all(|id| selected.contains(id));
-                let cb = ui.add_enabled(!inside.is_empty(), egui::Checkbox::without_text(&mut all));
+                let mut all = selected;
+                let cb = ui.add_enabled(count > 0, egui::Checkbox::without_text(&mut all));
                 crate::widgets::register(ui, format!("map:location:check:{}", l.id), cb.rect);
                 if cb.changed() {
                     action = Some((l.id, if all { "select" } else { "deselect" }, Value::Null));
@@ -237,7 +225,7 @@ pub fn list(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &mut MapUi, center: &
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new(inside.len().to_string()).small().color(t.text_dim));
+                    ui.label(egui::RichText::new(count.to_string()).small().color(t.text_dim));
                 });
             });
             // Delete… asks first

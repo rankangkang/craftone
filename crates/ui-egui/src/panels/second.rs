@@ -1,10 +1,10 @@
 //! The second window (Window ▸ Second Window): the active photo, fitted, in its own window —
 //! for a second display while the main window shows the grid or the tools.
 
-use egui::{Color32, Rect, pos2, vec2};
+use egui::Color32;
+use lightcraft_workspace_ui::slides;
 
 use crate::LightcraftApp;
-use crate::render::Slot;
 
 /// Show the optional second window: an immediate viewport titled "LightCraft — Second Window"
 /// whose body draws the active photo fitted. Closing a real window turns the option off;
@@ -32,36 +32,12 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let area = ui.available_rect_before_wrap();
     crate::widgets::register(ui, "view:secondWindow", area);
     ui.allocate_rect(area, egui::Sense::hover());
-    let Some(id) = app.session.active() else {
-        ui.painter().text(
-            area.center(),
-            egui::Align2::CENTER_CENTER,
-            crate::i18n::tr("No photo selected"),
-            egui::FontId::proportional(14.0),
-            Color32::GRAY,
-        );
+    let Some(photo) = app.active_photo_ref() else {
+        slides::secondary(ui, area, Some(crate::i18n::tr("No photo selected")), None);
         return;
     };
-    // a render sized for this window
     let ppp = ui.ctx().pixels_per_point();
-    let side = super::detail::texture_side(ui.ctx()).clamp(64, 4096);
-    let (w, h) = (((area.width() * ppp) as usize).clamp(64, side), ((area.height() * ppp) as usize).clamp(64, side));
-    if let Some(job) = app.session.loupe_job(id, w, h, true).map(|j| app.renderer.job_for(Slot::Second, j))
-        && app.renderer.textures.get(&Slot::Second).is_none_or(|t| t.key != job.key)
-        && !app.renderer.is_pending(Slot::Second)
-    {
-        app.renderer.request(Slot::Second, job, 95);
-    }
-    let mine = |s: Slot| app.renderer.textures.get(&s).filter(|t| t.photo == id);
-    // Main can be explicitly zoomed while this automatic Fit view is open. Do not borrow
-    // its nearest sampler: use the smooth thumbnail until this window's render is ready.
-    let tex =
-        mine(Slot::Second).or_else(|| app.renderer.main_for_fit(id, [area.width() * ppp, area.height() * ppp])).or_else(|| app.renderer.thumb(id));
-    if let Some(t) = tex {
-        // (the frame's size: a GPU-resident render's `tex` is only a placeholder)
-        let [tw, th] = t.size.map(|n| n.max(1));
-        let s = (area.width() / tw as f32).min(area.height() / th as f32);
-        let r = Rect::from_center_size(area.center(), vec2(tw as f32 * s, th as f32 * s));
-        ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
+    let size = slides::secondary_size(area, ppp, super::detail::texture_side(ui.ctx()));
+    let tex = app.secondary_texture(photo, size, [area.width() * ppp, area.height() * ppp]);
+    slides::secondary(ui, area, None, tex);
 }

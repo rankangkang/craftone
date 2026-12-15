@@ -10,53 +10,18 @@
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::primitives::IconSpec;
-use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use lightcraft_catalog::Person;
+use egui::{Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
+use lightcraft_workspace_api::people::Person;
 use serde_json::json;
 
 use crate::LightcraftApp;
 use crate::theme::Tokens;
 
-const GAP: f32 = 14.0;
-pub(super) const PAD: f32 = 20.0;
-const HEADER_H: f32 = 44.0;
-/// The name under a card's picture.
-const NAME_H: f32 = 26.0;
-/// The unnamed-faces heading and its hints.
-const SECTION_H: f32 = 70.0;
-
-/// `thumb` (the thumbnail slider, 90 to 480) as a position between `low` and `high`.
-fn between(thumb: f32, low: f32, high: f32) -> f32 {
-    let f = (thumb - 90.0) / (480.0 - 90.0);
-    low + if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.4 } * (high - low)
-}
-
-/// A person card's face picture (points) for the thumbnail slider's value.
-pub fn card_edge(thumb: f32) -> f32 {
-    between(thumb, 84.0, 260.0)
-}
-
-/// A face tile's picture (points), for the unnamed faces and a person's page.
-pub fn tile_edge(thumb: f32) -> f32 {
-    between(thumb, 56.0, 180.0)
-}
-
-/// How many `edge`-wide cells (with the gap between them) fit across `width`.
-pub(super) fn columns(width: f32, edge: f32) -> usize {
-    (((width - PAD * 2.0 + GAP) / (edge + GAP)).floor() as usize).max(1)
-}
-
-pub(super) const TILE_GAP: f32 = GAP;
-
-/// `text` shortened with "…" until it is no wider than `max_w` in `font` (measured, not guessed).
-pub(super) fn fit(painter: &egui::Painter, text: &str, font: egui::FontId, max_w: f32) -> String {
-    let width = |s: &str| painter.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
-    if width(text) <= max_w {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    (1..chars.len()).rev().map(|n| chars[..n].iter().collect::<String>() + "…").find(|s| width(s) <= max_w).unwrap_or_else(|| "…".to_string())
-}
+#[cfg(test)]
+use lightcraft_workspace_ui::people::badge_count;
+use lightcraft_workspace_ui::people::{GAP, HEADER_H, NAME_H, SECTION_H};
+pub(super) use lightcraft_workspace_ui::people::{PAD, TILE_GAP, columns, fit};
+pub use lightcraft_workspace_ui::people::{card_edge, tile_edge};
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if let Some(name) = app.ui.person_page.clone() {
@@ -65,7 +30,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let now = ui.input(|i| i.time);
     let thumb = app.ui.thumb_size;
-    let people = app.caches.people(&app.session.catalog, &app.session.filter);
+    let people = app.named_people();
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
     let title =
         ui.painter().text(pos2(head.left() + PAD, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Named People"), t.semibold(15.0), t.text);
@@ -90,7 +55,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     // until face recognition is set up: what it takes, and a button that does the next step
     super::faces::setup_banner(app, ui);
     // the filters narrowing the list (a date, a keyword…), removable here
-    let chips = lightcraft_engine::filter_chips(&app.session.filter, &app.session.catalog);
+    let (active, chips) = app.people_filters();
     super::chips::show(app, ui, &chips);
     // what is selected below, and the box to name it with
     super::unnamed::naming_bar(app, ui);
@@ -105,7 +70,6 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         return;
     }
     let ppp = ui.ctx().pixels_per_point();
-    let active = app.session.filter.person.clone();
     let (edge, tile) = (card_edge(thumb), tile_edge(thumb));
     egui::ScrollArea::vertical().auto_shrink(false).show_viewport(ui, |ui, viewport| {
         let width = ui.available_width();
@@ -160,11 +124,6 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     });
 }
 
-/// The badge on a person's picture: the full number of photos (the app has no digit-grouping helper, so counts elsewhere are plain too).
-fn badge_count(count: usize) -> String {
-    count.to_string()
-}
-
 /// "6110 photos", for what assistive tools announce.
 fn photo_count_text(count: usize) -> String {
     crate::i18n::tr_format!("{n} photo{}", if count == 1 { "" } else { "s" }, n = count)
@@ -172,7 +131,6 @@ fn photo_count_text(count: usize) -> String {
 
 fn card(app: &mut LightcraftApp, ui: &mut egui::Ui, person: &Person, r: Rect, edge: f32, ppp: f32, selected: bool) {
     let t = Tokens::get(ui.ctx());
-    let face = Rect::from_min_size(r.min, vec2(edge, edge));
     let resp = super::detail::host::target(
         ui,
         ("person-card", &person.name),
@@ -183,30 +141,9 @@ fn card(app: &mut LightcraftApp, ui: &mut egui::Ui, person: &Person, r: Rect, ed
     if super::detail::host::live(ui) {
         crate::widgets::register_response(format!("person:{}", person.name), r, &resp);
     }
-    let view = app.session.face_view(person.photo, person.face);
-    let p = ui.painter();
-    p.rect_filled(face, 3.0, t.canvas);
-    if let Some(job) = app.session.face_job(person.photo, view, (edge * ppp).ceil() as usize)
-        && let Some(tex) = app.renderer.variant(job)
-    {
-        p.image(tex.id(), face, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
-    // how many photos they are in, on the picture
-    let g = p.layout_no_wrap(badge_count(person.count), t.font(11.5), Color32::WHITE);
-    let pill = Rect::from_min_size(
-        pos2((face.right() - g.size().x - 14.0).max(face.left() + 2.0), face.bottom() - g.size().y - 11.0),
-        g.size() + vec2(10.0, 6.0),
-    );
-    p.rect_filled(pill, 4.0, Color32::from_black_alpha(175));
-    p.galley(pill.min + vec2(5.0, 3.0), g, Color32::WHITE);
-    if selected {
-        super::grid::selection_ring(p, &t, face, lightcraft_engine::SelectionState::Active);
-    } else if resp.hovered() {
-        p.rect_stroke(face, 3.0, Stroke::new(1.0, t.text_dim), StrokeKind::Outside);
-    }
-    // a long name must not run past the card
-    let name = fit(p, &person.name, t.semibold(13.0), edge);
-    p.text(pos2(r.left() + 2.0, face.bottom() + 14.0), Align2::LEFT_CENTER, name, t.semibold(13.0), t.text);
+    let picture = app.portrait_texture(person, (edge * ppp).ceil() as usize);
+    let item = lightcraft_workspace_api::people::Card { name: &person.name, count: person.count, selected, hovered: resp.hovered() };
+    lightcraft_workspace_ui::people::card(ui, &crate::workspace::sheet::palette(ui, &t), r, t.ring_inner, item, picture);
     let full = person.name.clone();
     super::detail::host::context_menu(ui, &resp, crate::i18n::tr("Person"), |ui| {
         let row = craft::ui::menu::MenuItem::new(crate::i18n::tr("Rename Person…")).id_salt("personMenu:rename").show(ui);

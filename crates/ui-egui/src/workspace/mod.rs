@@ -6,6 +6,7 @@ mod actions;
 pub(crate) mod auxiliary;
 mod layout;
 pub(crate) mod review;
+mod surfaces;
 pub(crate) use actions::{command, follow_results, mark, mark_result};
 pub(crate) use layout::{arranging, standard_layout};
 mod bar;
