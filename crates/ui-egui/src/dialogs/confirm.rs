@@ -234,15 +234,17 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
         Dialog::ContactSheet { options } => app.run("app.contactSheet", json!(options)),
         Dialog::SlideshowExport { settings } => app.run("app.slideshowExport", json!(settings)),
         Dialog::Print => app.run("app.print", json!({})),
-        Dialog::SyncSelection { groups, .. } | Dialog::PasteSettings { groups, .. } => {
-            let command = if matches!(dlg, Dialog::SyncSelection { .. }) { "develop.sync" } else { "develop.paste" };
-            let mut params = json!({"groups":groups});
-            if groups.iter().any(|g| matches!(g.as_str(), "masks" | "spots")) {
-                params["localMode"] = json!(if app.ui.replace_local_edits { "replace" } else { "merge" });
-            }
-            app.run(command, params)
+        Dialog::SyncSelection { groups, .. } | Dialog::PasteSettings { groups, .. } | Dialog::CopySettings { groups } => {
+            use lightcraft_workspace_api::edit::{Settings, Transfer};
+            let action = match dlg {
+                Dialog::SyncSelection { .. } => Transfer::Sync,
+                Dialog::PasteSettings { .. } => Transfer::Paste,
+                _ => Transfer::Copy,
+            };
+            let (cmd, p) =
+                lightcraft_workspace_runtime::edit::settings(Settings { action, groups, replace: app.ui.replace_local_edits, preview: false });
+            app.run(cmd, p)
         }
-        Dialog::CopySettings { groups } => app.run("develop.copy", json!({"groups": groups})),
         Dialog::ExportVariants { dir, variants, .. } => app.run("app.export", json!({"dir":dir,"variants":variants,"background":true})),
         Dialog::Export { opts, full_size, resize, limit_kb, dir, .. } => {
             let mut p = export_dialog_params(opts, *full_size, resize, *limit_kb);

@@ -1,6 +1,8 @@
 //! Modal dialogs (new album, rename, create preset, choose settings to copy, export, about, shortcuts).
 
 use lightcraft_develop::{ControlSpec, Section, SettingsGroup, Track};
+use lightcraft_workspace_api::edit::{Destination, Settings as EditSettings, Transfer};
+use lightcraft_workspace_runtime::edit as edit_adapter;
 use serde_json::json;
 
 use crate::LightcraftApp;
@@ -1061,15 +1063,11 @@ fn sam_ok_label(dlg: &Dialog, sam: &SamState) -> &'static str {
 // Preview and confirm must refer to the same photos as the dialog header,
 // including when automation changes only the active photo in a selection.
 fn transfer_warning(app: &LightcraftApp, dlg: &Dialog) -> Option<&'static str> {
-    let current = &app.session.selection;
     match dlg {
-        Dialog::SyncSelection { selection, generation, source, .. } => {
-            (app.session.active() != Some(*source) || app.session.library_generation() != *generation || &current.ids != selection)
-                .then_some("The selection changed. Reopen Synchronize Selected Photos.")
-        }
+        Dialog::SyncSelection { selection, generation, source, .. } => (!edit_adapter::sync_matches(&app.session, *generation, *source, selection))
+            .then_some("The selection changed. Reopen Synchronize Selected Photos."),
         Dialog::PasteSettings { selection, generation, clipboard, .. } => {
-            let targets = if current.ids.is_empty() { current.active.as_slice() } else { current.ids.as_slice() };
-            (*generation != app.session.library_generation() || *clipboard != app.session.clipboard_generation() || selection != targets)
+            (!edit_adapter::paste_matches(&app.session, *generation, *clipboard, selection))
                 .then_some("The selection or copied settings changed. Reopen Paste Selected Settings.")
         }
         _ => None,
@@ -2002,8 +2000,8 @@ fn new_album_body(app: &mut LightcraftApp, ui: &mut egui::Ui, confirm: &mut bool
     }
 }
 
-fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], command: &str) {
-    if !groups.iter().any(|g| matches!(g.as_str(), "masks" | "spots")) {
+fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], action: Transfer) {
+    if !edit_adapter::local_groups(groups) {
         app.ui.replace_local_edits = false;
         return;
     }
@@ -2016,18 +2014,17 @@ fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], com
     }));
     let review = crate::widgets::button::Button::new(crate::i18n::tr("Preview local changes")).small().widget("previewLocalEdits").show(ui);
     let key = ui.make_persistent_id((
-        command,
+        action,
         groups,
         app.ui.replace_local_edits,
         app.session.catalog.revision,
         app.session.library_generation(),
         app.session.clipboard_generation(),
-        &app.session.selection.ids,
+        app.selection_seen.1,
         app.session.active(),
     ));
     if review.clicked() {
-        let mode = if app.ui.replace_local_edits { "replace" } else { "merge" };
-        let params = json!({"groups":groups,"localMode":mode,"preview":true});
+        let (command, params) = edit_adapter::settings(EditSettings { action, groups, replace: app.ui.replace_local_edits, preview: true });
         let result = crate::transfer::command(app, command, &params, Some(key)).unwrap_or_else(|| app.run(command, params));
         match result {
             Ok(v) if v["pending"] == true => {}
@@ -2035,76 +2032,58 @@ fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], com
             Err(e) => app.toast_error(ui.ctx(), e),
         }
     }
-    if let Some((summary, photos)) = ui.data(|data| data.get_temp::<(String, std::sync::Arc<serde_json::Value>)>(key)) {
+    if let Some((summary, photos)) = ui.data(|data| data.get_temp::<(String, std::sync::Arc<Vec<Destination>>)>(key)) {
         let line = ui.label(summary);
         ui.ctx().accesskit_node_builder(line.id, |node| node.set_live(egui::accesskit::Live::Polite));
-        if let Some(photos) = photos.as_array() {
-            ui.collapsing(crate::i18n::tr("By photo"), |ui| local_details(ui, key, groups, photos));
-        }
+        ui.collapsing(crate::i18n::tr("By photo"), |ui| local_details(ui, key, groups, &photos));
     }
 }
 
 pub(crate) fn store_local_preview(ctx: &egui::Context, key: egui::Id, v: &serde_json::Value) {
+    let preview = edit_adapter::local_preview(v);
     let text = crate::i18n::tr_format!(
         "Add {add} · Update {update} · Remove {remove} · Conflicts {conflicts} · Skip {skip}",
-        add = v["added"],
-        update = v["updated"],
-        remove = v["removed"],
-        conflicts = v["conflicts"],
-        skip = v["skipped"]
+        add = preview.total.added,
+        update = preview.total.updated,
+        remove = preview.total.removed,
+        conflicts = preview.total.conflicts,
+        skip = preview.total.skipped
     );
-    ctx.data_mut(|data| data.insert_temp(key, (text, std::sync::Arc::new(v["photos"].clone()))));
+    ctx.data_mut(|data| data.insert_temp(key, (text, std::sync::Arc::new(preview.photos))));
 }
 
-fn local_details(ui: &mut egui::Ui, key: egui::Id, groups: &[String], photos: &[serde_json::Value]) {
-    // Bound each frame's text layout even for thousands of selected photos.
-    const PAGE: usize = 16;
-    let page_id = key.with("page");
-    let mut start = ui.data(|d| d.get_temp::<usize>(page_id)).unwrap_or(0);
-    if start >= photos.len() {
-        start = 0;
-    }
-    if photos.len() > PAGE {
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(start > 0, egui::Button::new(crate::i18n::tr("Previous"))).clicked() {
-                start = start.saturating_sub(PAGE);
-            }
-            if ui.add_enabled(start + PAGE < photos.len(), egui::Button::new(crate::i18n::tr("Next"))).clicked() {
-                start += PAGE;
-            }
-            ui.label(format!("{}–{} / {}", start + 1, (start + PAGE).min(photos.len()), photos.len()));
-        });
-        ui.data_mut(|d| d.insert_temp(page_id, start));
-    }
+fn local_details(ui: &mut egui::Ui, key: egui::Id, groups: &[String], photos: &[Destination]) {
+    let page = lightcraft_workspace_ui::saved::preview_page(ui, key, photos.len(), crate::i18n::tr("Previous"), crate::i18n::tr("Next"));
+    let start = page.start;
     egui::ScrollArea::vertical().id_salt(("changes", start)).max_height(130.).show(ui, |ui| {
-        for entry in photos.iter().skip(start).take(PAGE) {
-            ui.label(crate::i18n::tr_format!("Photo {id}", id = entry["photo"]));
+        for entry in &photos[page] {
+            ui.label(crate::i18n::tr_format!("Photo {id}", id = entry.photo));
             for (group, label) in [("masks", "Masks"), ("spots", "Repairs")] {
                 if !groups.iter().any(|g| g == group) {
                     continue;
                 }
-                let c = &entry[group];
+                let c = if group == "masks" { entry.masks } else { entry.spots };
                 let text = crate::i18n::tr_format!(
                     "{group} · Add {added} · Update {updated} · Remove {removed} · Unchanged {same} · Conflicts {conflicts} · Skip {skipped}",
                     group = crate::i18n::tr(label),
-                    added = c["added"],
-                    updated = c["updated"],
-                    removed = c["removed"],
-                    same = c["unchanged"],
-                    conflicts = c["conflicts"],
-                    skipped = c["skipped"]
+                    added = c.added,
+                    updated = c.updated,
+                    removed = c.removed,
+                    same = c.unchanged,
+                    conflicts = c.conflicts,
+                    skipped = c.skipped
                 );
                 ui.label(text);
                 for (field, label) in [
-                    ("outside", "Repair path or manual source outside the photo."),
-                    ("unavailable", "Could not load the destination for repair source selection."),
-                    ("no_source", "No source fits the whole repair stroke."),
+                    (c.outside, "Repair path or manual source outside the photo."),
+                    (c.unavailable, "Could not load the destination for repair source selection."),
+                    (c.no_source, "No source fits the whole repair stroke."),
                 ] {
-                    if c[field].as_u64().unwrap_or_default() > 0 {
+                    if field {
                         ui.label(crate::i18n::tr(label));
                     }
                 }
-                if c["incompatible"].as_u64().unwrap_or_default() > 0 {
+                if c.incompatible {
                     ui.label(crate::i18n::tr("Smart masks skipped because the original or its decoded image differs."));
                 }
             }
@@ -2157,7 +2136,7 @@ fn paste_settings_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, d
         .color(t.text_dim),
     );
     group_checklist(ui, "pasteGroup", groups);
-    local_mode(app, ui, groups, "develop.paste");
+    local_mode(app, ui, groups, Transfer::Paste);
 }
 
 /// The body of the ContactSheet dialog.
@@ -2557,21 +2536,19 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
             group_checklist(ui, "presetInclude", groups);
         }
         Dialog::SyncSelection { groups, source, selection, .. } => {
-            if let Some(photo) = app.session.catalog.photo(*source) {
+            if let Some(photo) = app.caches.photos.row(&app.session, app.selection_seen.1, *source) {
                 let n = selection.len().saturating_sub(1);
                 let count = crate::i18n::tr_format!("{n} photo{}", crate::i18n::plural_s(n), n = n);
-                egui::Frame::NONE.fill(t.inset).inner_margin(8).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(crate::i18n::tr("Source")).color(t.text_dim));
-                        let name = crate::widgets::one_line(ui.painter(), &photo.file_name, t.semibold(12.), t.text, 158.);
-                        ui.label(name).on_hover_text(&photo.file_name);
-                        ui.label("→");
-                        ui.label(count);
-                    });
-                });
+                lightcraft_workspace_ui::saved::sync_source(
+                    ui,
+                    &crate::workspace::sheet::palette(ui, t),
+                    crate::i18n::tr("Source"),
+                    photo.name,
+                    &count,
+                );
             }
             group_checklist(ui, "syncGroup", groups);
-            local_mode(app, ui, groups, "develop.sync");
+            local_mode(app, ui, groups, Transfer::Sync);
         }
         Dialog::CopySettings { groups } => group_checklist(ui, "copyGroup", groups),
         Dialog::PasteSettings { .. } => paste_settings_body(app, ui, t, dlg),
