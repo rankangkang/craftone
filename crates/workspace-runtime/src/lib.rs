@@ -44,8 +44,11 @@ pub fn toggle_filter(key: FilterKey) -> Value {
     }
 }
 
+pub mod edit;
 pub mod menu;
 pub mod metadata;
 pub mod photos;
 pub mod preview;
 pub mod review;
+pub mod saved;
+pub mod tools;

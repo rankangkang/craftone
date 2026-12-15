@@ -276,3 +276,56 @@ fn title_and_compare_actions_are_navigable_without_a_session() {
         assert_eq!(h.state().actions, [ReviewAction::Scope]);
     }
 }
+
+#[test]
+fn keyboard_nudges_are_single_edits_and_accessibility_reads_are_passive() {
+    use lightcraft_workspace_api::edit::{Input, Motion, Parameter};
+    use lightcraft_workspace_ui::parameter::{Labels, Style, row};
+    for width in [200., 342.] {
+        let mut h = Harness::builder().with_size(vec2(width, 96.)).build_ui_state(
+            |ui, events: &mut Vec<Input>| {
+                let t = palette(ui);
+                let style = Style { palette: &t, height: 36., plain: t.chrome, stops: None };
+                let model = Parameter { id: "exposure", value: 0., min: -5., max: 5., step: 0.01, position: 0.5, default: 0., enabled: true };
+                let labels = Labels {
+                    caption: "Exposure",
+                    shown: "0",
+                    spoken: "Exposure",
+                    reset: "Reset",
+                    reset_name: "Reset exposure",
+                    value_name: "Exposure value",
+                    value_hint: "Enter a number",
+                };
+                let r = row(ui, &style, ui.make_persistent_id(model.id), model, labels);
+                assert!(!r.parts().track.intersects(r.parts().value));
+                assert!(!r.track.rect.intersects(r.value_response.rect));
+                let input = r.input(ui, false);
+                if input != Input::default() {
+                    events.push(input);
+                }
+                r.paint(ui, &style, "Exposure", "0", model, lightcraft_workspace_ui::parameter::Readout::Value);
+            },
+            Vec::new(),
+        );
+        h.run_steps(3);
+        h.get_by_label("Exposure value");
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        assert!(h.get_by_label("Exposure").is_focused());
+        assert!(h.state().is_empty());
+        h.key_press(Key::ArrowUp);
+        h.run_steps(3);
+        assert!(matches!(h.state().as_slice(),[Input{begin:true,end:true,cancel:false,motion:Some(Motion::Nudge(n))}] if *n>0.));
+    }
+}
+
+#[test]
+fn curve_drag_stays_between_neighbours_and_keeps_the_original_for_cancel() {
+    use lightcraft_workspace_ui::develop::{Point, with_moved, with_point};
+    let original = [Point::new(0., 0.), Point::new(1., 1.)];
+    let (i, points) = with_point(&original, 0.5, 0.6).unwrap();
+    assert!(with_point(&points, points[i].x, 0.9).is_none());
+    let moved = with_moved(&points, i, 2., 0.7).unwrap();
+    assert!(moved[i].x > points[i].x && moved[i].x < moved[i + 1].x);
+    assert!(with_moved(&original, i + 1, 0.1, 0.1).is_none());
+}

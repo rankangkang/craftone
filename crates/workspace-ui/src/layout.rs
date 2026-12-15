@@ -129,7 +129,7 @@ pub fn resize(ui: &mut Ui, t: &Palette, r: Rect, left: bool, limits: Width, widt
         (grip, None)
     }
 }
-fn accessibility_nudge(ui: &Ui, resp: &egui::Response) -> (bool, bool) {
+pub(crate) fn accessibility_nudge(ui: &Ui, resp: &egui::Response) -> (bool, bool) {
     ui.input(|i| {
         i.events.iter().fold((false, false), |(inc, dec), e| match e {
             egui::Event::AccessKitActionRequest(r) if r.target_node == resp.id.accesskit_id() => {

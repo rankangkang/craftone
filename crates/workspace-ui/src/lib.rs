@@ -96,6 +96,7 @@ pub fn quick_filters<'a>(
 pub mod bar;
 pub mod compare;
 pub mod decisions;
+pub mod develop;
 pub mod edges;
 pub mod film;
 pub mod grid;
@@ -145,3 +146,6 @@ pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: 
     job.wrap = egui::text::TextWrapping::truncate_at_width(max.max(1.0));
     painter.layout_job(job)
 }
+pub mod parameter;
+pub mod saved;
+pub mod tools;

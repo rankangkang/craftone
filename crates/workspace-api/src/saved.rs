@@ -1,0 +1,55 @@
+//! Indexes for versions and history are only valid in their original revision.
+use crate::PhotoRef;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub photo: PhotoRef,
+    pub revision: u64,
+}
+#[derive(Clone, Debug)]
+pub struct Version {
+    pub name: String,
+    pub created: String,
+    pub auto: bool,
+    pub current: bool,
+}
+#[derive(Clone, Debug)]
+pub struct Step {
+    pub label: String,
+}
+#[derive(Clone, Debug)]
+pub struct Timeline {
+    pub stamp: Stamp,
+    pub history: Vec<Step>,
+    pub earlier_edits: Vec<Step>,
+    pub cursor: Option<usize>,
+    pub versions: Vec<Version>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action<'a> {
+    Create(Option<&'a str>),
+    RestoreVersion(usize),
+    Update(usize),
+    Delete(usize),
+    Restore(usize),
+    Earlier(usize),
+    Clear,
+    BeforeStep(usize),
+    BeforeVersion(usize),
+    Copy { index: usize, history: bool },
+}
+
+#[derive(Clone, Debug)]
+pub struct Profiles {
+    pub title: String,
+    pub tag: &'static str,
+    pub imported: bool,
+    pub entries: Vec<(String, String, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileAction<'a> {
+    Favorite(&'a str),
+    Apply(&'a str, Option<u8>),
+}

@@ -241,3 +241,72 @@ fn menu_enablement_follows_stack_edits_and_same_size_selection_changes() {
     s.execute("library.select", &json!({"ids":&ids[2..19],"active":ids[2]})).unwrap();
     assert!(!enabled(&s, 2));
 }
+
+#[test]
+fn an_interrupted_slider_cannot_land_in_a_new_interaction_with_the_same_label() {
+    use lightcraft_workspace_api::edit::{Adjustment, Gesture, Object};
+    use lightcraft_workspace_runtime::edit;
+    let mut s = Session::with_demo();
+    let t = edit::target(&s, Object::Global).unwrap();
+    s.execute("develop.beginInteraction", &json!({"label":"Exposure"})).unwrap();
+    let g = Gesture { target: t, control: "light.exposure", serial: s.interaction_serial().unwrap() };
+    let adjust = Adjustment::Global(g.control);
+    let (cmd, p) = edit::change(&s, g, adjust, 0, 0.6).unwrap();
+    s.execute(cmd, &p).unwrap();
+    s.execute("develop.beginInteraction", &json!({"label":"Exposure"})).unwrap();
+    assert!(!edit::owns(&s, g));
+    assert!(edit::change(&s, g, adjust, 0, 2.).is_err());
+    s.execute("develop.cancelInteraction", &json!({})).unwrap();
+    assert_eq!(s.develop_of(s.active().unwrap()).unwrap().light.exposure, 0.6);
+}
+
+#[test]
+fn a_visible_version_index_must_match_its_photo_and_revision() {
+    use lightcraft_workspace_api::saved::Action;
+    use lightcraft_workspace_runtime::saved::{Cache, command};
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let mut cache = Cache::default();
+    s.execute("version.create", &json!({"name":"First"})).unwrap();
+    let before = cache.read(&s, id).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &cache.read(&s, id).unwrap()));
+    let i = before.versions.iter().position(|v| v.name == "First").unwrap();
+    let (cmd, p) = command(&s, before.stamp, Action::Delete(i)).unwrap();
+    s.execute(cmd, &p).unwrap();
+    s.execute("version.create", &json!({"name":"Replacement"})).unwrap();
+    let after = cache.read(&s, id).unwrap();
+    assert_eq!(after.versions[i].name, "Replacement");
+    assert!(command(&s, before.stamp, Action::RestoreVersion(i)).is_err());
+    assert!(command(&s, after.stamp, Action::RestoreVersion(i)).is_ok());
+    s.execute("library.next", &json!({})).unwrap();
+    assert!(command(&s, after.stamp, Action::Delete(i)).is_err());
+}
+
+#[test]
+fn local_sync_preview_and_one_step_undo_use_the_same_targets() {
+    use lightcraft_workspace_api::edit::{Settings, Transfer};
+    use lightcraft_workspace_runtime::edit;
+    let mut s = Session::with_demo();
+    let ids = s.visible_shared().1;
+    let (source, dest) = (ids[0], ids[1]);
+    s.execute("library.select", &json!({"ids":[dest]})).unwrap();
+    s.execute("mask.add", &json!({"kind":"radial"})).unwrap();
+    s.execute("spot.add", &json!({"points":[[0.4,0.5]],"source":[0.1,0.1]})).unwrap();
+    let original = s.develop_of(dest).unwrap();
+    s.execute("library.select", &json!({"ids":[source,dest],"active":source})).unwrap();
+    let groups = vec!["masks".to_owned(), "spots".to_owned()];
+    let request = Settings { action: Transfer::Sync, groups: &groups, replace: true, preview: true };
+    let (cmd, p) = edit::settings(request);
+    let before = s.undo.len();
+    let result = s.execute(cmd, &p).unwrap();
+    let report = edit::local_preview(&result["local"]);
+    let row = report.photos.iter().find(|x| x.photo == dest.0).unwrap();
+    assert!(row.masks.removed > 0 && row.spots.removed > 0);
+    assert_eq!(original, s.develop_of(dest).unwrap());
+    assert_eq!(before, s.undo.len());
+    let (cmd, p) = edit::settings(Settings { preview: false, ..request });
+    s.execute(cmd, &p).unwrap();
+    assert_ne!(original, s.develop_of(dest).unwrap());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(original, s.develop_of(dest).unwrap());
+}
