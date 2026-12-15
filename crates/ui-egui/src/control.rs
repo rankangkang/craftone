@@ -188,38 +188,17 @@ pub fn memory(app: &LightcraftApp) -> Value {
     v
 }
 
+fn button(p: &Value) -> egui::PointerButton {
+    if p.get("button").and_then(Value::as_str) == Some("right") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary }
+}
 fn modifiers(p: &Value) -> egui::Modifiers {
     let b = |n: &str| p.get(n).and_then(Value::as_bool).unwrap_or(false);
     egui::Modifiers { alt: b("alt"), ctrl: b("ctrl"), shift: b("shift"), mac_cmd: b("cmd") && cfg!(target_os = "macos"), command: b("cmd") }
 }
 
-/// Parse a control-protocol key name into an egui key. `egui::Key::from_name` is tried first;
-/// then lowercase aliases cover `return`/`enter`, `esc`/`escape`, `delete`/`backspace` (both
-/// Backspace), arrow names, space/tab, and backslash, slash and square brackets.
-fn key_from(name: &str) -> Option<egui::Key> {
-    egui::Key::from_name(name).or(match name.to_ascii_lowercase().as_str() {
-        "enter" | "return" => Some(egui::Key::Enter),
-        "esc" | "escape" => Some(egui::Key::Escape),
-        "delete" | "backspace" => Some(egui::Key::Backspace),
-        "left" => Some(egui::Key::ArrowLeft),
-        "right" => Some(egui::Key::ArrowRight),
-        "up" => Some(egui::Key::ArrowUp),
-        "down" => Some(egui::Key::ArrowDown),
-        "space" => Some(egui::Key::Space),
-        "tab" => Some(egui::Key::Tab),
-        "\\" | "backslash" => Some(egui::Key::Backslash),
-        "/" | "slash" => Some(egui::Key::Slash),
-        "[" => Some(egui::Key::OpenBracket),
-        "]" => Some(egui::Key::CloseBracket),
-        _ => None,
-    })
-}
-
-/// Most clicks one `ui.click`/`ui.clickWidget` request may inject. The control server is a
-/// local automation surface, but a request must not be able to fill memory with synthetic events.
-pub(crate) const MAX_CLICKS: u64 = 16;
-/// Most pointer-move steps one `ui.drag`/`ui.dragWidget` request may inject.
-pub(crate) const MAX_DRAG_STEPS: u64 = 1000;
+use lightcraft_workspace_ui::input::{self, key_from};
+#[cfg(test)]
+pub(crate) use lightcraft_workspace_ui::input::{MAX_CLICKS, MAX_DRAG_STEPS};
 
 /// What a widget gesture's synthetic events were aimed at when they were resolved. Delivery
 /// rechecks this against the latest completed layout before the first event and again before every
@@ -257,16 +236,6 @@ impl GestureOutcome {
     fn done(result: Value) -> Self {
         Self { result, target: None }
     }
-}
-
-fn push_drag(app: &mut LightcraftApp, a: egui::Pos2, b: egui::Pos2, steps: u64, m: egui::Modifiers) {
-    app.synthetic.push(egui::Event::PointerMoved(a));
-    app.synthetic.push(egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
-    for i in 1..=steps.max(1) {
-        let t = i as f32 / steps.max(1) as f32;
-        app.synthetic.push(egui::Event::PointerMoved(a + (b - a) * t));
-    }
-    app.synthetic.push(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: m });
 }
 
 /// The rectangle registered for automation id `id` in the latest completed pass. The last
@@ -763,19 +732,13 @@ pub(crate) fn gesture_events_at(
             if hover {
                 app.synthetic.push(egui::Event::PointerMoved(at));
             } else if method == "ui.clickWidget" {
-                let n = p.get("count").and_then(Value::as_u64).unwrap_or(1).min(MAX_CLICKS);
-                let button = if s("button") == Some("right") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
-                app.synthetic.push(egui::Event::PointerMoved(at));
-                for _ in 0..n {
-                    app.synthetic.push(egui::Event::PointerButton { pos: at, button, pressed: true, modifiers: m });
-                    app.synthetic.push(egui::Event::PointerButton { pos: at, button, pressed: false, modifiers: m });
-                }
+                input::click(&mut app.synthetic, at, button(p), p.get("count").and_then(Value::as_u64).unwrap_or(1), m);
             } else {
                 let to = egui::pos2(
                     f("toX").map(|v| v as f32).unwrap_or(at.x + f("dx").unwrap_or(0.0) as f32),
                     f("toY").map(|v| v as f32).unwrap_or(at.y + f("dy").unwrap_or(0.0) as f32),
                 );
-                push_drag(app, at, to, p.get("steps").and_then(Value::as_u64).unwrap_or(10).min(MAX_DRAG_STEPS), m);
+                input::drag(&mut app.synthetic, at, to, p.get("steps").and_then(Value::as_u64).unwrap_or(10), m);
             }
             ctx.request_repaint();
             Ok(GestureOutcome {
@@ -791,16 +754,11 @@ pub(crate) fn gesture_events_at(
         "ui.click" | "ui.drag" => {
             let a = egui::pos2(f("x").unwrap_or(0.0) as f32, f("y").unwrap_or(0.0) as f32);
             let m = modifiers(p);
-            let button = if s("button") == Some("right") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
             if method == "ui.drag" {
                 let b = egui::pos2(f("toX").unwrap_or(0.0) as f32, f("toY").unwrap_or(0.0) as f32);
-                push_drag(app, a, b, p.get("steps").and_then(Value::as_u64).unwrap_or(10).min(MAX_DRAG_STEPS), m);
+                input::drag(&mut app.synthetic, a, b, p.get("steps").and_then(Value::as_u64).unwrap_or(10), m);
             } else {
-                app.synthetic.push(egui::Event::PointerMoved(a));
-                for _ in 0..p.get("count").and_then(Value::as_u64).unwrap_or(1).min(MAX_CLICKS) {
-                    app.synthetic.push(egui::Event::PointerButton { pos: a, button, pressed: true, modifiers: m });
-                    app.synthetic.push(egui::Event::PointerButton { pos: a, button, pressed: false, modifiers: m });
-                }
+                input::click(&mut app.synthetic, a, button(p), p.get("count").and_then(Value::as_u64).unwrap_or(1), m);
             }
             ctx.request_repaint();
             Ok(GestureOutcome::done(Value::Null))

@@ -32,6 +32,7 @@ mod task;
 
 #[cfg(test)]
 pub(crate) use body::grid_height;
+#[cfg(test)]
 use body::recipe_items;
 pub(crate) use body::scan_note;
 #[cfg(test)]
@@ -253,9 +254,8 @@ impl ImportDialog {
         if !self.importable(i) {
             return;
         }
-        let Some(on) = self.checked.get(i).map(|c| !c) else { return };
-        let from = if shift { self.last_clicked.filter(|a| *a < self.checked.len()).unwrap_or(i) } else { i };
-        for k in from.min(i)..=from.max(i) {
+        let Some((range, on)) = lightcraft_workspace_ui::files::check_range(&self.checked, self.last_clicked, i, shift) else { return };
+        for k in range {
             if self.importable(k)
                 && let Some(c) = self.checked.get_mut(k)
             {
@@ -291,18 +291,7 @@ impl ImportDialog {
     /// The `organize` param of `library.import` (`None` = the default, by day); an unusable
     /// custom folder template is an error.
     pub fn organize_param(&self) -> Result<Option<String>, String> {
-        match self.organize.as_str() {
-            "" => Ok(None),
-            "custom" => {
-                let t = self.folder_template.trim();
-                if let Some(e) = lightcraft_engine::rename::folder_template_error(t) {
-                    return Err(e);
-                }
-                // a plain folder name ("Imports") is a one-level template too
-                Ok(Some(if t.contains(['{', '/', '\\']) { t.to_string() } else { format!("{t}/") }))
-            }
-            o => Ok(Some(o.to_string())),
-        }
+        lightcraft_workspace_runtime::intake::organize(&self.organize, &self.folder_template)
     }
     /// Importing checked candidate `i` as it stands joins the library with the browsed record it
     /// names, as the engine's `Promote` does: a browsed file the library doesn't have, or one whose
@@ -317,11 +306,10 @@ impl ImportDialog {
     /// Keywords or a preset are set while a checked browsed photo would join the library as it is:
     /// the engine applies them to new files only, so the review says so.
     fn options_skip_browsed(&self) -> bool {
-        let has_options = !self.keywords().is_empty() || !self.preset.is_empty() || !self.metadata_preset.is_empty();
+        let has_options = lightcraft_workspace_runtime::intake::keywords(&self.keywords).next().is_some()
+            || !self.preset.is_empty()
+            || !self.metadata_preset.is_empty();
         has_options && (0..self.candidates.len()).any(|i| self.promotes_browsed(i))
-    }
-    fn keywords(&self) -> Vec<String> {
-        self.keywords.split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_string).collect()
     }
 }
 

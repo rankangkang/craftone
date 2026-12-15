@@ -128,6 +128,7 @@ pub(crate) fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Toke
     if std::mem::take(&mut app.ui.focus_search) {
         crate::text_field::focus(ui.ctx(), "field:search");
     }
+    let library = app.current_library_id();
     let before = app.ui.search.clone();
     let carrying = app.ui.dragging_photos.is_some() && ui.input(|i| i.pointer.primary_down());
     let (shown, record) = craft::ui::runtime::inspect::record(ui, crate::text_field::id("field:search").with("inspect"), |ui| {
@@ -151,9 +152,10 @@ pub(crate) fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Toke
     if shown.escaped || shown.submitted || left_escape {
         crate::text_field::blur(ui.ctx(), "field:search");
     }
-    if app.ui.search != before {
-        let q = app.ui.search.clone();
-        let _ = app.run("library.filter", json!({"text": q}));
+    if let Some(change) = lightcraft_workspace_ui::layout::search_change(library, &before, &app.ui.search)
+        && let Ok(params) = lightcraft_workspace_runtime::photos::search(&app.session, change)
+    {
+        let _ = app.run("library.filter", params);
     }
 }
 
@@ -161,9 +163,9 @@ pub(crate) fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Toke
 pub(crate) fn filter_button(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, sr: Rect) {
     // filter icon right of the search field
     let fr = Rect::from_center_size(pos2(sr.right() + 22.0, sr.center().y), vec2(28.0, 28.0));
-    let filtering = app.session.filter != Default::default() || app.ui.filter_bar;
-    // badge: how many filters are on, even with the filter bar closed
-    let active = lightcraft_engine::filter_chips(&app.session.filter, &app.session.catalog).len();
+    let filters = lightcraft_workspace_runtime::photos::filters(&app.session);
+    let filtering = filters.active || app.ui.filter_bar;
+    let active = filters.count;
     let tip = if active > 0 {
         crate::i18n::tr_format!("Filter bar — {active} active filter{}", if active == 1 { "" } else { "s" }, active = active)
     } else {

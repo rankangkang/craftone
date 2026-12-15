@@ -12,52 +12,31 @@ use crate::{LightcraftApp, QuitPrompt};
 /// Collect the library's settings-file warnings (each is shown once), the no-GPU notice once the GPU device has
 /// been tried, and the low-disk notice (once per session).
 pub fn logic(app: &mut LightcraftApp, ctx: &egui::Context) {
-    let new = app.session.take_library_warnings();
-    app.notices.extend(new);
-    // a low-disk notice still queued from the library that was open before is not this one's
-    if let Some((generation, text)) = app.disk_notice.as_ref()
-        && *generation != app.session.library_generation()
+    let notices = app.take_workspace_notices();
+    app.notices.extend(notices.warnings);
+    if let Some((generation, text)) = &app.disk_notice
+        && *generation != notices.library
     {
-        let text = text.clone();
-        app.notices.retain(|n| *n != text);
+        app.notices.retain(|n| n != text);
         app.disk_notice = None;
     }
-    if app.disk_space_notice {
-        // the cache grows with every thumbnail and preview, not only while previews are built: the
-        // engine reads the free space at most every few minutes (a clock check otherwise)
-        app.session.check_disk_space(false);
-        // an idle window still takes the read's answer and makes the next check: a pass soon while
-        // the read runs, and one when the next check is due
-        if !app.session.disk_space_alert_raised() {
-            let s = &app.session;
-            ctx.request_repaint_after(disk_check_wait(s.disk_space_read_running_for(), s.disk_space_next_check_in()));
-        }
-        if let Some(alert) = app.session.take_disk_space_alert() {
-            let text = disk_space_notice(&alert);
-            app.disk_notice = Some((app.session.library_generation(), text.clone()));
-            app.notices.push(text);
-        }
+    if let Some(wait) = notices.poll {
+        ctx.request_repaint_after(wait);
     }
-    use lightcraft_engine::gpu;
-    if app.gpu_notice && app.gpu_applied == Some(true) && gpu::ready() {
+    if let Some(alert) = notices.disk {
+        let text = disk_space_notice(&alert);
+        app.disk_notice = Some((notices.library, text.clone()));
+        app.notices.push(text);
+    }
+    if let Some(reason) = notices.gpu {
         app.gpu_notice = false;
-        if !gpu::available() {
-            app.notices.extend(gpu_notice(gpu::unavailable_reason().as_deref(), app.ui.settings.gpu));
-        }
+        app.notices.extend(gpu_notice(reason.as_deref(), app.ui.settings.gpu));
     }
 }
 
-/// How soon the notice logic looks again for the free-space read: soon while a read runs, less often once it has
-/// run for a while (a drive that hangs must not keep an idle window drawing four times a second for good), and
-/// when the next check is due (`next_in`: sooner after a read that couldn't start) when none runs.
-fn disk_check_wait(running_for: Option<std::time::Duration>, next_in: Option<std::time::Duration>) -> std::time::Duration {
-    use std::time::Duration;
-    match running_for {
-        Some(d) if d < Duration::from_secs(5) => Duration::from_millis(250),
-        Some(_) => Duration::from_secs(5),
-        None => next_in.unwrap_or(lightcraft_engine::disk_space::CHECK_EVERY),
-    }
-}
+use lightcraft_workspace_api::host::{Close, Space};
+#[cfg(test)]
+use lightcraft_workspace_runtime::lifecycle::disk_check_wait;
 
 /// What to tell the user when GPU rendering is on (`enabled`) but the GPU could not be used for `reason`: only when no
 /// graphics adapter was found at all ("no GPU adapter among …", e.g. no Vulkan loader on Linux), which makes every
@@ -92,10 +71,10 @@ fn size_words(bytes: u64) -> String {
 
 /// What to tell the user when the drive holding the preview cache runs low: its free space, the
 /// cache's size, and where a limit can be set (the notice's button opens Settings ▸ Performance).
-pub fn disk_space_notice(alert: &lightcraft_engine::disk_space::LowDiskAlert) -> String {
-    let free = size_words(alert.space.available);
-    let total = size_words(alert.space.total);
-    let cache = size_words(alert.cache_bytes);
+pub fn disk_space_notice(alert: &Space) -> String {
+    let free = size_words(alert.available);
+    let total = size_words(alert.total);
+    let cache = size_words(alert.cache);
     crate::i18n::tr_format!(
         "The drive with this library's previews is almost full: {free} free of {total}. The preview cache takes {cache} and grows as the library does. To keep it smaller, set a size limit in Settings → Performance.",
         free = free,
@@ -127,48 +106,15 @@ pub fn may_close(app: &mut LightcraftApp) -> bool {
     if app.quit_confirmed {
         return true;
     }
-    // before the library is touched: a Cancel here keeps working with it
-    let running = app.session.activity.running_cancellable();
-    let mut names = running.iter().map(|t| crate::i18n::tr(&t.label)).collect::<Vec<_>>();
-    // an import handed its files this tick (files that waited for a library, #2779) is listed only
-    // from its first tick on, and files still waiting will be imported too
-    let unlisted = app.import.as_ref().is_some_and(|t| !t.listed()) || !app.waiting_import.files.is_empty();
-    if unlisted && !running.iter().any(|t| t.kind == "import") {
-        names.push(crate::i18n::tr("Importing"));
-    }
-    if !names.is_empty() {
-        app.quit_prompt = Some(QuitPrompt::Tasks(tasks_message(names.len(), &names.join(", "))));
-        return false;
-    }
-    // what the catalog log's thread was handed is written first, and what it holds read now: a
-    // change it accepted but hasn't written yet must not pass for saved (review of #3557)
-    let flushed = app.session.flush_log();
-    if flushed.is_ok() && app.session.unsaved().is_none() {
-        return true;
-    }
-    let _ = app.session.persist();
-    // a snapshot of everything in memory saves what the log couldn't take
-    let mut closed = Ok(());
-    if flushed.is_err() || app.session.unsaved().is_some() {
-        closed = app.session.close_library();
-        if let Err(e) = &closed {
-            log::error!("quit: library not saved: {e}");
+    app.quit_prompt = Some(match app.check_workspace_close() {
+        Close::Ready => return true,
+        Close::Tasks(names) => {
+            let labels = names.iter().map(|name| crate::i18n::tr(name)).collect::<Vec<_>>().join(", ");
+            QuitPrompt::Tasks(tasks_message(names.len(), &labels))
         }
-    }
-    match (app.session.unsaved(), flushed, closed) {
-        (None, Ok(()), _) | (None, _, Ok(())) => true,
-        (Some((n, e)), _, _) => {
-            app.quit_prompt = Some(QuitPrompt::Unsaved(unsaved_message(n, e)));
-            false
-        }
-        // the snapshot landed; only the log's reset after it failed
-        (None, Err(_), Err(_)) if app.session.snapshot_holds_everything() => true,
-        // the log's thread didn't finish and the snapshot failed: changes may be lost
-        (None, Err(_), Err(e)) => {
-            app.quit_prompt = Some(QuitPrompt::Unsaved(unsaved_message(1, &e.to_string())));
-            false
-        }
-    }
+        Close::Unsaved { count, error } => QuitPrompt::Unsaved(unsaved_message(count, &error)),
+    });
+    false
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,32 +231,7 @@ impl PromptInput {
     }
 }
 
-/// Surrender egui's current keyboard focus before a chosen prompt button disappears.
-fn clear_prompt_focus(ctx: &egui::Context) {
-    ctx.memory_mut(|memory| {
-        if let Some(id) = memory.focused() {
-            memory.surrender_focus(id);
-        }
-    });
-}
-
-/// Whether a key press belongs to the prompt: Tab (optionally with Shift) or unmodified Enter,
-/// Space or Escape.
-fn prompt_key_allowed(key: egui::Key, modifiers: egui::Modifiers) -> bool {
-    match key {
-        egui::Key::Tab => modifiers.is_none() || modifiers.shift_only(),
-        egui::Key::Enter | egui::Key::Space | egui::Key::Escape => modifiers.is_none(),
-        _ => false,
-    }
-}
-
-/// Whether an AccessKit action targets a prompt button on the root tree and is a Focus or Click
-/// request.
-fn prompt_accesskit_allowed(request: &egui::accesskit::ActionRequest, ids: &[(String, egui::Id)]) -> bool {
-    request.target_tree == egui::accesskit::TreeId::ROOT
-        && ids.iter().any(|(_, id)| id.accesskit_id() == request.target_node)
-        && matches!(request.action, egui::accesskit::Action::Focus | egui::accesskit::Action::Click)
-}
+use lightcraft_workspace_ui::input::{clear_prompt_focus, prompt_event, touch_release};
 
 /// Drop host and synthetic input that the background must not receive while a prompt is up.
 ///
@@ -325,60 +246,13 @@ fn filter_prompt_events(app: &LightcraftApp, raw: &mut egui::RawInput) {
     raw.events.retain(|event| prompt_allows_event(app, event));
 }
 
-/// Whether `event` is the release half of a touch gesture. Its state lives in egui's private
-/// `touch_states`, outside the `PointerState` that the prompt's cleanup resets, so it must survive
-/// even before the prompt's first layout has settled.
-fn touch_release(event: &egui::Event) -> bool {
-    matches!(event, egui::Event::Touch { phase: egui::TouchPhase::End | egui::TouchPhase::Cancel, .. })
-}
-
 /// Whether an input event may reach egui while a prompt is up. This is the single rule used both
 /// for host input before `begin_pass` and for a synthetic batch after `raw_input_hook`; the control
 /// channel can therefore reject the exact gestures that the prompt barrier would drop, while an
 /// allowed prompt key, pointer action or targeted AccessKit action is still delivered.
 pub(crate) fn prompt_allows_event(app: &LightcraftApp, event: &egui::Event) -> bool {
-    if app.notice_input.key.is_none() {
-        return true;
-    }
-    let laid_out = app.notice_input.laid_out;
-    let ids = &app.notice_input.button_ids;
-    match event {
-        // Key releases and modifier/window-focus changes always survive: egui updates `keys_down`
-        // from them in `begin_pass`, so dropping a release would leave a key held afterwards.
-        egui::Event::Key { pressed: false, .. } | egui::Event::ModifiersChanged(_) | egui::Event::WindowFocused(_) => true,
-        egui::Event::Key { key, pressed: true, modifiers, .. } => laid_out && prompt_key_allowed(*key, *modifiers),
-        egui::Event::AccessKitActionRequest(request) => laid_out && prompt_accesskit_allowed(request, ids),
-        egui::Event::Text(_)
-        | egui::Event::Ime(_)
-        | egui::Event::Cut
-        | egui::Event::Copy
-        | egui::Event::Paste(_)
-        | egui::Event::PasteImage(_)
-        | egui::Event::MiddleClickPaste { .. }
-        | egui::Event::MouseWheel { .. }
-        | egui::Event::Zoom(_)
-        | egui::Event::Rotate(_) => false,
-        // Pointer input at a settled prompt belongs to its backdrop or buttons. A new touch
-        // gesture does not, but its End/Cancel must still clear egui's private touch state even
-        // in the prompt's creation/transition frames.
-        egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::PointerGone => laid_out,
-        touch @ egui::Event::Touch { .. } if touch_release(touch) => true,
-        egui::Event::Touch { .. } => false,
-        _ => true,
-    }
-}
-
-/// Whether `event` is one the prompt's framework dialog reads while it draws: a key, a pointer
-/// event or an AccessKit action (the host barrier already let only the prompt's own through).
-fn prompt_event(event: &egui::Event) -> bool {
-    matches!(
-        event,
-        egui::Event::Key { .. }
-            | egui::Event::PointerMoved(_)
-            | egui::Event::PointerButton { .. }
-            | egui::Event::PointerGone
-            | egui::Event::AccessKitActionRequest(_)
-    )
+    let input = &app.notice_input;
+    input.key.is_none() || lightcraft_workspace_ui::input::prompt_allows_event(event, input.laid_out, &input.button_ids)
 }
 
 /// Restore the pointer state saved for the prompt just before it is drawn. The background has
@@ -625,7 +499,10 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
         };
         app.quit_prompt = None;
         if buttons.get(i).is_some_and(|(_, _, choice)| *choice == Choice::QuitAnyway) {
-            app.session.activity.cancel_all();
+            if let Err(e) = app.cancel_workspace_tasks() {
+                app.toast_error(ctx, e);
+                return;
+            }
             // files waiting for an import, and one handed its files but not started, are given up
             // too, or `may_close` would ask about them again
             app.waiting_import = Default::default();
@@ -675,7 +552,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
         if let Some(generation) = disk {
             // another library opened since `logic` ran this frame: the notice is the previous library's,
             // and the next `logic` takes it away
-            if generation != app.session.library_generation() {
+            if generation != app.current_library_id() {
                 return;
             }
             let buttons = [("noticeSettings", "Open Performance Settings", Choice::Settings), ("noticeOk", "OK", Choice::Ok)];
@@ -688,7 +565,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
             return;
         }
         let buttons = [("noticeOk", "OK", Choice::Ok)];
-        let (title, text) = if let Some(files) = app.session.library.as_ref().and_then(|lib| lib.upgrade_files_for(&text)) {
+        let (title, text) = if let Some(files) = app.upgrade_files(&text) {
             let message = crate::i18n::tr_format!(
                 "This library has been upgraded. Earlier versions of Craftone can no longer open it.\n\nKeep the following files in the library folder if you might need to go back.\n{files}\n\nSee “Going back to an older version” in docs/catalog-persistence.md.",
                 files = files.join("\n")
@@ -717,7 +594,7 @@ mod tests {
         app.install_framework(&ctx);
         let text = "Drive almost full".to_string();
         app.notices.push(text.clone());
-        app.disk_notice = Some((app.session.library_generation().wrapping_add(1), text));
+        app.disk_notice = Some((app.current_library_id().wrapping_add(1), text));
         // the prompt's first button pressed, as Enter would
         app.notice_input.activate = Some(0);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| super::show(&mut app, ui.ctx()));
@@ -725,7 +602,7 @@ mod tests {
         assert_eq!(app.notices.len(), 1, "not answered");
         assert!(app.ui.dialog.is_none(), "Settings didn't open");
         // the current library's: drawn and answered
-        app.disk_notice = app.disk_notice.take().map(|(_, t)| (app.session.library_generation(), t));
+        app.disk_notice = app.disk_notice.take().map(|(_, t)| (app.current_library_id(), t));
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| super::show(&mut app, ui.ctx()));
         out.textures_delta.clear();
         assert!(app.notices.is_empty(), "answered");

@@ -918,6 +918,7 @@ fn a_failed_lookup_doesnt_mark_a_recent_library_missing() {
     assert!(answered);
     assert_eq!(h.app.recent_checks.exists(&gone), Some(false), "a library that isn't there is missing");
     assert_eq!(h.app.recent_checks.exists(&inside), None, "one that couldn't be looked at isn't");
+    use crate::panels::library_problem::UnavailableText;
     let why = h.app.recent_checks.reason(&inside).map(|w| w.text()).unwrap_or_default();
     assert!(why.starts_with("This library couldn't be checked:"), "{why}");
     // nor is a folder that is there but refuses to be listed (permissions, macOS privacy)

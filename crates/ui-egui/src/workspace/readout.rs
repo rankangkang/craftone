@@ -51,11 +51,8 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut Ui, library: bool) {
     egui::Panel::top("workspace-source").exact_size(if comparing { 36. } else { 30. }).frame(frame).show(ui, |ui| {
         let r = ui.max_rect();
         let editing = focus || ui.memory(|m| m.has_focus(crate::text_field::id("field:search")));
-        let search = editing || (library && (!comparing || r.width() > 760.));
-        let field_width = if search && r.width() > 490. { (r.width() * 0.26).clamp(120., 260.) } else { 0. };
         let mut end = r.right();
-        if field_width > 0. {
-            let field = Rect::from_center_size(pos2(end - field_width / 2. - 32., r.center().y), vec2(field_width, 26.));
+        if let Some(field) = lightcraft_workspace_ui::layout::search_field(r, library, comparing, editing) {
             crate::panels::topbar::search_field(app, ui, &t, field);
             crate::panels::topbar::filter_button(app, ui, &t, field);
             end = field.left() - 8.;
@@ -68,15 +65,15 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut Ui, library: bool) {
             super::console::comparison_tools(app, &mut row);
             return;
         }
-        if let Some(p) = app.session.active().and_then(|id| app.session.catalog.photo(id)) {
-            let title = &p.file_name;
+        if let Some(p) = lightcraft_workspace_runtime::photos::heading(&app.session) {
+            let title = p.title;
             let galley = widgets::one_line(row.painter(), title, t.semibold(12.), super::material::mat_ink(ui), width * 0.7);
             let rr = row.label(galley).on_hover_text(title);
             if library {
                 widgets::register_response("grid:title", rr.rect, &rr);
             }
-            row.label(RichText::new(&p.format).font(t.font(11.)).color(t.text_dim));
-            if let Some(reason) = &p.preview_only {
+            row.label(RichText::new(p.format).font(t.font(11.)).color(t.text_dim));
+            if let Some(reason) = p.preview_only {
                 row.colored_label(t.caution, i18n::tr("Preview only")).on_hover_text(reason);
             }
         }
@@ -172,7 +169,7 @@ fn grid_header(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) {
             }
         }
         if search {
-            let field = Rect::from_center_size(pos2(r.center().x - 16., r.top() + 49.), vec2((r.width() - 36.).clamp(32., 440.), 25.));
+            let field = lightcraft_workspace_ui::layout::grid_search_field(r);
             crate::panels::topbar::search_field(app, ui, t, field);
             crate::panels::topbar::filter_button(app, ui, t, field);
         }

@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::controls::{self, button, choice, register};
 use super::tags::{tag_field_width, tag_help, tag_toggle, unknown_tags_warning};
-use super::{ImportDialog, LightcraftApp, Rect, Sense, Slot, Tokens, Value, vec2};
+use super::{ImportDialog, LightcraftApp, Rect, Sense, Slot, Tokens, vec2};
 use lightcraft_workspace_ui::files::{self, Navigation};
 
 /// The review dialog's first size (points). It can be resized; the photo grid takes the height.
@@ -682,10 +682,7 @@ pub(super) const RECIPE_CONTROLS: &[&str] = &[
     "vignette.amount",
 ];
 
-/// A recipe as the `recipe` param of `library.import` and `preset.saveRecipe`.
-pub(super) fn recipe_items(recipe: &std::collections::BTreeMap<String, f64>) -> Value {
-    Value::Array(recipe.iter().map(|(id, v)| json!({"id": id, "value": v})).collect())
-}
+pub(super) use lightcraft_workspace_runtime::intake::recipe_items;
 
 /// Record a slider's new value in the recipe: a control back at its default is no longer named.
 pub(super) fn note_recipe_value(recipe: &mut std::collections::BTreeMap<String, f64>, spec: &lightcraft_develop::controls::ControlSpec, value: f64) {

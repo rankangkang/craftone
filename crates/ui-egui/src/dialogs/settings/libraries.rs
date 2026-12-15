@@ -72,13 +72,8 @@ pub fn open_library(app: &mut LightcraftApp, p: &Value) -> Result<Value, String>
 /// the target is checked before anything is closed, and if opening it still fails the previous
 /// library is opened again (both errors are reported if that fails too).
 fn switch_library(app: &mut LightcraftApp, path: &str) -> Result<Value, String> {
-    let dir = app.session.check_library(std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
-    let path = dir.to_string_lossy().into_owned();
-    // the library being left goes in the list too (also when it was opened at launch)
-    let previous_dir = app.session.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.clone());
-    let previous = previous_dir.as_ref().map(|d| d.to_string_lossy().into_owned());
-    app.session.close_library().map_err(|e| e.to_string())?;
-    let opened = app.session.open_library(&dir, false).map(|_| ()).map_err(|e| format!("{path}: {e}"));
+    use lightcraft_workspace_runtime::lifecycle::{self, Switch};
+    let opened = lifecycle::switch(&mut app.session, path)?;
     app.lightroom_last = None;
     app.lightroom_results.clear();
     if matches!(app.ui.dialog.as_ref(), Some(crate::state::Dialog::LightroomResult { .. })) {
@@ -88,13 +83,10 @@ fn switch_library(app: &mut LightcraftApp, path: &str) -> Result<Value, String> 
     // photo ids are local to a catalog: a survey tile of the next library must not glide from a
     // cell of this one, nor keep its render slot
     app.survey_motion = Default::default();
-    if let Err(err) = opened {
-        let Some(prev) = previous_dir else { return Err(err) };
-        return match app.session.open_library(&prev, false) {
-            Ok(_) => Err(err),
-            Err(e) => Err(format!("{err}; reopening the previous library {} failed too: {e}", prev.display())),
-        };
-    }
+    let (path, previous, photos) = match opened {
+        Switch::Failed(error) => return Err(error),
+        Switch::Opened { path, previous, photos } => (path, previous, photos),
+    };
     // Photo IDs are local to a catalog: pins cannot follow them into another library (a refused
     // or failed switch reopens the same catalog, so its pins stay).
     app.ui.reference = None;
@@ -118,7 +110,7 @@ fn switch_library(app: &mut LightcraftApp, path: &str) -> Result<Value, String> 
         remember_library(&mut app.ui.settings.recent_libraries, &prev);
     }
     remember_library(&mut app.ui.settings.recent_libraries, &path);
-    Ok(json!({"path": path, "name": library_name(&dir), "photos": app.session.catalog.len()}))
+    Ok(json!({"path": path, "name": library_name(std::path::Path::new(&path)), "photos": photos}))
 }
 
 /// Put `path` first in the recent list, without duplicates, capped at [`RECENT_LIBRARIES`].

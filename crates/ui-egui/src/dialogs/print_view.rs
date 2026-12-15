@@ -14,11 +14,11 @@ use craft::ui::text::NumberField;
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use lightcraft_catalog::PhotoId;
-use lightcraft_engine::export::ExportOptions;
-use lightcraft_engine::print::compose::{self, place};
+use lightcraft_engine::print::compose;
 use lightcraft_engine::print::layout::{self, Snap, Style, Unit};
 use lightcraft_engine::print::template::{DEFAULT_FOLDER, PrintSettings};
 use lightcraft_engine::print_color::{ManagedSpace, PrintColorSettings, PrintIntent, PrintMedia, PrintProfile, PrintSharpen};
+use lightcraft_workspace_runtime::printing;
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
@@ -239,10 +239,8 @@ pub fn body(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) -> bool {
     let mut pu = std::mem::take(&mut app.ui.print);
     let mut close = false;
     let st = app.session.print.clone();
-    // (no `id`/`ids` given: the selection, which never fails to parse)
-    let ids = app.session.targets(&json!({})).unwrap_or_default();
-    // the page shown stays inside the print
-    let pages = st.layout.page_count(ids.len());
+    let count = printing::count(&app.session);
+    let pages = st.layout.page_count(count);
     pu.page = pu.page.min(pages.saturating_sub(1));
     if pu.selected.is_some_and(|c| st.layout.cell(c).is_none_or(|c| c.page as usize != pu.page)) && pu.drag.is_none() {
         pu.selected = pu.selected.filter(|c| st.layout.cell(*c).is_some());
@@ -252,7 +250,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) -> bool {
             ui.set_min_size(vec2(SETTINGS_W, height));
             egui::ScrollArea::vertical().id_salt("print-settings").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(SETTINGS_W - 14.0);
-                close = settings(app, ui, t, &mut pu, &st, ids.len());
+                close = settings(app, ui, t, &mut pu, &st, count);
             });
         });
         // (a `separator` would take the dialog's whole free height)
@@ -261,7 +259,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) -> bool {
         let w = (width - SETTINGS_W - 24.0).max(300.0);
         ui.allocate_ui_with_layout(vec2(w, height), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_min_size(vec2(w, height));
-            preview(app, ui, t, &mut pu, &st, &ids, pages);
+            preview(app, ui, t, &mut pu, &st, pages);
         });
     });
     app.ui.print = pu;
@@ -1017,7 +1015,7 @@ impl Sheet {
     }
 }
 
-fn preview(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, pu: &mut PrintUi, st: &PrintSettings, ids: &[PhotoId], pages: usize) {
+fn preview(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, pu: &mut PrintUi, st: &PrintSettings, pages: usize) {
     // room for the page buttons and, for a package, the selected cell's row (which may wrap)
     let footer = if st.layout.style.is_package() { 104.0 } else { 44.0 };
     let size = vec2(ui.available_width(), (ui.available_height() - footer).max(120.0));
@@ -1073,13 +1071,9 @@ fn preview(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, pu: &mut PrintUi, s
 
     let package = st.layout.style.is_package();
     if package {
-        package_cells(app, ui, &painter, t, pu, st, ids, &sheet);
+        package_cells(app, ui, &painter, t, pu, st, &sheet);
     } else {
-        let plan = compose::plan_cells(&st.layout, ids).ok();
-        let cells: Vec<(layout::Rect, Option<PhotoId>)> = match plan.as_ref().and_then(|p| p.get(pu.page)) {
-            Some(page) => page.iter().map(|(r, id)| (*r, Some(*id))).collect(),
-            None => st.layout.grid_rects().unwrap_or_default().into_iter().map(|r| (r, None)).collect(),
-        };
+        let cells = printing::grid(&app.session, &st.layout, pu.page);
         let mut shown = Vec::new();
         for (i, (r, photo)) in cells.iter().enumerate() {
             let rect = sheet.rect(r);
@@ -1120,18 +1114,9 @@ fn press_origin(ui: &Ui, resp: &egui::Response) -> Pos2 {
 
 /// Draws and handles every cell of a package page, back to front.
 #[allow(clippy::too_many_arguments)]
-fn package_cells(
-    app: &mut LightcraftApp,
-    ui: &mut Ui,
-    painter: &egui::Painter,
-    t: &Tokens,
-    pu: &mut PrintUi,
-    st: &PrintSettings,
-    ids: &[PhotoId],
-    sheet: &Sheet,
-) {
+fn package_cells(app: &mut LightcraftApp, ui: &mut Ui, painter: &egui::Painter, t: &Tokens, pu: &mut PrintUi, st: &PrintSettings, sheet: &Sheet) {
     let ctx = ui.ctx().clone();
-    let first = ids.first().copied();
+    let first = printing::first(&app.session);
     let cells: Vec<layout::Cell> = st.layout.cells_on_page(pu.page as u32).cloned().collect();
     let mut shown = Vec::new();
     for c in &cells {
@@ -1294,23 +1279,14 @@ fn paint_cell(
     if avail.width() < 1.0 || avail.height() < 1.0 {
         return None;
     }
-    // the photo's shape: its cropped size, or 3:2 for a placeholder
-    let (nw, nh) = photo.and_then(|id| app.session.catalog.photo(id)).map_or((3.0, 2.0), |p| {
-        let (w, h) = lightcraft_engine::export::output_size(p, &ExportOptions::default());
-        (w as f64, h as f64)
-    });
-    let scale = 8.0; // sub-point resolution for the rounding in `place`
-    let aw = (f64::from(avail.width()) * scale).round() as usize;
-    let ah = (f64::from(avail.height()) * scale).round() as usize;
-    let p = place(nw, nh, aw, ah, im.zoom_to_fill, im.rotate_to_fit)?;
-    let shown = Rect::from_center_size(avail.center(), vec2(p.w as f32, p.h as f32) / scale as f32);
+    let image = printing::image(&app.session, st, photo, avail.size().into())?;
+    let shown = Rect::from_center_size(avail.center(), image.size.into());
     let visible = shown.intersect(avail);
     if border > 0.0 {
         let frame = visible.expand(border);
         let c = im.border_color;
         painter.rect_filled(frame.intersect(cell), 0.0, Color32::from_rgb(c[0], c[1], c[2]));
     }
-    let clip = painter.with_clip_rect(avail.intersect(painter.clip_rect()));
     let tex = photo.and_then(|id| {
         // Use the library's thumbnail, asked for every frame as the grid does, so an edit made where
         // no grid or filmstrip showed the photo still reaches the page. A thumbnail is kept at one
@@ -1321,29 +1297,7 @@ fn paint_cell(
         crate::panels::grid::request_thumb(app, id, px, 10);
         app.renderer.thumb(id).map(|tex| tex.id())
     });
-    match tex {
-        Some(id) => {
-            let mut mesh = egui::Mesh::with_texture(id);
-            // an unturned quad maps the texture straight; a turned one (a quarter clockwise) takes
-            // the left edge to the top
-            let uv: [Pos2; 4] = if p.rotated {
-                [pos2(0.0, 1.0), pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0)]
-            } else {
-                [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]
-            };
-            let corners = [shown.left_top(), shown.right_top(), shown.right_bottom(), shown.left_bottom()];
-            for (pos, uv) in corners.into_iter().zip(uv) {
-                mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: Color32::WHITE });
-            }
-            mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-            clip.add(egui::Shape::mesh(mesh));
-        }
-        None => {
-            // the page is paper in every theme (its colour is the print's, not the theme's), so
-            // these stay fixed greys: a photo still to come, and an empty cell
-            clip.rect_filled(shown, 0.0, if photo.is_some() { Color32::from_gray(52) } else { Color32::from_gray(200) });
-        }
-    }
+    lightcraft_workspace_ui::printing::paint(painter, avail, shown, image.rotated, tex, photo.is_some());
     if im.stroke_enabled && im.stroke_width_pt > 0.0 {
         let w = (im.stroke_width_pt as f32 / 72.0 * sheet.scale).max(1.0).min(visible.width().min(visible.height()) / 2.0);
         let c = im.stroke_color;

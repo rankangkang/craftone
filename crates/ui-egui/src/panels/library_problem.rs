@@ -282,35 +282,20 @@ pub(crate) fn apply_completion(app: &mut LightcraftApp, completion: LibraryCompl
 /// launch only once it changes, so it is watched over the first frames.
 pub const ALT_SECONDS: f64 = 2.0;
 
-/// What the desktop app opens at launch (issue #1290).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Launch {
-    /// Open this library folder (`None`: there is nowhere to keep one; the problem window says
-    /// so). `alt_asks`: holding Alt/Option as the window appears offers the recent libraries.
-    /// `remembered`: `dir` is the library last opened (Settings), not the default location, so a
-    /// missing one is reported instead of created anew (issue #3239).
-    Open { dir: Option<PathBuf>, alt_asks: bool, remembered: bool },
-    /// Open nothing yet: the window lists the recent libraries ([`LibraryProblem::choose`]).
-    Ask,
-}
-
+pub use lightcraft_workspace_api::host::{Launch, Unavailable};
+use lightcraft_workspace_runtime::lifecycle::{self, unavailable};
 /// What to open at launch: `--library` (`flag`), else `$LIGHTCRAFT_LIBRARY` (`env`), else with
 /// *Ask me* the list, else the library last opened, else `default` (the default location).
 /// `settings` is `None` without a settings file; `memory` (`--memory`) never asks.
 pub fn launch_plan(memory: bool, flag: Option<PathBuf>, env: Option<PathBuf>, settings: Option<&AppSettings>, default: Option<PathBuf>) -> Launch {
-    if memory {
-        return Launch::Open { dir: None, alt_asks: false, remembered: false };
-    }
-    if let Some(dir) = flag.or(env) {
-        return Launch::Open { dir: Some(dir), alt_asks: false, remembered: false };
-    }
-    if settings.is_some_and(|s| s.at_launch == LaunchLibrary::Ask) {
-        return Launch::Ask;
-    }
-    let last = settings.map(|s| s.library_path.clone()).filter(|p| !p.is_empty()).map(PathBuf::from);
-    // the default location is made when it's missing (first launch); a remembered library isn't
-    let remembered = last.as_ref().is_some_and(|l| default.as_ref() != Some(l));
-    Launch::Open { dir: last.or(default), alt_asks: true, remembered }
+    lifecycle::launch(
+        memory,
+        flag,
+        env,
+        settings.is_some_and(|s| s.at_launch == LaunchLibrary::Ask),
+        settings.map(|s| s.library_path.as_str()),
+        default,
+    )
 }
 
 /// One library in the launch window's list.
@@ -451,39 +436,12 @@ fn initial_selection(libraries: &[RecentLibrary], last: &str) -> Option<usize> {
     libraries.iter().position(|l| l.path == last && can(l)).or_else(|| libraries.iter().position(can)).or((!libraries.is_empty()).then_some(0))
 }
 
-/// Why a recent library can't be opened, found on a worker and put into words on the UI thread
-/// (the interface language is per thread).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Unavailable {
-    /// Nothing at that path (moved, renamed, or on a disconnected drive).
-    NotFound,
-    /// A file, not a folder.
-    NotAFolder,
-    /// The folder can't be listed (the system's reason).
-    Unreadable(String),
-    /// The folder holds no LightCraft library any more.
-    NoLibrary,
-    /// The library's catalog file can't be opened (the system's reason).
-    CatalogUnreadable(String),
-    /// The check itself failed (its worker stopped, or couldn't start).
-    CheckFailed(String),
-    /// Looking at the path failed without saying it is gone (a parent folder it may not read, a
-    /// share that timed out; the system's reason).
-    LookupFailed(String),
+pub trait UnavailableText {
+    fn text(&self) -> String;
 }
-
-impl Unavailable {
-    /// The folder isn't a library that is there to open (gone, a file, or not a library any more):
-    /// what greys out File ▸ Open Recent Library and makes `app.recentLibraries` say `exists: false`.
-    /// A folder that can't be listed, an unreadable catalog or a check that failed doesn't say the
-    /// library is gone (the launch window still shows why, and offers Open only for one it checked).
-    pub fn is_missing(&self) -> bool {
-        // a folder that refuses to list is there (permissions, macOS privacy): opening it says why
-        matches!(self, Unavailable::NotFound | Unavailable::NotAFolder | Unavailable::NoLibrary)
-    }
-
+impl UnavailableText for Unavailable {
     /// In the interface language.
-    pub fn text(&self) -> String {
+    fn text(&self) -> String {
         match self {
             Unavailable::NotFound => crate::i18n::tr("Not found: moved, renamed or on a disconnected drive").to_string(),
             Unavailable::NotAFolder => crate::i18n::tr("This is a file, not a library folder").to_string(),
@@ -705,52 +663,18 @@ fn apply_answers(app: &mut LightcraftApp) {
     }
 }
 
-/// Why the library at `path` can't be opened (`None`: as far as can be told without opening it).
-///
-/// Read-only: the folder and its catalog file are looked at, never locked or written (the list
-/// may name libraries on other drives, network shares or sleeping disks). A library another
-/// program has open is therefore found when Open is pressed: the open fails and the window says
-/// who has it. Runs on a worker: the reason is put into words on the UI thread.
-fn unavailable(path: &str) -> Option<Unavailable> {
-    let dir = Path::new(path);
-    // only a definite answer marks it missing: a lookup that fails otherwise (a parent folder it may
-    // not read, a share that timed out) is "couldn't check", and the library can still be opened
-    match std::fs::metadata(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Unavailable::NotFound),
-        Err(e) => return Some(Unavailable::LookupFailed(e.to_string())),
-        Ok(m) if !m.is_dir() => return Some(Unavailable::NotAFolder),
-        Ok(_) => {}
-    }
-    match std::fs::read_dir(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Some(Unavailable::Unreadable(e.to_string())),
-        Err(e) => return Some(Unavailable::LookupFailed(e.to_string())),
-        Ok(_) => {}
-    }
-    // opening would make a new, empty library in it
-    if !lightcraft_engine::library::is_library(dir) {
-        return Some(Unavailable::NoLibrary);
-    }
-    // the catalog the open reads first: the snapshot, else the log alone (opened to read, not read)
-    let snapshot = dir.join(lightcraft_catalog::journal::SNAPSHOT);
-    let catalog = if snapshot.is_file() { snapshot } else { dir.join(lightcraft_catalog::journal::LOG) };
-    if let Err(e) = std::fs::File::open(&catalog) {
-        return Some(Unavailable::CatalogUnreadable(e.to_string()));
-    }
-    None
-}
-
 /// Why the library at `dir` that has to exist already (a remembered one, issue #3239) can't be
 /// opened (`None`: it's there): the folder is there without a catalog, or the folder itself is
 /// missing. A folder that can't be looked into (no permission, a share that timed out) says so
 /// instead: the library may well be there.
 pub fn missing_library_reason(dir: &Path) -> Option<String> {
-    match lightcraft_engine::library::library_state(dir) {
-        Ok(true) => None,
-        Ok(false) if dir.exists() => Some(crate::i18n::tr("There is no Craftone library in this folder any more.").to_string()),
-        Ok(false) => {
+    match lifecycle::remembered(dir) {
+        Ok(()) => None,
+        Err(Unavailable::NoLibrary) => Some(crate::i18n::tr("There is no Craftone library in this folder any more.").to_string()),
+        Err(Unavailable::NotFound) => {
             Some(crate::i18n::tr("The library isn't there: it was moved or renamed, or its drive or network share isn't connected.").to_string())
         }
-        Err(e) => Some(format!("{} {e}", crate::i18n::tr("This folder can't be read:"))),
+        Err(e) => Some(e.text()),
     }
 }
 
@@ -790,7 +714,7 @@ enum Choice {
 /// Whether dropped photos wait for a library ([`hold_dropped`]): none is open and the window
 /// asking for one is up (not dismissed by Continue Without Saving).
 pub fn holds_drops(app: &LightcraftApp) -> bool {
-    app.session.library.is_none() && app.library_problem.as_ref().is_some_and(|p| !p.dismissed)
+    app.open_library_id().is_none() && app.library_problem.as_ref().is_some_and(|p| !p.dismissed)
 }
 
 /// Whether the blocking library window must hold file drops back. While a library is already
@@ -810,7 +734,7 @@ pub fn blocks_file_drops(app: &LightcraftApp) -> bool {
     if app.library_problem.as_ref().is_none_or(|p| p.dismissed) {
         return false;
     }
-    if app.session.library.is_none() {
+    if app.open_library_id().is_none() {
         let choosing = app.pending_picks.iter().any(|p| p.command == "app.newLibrary" || p.command == "app.openLibrary");
         return app.ui.dialog.is_some() || choosing;
     }
@@ -847,7 +771,7 @@ fn open(app: &mut LightcraftApp, path: Option<String>) {
         }
         Err(e) => {
             // a failed switch reopens the library that was open behind the launch list
-            let generation = app.session.library.as_ref().map(|_| app.session.library_generation());
+            let generation = app.open_library_id();
             if let Some(path) = path.as_deref() {
                 app.recent_checks.failed(path);
             }
@@ -901,8 +825,8 @@ pub(crate) fn import_waiting(app: &mut LightcraftApp, ctx: &egui::Context) {
 /// appears; and the list's keys.
 pub fn logic(app: &mut LightcraftApp, ctx: &egui::Context) {
     if let Some(p) = &app.library_problem
-        && app.session.library.is_some()
-        && p.chooser.as_ref().and_then(|c| c.over) != Some(app.session.library_generation())
+        && app.open_library_id().is_some()
+        && p.chooser.as_ref().and_then(|c| c.over) != app.open_library_id()
     {
         // files from the command line go into the library opened another way (New Library…,
         // File ▸ Open Library…), as through the window's own buttons
@@ -996,7 +920,7 @@ fn alt_at_launch(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
     let mut p = LibraryProblem::choose_later(&app.ui.settings);
     if let Some(c) = p.chooser.as_mut() {
-        c.over = app.session.library.as_ref().map(|_| app.session.library_generation());
+        c.over = app.open_library_id();
     }
     app.library_problem = Some(p);
     ctx.request_repaint();
@@ -1014,21 +938,8 @@ fn chooser_shown(app: &LightcraftApp) -> Option<&Chooser> {
 fn chooser_keys(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(c) = chooser_shown(app) else { return };
     let (n, selected) = (c.libraries.len(), c.selected);
-    let focused = ctx.memory(|m| m.focused().is_some());
-    use egui::{Key, Modifiers};
-    let (up, down, enter) = ctx.input_mut(|i| {
-        let up = i.consume_key(Modifiers::NONE, Key::ArrowUp);
-        let down = i.consume_key(Modifiers::NONE, Key::ArrowDown);
-        let enter = !focused && i.consume_key(Modifiers::NONE, Key::Enter);
-        // (Escape is left for the framework dialog, which reads it during the pass)
-        (up, down, enter)
-    });
-    if (up || down) && n > 0 {
-        let at = match selected {
-            Some(s) if up => s.saturating_sub(1),
-            Some(s) => (s + 1).min(n - 1),
-            None => 0,
-        };
+    let (at, enter) = lightcraft_workspace_ui::lifecycle::chooser_keys(ctx, n, selected);
+    if let Some(at) = at {
         select(app, at);
     }
     if enter {
@@ -1210,7 +1121,7 @@ fn act(app: &mut LightcraftApp, choice: Choice) {
         Choice::Open => {
             let Some((library, over)) = chosen.filter(|(l, _)| l.unavailable.is_none()) else { return };
             // the library already open behind the list: nothing to switch
-            let open_now = app.session.library.as_ref().filter(|l| l.on_disk).is_some_and(|l| l.dir == Path::new(&library.path));
+            let open_now = app.library_dir() == Some(Path::new(&library.path));
             if over.is_some() && open_now {
                 app.library_problem = None;
             } else {
@@ -1258,7 +1169,7 @@ fn show_chooser(app: &mut LightcraftApp, ctx: &egui::Context, problem: &LibraryP
     let mut choice = None;
     let mut clicked_row = None;
     let can_pick = app.services.pick_folder.is_some();
-    let open_now = app.session.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.clone());
+    let open_now = app.library_dir().map(Path::to_path_buf);
     let selected = chooser.selected.and_then(|i| chooser.libraries.get(i));
     let mut remove = false;
     let shown = blocking_window(

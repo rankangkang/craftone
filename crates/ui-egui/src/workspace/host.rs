@@ -45,6 +45,15 @@ impl LightcraftApp {
     pub fn storage(&mut self) -> host::Storage<'_> {
         host::Storage::new(&mut self.session)
     }
+    pub(crate) fn open_library_id(&self) -> Option<u64> {
+        self.session.library.as_ref().map(|_| self.session.library_generation())
+    }
+    pub(crate) fn current_library_id(&self) -> u64 {
+        self.session.library_generation()
+    }
+    pub(crate) fn upgrade_files(&self, text: &str) -> Option<Vec<&str>> {
+        self.session.library.as_ref()?.upgrade_files_for(text)
+    }
     pub fn library_dir(&self) -> Option<&std::path::Path> {
         host::library_dir(&self.session)
     }
@@ -53,6 +62,9 @@ impl LightcraftApp {
     }
     pub fn active_original(&self) -> Option<&str> {
         host::active_original(&self.session)
+    }
+    pub(crate) fn active_photo_ref(&self) -> Option<PhotoRef> {
+        self.session.active().map(|id| lightcraft_workspace_runtime::photos::key(&self.session, id))
     }
     pub fn first_visible(&mut self) -> Option<PhotoRef> {
         host::first_visible(&mut self.session)
@@ -68,5 +80,20 @@ impl LightcraftApp {
     }
     pub fn accept_precision<T>(&mut self, frame: Ready<T>, key: PrecisionKey) -> Option<T> {
         frame.accept(&mut self.session, key)
+    }
+}
+
+use lightcraft_workspace_api::host::{Close, Notices};
+use lightcraft_workspace_runtime::lifecycle;
+impl LightcraftApp {
+    pub(crate) fn take_workspace_notices(&mut self) -> Notices {
+        lifecycle::notices(&mut self.session, self.disk_space_notice, self.gpu_notice && self.gpu_applied == Some(true))
+    }
+    pub(crate) fn check_workspace_close(&mut self) -> Close {
+        let unlisted = self.import.as_ref().is_some_and(|t| !t.listed()) || !self.waiting_import.files.is_empty();
+        lifecycle::check_close(&mut self.session, unlisted)
+    }
+    pub(crate) fn cancel_workspace_tasks(&mut self) -> Result<(), String> {
+        lifecycle::cancel_for_close(&mut self.session)
     }
 }

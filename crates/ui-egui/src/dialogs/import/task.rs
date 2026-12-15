@@ -1,5 +1,6 @@
 use super::scan::{busy_synchronizing, running};
-use super::{ImportDialog, ImportUprightMode, ImportWarning, ImportWarningCode, LightcraftApp, Value, json, recipe_items};
+use super::{ImportDialog, ImportUprightMode, ImportWarning, ImportWarningCode, LightcraftApp, Value, json};
+use lightcraft_workspace_api::files::{ImportReview, Transfer};
 
 use lightcraft_workspace_runtime::intake::ImportState;
 pub use lightcraft_workspace_runtime::intake::ImportTask;
@@ -20,50 +21,32 @@ pub fn start(app: &mut LightcraftApp, d: &ImportDialog) -> Result<Value, String>
         return Err(crate::i18n::tr("An import is running").to_string());
     }
     let queue = d.selected_paths();
-    if queue.is_empty() {
-        return Err("no photos selected".into());
-    }
-    let mode = match (d.copy, d.move_files) {
-        (false, _) => "add",
-        (true, false) => "copy",
-        (true, true) => "move",
+    let transfer = match (d.copy, d.move_files) {
+        (false, _) => Transfer::Add,
+        (true, false) => Transfer::Copy { dng: d.dng },
+        (true, true) => Transfer::Move,
     };
-    let mut params = json!({"mode": mode, "keywords": d.keywords()});
-    if !d.recipe.is_empty() {
-        params["recipe"] = recipe_items(&d.recipe);
-    }
-    if !d.on_deleted.is_empty() {
-        params["onDeleted"] = json!(d.on_deleted);
-    }
-    if let Some(a) = d.album {
-        params["album"] = json!(a);
-    }
-    if !d.preset.is_empty() {
-        params["preset"] = json!(d.preset);
-    }
-    if !d.metadata_preset.is_empty() {
-        params["metadataPreset"] = json!(d.metadata_preset);
-    }
-    if d.copy {
-        if !d.destination.trim().is_empty() {
-            params["destination"] = json!(d.destination.trim());
-        }
-        if let Some(o) = d.organize_param()? {
-            params["organize"] = json!(o);
-        }
-        if !d.rename.trim().is_empty() {
-            params["rename"] = json!(d.rename.trim());
-            params["renameStart"] = json!(1);
-        }
-        if d.dng && !d.move_files {
-            params["dng"] = json!(true);
-        }
-        if !d.backup.trim().is_empty() {
-            params["backup"] = json!(d.backup.trim());
-        }
-    }
     let total = queue.len();
-    let mut task = ImportTask::reviewed(&mut app.session, queue, params, &d.new_album)?;
+    let mut task = ImportTask::from_review(
+        &mut app.session,
+        queue,
+        ImportReview {
+            library: d.library,
+            transfer,
+            album: d.album,
+            keywords: &d.keywords,
+            recipe: &d.recipe,
+            on_deleted: &d.on_deleted,
+            new_album: &d.new_album,
+            preset: &d.preset,
+            metadata_preset: &d.metadata_preset,
+            destination: &d.destination,
+            organize: &d.organize,
+            folder_template: &d.folder_template,
+            rename: &d.rename,
+            backup: &d.backup,
+        },
+    )?;
     task.set_listing(app.review_listed.take());
     app.import = Some(task);
     app.renderer.forget_imports();
