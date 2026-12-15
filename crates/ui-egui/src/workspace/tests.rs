@@ -1227,3 +1227,133 @@ fn the_auto_button_and_shortcut_keep_custom_color_and_undo_in_one_step() {
     }
     assert_eq!(edits[0], edits[1]);
 }
+
+#[test]
+fn filtered_compare_advances_once_from_menu_key_and_star() {
+    for entry in ["menu", "key", "star"] {
+        let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+        let ids = app.session.visible_shared().1;
+        app.run("photo.rate", json!({"ids":ids.as_ref(),"rating":0})).unwrap();
+        app.run("library.filter", json!({"rating":0,"ratingOp":"exactly"})).unwrap();
+        app.run("library.select", json!({"ids":[ids[0]]})).unwrap();
+        app.run("view.compare", Value::Null).unwrap();
+        app.ui.auto_advance = true;
+        let mut h = Headless::new(app, [1560., 900.], 1.);
+        h.step();
+        h.step();
+        let count = |app: &LightcraftApp| app.session.journal.iter().filter(|(cmd, _)| cmd == "photo.rate").count();
+        let before = count(&h.app);
+        match entry {
+            "menu" => {
+                crate::menubar::run_item(&mut h.app, "photo.rate", json!({"rating":4})).unwrap();
+            }
+            "key" => request(&mut h, "ui.key", json!({"key":"4"})),
+            _ => request(&mut h, "ui.clickWidget", json!({"id":"star:bottom:4"})),
+        }
+        h.step();
+        assert_eq!(count(&h.app), before + 1, "{entry}");
+        assert_eq!(h.app.session.active(), Some(ids[2]), "{entry}");
+        assert_eq!(h.app.ui.compare, Some((ids[0].0, ids[2].0)), "{entry}");
+        assert_eq!(h.app.session.catalog.photo(ids[0]).unwrap().rating, 0);
+        assert_eq!(h.app.session.catalog.photo(ids[1]).unwrap().rating, 4);
+        h.app.run("edit.undo", Value::Null).unwrap();
+        assert_eq!(h.app.session.catalog.photo(ids[1]).unwrap().rating, 0);
+    }
+}
+
+#[test]
+fn collapsed_stack_strip_and_navigation_share_the_engine_group() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_shared().1;
+    let first = &ids[..3];
+    let second = &ids[4..8];
+    for group in [first, second] {
+        app.run("stack.group", json!({"ids":group,"top":group[0],"collapsed":true})).unwrap();
+    }
+    app.run("library.select", json!({"ids":[first[0]]})).unwrap();
+    app.run("view.compareStack", Value::Null).unwrap();
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    let shows = |h: &Headless, id: lightcraft_catalog::PhotoId| h.app.widgets.iter().any(|(w, _)| *w == format!("film:{}", id.0));
+    h.step();
+    h.step();
+    assert!(first.iter().all(|id| shows(&h, *id)));
+    assert!(!shows(&h, second[0]));
+    h.app.run("workspace.compareScope", Value::Null).unwrap();
+    h.step();
+    assert!(!shows(&h, first[2]));
+    h.app.run("workspace.compareScope", Value::Null).unwrap();
+    h.app.run("workspace.develop", Value::Null).unwrap();
+    h.app.run("workspace.next", Value::Null).unwrap();
+    assert_eq!(h.app.session.active(), Some(first[2]));
+    h.app.run("workspace.previous", Value::Null).unwrap();
+    h.app.run("workspace.library", Value::Null).unwrap();
+    h.step();
+    assert_eq!(h.app.session.active(), Some(first[1]));
+    request(&mut h, "ui.clickWidget", json!({"id":format!("film:{}",first[2].0)}));
+    assert_eq!(h.app.session.active(), Some(first[2]));
+    h.app.run("compare.nextStack", Value::Null).unwrap();
+    h.step();
+    assert!(second.iter().all(|id| shows(&h, *id)));
+    assert!(!shows(&h, first[0]));
+    h.app.run("compare.finishStack", Value::Null).unwrap();
+    assert_eq!(h.app.session.selected(), [second[0]]);
+}
+
+#[test]
+fn named_loupe_rating_drops_the_last_filtered_edit_and_export_target() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_shared().1;
+    app.run("photo.rate", json!({"ids":ids.as_ref(),"rating":0})).unwrap();
+    app.run("photo.rate", json!({"ids":[ids[0]],"rating":5})).unwrap();
+    app.run("library.filter", json!({"rating":5})).unwrap();
+    app.run("workspace.develop", Value::Null).unwrap();
+    mark(&mut app, "photo.rate", json!({"rating":1}), true).unwrap();
+    assert!(app.session.visible().is_empty());
+    assert!(app.session.active().is_none() && app.session.selected().is_empty());
+    assert!(!crate::menus::ui_enabled(&app, "dialog.export"));
+}
+
+#[test]
+fn switching_demo_libraries_rejects_old_strip_input_even_with_reused_ids() {
+    use lightcraft_workspace_api::{Request, SelectionMode};
+    use lightcraft_workspace_ui::sheet::Action;
+    let root = std::env::temp_dir().join(format!("workspace-switch-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mut session = Session::new().with_fs();
+    for name in ["first", "second"] {
+        session.open_library(root.join(name), true).unwrap();
+        session.close_library().unwrap();
+    }
+    session.open_library(root.join("first"), false).unwrap();
+    let mut app = LightcraftApp::new_workspace(session, Services::default());
+    let ids = app.session.visible_shared().1;
+    app.run("library.select", json!({"ids":&ids[..4]})).unwrap();
+    app.run("view.compare", Value::Null).unwrap();
+    let old = review::view(&mut app, true).model;
+    let target = lightcraft_workspace_runtime::photos::key(&app.session, ids[3]);
+    app.run("app.openLibrary", json!({"path":root.join("second")})).unwrap();
+    let current = app.session.selection.clone();
+    assert!(app.session.catalog.photo(ids[3]).is_some());
+    assert!(!review::scoped(&app) && app.ui.compare.is_none());
+    let action = Action::Select(Request::Select(target, SelectionMode::Replace));
+    assert!(sheet::dispatch(&mut app, old, action, true).is_err());
+    assert_eq!(app.session.selection, current);
+    app.session.close_library().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn opening_a_grid_photo_does_not_submit_the_selection_twice() {
+    let app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    h.step();
+    h.step();
+    let ids = h.app.session.visible_shared().1;
+    let id = ids.iter().copied().find(|id| Some(*id) != h.app.session.active()).unwrap();
+    let start = h.app.session.journal.len();
+    request(&mut h, "ui.clickWidget", json!({"id":format!("thumb:{}",id.0),"count":2}));
+    h.step();
+    assert_eq!(h.app.ui.view, ViewMode::Detail);
+    assert_eq!(h.app.session.selected(), [id]);
+    assert_eq!(h.app.session.journal[start..].iter().filter(|(cmd, _)| cmd == "library.select").count(), 1);
+}

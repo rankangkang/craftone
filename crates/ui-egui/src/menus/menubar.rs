@@ -1216,6 +1216,8 @@ pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Valu
     let culling_cmd = matches!(
         id,
         "photo.rate"
+            | "photo.increaseRating"
+            | "photo.decreaseRating"
             | "photo.flag"
             | "photo.label"
             | "photo.clearLabel"
@@ -1226,7 +1228,7 @@ pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Valu
             | "photo.increaseFlag"
             | "photo.decreaseFlag"
     );
-    if culling_cmd {
+    if culling_cmd && !app.ui.presentation().workspace_controls {
         crate::panels::compare::target_active(app, &mut params);
     }
     if id == "photo.delete" && crate::menus::confirm_delete(app) {
@@ -1249,6 +1251,9 @@ pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Valu
         && let Some(l) = o.get("label").and_then(Value::as_str).map(str::to_owned)
     {
         o.insert("label".into(), Value::String(crate::shortcuts::toggled_label(app, &l)));
+    }
+    if culling_cmd && app.ui.presentation().workspace_controls {
+        return crate::workspace::mark_result(app, id, params, false);
     }
     let was = app.session.active();
     let r = app.run(id, params);

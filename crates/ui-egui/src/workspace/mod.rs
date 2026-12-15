@@ -4,7 +4,7 @@ mod actions;
 pub(crate) mod auxiliary;
 mod layout;
 pub(crate) mod review;
-pub(crate) use actions::{command, follow_results, mark};
+pub(crate) use actions::{command, follow_results, mark, mark_result};
 pub(crate) use layout::{arranging, standard_layout};
 mod bar;
 mod console;
@@ -380,6 +380,20 @@ pub(crate) fn restore_grid_offset(app: &mut LightcraftApp) -> Option<f32> {
     }
     let active = app.session.active().map(|id| lightcraft_workspace_runtime::photos::key(&app.session, id));
     w.navigation.restore(active, w.grid_source.take() == Some(lightcraft_workspace_runtime::photos::source(&app.session)))
+}
+
+pub(crate) fn reset_library(app: &mut LightcraftApp) {
+    app.ui.stack_review = None;
+    app.caches.photos = Default::default();
+    app.caches.photo_info = Default::default();
+    app.grid_scroll = None;
+    app.film_scroll = None;
+    if let Some(w) = app.ui.workflow.as_mut() {
+        w.review = Default::default();
+        w.grid_source = None;
+        w.navigation.strip = Default::default();
+        w.navigation.focus_photo = false;
+    }
 }
 
 impl UiState {

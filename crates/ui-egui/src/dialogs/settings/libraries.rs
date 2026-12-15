@@ -99,6 +99,7 @@ fn switch_library(app: &mut LightcraftApp, path: &str) -> Result<Value, String> 
     // or failed switch reopens the same catalog, so its pins stay).
     app.ui.reference = None;
     app.ui.compare = None;
+    crate::workspace::reset_library(app);
     app.ui.brief_info = crate::state::BriefInfo::default();
     // (masks hidden with O, and the hovered mask, are keyed by photo ID too)
     app.ui.mask_overlay_hidden.clear();

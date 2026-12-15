@@ -100,68 +100,51 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
 
 /// One decision per click or key. Advancing twice skips the next matching
 /// photo when the engine has already removed the rated photo from a filter.
-pub(crate) fn mark(app: &mut LightcraftApp, id: &str, mut params: Value, advance: bool) -> Result<(), String> {
-    compare::target_active(app, &mut params);
-    let was = app.session.active();
-    app.run(id, params)?;
-    if app.ui.view == ViewMode::Compare && app.session.filter != Default::default() {
-        follow_results(app)?;
-    }
-    if (advance || app.ui.auto_advance) && was == app.session.active() {
-        app.run("workspace.next", json!({}))?;
-    }
-    Ok(())
+pub(crate) fn mark(app: &mut LightcraftApp, id: &str, params: Value, advance: bool) -> Result<(), String> {
+    mark_result(app, id, params, advance).map(|_| ())
 }
 
-/// The engine also supports editing by ID outside a filter. In the interactive
-/// workspace, never leave hidden photos armed for a rating or a batch edit.
+pub(crate) fn mark_result(app: &mut LightcraftApp, id: &str, mut params: Value, advance: bool) -> Result<Value, String> {
+    compare::target_active(app, &mut params);
+    let was = app.session.active();
+    let advance = advance || app.ui.auto_advance || params.get("advance").and_then(Value::as_bool).unwrap_or(false);
+    if let Some(o) = params.as_object_mut() {
+        o.remove("advance");
+    }
+    let before = app.session.visible_shared();
+    let result = app.run(id, params)?;
+    let after = app.session.visible_shared();
+    if super::review::stack(app).is_some() {
+        compare::refresh_stack(app)?;
+    } else if before.0 != after.0 && was.is_some_and(|id| !after.1.contains(&id)) {
+        reconcile(app, Some(&before.1))?;
+    }
+    if advance && was.is_some() && was == app.session.active() {
+        app.run("workspace.next", json!({}))?;
+    }
+    Ok(result)
+}
+
 pub(crate) fn follow_results(app: &mut LightcraftApp) -> Result<(), String> {
-    if compare::tour(app).is_some() {
+    if super::review::stack(app).is_some() {
         return compare::refresh_stack(app);
     }
-    let (_, visible) = app.session.visible_shared();
-    let old = app.session.active();
-    let mut selected = app.session.selection.ids.clone();
-    if selected.len() > 1 {
-        let available: std::collections::HashSet<_> = visible.iter().copied().collect();
-        selected.retain(|id| available.contains(id));
-    } else {
-        selected.retain(|id| visible.contains(id));
+    reconcile(app, None)
+}
+
+fn reconcile(app: &mut LightcraftApp, before: Option<&[lightcraft_catalog::PhotoId]>) -> Result<(), String> {
+    use lightcraft_catalog::PhotoId;
+    let comparing = app.ui.view == ViewMode::Compare;
+    let pair = app.ui.compare.filter(|_| comparing).map(|(a, b)| (PhotoId(a), PhotoId(b)));
+    let scoped = comparing && super::review::scoped(app);
+    let result = lightcraft_workspace_runtime::review::follow(&mut app.session, pair, scoped, before);
+    if let Some(selection) = result.selection {
+        super::review::select(app, selection)?;
     }
-    if selected.is_empty()
-        && let Some(first) = visible.first()
-    {
-        selected.push(*first);
-    }
-    let active = old.filter(|id| selected.contains(id)).or_else(|| selected.first().copied());
-    if active != old || selected != app.session.selection.ids {
-        app.run("library.select", json!({"ids":selected,"active":active}))?;
-    }
-    if app.ui.view == ViewMode::Compare {
-        if super::review::scoped(app) {
-            if selected.len() < 2 {
-                app.ui.compare = None;
-                app.ui.view = if selected.is_empty() { ViewMode::SquareGrid } else { ViewMode::Detail };
-            } else if let Some((a, b)) = app.ui.compare {
-                let first = selected.iter().find(|p| p.0 == a).copied().unwrap_or(selected[0]);
-                if let Some(second) = selected.iter().find(|p| p.0 == b && **p != first).or_else(|| selected.iter().find(|p| **p != first)) {
-                    app.ui.compare = Some((first.0, second.0));
-                    if a != first.0 || b != second.0 {
-                        app.run("library.select", json!({"ids":selected,"active":second}))?;
-                    }
-                }
-            }
-        } else if visible.len() < 2 {
-            app.ui.compare = None;
-            app.ui.view = if visible.is_empty() { ViewMode::SquareGrid } else { ViewMode::Detail };
-        } else if let Some((left, right)) = app.ui.compare
-            && !(visible.contains(&lightcraft_catalog::PhotoId(left)) && visible.contains(&lightcraft_catalog::PhotoId(right)))
-        {
-            let reference = visible.iter().find(|p| p.0 == left && Some(**p) != active).or_else(|| visible.iter().find(|p| Some(**p) != active));
-            if let (Some(reference), Some(candidate)) = (reference, active) {
-                app.run("library.select", json!({"ids":[reference,candidate],"active":candidate}))?;
-                app.ui.compare = Some((reference.0, candidate.0));
-            }
+    if comparing {
+        app.ui.compare = result.pair.map(|(a, b)| (a.0, b.0));
+        if result.pair.is_none() {
+            app.ui.view = if result.empty { ViewMode::SquareGrid } else { ViewMode::Detail };
         }
     }
     Ok(())

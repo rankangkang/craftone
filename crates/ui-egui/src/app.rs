@@ -324,11 +324,11 @@ impl LightcraftApp {
         self.selection_changes();
         let mask = self.session.active_mask;
         let r = self.run_command(id, params);
-        if self.ui.view != state::ViewMode::Compare {
+        if self.ui.stack_review.is_some() && crate::workspace::review::stack(self).is_none() {
             self.ui.stack_review = None;
         }
         if r.is_ok()
-            && crate::panels::compare::tour(self).is_some()
+            && crate::workspace::review::stack(self).is_some()
             && matches!(
                 id,
                 "library.source"
@@ -341,7 +341,10 @@ impl LightcraftApp {
             )
         {
             crate::panels::compare::refresh_stack(self).map_err(CommandError::from)?;
-        } else if r.is_ok() && self.ui.workflow.is_some() && matches!(id, "library.filter" | "library.clearFilter" | "library.toggleFilters") {
+        } else if r.is_ok()
+            && self.ui.presentation().workspace_controls
+            && matches!(id, "library.filter" | "library.clearFilter" | "library.toggleFilters")
+        {
             crate::workspace::follow_results(self).map_err(CommandError::from)?;
         }
 
@@ -425,7 +428,7 @@ impl LightcraftApp {
         let params = self.crop_command_params(id, params);
         let previous = (self.session.active(), self.session.active_mask);
         let r = self.session.execute(id, &params).map_err(CommandError::from);
-        if r.is_ok() && self.ui.workflow.is_some() {
+        if r.is_ok() && self.ui.presentation().workspace_controls {
             self.sync_mask_target(previous, id, &params);
         }
         if r.is_ok() && matches!(id, "crop.aspect" | "crop.rotateAspect") {
