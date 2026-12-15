@@ -84,3 +84,20 @@ pub mod files;
 pub mod host;
 
 pub mod activity;
+pub mod people;
+pub mod printing;
+
+/// Active photo title and badge data borrowed for one header.
+pub struct Heading<'a> {
+    pub title: &'a str,
+    pub format: &'a str,
+    pub preview_only: Option<&'a str>,
+}
+pub struct Filters {
+    pub active: bool,
+    pub count: usize,
+}
+pub struct Search<'a> {
+    pub library: u64,
+    pub text: &'a str,
+}

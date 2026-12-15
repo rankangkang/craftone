@@ -299,3 +299,19 @@ impl Presentation {
         }
     }
 }
+
+/// Leave the narrow comparison header to navigation until the field is requested.
+pub fn search_field(r: Rect, library: bool, comparing: bool, editing: bool) -> Option<Rect> {
+    let visible = editing || (library && (!comparing || r.width() > 760.));
+    if !visible || r.width() <= 490. {
+        return None;
+    }
+    let width = (r.width() * 0.26).clamp(120., 260.);
+    Some(Rect::from_center_size(egui::pos2(r.right() - width / 2. - 32., r.center().y), egui::vec2(width, 26.)))
+}
+pub fn grid_search_field(r: Rect) -> Rect {
+    Rect::from_center_size(egui::pos2(r.center().x - 16., r.top() + 49.), egui::vec2((r.width() - 36.).clamp(32., 440.), 25.))
+}
+pub fn search_change<'a>(library: u64, before: &str, after: &'a str) -> Option<lightcraft_workspace_api::Search<'a>> {
+    (before != after).then_some(lightcraft_workspace_api::Search { library, text: after })
+}

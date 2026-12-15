@@ -94,3 +94,9 @@ pub mod saved;
 pub mod scan;
 pub mod tools;
 pub mod worker;
+
+pub mod lifecycle;
+pub mod people;
+pub mod places;
+pub mod printing;
+pub mod slides;

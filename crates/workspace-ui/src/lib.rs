@@ -168,3 +168,10 @@ pub fn activity_summary(tasks: &[lightcraft_workspace_api::activity::Task], dela
 pub fn cancellation(task: &lightcraft_workspace_api::activity::Task, library: u64) -> Option<lightcraft_workspace_api::activity::Cancel> {
     (task.cancellable && !task.cancelling).then_some(lightcraft_workspace_api::activity::Cancel { library, id: task.id })
 }
+
+pub mod input;
+pub mod lifecycle;
+pub mod people;
+pub mod places;
+pub mod printing;
+pub mod slides;

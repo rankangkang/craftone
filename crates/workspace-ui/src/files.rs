@@ -170,3 +170,11 @@ pub fn checked_row(ui: &mut egui::Ui, t: &Palette, row: &CheckedFile, labels: [&
     })
     .inner
 }
+
+/// Return the range and new check state. The host applies the change
+/// only to eligible rows, leaving duplicates and unavailable files alone.
+pub fn check_range(checked: &[bool], anchor: Option<usize>, item: usize, shift: bool) -> Option<(std::ops::RangeInclusive<usize>, bool)> {
+    let on = !*checked.get(item)?;
+    let from = anchor.filter(|a| shift && *a < checked.len()).unwrap_or(item);
+    Some((from.min(item)..=from.max(item), on))
+}

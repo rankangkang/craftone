@@ -92,6 +92,10 @@ impl Index {
         if s.selection.ids.len() > 16 { self.members.contains(&id) } else { s.selection.contains(id) }
     }
 
+    pub(crate) fn count_selected(&mut self, s: &Session, epoch: u64, ids: &[u64]) -> usize {
+        self.sync(s, epoch);
+        ids.iter().filter(|id| self.contains(s, PhotoId(**id))).count()
+    }
     pub fn selected(&mut self, s: &mut Session, epoch: u64) -> Arc<[PhotoId]> {
         let visible = s.visible_shared().1;
         self.restrict(s, epoch, visible)
@@ -270,4 +274,18 @@ pub fn source(s: &Session) -> lightcraft_workspace_api::Source {
         L::Missing => Source::Missing,
         L::LibraryFolder => Source::LibraryFolder,
     }
+}
+
+pub fn heading(s: &Session) -> Option<lightcraft_workspace_api::Heading<'_>> {
+    let p = s.catalog.photo(s.active()?)?;
+    Some(lightcraft_workspace_api::Heading { title: &p.file_name, format: &p.format, preview_only: p.preview_only.as_deref() })
+}
+pub fn filters(s: &Session) -> lightcraft_workspace_api::Filters {
+    lightcraft_workspace_api::Filters { active: s.filter != Default::default(), count: lightcraft_engine::filter_chips(&s.filter, &s.catalog).len() }
+}
+pub fn search(s: &Session, request: lightcraft_workspace_api::Search<'_>) -> Result<Value, String> {
+    if request.library != s.library_generation() {
+        return Err("The library changed before search".into());
+    }
+    Ok(json!({"text":request.text}))
 }

@@ -411,3 +411,79 @@ fn dropping_a_delivered_move_rolls_back_the_unclaimed_file() -> Result<(), Box<d
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+use lightcraft_workspace_api::files::{ImportReview, Transfer};
+
+pub fn organize(organize: &str, folder_template: &str) -> Result<Option<String>, String> {
+    match organize {
+        "" => Ok(None),
+        "custom" => {
+            let t = folder_template.trim();
+            if let Some(e) = lightcraft_engine::rename::folder_template_error(t) {
+                return Err(e);
+            }
+            // a plain folder name ("Imports") is a one-level template too
+            Ok(Some(if t.contains(['{', '/', '\\']) { t.to_string() } else { format!("{t}/") }))
+        }
+        o => Ok(Some(o.to_string())),
+    }
+}
+/// A recipe as the `recipe` param of `library.import` and `preset.saveRecipe`.
+pub fn recipe_items(recipe: &std::collections::BTreeMap<String, f64>) -> Value {
+    Value::Array(recipe.iter().map(|(id, v)| json!({"id": id, "value": v})).collect())
+}
+
+pub fn keywords(s: &str) -> impl Iterator<Item = &str> {
+    s.split(',').map(str::trim).filter(|k| !k.is_empty())
+}
+impl ImportTask {
+    pub fn from_review(session: &mut Session, queue: Vec<String>, d: ImportReview<'_>) -> Result<Self, String> {
+        if d.library.is_some_and(|g| g != session.library_generation()) {
+            return Err("another library was opened since the photos were scanned: nothing was imported".into());
+        }
+        if queue.is_empty() {
+            return Err("no photos selected".into());
+        }
+        let mode = match d.transfer {
+            Transfer::Add => "add",
+            Transfer::Move => "move",
+            Transfer::Copy { .. } => "copy",
+        };
+        let mut params = json!({"mode": mode, "keywords": keywords(d.keywords).collect::<Vec<_>>()});
+        if !d.recipe.is_empty() {
+            params["recipe"] = recipe_items(d.recipe);
+        }
+        if !d.on_deleted.is_empty() {
+            params["onDeleted"] = json!(d.on_deleted);
+        }
+        if let Some(a) = d.album {
+            params["album"] = json!(a);
+        }
+        if !d.preset.is_empty() {
+            params["preset"] = json!(d.preset);
+        }
+        if !d.metadata_preset.is_empty() {
+            params["metadataPreset"] = json!(d.metadata_preset);
+        }
+        if !matches!(d.transfer, Transfer::Add) {
+            if !d.destination.trim().is_empty() {
+                params["destination"] = json!(d.destination.trim());
+            }
+            if let Some(o) = organize(d.organize, d.folder_template)? {
+                params["organize"] = json!(o);
+            }
+            if !d.rename.trim().is_empty() {
+                params["rename"] = json!(d.rename.trim());
+                params["renameStart"] = json!(1);
+            }
+            if matches!(d.transfer, Transfer::Copy { dng: true }) {
+                params["dng"] = json!(true);
+            }
+            if !d.backup.trim().is_empty() {
+                params["backup"] = json!(d.backup.trim());
+            }
+        }
+
+        Self::reviewed(session, queue, params, d.new_album)
+    }
+}

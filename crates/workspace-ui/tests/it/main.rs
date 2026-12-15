@@ -406,3 +406,52 @@ fn import_grid_moves_real_focus_and_activates_only_the_focused_item() {
     h.run_steps(2);
     assert_eq!(h.state().as_slice(), [2]);
 }
+
+#[test]
+fn chooser_owns_arrows_but_a_focused_button_owns_enter() {
+    use lightcraft_workspace_ui::lifecycle::chooser_keys;
+    #[derive(Default)]
+    struct State {
+        current: Option<usize>,
+        opened: usize,
+        clicked: usize,
+    }
+    let mut h = Harness::builder().build_ui_state(
+        |ui, state: &mut State| {
+            let (selected, open) = chooser_keys(ui.ctx(), 2, state.current);
+            state.current = selected.or(state.current);
+            state.opened += usize::from(open);
+            state.clicked += usize::from(ui.button("Choose").clicked());
+        },
+        State::default(),
+    );
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().current, Some(0));
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().current, Some(1));
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().opened, 1);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_label("Choose").is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!((h.state().opened, h.state().clicked), (1, 1));
+}
+
+#[test]
+fn face_selection_uses_the_region_not_just_the_photo_and_ignores_an_old_anchor() {
+    use lightcraft_workspace_api::people::{Bounds, Unnamed, UnnamedFace};
+    use lightcraft_workspace_ui::people::toggle;
+    let faces = (0..4).map(|index| UnnamedFace { photo: 17, index, view: Bounds { x0: 0., y0: 0., x1: 1., y1: 1. }, suggestion: None }).collect();
+    let list = Unnamed { faces, ..Default::default() };
+    let mut anchor = Some(99);
+    let mut selected = Default::default();
+    toggle(&list, 3, true, &mut anchor, &mut selected);
+    toggle(&list, 1, true, &mut anchor, &mut selected);
+    toggle(&list, 2, false, &mut anchor, &mut selected);
+    assert_eq!(selected, std::collections::HashSet::from([(17, 1), (17, 3)]));
+}

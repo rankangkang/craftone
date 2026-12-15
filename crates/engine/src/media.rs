@@ -21,6 +21,7 @@ use std::sync::{Arc, Weak};
 
 use lightcraft_catalog::{MediaKind, Op, Photo, PhotoId, Source};
 use lightcraft_develop::DevelopSettings;
+pub use lightcraft_geom::Rect as FaceRect;
 use lightcraft_pipeline::{Quality, RenderRequest, Rendered, SourceInfo, StageCache};
 pub use lightcraft_preview::PreviewCache;
 use lightcraft_preview::{Hash128, Hasher128, Lru};
