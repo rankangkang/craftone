@@ -38,6 +38,8 @@ const EMBEDDED: &[(&str, &[&str])] = &[
     ("assets/camera-tone/", &["lightcraft-engine"]),
     ("assets/fonts/", &["lightcraft-engine", "lightcraft-ui-egui"]),
     ("contributors/", &["lightcraft-ui-egui"]),
+    ("docs/brand/craftone-wordmark-graphite.png", &["lightcraft-ui-egui"]),
+    ("docs/brand/craftone-wordmark-white.png", &["lightcraft-ui-egui"]),
     ("docs/whats-new.md", &["lightcraft-ui-egui"]),
     ("packaging/linux/flatpak/", &["lightcraft-ui-egui"]),
     ("docs/raw/coverage-sweep.tsv", &["lightcraft-raw"]),
