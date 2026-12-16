@@ -38,7 +38,7 @@ mod strip;
 
 pub(crate) use bar::title;
 pub(crate) use console::{console, footer, inspector, status};
-pub(crate) use controls::{in_workspace, parameter_id, set_photo};
+pub(crate) use controls::{in_workspace, parameter_id, parameter_scope, set_photo};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use export::preflight;
 pub(crate) use export::{ExportRows, export_pages, last_batch, naming_examples, record_export};

@@ -1,6 +1,5 @@
 use super::{
-    Align2, ControlSpec, DevelopSettings, Icon, LightcraftApp, PhotoId, Section, Sense, SliderOut, Tokens, Track, Value, divider, json, pos2,
-    section_header, vec2,
+    Align2, ControlSpec, DevelopSettings, Icon, LightcraftApp, PhotoId, Section, Sense, SliderOut, Tokens, Track, Value, divider, json, pos2, vec2,
 };
 use crate::state::InteractionOwner;
 use crate::widgets::slider_salted;
@@ -112,122 +111,6 @@ pub(super) const REL_TINT: ControlSpec = ControlSpec {
 
 pub(super) use lightcraft_workspace_runtime::edit::{kelvin as rel_to_k, relative_temperature as k_to_rel};
 
-/// The rows of the profile dropdown (a framework menu under the Profile opener): Favorites, Recent, one submenu per
-/// group, then the favourite toggle and Browse…. The framework keeps the menu and each submenu inside the window and
-/// scrolls them when their rows don't fit (issue #2059: a folder of many imported profiles).
-pub(super) fn profile_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
-    use crate::workspace::editing::profile;
-    use craft::ui::contract::{Props as _, Show as _};
-    use craft::ui::menu::{Menu, MenuItem};
-    use lightcraft_engine::presets::rendering_profiles;
-    use lightcraft_workspace_api::saved::ProfileAction;
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    let cur = d.profile.id.as_str();
-    // (clicked, hovered)
-    let mut pick: (Option<String>, Option<String>) = (None, None);
-    let item = |ui: &mut egui::Ui, key: &str, id: &str, name: &str, pick: &mut (Option<String>, Option<String>)| {
-        let row = MenuItem::new(crate::i18n::profile_label(id, name).to_string()).id_salt(("profile-row", key, id)).entry_checked(id == cur).show(ui);
-        if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-            crate::widgets::register_response(format!("profileMenu:{key}:{id}"), row.response.rect, &row.response);
-            if row.ran {
-                pick.0 = Some(id.to_string());
-            }
-            if row.response.hovered() {
-                pick.1 = Some(id.to_string());
-            }
-        }
-    };
-    for (title, key, ids) in [("Favorites", "fav", app.session.profile_favorites.clone()), ("Recent", "recent", app.session.profile_recent.clone())] {
-        let list: Vec<_> = ids.iter().filter_map(|id| app.session.profile_info(id).map(|(name, _)| (id.as_str(), name))).collect();
-        if list.is_empty() {
-            continue;
-        }
-        let _ = MenuItem::heading(crate::i18n::tr(title).to_owned()).id_salt(("profile-heading", key)).show(ui);
-        for (id, name) in list {
-            item(ui, key, id, name, &mut pick);
-        }
-        crate::widgets::menu_divider(ui);
-    }
-    for g in app.session.profile_groups_for_active() {
-        let row = ui.push_id(("profile-group", g), |ui| {
-            Menu::submenu_row(ui, crate::i18n::tr(g).to_owned(), |ui, _| {
-                for p in rendering_profiles().filter(|p| p.group == g) {
-                    item(ui, "group", p.id, p.name, &mut pick);
-                }
-                publish_level(ui, 2);
-            })
-        });
-        if real {
-            crate::widgets::register_response(format!("profileMenu:groupMenu:{g}"), row.inner.response.rect, &row.inner.response);
-        }
-    }
-    // imported profile groups: LUT folders, then camera profiles
-    let imported = app.session.imported_profiles();
-    let mut lut_groups: Vec<String> = Vec::new();
-    for (_, _, g) in &imported {
-        if !lut_groups.contains(g) {
-            lut_groups.push(g.clone());
-        }
-    }
-    for g in &lut_groups {
-        // a folder's name as it is, and its own widget id even when it matches a built-in group
-        let row = ui.push_id(("profile-lut-group", g.as_str()), |ui| {
-            Menu::submenu_row(ui, g.clone(), |ui, _| {
-                for (id, name, _) in imported.iter().filter(|p| &p.2 == g) {
-                    item(ui, "group", id, name, &mut pick);
-                }
-                publish_level(ui, 2);
-            })
-        });
-        if real {
-            crate::widgets::register_response(format!("profileMenu:lutGroupMenu:{g}"), row.inner.response.rect, &row.inner.response);
-        }
-    }
-    crate::widgets::menu_divider(ui);
-    if let Some((name, _)) = app.session.profile_info(cur) {
-        let fav = app.session.profile_favorites.iter().any(|f| f == cur);
-        let label = if fav {
-            crate::i18n::tr_format!("Remove “{}” from Favorites", crate::i18n::profile_label(cur, name))
-        } else {
-            crate::i18n::tr_format!("Add “{}” to Favorites", crate::i18n::profile_label(cur, name))
-        };
-        if crate::widgets::menu_row(ui, "profile-toggle-favorite", Some("profileMenu:toggleFavorite"), &label, None, false, true) {
-            let _ = profile(app, ProfileAction::Favorite(cur));
-        }
-    }
-    if crate::widgets::menu_row(ui, "profile-browse", Some("profileMenu:browse"), crate::i18n::tr("Browse…"), None, false, true) {
-        let _ = app.run("panel.profiles", json!({}));
-    }
-    if !real {
-        return;
-    }
-    publish_level(ui, 1);
-    // resting on a profile previews it in the loupe
-    if let Some(hovered_id) = &pick.1
-        && hovered_id != cur
-        && let Some((name, _)) = app.session.profile_info(hovered_id)
-    {
-        let mut s = d.clone();
-        s.profile.id = hovered_id.clone();
-        s.profile.amount = 100.0;
-        app.hover_preview =
-            Some(crate::HoverPreview { label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(hovered_id, name)), settings: s });
-    }
-    if let Some(id) = pick.0 {
-        let _ = profile(app, ProfileAction::Apply(&id, None));
-    }
-}
-
-/// Publishes the visible rect of a menu level drawn in `ui` as `menu-level:<depth>`, as the menu bar's levels do: its
-/// rows, less what a level taller than the window scrolled out of sight (the scroll strips belong to the level).
-fn publish_level(ui: &egui::Ui, depth: usize) {
-    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-        return;
-    }
-    let strip = vec2(0.0, 16.0);
-    crate::widgets::register(ui, format!("menu-level:{depth}"), ui.min_rect().intersect(ui.clip_rect().expand2(strip)));
-}
-
 pub fn sub_title(ui: &mut egui::Ui, title: &str) {
     let t = Tokens::get(ui.ctx());
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
@@ -242,47 +125,38 @@ pub(super) fn section(
     title: &str,
     body: impl FnOnce(&mut LightcraftApp, &mut egui::Ui, &DevelopSettings),
 ) {
-    use craft::ui::contract::{Props as _, ShowContainer as _};
-    use craft::ui::menu::Menu;
-
+    use lightcraft_workspace_ui::sections::{self, Action};
+    let photo = lightcraft_workspace_runtime::edit::target(&app.session, lightcraft_workspace_api::edit::Object::Global).map(|t| t.photo);
     let open = app.ui.section_open(id);
-    let (resp, toggled) = section_header(ui, id, title, open, (id != "wb").then(|| d.section_enabled(id)));
-    if let Some(on) = toggled {
-        let _ = app.run("develop.sectionEnabled", json!({"section": id, "enabled": on}));
-    } else if resp.clicked() {
-        // ⌥-click opens just this section, as in Lightroom Classic
-        let solo = ui.input(|i| i.modifiers.alt);
-        if let Err(e) = app.run(&format!("section.{id}"), json!({"solo": solo})) {
+    for action in sections::section(
+        ui,
+        sections::State {
+            owner: app.ui.presentation().workspace_controls.then_some(photo).flatten(),
+            id,
+            open,
+            enabled: (id != "wb").then(|| d.section_enabled(id)),
+            single: app.ui.single_panel,
+            workspace: app.ui.presentation().workspace_controls,
+        },
+        sections::Text { title: crate::i18n::tr(title), eye: crate::i18n::tr("Show / hide"), solo: crate::i18n::tr("Solo Mode") },
+    ) {
+        let result = match action {
+            Action::Toggle { solo } => app.run(&format!("section.{id}"), json!({"solo":solo})),
+            Action::Enabled(on) => photo
+                .ok_or_else(|| "No photo selected".to_string())
+                .and_then(|photo| {
+                    lightcraft_workspace_runtime::edit::section_change(
+                        &app.session,
+                        lightcraft_workspace_api::edit::SectionChange { photo, section: id.into(), enabled: on },
+                    )
+                })
+                .and_then(|(id, p)| app.run(id, p)),
+            Action::Solo(on) => app.run("view.soloSections", json!({"on":on})),
+        };
+        if let Err(e) = result {
             app.toast(ui.ctx(), e);
         }
     }
-    Menu::context(crate::i18n::tr(title).to_owned(), &resp).id_salt(("develop-section-menu", id)).show(ui, |ui, menu| {
-        use craft::behavior::Proposal;
-        use craft::ui::choice::Checkbox;
-        use craft::ui::contract::{Bind, Show as _, Sizing};
-        use craft::ui::layout_components::Row;
-
-        let current = app.ui.single_panel;
-        let item =
-            || Checkbox::new(Bind::given(current)).id_salt(("section-solo-mode", id)).label(crate::i18n::tr("Solo Mode")).sizing(Sizing::FillWidth);
-        if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-            // The Checkbox leaf measures only its box. Measure the full labelled flow in a public content-sized layout.
-            // Container measurement is an invisible sizing run; it applies no action and publishes no live target here.
-            let child = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).sizing_pass().invisible());
-            let size = Row::new().measure_in(&child, Proposal::Ideal, |ui, _| item().show(ui));
-            ui.allocate_exact_size(size, Sense::hover());
-            return;
-        }
-        let shown = item().show(ui);
-        crate::widgets::register_response("sectionMenu:solo", shown.response.interact_rect, &shown.response);
-        if let Some(solo) = shown.events.committed().copied().filter(|on| ui.is_enabled() && *on != current) {
-            // The existing command also keeps the last open section. A local bool assignment is not equivalent.
-            if let Err(e) = app.run("view.soloSections", json!({"on": solo})) {
-                app.toast(ui.ctx(), e);
-            }
-            menu.request_close();
-        }
-    });
     if open {
         body(app, ui, d);
     }

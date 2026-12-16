@@ -103,6 +103,7 @@ pub(crate) fn saved(
     let (cmd, p) = lightcraft_workspace_runtime::saved::command(&app.session, stamp, action)?;
     app.run(cmd, p)
 }
+#[cfg(test)]
 pub(crate) fn profile(app: &mut LightcraftApp, action: lightcraft_workspace_api::saved::ProfileAction<'_>) -> Result<serde_json::Value, String> {
     let (cmd, p) = lightcraft_workspace_runtime::saved::profile(action);
     app.run(cmd, p)

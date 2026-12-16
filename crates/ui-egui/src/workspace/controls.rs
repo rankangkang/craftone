@@ -45,3 +45,8 @@ pub(crate) fn parameter_id(ui: &egui::Ui, control: &str, salt: Id) -> Id {
     let epoch = ui.data(|d| d.get_temp::<(Option<Owner>, u64)>(photo_key())).unwrap_or_default().1;
     ui.scope_id().with((control, epoch, salt))
 }
+
+pub(crate) fn parameter_scope(ui: &egui::Ui, salt: Id) -> lightcraft_workspace_ui::basic::Scope {
+    let epoch = ui.data(|d| d.get_temp::<(Option<Owner>, u64)>(photo_key())).unwrap_or_default().1;
+    lightcraft_workspace_ui::basic::Scope { epoch, salt }
+}

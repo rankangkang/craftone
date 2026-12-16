@@ -4,7 +4,8 @@
 
 #[cfg(test)]
 use crate::workspace::editing::profile;
-use egui::{Align2, Rect, Sense, pos2, vec2};
+#[cfg(test)]
+use egui::{Rect, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 #[cfg(test)]
 use lightcraft_workspace_api::saved::ProfileAction;
@@ -12,10 +13,8 @@ use lightcraft_workspace_api::saved::ProfileAction;
 use lightcraft_workspace_ui::saved::ProfileCellIntent;
 use serde_json::json;
 
-use crate::icons::Icon;
 use crate::state::RightPanel;
-use crate::theme::Tokens;
-use crate::widgets::{divider, icon_button, one_line};
+use crate::widgets::divider;
 use crate::{HoverPreview, LightcraftApp};
 
 /// Long edge of the variant thumbnails (px).
@@ -26,23 +25,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 }
 
 fn show_impl(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, thumbnails: bool) {
-    let t = Tokens::get(ui.ctx());
-    let d = app.session.develop_of(id).unwrap_or_default();
-    // header: back + title
-    let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-    let mut back = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(hr.min + vec2(12.0, 9.0), vec2(28.0, 28.0))));
-    if icon_button(&mut back, "profilesBack", Icon::ChevronLeft, vec2(28.0, 28.0), false, true, "Back to Edit").clicked() {
+    let Some(model) = app.caches.profile_browser.read(&app.session, id) else { return };
+    let text = browser_text(ui.ctx(), &model);
+    let name = text.names.get(&model.applied).map_or("Color", String::as_str);
+    if lightcraft_workspace_ui::profiles::classic_header(ui, name, &text) {
         app.ui.right = RightPanel::Edit;
     }
-    ui.painter().text(pos2(hr.left() + 46.0, hr.center().y + 2.0), Align2::LEFT_CENTER, crate::i18n::tr("Profiles"), t.semibold(15.0), t.text);
-    divider(ui);
-    // the applied profile and its amount
-    let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-    let name = app.session.profile_info(&d.profile.id).map(|(name, _)| name).unwrap_or("Color");
-    ui.painter().text(pos2(cr.left() + 24.0, cr.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Profile"), t.font(13.0), t.text_dim);
-    // a long name is cut short (with …) at the panel's edge
-    let g = one_line(ui.painter(), crate::i18n::profile_label(&d.profile.id, name), t.font(14.0), t.text_label, cr.width() - 84.0 - 24.0);
-    ui.painter().galley(pos2(cr.left() + 84.0, cr.center().y - g.size().y / 2.0), g, t.text_label);
+    let d = app.session.develop_of(id).unwrap_or_default();
     if d.profile.id != "lc.color" {
         super::edit::control(app, ui, &d, "profile.amount", true);
         ui.add_space(6.0);
@@ -86,7 +75,16 @@ fn browser_text(
         return text;
     }
     let mut text = Text {
-        labels: Labels::new(lightcraft_workspace_ui::profiles::KEYS.iter().copied().map(|k| (k, crate::i18n::tr(k).to_owned()))),
+        labels: Labels::new(lightcraft_workspace_ui::profiles::KEYS.iter().copied().map(|k| {
+            (
+                k,
+                match k {
+                    "Add “{}” to Favorites" => crate::i18n::tr_format!("Add “{}” to Favorites", "{}"),
+                    "Remove “{}” from Favorites" => crate::i18n::tr_format!("Remove “{}” from Favorites", "{}"),
+                    _ => crate::i18n::tr(k).to_owned(),
+                },
+            )
+        })),
         ..Default::default()
     };
     for g in &model.groups {
@@ -97,6 +95,12 @@ fn browser_text(
             text.tooltips.insert(id.clone(), format!("{label} ({group})"));
             text.names.insert(id.clone(), label);
         }
+    }
+    text.names
+        .entry(model.applied.clone())
+        .or_insert_with(|| crate::i18n::profile_label(&model.applied, model.applied_name.as_deref().unwrap_or("Color")).to_string());
+    for (id, name) in &model.recent {
+        text.names.entry(id.clone()).or_insert_with(|| crate::i18n::profile_label(id, name).to_string());
     }
     if let Some((_, name)) = &model.style {
         text.style = crate::i18n::tr_format!("Capture style match · {name}", name = crate::i18n::tr(name));
@@ -148,7 +152,10 @@ fn assemble(
         }
     }
     for request in shown.requests {
-        let apply = matches!(request.operation, lightcraft_workspace_api::saved::ProfileOperation::Apply(_));
+        let apply = matches!(
+            request.operation,
+            lightcraft_workspace_api::saved::ProfileOperation::Apply(_) | lightcraft_workspace_api::saved::ProfileOperation::Choose(_)
+        );
         if let Err(e) = lightcraft_workspace_runtime::saved::profile_request(&app.session, &request).and_then(|(id, p)| app.run(id, p)) {
             app.toast_error(ui.ctx(), e);
         }
@@ -177,7 +184,16 @@ fn profile_cell_controls(
     applied: bool,
     fav: bool,
 ) -> lightcraft_workspace_ui::profiles::Controls {
-    let labels = lightcraft_workspace_ui::labels::Labels::new(["On", "Off", "Favorite"].into_iter().map(|k| (k, crate::i18n::tr(k).to_owned())));
+    let labels = lightcraft_workspace_ui::labels::Labels::new(["On", "Off", "Favorite"].into_iter().map(|k| {
+        (
+            k,
+            match k {
+                "Add “{}” to Favorites" => crate::i18n::tr_format!("Add “{}” to Favorites", "{}"),
+                "Remove “{}” from Favorites" => crate::i18n::tr_format!("Remove “{}” from Favorites", "{}"),
+                _ => crate::i18n::tr(k).to_owned(),
+            },
+        )
+    }));
     lightcraft_workspace_ui::profiles::cell_controls(ui, tag, id, crate::i18n::profile_label(id, name), rects, (applied, fav), &labels)
 }
 
@@ -202,3 +218,16 @@ fn profile_cell_apply(app: &mut LightcraftApp, ui: &egui::Ui, p_id: &str, intent
 #[cfg(test)]
 #[path = "profile_tile_favorite_tests.rs"]
 mod profile_tile_favorite_tests;
+
+pub(crate) fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    let Some(model) = app.caches.profile_browser.read(&app.session, id) else { return };
+    let text = browser_text(ui.ctx(), &model);
+    let out =
+        lightcraft_workspace_ui::profiles::picker(ui, &model, &text, app.ui.presentation().workspace_controls, app.ui.right == RightPanel::Profiles);
+    if out.browse || out.menu.as_ref().is_some_and(|m| m.browse) {
+        let _ = app.run("panel.profiles", json!({}));
+    }
+    if let Some(m) = out.menu {
+        assemble(app, ui, &model, &text, m.shown, false);
+    }
+}

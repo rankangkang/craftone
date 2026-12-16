@@ -19,10 +19,11 @@ use crate::icons::{Icon, paint};
 use crate::render::Slot;
 use crate::state::RightPanel;
 use crate::theme::Tokens;
-use crate::widgets::{BAND_COLORS, SliderOut, divider, flyout_row, hex, register, section_header, slider, text_button};
+use crate::widgets::{BAND_COLORS, SliderOut, divider, flyout_row, hex, register, slider, text_button};
 
 mod color_controls;
 pub(crate) use color_controls::frame_begin as color_frame_begin;
+mod basic;
 mod curve;
 mod grading;
 mod hdr_flow;
@@ -61,7 +62,7 @@ use mixer::mixer;
 pub(crate) use mixer::{MIXER_ADJUST, MIXER_GROUPS, MIXER_TABS, drop_hidden_mixer_tool};
 pub use sliders::{apply_slider_out, sub_title};
 pub(crate) use sliders::{control, control_override, reload_preview_only};
-use sliders::{hdr_row, header_buttons, profile_menu, quick_develop, reset_tip, section};
+use sliders::{hdr_row, header_buttons, quick_develop, reset_tip, section};
 
 /// The source-info gate and existing merge command stay at the original photo's row.
 /// A binding proposes only this pass's bool; no UI copy of the develop value is kept.
@@ -369,51 +370,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         });
     }
     divider(ui);
-    // profile row
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 14, right: 14, top: 3, bottom: 3 }).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Profile")).font(t.font(13.0)).color(t.text_dim));
-            let name = app.session.profile_info(&d.profile.id).map(|(name, _)| name).unwrap_or("Color");
-            // a long name is cut short before Browse Profiles: a wider row would widen the whole panel's
-            // content, and the sliders below would run past its edge
-            let max = ui.available_width() - 28.0 - ui.spacing().item_spacing.x;
-            let r = crate::widgets::dropdown_within(
-                ui,
-                "profile",
-                crate::i18n::profile_label(&d.profile.id, name),
-                t.font(if app.ui.presentation().workspace_controls { 12.5 } else { 15. }),
-                t.text_label,
-                max,
-            );
-            // a speculative pass (egui sizing, an SDK measure) shows no menu: its rows would claim the real run's ids
-            if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-                use craft::ui::contract::ShowContainer as _;
-                use craft::ui::contract::overlay::Trigger;
-                craft::ui::menu::Menu::new(crate::i18n::tr("Profile").to_owned())
-                    .id_salt(("profile-menu", app.session.active()))
-                    .opened_by(&r, Trigger::Click)
-                    .show(ui, |ui, _| profile_menu(app, ui, &d));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::widgets::icon_button(
-                    ui,
-                    "profileBrowser",
-                    Icon::ProfileGrid,
-                    vec2(28.0, 28.0),
-                    app.ui.right == crate::state::RightPanel::Profiles,
-                    true,
-                    crate::i18n::tr("Browse Profiles"),
-                )
-                .clicked()
-                    // a measuring run of the panel (the framework sizes it before placing it) never acts
-                    && !ui.is_sizing_pass()
-                    && !craft::ui::runtime::measure::active(ui.ctx())
-                {
-                    let _ = app.run("panel.profiles", json!({}));
-                }
-            });
-        });
-    });
+    super::profiles::picker(app, ui, id);
     if d.profile.id != "lc.color" {
         control(app, ui, &d, "profile.amount", true);
         ui.add_space(6.0);
@@ -502,6 +459,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         ui.add_space(8.0);
     });
     section(app, ui, &d, "effects", "Effects", |app, ui, d| {
+        if app.ui.presentation().workspace_controls {
+            basic::show(app, ui, id, lightcraft_workspace_api::edit::BasicSection::Effects);
+            return;
+        }
         for &c in develop::EFFECTS {
             control(app, ui, d, c, true);
         }
@@ -655,6 +616,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     });
     // Lightroom Classic's Calibration panel (the cloud app hides it): last, like there.
     section(app, ui, &d, "calibration", "Calibration", |app, ui, d| {
+        if app.ui.presentation().workspace_controls {
+            basic::show(app, ui, id, lightcraft_workspace_api::edit::BasicSection::Calibration);
+            return;
+        }
         sub_title(ui, crate::i18n::tr("Shadows"));
         control(app, ui, d, "calibration.shadowsTint", true);
         for (title, k) in [("Red Primary", "red"), ("Green Primary", "green"), ("Blue Primary", "blue")] {

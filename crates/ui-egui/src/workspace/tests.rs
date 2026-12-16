@@ -1553,3 +1553,57 @@ fn a_failed_open_keeps_the_show_but_a_new_library_drops_faces_and_slides() {
     app.session.close_library().unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn the_independent_effects_form_enables_dependent_rows_and_undoes_a_number_once() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.ui.open_sections = vec!["effects".into()];
+    let id = app.session.active().unwrap();
+    let mut h = Headless::new(app, [1440., 900.], 1.);
+    assert!(h.settle(Duration::from_secs(15)));
+    let before = h.app.session.develop_of(id).unwrap();
+    let undo = h.app.session.undo.len();
+    request(&mut h, "ui.clickWidget", json!({"id":"sliderValue:grain.amount"}));
+    request(&mut h, "ui.text", json!({"text":"35"}));
+    request(&mut h, "ui.key", json!({"key":"Enter"}));
+    assert_eq!(h.app.session.develop_of(id).unwrap().grain.amount, 35.);
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+    request(&mut h, "ui.scroll", json!({"dy":-240.}));
+    assert!(h.settle(Duration::from_secs(15)));
+    request(&mut h, "ui.clickWidget", json!({"id":"sliderValue:grain.size"}));
+    request(&mut h, "ui.text", json!({"text":"40"}));
+    request(&mut h, "ui.key", json!({"key":"Enter"}));
+    assert_eq!(h.app.session.develop_of(id).unwrap().grain.size, 40.);
+    h.app.run("edit.undo", Value::Null).unwrap();
+    assert_eq!(h.app.session.develop_of(id).unwrap().grain.size, before.grain.size);
+    assert_eq!(h.app.session.develop_of(id).unwrap().grain.amount, 35.);
+    h.app.run("edit.undo", Value::Null).unwrap();
+    assert_eq!(*h.app.session.develop_of(id).unwrap(), *before);
+}
+
+#[test]
+fn leaving_an_effect_number_for_a_style_commits_in_visual_order() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.ui.open_sections = vec!["effects".into()];
+    let id = app.session.active().unwrap();
+    let mut h = Headless::new(app, [1440., 900.], 1.);
+    assert!(h.settle(Duration::from_secs(15)));
+    let before = h.app.session.develop_of(id).unwrap();
+    let undo = h.app.session.undo.len();
+    request(&mut h, "ui.clickWidget", json!({"id":"sliderValue:effects.clarity"}));
+    request(&mut h, "ui.text", json!({"text":"8"}));
+    request(&mut h, "ui.clickWidget", json!({"id":"button:vignetteStyle-colorPriority"}));
+    h.step();
+    let after = h.app.session.develop_of(id).unwrap();
+    assert_eq!(after.effects.clarity, 8.);
+    assert_eq!(after.vignette.style, lightcraft_develop::VignetteStyle::ColorPriority);
+    assert_eq!(h.app.session.undo.len(), undo + 2);
+    h.app.run("edit.undo", Value::Null).unwrap();
+    let first = h.app.session.develop_of(id).unwrap();
+    assert_eq!(first.effects.clarity, 8.);
+    assert_eq!(first.vignette.style, before.vignette.style);
+    h.app.run("edit.undo", Value::Null).unwrap();
+    assert_eq!(*h.app.session.develop_of(id).unwrap(), *before);
+}

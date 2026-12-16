@@ -153,34 +153,10 @@ pub fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// Band colours for the 8 colour-mixer bands (swatches and tracks).
-pub const BAND_COLORS: [&str; 8] = ["#aa0000", "#bb6600", "#aaaa00", "#009900", "#00aaaa", "#0044cc", "#7722aa", "#aa0077"];
+pub use lightcraft_workspace_ui::number::BAND_COLORS;
 
 fn track_stops(track: &Track) -> Option<Vec<Color32>> {
-    Some(match track {
-        Track::Plain | Track::Centered => return None,
-        Track::Temp => ["#193961", "#47566a", "#60666d", "#70705b", "#737339", "#75742a"].iter().map(|h| hex(h)).collect(),
-        Track::Tint => ["#246123", "#2c552c", "#394739", "#4a3d4c", "#6b336b", "#872c87"].iter().map(|h| hex(h)).collect(),
-        Track::Gradient { from, to } => vec![hex(from), hex(to)],
-        Track::Hue { band } => {
-            let i = *band as usize;
-            let prev = hex(BAND_COLORS[(i + 7) % 8]);
-            let next = hex(BAND_COLORS[(i + 1) % 8]);
-            let me = hex(BAND_COLORS[i]);
-            vec![
-                prev.gamma_multiply(0.7),
-                lerp(prev, me, 0.5).gamma_multiply(0.7),
-                me.gamma_multiply(0.7),
-                lerp(me, next, 0.5).gamma_multiply(0.7),
-                next.gamma_multiply(0.7),
-            ]
-        }
-        Track::Sat { band } => vec![hex("#454343"), lerp(hex("#454343"), hex(BAND_COLORS[*band as usize]), 0.6), hex(BAND_COLORS[*band as usize])],
-        Track::Lum { band } => {
-            let c = hex(BAND_COLORS[*band as usize]);
-            vec![c.gamma_multiply(0.2), c.gamma_multiply(0.55), lerp(c, Color32::WHITE, 0.35), lerp(c, Color32::WHITE, 0.6)]
-        }
-        Track::Rainbow => ["#aa0000", "#aaaa00", "#009900", "#00aaaa", "#0044cc", "#aa0077", "#aa0000"].iter().map(|h| hex(h)).collect(),
-    })
+    lightcraft_workspace_ui::number::track_stops(&lightcraft_workspace_runtime::edit::ramp(track))
 }
 
 /// What a value typed into a slider asks for (issue #322): a number such as `0.5`, `+12`, `-1,5`
@@ -193,19 +169,12 @@ pub fn typed_value(spec: &ControlSpec, text: &str) -> Option<f64> {
 }
 
 fn numeric_input(text: &str) -> Option<f64> {
-    let t = text.trim().replace(',', ".");
-    let t = t.trim_end_matches(|c: char| c == '%' || c == 'K' || c == 'k' || c.is_whitespace());
-    t.parse().ok().filter(|v: &f64| v.is_finite())
-}
-
-fn invalid_draft(spec: &ControlSpec, text: &str) -> bool {
-    numeric_input(text).is_none_or(|value| !(spec.min..=spec.max).contains(&value))
+    lightcraft_workspace_ui::number::numeric_input(text)
 }
 
 /// A slider's value as shown next to its label.
 pub(crate) fn shown_value(spec: &ControlSpec, v: f64) -> String {
-    let shown = if spec.id == "wb.temp" { format!("{v:.0}") } else { spec.format(v).replace("+0.00", "0").replace("-0.00", "0") };
-    if shown == "+0" || shown == "-0" { "0".to_string() } else { shown }
+    lightcraft_workspace_runtime::edit::shown_value(spec, v)
 }
 
 /// Native keyboard nudge in model units, before any value-dependent rounding or clamping.
@@ -232,46 +201,12 @@ pub(crate) fn announce_disclosure(resp: &egui::Response, enabled: bool, expanded
 /// Collapsible section header ("› Light"). Returns the header's output (a click toggles) and, when its eye was
 /// clicked, the new state of the section's switch.
 pub fn section_header(ui: &mut Ui, id: &str, title: &str, open: bool, enabled: Option<bool>) -> (HitAreaOutput, Option<bool>) {
-    let title = crate::i18n::tr(title);
-    let t = Tokens::get(ui.ctx());
-    let w = ui.available_width();
-    let workspace = crate::workspace::in_workspace(ui.ctx());
-    let (_, r) = ui.allocate_space(vec2(w, if workspace { t.section_h + 4. } else { 52.0 }));
-    let resp = HitArea::new(title.to_string(), ui.scope_id().with(("section", id))).widget(format!("section:{id}")).expanded(open).show_at(ui, r);
-    let p = ui.painter();
-    if workspace {
-        p.rect_filled(r, 0., if resp.hovered() { t.hover } else { t.chrome });
-        crate::workspace::material::key_edges(ui, &t, &resp, false);
-    } else if ui.rect_contains_pointer(r) {
-        p.rect_filled(r, 0.0, t.chrome.gamma_multiply(1.06));
-    }
-    let chev = Rect::from_center_size(pos2(r.left() + if workspace { 18. } else { 30. }, r.center().y), vec2(16.0, 16.0));
-    paint(p, chev, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_label);
-    p.text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, title, t.semibold(14.0), t.text);
-    // the face fills the leaf's focus ring: it goes under it, not over it
-    resp.face_under_ring();
-    let mut toggled = None;
-    // shown while the pointer is anywhere on the header: `resp.hovered()` turns false as soon as the
-    // pointer is over the eye itself (the eye is on top), which hid the eye before it could be
-    // clicked (issue #316)
-    if let Some(on) = enabled
-        && (workspace || ui.rect_contains_pointer(r) || !on)
-    {
-        let eye = Rect::from_center_size(pos2(r.right() - 34.0, r.center().y), vec2(18.0, 18.0));
-        let er = HitArea::new(crate::i18n::tr("Show / hide").to_string(), ui.scope_id().with(("eye", id)))
-            .widget(format!("sectionEye:{id}"))
-            .selected(on)
-            .show_at(ui, eye);
-        paint(ui.painter(), eye, Icon::Eye, if on { t.icon } else { t.text_disabled });
-        if !on {
-            ui.painter().line_segment([eye.left_bottom(), eye.right_top()], Stroke::new(1.5, t.text_disabled));
-        }
-        er.face_under_ring();
-        if er.clicked() {
-            toggled = Some(!on);
-        }
-    }
-    (resp, toggled)
+    use lightcraft_workspace_ui::sections::{self, State, Text};
+    sections::header(
+        ui,
+        &State { id, open, enabled, single: false, workspace: crate::workspace::in_workspace(ui.ctx()), owner: None },
+        &Text { title: crate::i18n::tr(title), eye: crate::i18n::tr("Show / hide"), solo: "" },
+    )
 }
 
 /// Thin divider between groups.
@@ -425,11 +360,7 @@ pub fn segmented(ui: &mut Ui, id: &str, items: &[(&str, &str)], active: Option<u
 /// and the hint: `("Edit", Some("E"))`. A tooltip without one is all label. The Japanese and
 /// Traditional Chinese catalogs write the hint in full-width brackets without a space ("編集（E）").
 fn split_key_hint(tip: &str) -> (&str, Option<&str>) {
-    let split =
-        tip.strip_suffix(')').and_then(|body| body.rsplit_once(" (")).or_else(|| tip.strip_suffix('）').and_then(|body| body.rsplit_once('（')));
-    let Some((label, hint)) = split else { return (tip, None) };
-    let label = label.trim_end();
-    if label.is_empty() || hint.is_empty() { (tip, None) } else { (label, Some(hint)) }
+    lightcraft_workspace_ui::icon_button::split_key_hint(tip)
 }
 
 /// The accessible name for an icon-only control whose tooltip is `tip`, and the one place the key
