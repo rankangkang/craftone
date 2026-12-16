@@ -4,7 +4,9 @@ use egui::{FontId, Rect, Stroke, StrokeKind, pos2, vec2};
 use lightcraft_workspace_api::map as v;
 pub fn filter_bar(ui: &mut egui::Ui, canvas: Rect, model: &v::FilterBar, labels: &Labels) -> Option<v::Filter> {
     let t = Tokens::get(ui.ctx());
-    let bar_rect = Rect::from_min_size(pos2(canvas.left() + 16.0, canvas.top() + 14.0), vec2(canvas.width() - 32.0, 36.0));
+    let compact = canvas.width() < 980.;
+    let bar_rect =
+        Rect::from_min_size(pos2(canvas.left() + 16., canvas.top() + 14.), vec2((canvas.width() - 32.).max(1.), heights(canvas.width())[0] - 14.));
     register(ui, "map:filterBar", bar_rect);
 
     let bar_bg = t.chrome;
@@ -13,89 +15,222 @@ pub fn filter_bar(ui: &mut egui::Ui, canvas: Rect, model: &v::FilterBar, labels:
 
     let mut chosen = None;
     let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
-    bar_ui.horizontal_centered(|ui| {
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(labels.text("Location Filter:")).strong().color(t.text));
-        ui.add_space(8.0);
-
+    if compact {
+        bar_ui.spacing_mut().item_spacing.y = 4.;
+        bar_ui.add_space(6.);
+        bar_ui.horizontal(|ui| {
+            ui.add_space(8.);
+            ui.label(egui::RichText::new(labels.text("Location Filter:")).strong().color(t.text));
+            if canvas.width() >= 400. {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(10.);
+                    ui.label(egui::RichText::new(format!("{:.4}°, {:.4}°", model.center[0], model.center[1])).small().color(t.text_dim));
+                });
+            }
+        });
+        if canvas.width() < 400. {
+            bar_ui.horizontal(|ui| {
+                ui.add_space(8.);
+                ui.label(egui::RichText::new(format!("{:.4}°, {:.4}°", model.center[0], model.center[1])).small().color(t.text_dim));
+            });
+        }
         let filters = [
             (v::Filter::Visible, "Visible On Map", model.counts[0]),
             (v::Filter::Tagged, "Tagged", model.counts[1]),
             (v::Filter::Untagged, "Untagged", model.counts[2]),
             (v::Filter::None, "None", model.counts[3]),
         ];
-
-        for (f, name, n) in filters {
-            let active = model.filter == f;
-            let btn = ui.selectable_label(active, format!("{} ({n})", labels.text(name)));
-            register(ui, format!("map:filter:{}", f.id()), btn.rect);
-            if btn.clicked() && !active {
-                chosen = Some(f);
+        if canvas.width() < 400. {
+            for (f, name, n) in filters {
+                bar_ui.horizontal(|ui| {
+                    ui.add_space(8.);
+                    let b = ui.selectable_label(model.filter == f, format!("{} ({n})", labels.text(name)));
+                    register(ui, format!("map:filter:{}", f.id()), b.rect);
+                    if b.clicked() && model.filter != f {
+                        chosen = Some(f)
+                    }
+                });
             }
+        } else {
+            bar_ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.);
+                for (f, name, n) in filters {
+                    let b = ui.selectable_label(model.filter == f, format!("{} ({n})", labels.text(name)));
+                    register(ui, format!("map:filter:{}", f.id()), b.rect);
+                    if b.clicked() && model.filter != f {
+                        chosen = Some(f)
+                    }
+                }
+            });
         }
+    } else {
+        bar_ui.horizontal_centered(|ui| {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(labels.text("Location Filter:")).strong().color(t.text));
+            ui.add_space(8.0);
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new(format!("{:.4}°, {:.4}°", model.center[0], model.center[1])).small().color(t.text_dim));
+            let filters = [
+                (v::Filter::Visible, "Visible On Map", model.counts[0]),
+                (v::Filter::Tagged, "Tagged", model.counts[1]),
+                (v::Filter::Untagged, "Untagged", model.counts[2]),
+                (v::Filter::None, "None", model.counts[3]),
+            ];
+
+            for (f, name, n) in filters {
+                let active = model.filter == f;
+                let btn = ui.selectable_label(active, format!("{} ({n})", labels.text(name)));
+                register(ui, format!("map:filter:{}", f.id()), btn.rect);
+                if btn.clicked() && !active {
+                    chosen = Some(f);
+                }
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new(format!("{:.4}°, {:.4}°", model.center[0], model.center[1])).small().color(t.text_dim));
+            });
         });
-    });
-    chosen
+    }
+    if crate::form::measuring(ui) { None } else { chosen }
 }
 pub fn toolbar(ui: &mut egui::Ui, canvas: Rect, model: &v::Controls, state: &mut v::BarState, labels: &Labels) -> Vec<v::Action> {
     let mut actions = Vec::new();
     let zoom = &mut state.zoom;
     let t = Tokens::get(ui.ctx());
-    let bar_h = 36.0;
+    let bar_h = heights(canvas.width())[1];
     let bar_rect = Rect::from_min_max(pos2(canvas.left(), canvas.bottom() - bar_h), canvas.max);
 
     ui.painter().rect_filled(bar_rect, 0.0, t.chrome);
     ui.painter().line_segment([pos2(bar_rect.left(), bar_rect.top()), pos2(bar_rect.right(), bar_rect.top())], Stroke::new(1.0, t.button_border));
 
     let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
-    bar_ui.horizontal_centered(|ui| {
-        ui.add_space(12.0);
-        ui.label(egui::RichText::new(labels.text("Map Style:")).small().color(t.text_dim));
+    if canvas.width() >= 980. {
+        bar_ui.horizontal_centered(|ui| {
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new(labels.text("Map Style:")).small().color(t.text_dim));
 
-        let max_zoom = model.max_zoom;
-        let offered = &model.sources;
-        let items: Vec<_> = offered.iter().enumerate().map(|(i, p)| (i, labels.text(&p.label), p.id.as_str())).collect();
-        let shown = offered.iter().position(|p| p.id == model.current).unwrap_or(usize::MAX);
-        if let Some(i) = crate::value_menu::value_menu(ui, "map:style", labels.text("Map Style"), "", &items, shown, None)
-            && let Some(source) = offered.get(i).filter(|p| p.id != model.current)
-        {
-            actions.push(v::Action::Source(source.id.clone()));
-        }
-        ui.add_space(12.0);
-        actions.extend(crate::tracks::button(ui, &model.track, model.can_load, labels).into_iter().map(v::Action::Track));
-        ui.add_space(6.0);
-        let fit = ui.button(labels.text("Fit to Photos"));
-        register(ui, "map:fit", fit.rect);
-        if fit.clicked() {
-            actions.push(v::Action::FitPhotos);
-        }
+            let offered = &model.sources;
+            let items: Vec<_> = offered.iter().enumerate().map(|(i, p)| (i, labels.text(&p.label), p.id.as_str())).collect();
+            let shown = offered.iter().position(|p| p.id == model.current).unwrap_or(usize::MAX);
+            if let Some(i) = crate::value_menu::value_menu(ui, "map:style", labels.text("Map Style"), "", &items, shown, None)
+                && let Some(source) = offered.get(i).filter(|p| p.id != model.current)
+            {
+                actions.push(v::Action::Source(source.id.clone()));
+            }
+            ui.add_space(12.0);
+            actions.extend(crate::tracks::button(ui, &model.track, model.can_load, labels).into_iter().map(v::Action::Track));
+            ui.add_space(6.0);
+            let fit = ui.button(labels.text("Fit to Photos"));
+            register(ui, "map:fit", fit.rect);
+            if fit.clicked() {
+                actions.push(v::Action::FitPhotos);
+            }
 
-        ui.add_space(12.0);
-        if ui.button("-").clicked() {
-            *zoom = (*zoom - 1.0).max(model.min_zoom);
-        }
-        ui.add(egui::Slider::new(zoom, model.min_zoom..=max_zoom).show_value(false));
-        if ui.button("+").clicked() {
-            *zoom = (*zoom + 1.0).min(max_zoom);
-        }
+            ui.add_space(12.0);
+            if ui.button("-").on_hover_text(labels.text("Zoom Out")).clicked() {
+                *zoom = (*zoom - 1.0).max(model.min_zoom);
+            }
+            let slider = ui.add(egui::Slider::new(zoom, model.min_zoom..=model.max_zoom).show_value(false));
+            ui.ctx().accesskit_node_builder(slider.id, |n| n.set_label(labels.text("Zoom").to_owned()));
+            if ui.button("+").on_hover_text(labels.text("Zoom In")).clicked() {
+                *zoom = (*zoom + 1.0).min(model.max_zoom);
+            }
 
-        ui.add_space(12.0);
-        let pins_btn = ui.selectable_label(!state.show_pins, labels.text("Hide Pins"));
-        register(ui, "map:hidePins", pins_btn.rect);
-        if pins_btn.on_hover_text(labels.text("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
-            state.show_pins = !state.show_pins;
+            ui.add_space(12.0);
+            let pins_btn = ui.selectable_label(!state.show_pins, labels.text("Hide Pins"));
+            register(ui, "map:hidePins", pins_btn.rect);
+            if pins_btn.on_hover_text(labels.text("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
+                state.show_pins = !state.show_pins;
+            }
+            ui.add_space(6.0);
+            let lock_btn = ui.selectable_label(state.locked, labels.text("Lock Markers"));
+            register(ui, "map:lockMarkers", lock_btn.rect);
+            if lock_btn.on_hover_text(labels.text("Pins can't be dragged to move photos")).clicked() {
+                state.locked = !state.locked;
+            }
+        });
+    } else {
+        bar_ui.spacing_mut().item_spacing.y = 0.;
+        let rows = if canvas.width() >= 500. { 2 } else { 4 };
+        for row in 0..rows {
+            bar_ui.allocate_ui_with_layout(vec2(canvas.width(), 36.), egui::Layout::left_to_right(egui::Align::Center), |ui| match (rows, row) {
+                (_, 0) => {
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new(labels.text("Map Style:")).small().color(t.text_dim));
+
+                    let offered = &model.sources;
+                    let items: Vec<_> = offered.iter().enumerate().map(|(i, p)| (i, labels.text(&p.label), p.id.as_str())).collect();
+                    let shown = offered.iter().position(|p| p.id == model.current).unwrap_or(usize::MAX);
+                    if let Some(i) = crate::value_menu::value_menu(ui, "map:style", labels.text("Map Style"), "", &items, shown, None)
+                        && let Some(source) = offered.get(i).filter(|p| p.id != model.current)
+                    {
+                        actions.push(v::Action::Source(source.id.clone()));
+                    }
+                    if rows == 2 {
+                        ui.add_space(12.0);
+                        actions.extend(crate::tracks::button(ui, &model.track, model.can_load, labels).into_iter().map(v::Action::Track));
+                        ui.add_space(6.0);
+                        let fit = ui.button(labels.text("Fit to Photos"));
+                        register(ui, "map:fit", fit.rect);
+                        if fit.clicked() {
+                            actions.push(v::Action::FitPhotos);
+                        }
+                    }
+                }
+                (4, 1) => {
+                    ui.add_space(12.0);
+                    actions.extend(crate::tracks::button(ui, &model.track, model.can_load, labels).into_iter().map(v::Action::Track));
+                    ui.add_space(6.0);
+                    let fit = ui.button(labels.text("Fit to Photos"));
+                    register(ui, "map:fit", fit.rect);
+                    if fit.clicked() {
+                        actions.push(v::Action::FitPhotos);
+                    }
+                }
+                (4, 2) | (2, 1) => {
+                    ui.spacing_mut().slider_width = if rows == 4 { (canvas.width() - 90.).max(40.) } else { 100. };
+                    ui.add_space(12.0);
+                    if ui.button("-").on_hover_text(labels.text("Zoom Out")).clicked() {
+                        *zoom = (*zoom - 1.0).max(model.min_zoom);
+                    }
+                    let slider = ui.add(egui::Slider::new(zoom, model.min_zoom..=model.max_zoom).show_value(false));
+                    ui.ctx().accesskit_node_builder(slider.id, |n| n.set_label(labels.text("Zoom").to_owned()));
+                    if ui.button("+").on_hover_text(labels.text("Zoom In")).clicked() {
+                        *zoom = (*zoom + 1.0).min(model.max_zoom);
+                    }
+
+                    if rows == 2 {
+                        ui.add_space(12.0);
+                        let pins_btn = ui.selectable_label(!state.show_pins, labels.text("Hide Pins"));
+                        register(ui, "map:hidePins", pins_btn.rect);
+                        if pins_btn.on_hover_text(labels.text("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
+                            state.show_pins = !state.show_pins;
+                        }
+                        ui.add_space(6.0);
+                        let lock_btn = ui.selectable_label(state.locked, labels.text("Lock Markers"));
+                        register(ui, "map:lockMarkers", lock_btn.rect);
+                        if lock_btn.on_hover_text(labels.text("Pins can't be dragged to move photos")).clicked() {
+                            state.locked = !state.locked;
+                        }
+                    }
+                }
+                _ => {
+                    ui.add_space(12.0);
+                    let pins_btn = ui.selectable_label(!state.show_pins, labels.text("Hide Pins"));
+                    register(ui, "map:hidePins", pins_btn.rect);
+                    if pins_btn.on_hover_text(labels.text("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
+                        state.show_pins = !state.show_pins;
+                    }
+                    ui.add_space(6.0);
+                    let lock_btn = ui.selectable_label(state.locked, labels.text("Lock Markers"));
+                    register(ui, "map:lockMarkers", lock_btn.rect);
+                    if lock_btn.on_hover_text(labels.text("Pins can't be dragged to move photos")).clicked() {
+                        state.locked = !state.locked;
+                    }
+                }
+            });
         }
-        ui.add_space(6.0);
-        let lock_btn = ui.selectable_label(state.locked, labels.text("Lock Markers"));
-        register(ui, "map:lockMarkers", lock_btn.rect);
-        if lock_btn.on_hover_text(labels.text("Pins can't be dragged to move photos")).clicked() {
-            state.locked = !state.locked;
-        }
-    });
+    }
     // the tile provider's credit, always visible at the map's bottom right, just above the toolbar
     // (tile licences require it; in its own place so a long credit never covers the toolbar's
     // buttons); an Esri layer's comes from its metadata once fetched
@@ -108,7 +243,7 @@ pub fn toolbar(ui: &mut egui::Ui, canvas: Rect, model: &v::Controls, state: &mut
         p.galley(r.min + vec2(4.0, 2.0), g, t.map_credit_text);
         register(ui, "map:attribution", r);
     }
-    actions
+    if crate::form::measuring(ui) { Vec::new() } else { actions }
 }
 
 pub fn remove_gps(ui: &mut egui::Ui, count: usize, labels: &Labels) -> bool {
@@ -120,6 +255,9 @@ pub fn remove_gps(ui: &mut egui::Ui, count: usize, labels: &Labels) -> bool {
 
 pub const KEYS: &[&str] = &[
     "Fit to Photos",
+    "Zoom",
+    "Zoom In",
+    "Zoom Out",
     "Hide Pins",
     "Hide the photo pins (H); saved locations and the track log stay",
     "Location Filter:",
@@ -141,7 +279,15 @@ pub const KEYS: &[&str] = &[
     "Custom tile server",
 ];
 
-/// Top exclusion (including margin), bottom toolbar.
-pub fn heights(_width: f32) -> [f32; 2] {
-    [50., 36.]
+/// Top exclusion (including margin), bottom toolbar. Hidden navigation preference is retained.
+pub fn heights(width: f32) -> [f32; 2] {
+    if width >= 980. {
+        [50., 36.]
+    } else if width >= 500. {
+        [102., 72.]
+    } else if width >= 400. {
+        [102., 144.]
+    } else {
+        [180., 144.]
+    }
 }
