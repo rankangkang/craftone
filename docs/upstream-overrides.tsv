@@ -282,6 +282,7 @@ M	panel	crates/ui-egui/src/dialogs/import.rs
 M	panel	crates/ui-egui/src/dialogs/import/body.rs
 M	panel	crates/ui-egui/src/dialogs/import/controls.rs
 M	panel	crates/ui-egui/src/dialogs/import/scan.rs
+M	panel	crates/ui-egui/src/dialogs/import/tags.rs
 M	panel	crates/ui-egui/src/dialogs/import/task.rs
 M	product	crates/ui-egui/src/dialogs/lightroom_destination.rs
 M	panel	crates/ui-egui/src/dialogs/merge.rs
@@ -397,15 +398,18 @@ M	test	crates/ui-egui/src/tests/progress.rs
 M	test	crates/ui-egui/src/tests/quit_unsaved.rs
 M	test	crates/ui-egui/src/tests/switch_library.rs
 M	test	crates/ui-egui/src/tests/welcome.rs
-M	product	crates/ui-egui/src/theme.rs
+M	panel	crates/ui-egui/src/theme.rs
 M	bridge	crates/ui-egui/src/thumb.rs
 M	panel	crates/ui-egui/src/widgets.rs
+M	panel	crates/ui-egui/src/widgets/album_picker.rs
 M	panel	crates/ui-egui/src/widgets/button.rs
 M	test	crates/ui-egui/src/widgets/date_picker/interaction_tests.rs
 M	test	crates/ui-egui/src/widgets/icon_button_tests.rs
+M	panel	crates/ui-egui/src/widgets/menu_field.rs
 M	panel	crates/ui-egui/src/widgets/rating.rs
 M	panel	crates/ui-egui/src/widgets/slider.rs
 M	test	crates/ui-egui/src/widgets/tests_text_button.rs
+M	panel	crates/ui-egui/src/widgets/text_button.rs
 M	panel	crates/ui-egui/src/widgets/text_field.rs
 M	test	crates/ui-egui/tests/flatpak_updates.rs
 M	test	crates/ui-egui/tests/shutdown.rs

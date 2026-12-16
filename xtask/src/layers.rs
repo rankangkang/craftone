@@ -391,6 +391,25 @@ pub(crate) fn cmd_layers() -> Result<(), String> {
             return Err(format!("{}: keep session access in the workspace adapter", path.display()));
         }
     }
+    // Migrated UI leaves keep only translation, font installation or factual projection.
+    for file in [
+        "theme.rs",
+        "widgets/album_picker.rs",
+        "widgets/menu_field.rs",
+        "widgets/text_button.rs",
+        "dialogs/import/tags.rs",
+        "dialogs/import/controls.rs",
+    ] {
+        let path = root.join("crates/ui-egui/src").join(file);
+        let code = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        if code.lines().any(|l| !l.trim_start().starts_with("//") && l.contains(".session")) {
+            return Err(format!("{}: migrated UI leaves must receive display values", path.display()));
+        }
+    }
+    let import_body = std::fs::read_to_string(root.join("crates/ui-egui/src/dialogs/import/body.rs")).map_err(|e| e.to_string())?;
+    if import_body.contains("&mut d.clone()") {
+        return Err("Import measurement must not clone the candidate list; copy only the form draft".into());
+    }
     // The executable may construct a session, but must not reach inside
     // the live application after attaching it to the workspace.
     for file in [
