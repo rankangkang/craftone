@@ -534,3 +534,4 @@ M	tools	xtask/src/ci_quick.rs
 M	tools	xtask/src/layers.rs
 M	tools	xtask/src/main.rs
 M	tools	xtask/src/web.rs
+M	panel	crates/ui-egui/src/widgets/icon_button.rs
