@@ -910,6 +910,7 @@ fn native_menu_commands_respect_the_blocking_window_policy() {
         command: "app.newLibrary".into(),
         params: json!({}),
         key: "name".into(),
+        scope: None,
     });
     assert_eq!(native_command_policy(&h.app, "app.settings"), NativeCommand::Run, "the launch list's own prompt is not a background barrier");
     h.app.ui.dialog = None;

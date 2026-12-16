@@ -60,7 +60,10 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
             created_in(app, "album.create", json!({"name": name, "folder": folder, "addSelected": !folder && *include_selected, "parent": parent}))
         }
         Dialog::RenameAlbum { id, name } => app.run("album.rename", json!({"id": id, "name": name})),
-        Dialog::TextPrompt { value, command, params, key, .. } => {
+        Dialog::TextPrompt { value, command, params, key, scope, .. } => {
+            if let Some(scope) = scope {
+                lightcraft_workspace_runtime::saved::check_stamp(&app.session, *scope)?;
+            }
             // Rename Folder opens with the folder's own name typed: confirming it unchanged renames nothing, as it always has
             // (the engine would refuse it as a name that "already exists"). A name with spaces at its ends is the same
             // folder when typed back as it is, so it is compared as typed as well as trimmed.

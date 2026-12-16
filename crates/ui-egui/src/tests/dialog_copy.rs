@@ -113,6 +113,7 @@ fn one_field_prompts_name_what_they_do() {
             command: command.into(),
             params: json!({}),
             key: "name".into(),
+            scope: None,
         };
         show(&mut h, prompt);
         assert_eq!(confirm_label(&h), want, "{command}");

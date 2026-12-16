@@ -137,6 +137,7 @@ mod tests {
             command: "app.newLibrary".into(),
             params: serde_json::json!({}),
             key: "name".into(),
+            scope: None,
         });
         assert!(drain_ready(&mut queues, false).is_none(), "the name prompt holds both queues");
         assert_eq!((queues.dropped.len(), queues.pending.len()), (1, 1), "the queued drop survived the prompt");

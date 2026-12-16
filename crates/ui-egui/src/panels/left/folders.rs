@@ -454,6 +454,7 @@ fn folder_menu_for_library(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &Folde
             command: "folder.rename".into(),
             params: json!({"path": path}),
             key: "name".into(),
+            scope: None,
         });
     }
     move_folder_item(app, ui, path);
@@ -465,6 +466,7 @@ fn folder_menu_for_library(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &Folde
             command: "folder.create".into(),
             params: json!({"parent": path}),
             key: "name".into(),
+            scope: None,
         });
     }
     if !app.session.selection.ids.is_empty()

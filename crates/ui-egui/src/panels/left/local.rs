@@ -285,6 +285,7 @@ fn folder_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Meta) {
                 command: "folder.rename".into(),
                 params: json!({"path": path}),
                 key: "name".into(),
+                scope: None,
             });
         }
         move_folder_item(app, ui, path);

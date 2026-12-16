@@ -412,6 +412,7 @@ fn keyword_set(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                         command: "keyword.saveSet".into(),
                         params: json!({}),
                         key: "name".into(),
+                        scope: None,
                     });
                 }
                 if current != recent

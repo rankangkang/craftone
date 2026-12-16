@@ -87,6 +87,9 @@ pub enum Dialog {
         command: String,
         params: serde_json::Value,
         key: String,
+        /// A deferred version rename may only apply to the photo/revision that opened it.
+        #[serde(skip)]
+        scope: Option<lightcraft_workspace_api::saved::Stamp>,
     },
     /// Edit Capture Time: `mode` "set" (`time`; the others shift along, or with `each` every photo gets
     /// `time`), "shift" (by `days`, `hours`, `minutes`) or "zone" (time-zone shift by `zone` hours).

@@ -1889,6 +1889,7 @@ fn return_confirms_the_one_field_dialogs() {
         command: "album.rename".into(),
         params: json!({"id": garden}),
         key: "name".into(),
+        scope: None,
     };
     confirm(&mut h, prompt, "Botanical");
     assert_eq!(album(&h, "Botanical"), Some(garden), "the text prompt");
