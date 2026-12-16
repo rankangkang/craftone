@@ -198,7 +198,7 @@ fn crosses_workspace_boundary(from: &str, dep: &Dep) -> bool {
             if dep.workspace {
                 !matches!(to, "workspace-api" | "engine")
             } else {
-                to != "serde_json"
+                !matches!(to, "serde_json" | "web-time") // portable, non-UI timing of engine work
             }
         }
         // The old host is the only library that composes both halves.
@@ -399,6 +399,8 @@ pub(crate) fn cmd_layers() -> Result<(), String> {
         "widgets/text_button.rs",
         "dialogs/import/tags.rs",
         "dialogs/import/controls.rs",
+        "dialogs/print_view.rs",
+        "widgets/hit_area.rs",
     ] {
         let path = root.join("crates/ui-egui/src").join(file);
         let code = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;

@@ -287,6 +287,7 @@ M	panel	crates/ui-egui/src/dialogs/import/task.rs
 M	product	crates/ui-egui/src/dialogs/lightroom_destination.rs
 M	panel	crates/ui-egui/src/dialogs/merge.rs
 M	panel	crates/ui-egui/src/dialogs/print_view.rs
+M	test	crates/ui-egui/src/dialogs/print_view_wave110_tests.rs
 M	panel	crates/ui-egui/src/dialogs/sam_model.rs
 M	panel	crates/ui-egui/src/dialogs/settings.rs
 M	product	crates/ui-egui/src/dialogs/settings/agents.rs
@@ -348,6 +349,7 @@ M	panel	crates/ui-egui/src/panels/left.rs
 M	panel	crates/ui-egui/src/panels/library_problem.rs
 M	panel	crates/ui-egui/src/panels/map.rs
 M	panel	crates/ui-egui/src/panels/map/locations.rs
+M	panel	crates/ui-egui/src/panels/map/tracks.rs
 M	test	crates/ui-egui/src/panels/mask_brush_settings_flow_tests.rs
 M	panel	crates/ui-egui/src/panels/mask_effects.rs
 M	test	crates/ui-egui/src/panels/mask_local_consumer_flow_tests.rs
@@ -404,6 +406,7 @@ M	panel	crates/ui-egui/src/widgets.rs
 M	panel	crates/ui-egui/src/widgets/album_picker.rs
 M	panel	crates/ui-egui/src/widgets/button.rs
 M	test	crates/ui-egui/src/widgets/date_picker/interaction_tests.rs
+M	panel	crates/ui-egui/src/widgets/hit_area.rs
 M	test	crates/ui-egui/src/widgets/icon_button_tests.rs
 M	panel	crates/ui-egui/src/widgets/menu_field.rs
 M	panel	crates/ui-egui/src/widgets/rating.rs
