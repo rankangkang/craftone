@@ -200,3 +200,13 @@ pub fn install(ctx: &egui::Context, mut shell: craft::host::target::ShellInfo, n
         Err(error) => Err(format!("Cannot install the Craftone UI runtime: {error}")),
     }
 }
+
+pub mod album_picker;
+pub mod import;
+pub mod labels;
+pub mod menu_field;
+pub mod menus;
+pub mod template;
+pub mod template_browser;
+pub mod text_button;
+pub mod theme;

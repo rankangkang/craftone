@@ -5,6 +5,7 @@ use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigg
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
+use egui::{Ui, vec2};
 
 pub fn measuring(ui: &egui::Ui) -> bool {
     ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
@@ -144,4 +145,53 @@ pub fn number(ui: &mut egui::Ui, spec: &lightcraft_workspace_api::files::Number<
         }
     });
     (!measuring(ui) && current != value).then_some(current)
+}
+
+pub fn picker<T: craft::behavior::Value>(
+    ui: &mut Ui,
+    name: &str,
+    label: &str,
+    current: T,
+    entries: &[craft::ui::contract::Entry<T>],
+    placeholder: Option<String>,
+    width: Option<f32>,
+) -> Option<T> {
+    use craft::ui::contract::{Bind, Props as _, Show as _};
+    use craft::ui::pickers::Select;
+    let mut select = Select::new(label.to_owned(), Bind::given(current.clone()), entries).id_salt(("lc-select", name));
+    if let Some(text) = placeholder {
+        select = select.placeholder(text);
+    }
+    let shown = match width {
+        Some(width) => {
+            let (_, rect) = ui.allocate_space(vec2(width.min(ui.available_width()).max(1.0), 24.0));
+            select.show_at(ui, rect)
+        }
+        None => select.show(ui),
+    };
+    if measuring(ui) {
+        return None;
+    }
+    crate::registry::register_response(name, shown.response.rect, &shown.response);
+    shown.events.committed().cloned().filter(|next| ui.is_enabled() && *next != current)
+}
+
+pub fn field_escape_closes(ui: &egui::Ui) {
+    if ui.is_enabled() && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("lightcraft.dialog.field-escaped"), pass));
+    }
+}
+
+pub fn just_opened(ui: &egui::Ui, key: &str) -> bool {
+    // A measuring run of the dialog's body (the framework measures it before it places the layer) is not a showing:
+    // it must neither take the opening nor use it up for the real run of the same pass.
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
+        return false;
+    }
+    let id = egui::Id::unique(("dialog-shown", key));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let last: Option<u64> = ui.data_mut(|d| d.get_temp(id));
+    ui.data_mut(|d| d.insert_temp(id, pass));
+    last.and_then(|l| l.checked_add(1)) != Some(pass)
 }

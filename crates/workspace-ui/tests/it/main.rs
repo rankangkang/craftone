@@ -512,3 +512,5 @@ fn independent_sdk_text_commits_and_escape_restore_the_draft_with_one_hit_owner(
     assert_eq!(h.state().endings, vec![Ending::Escape, Ending::Return]);
     assert!(!h.state().focused);
 }
+
+mod import_forms;

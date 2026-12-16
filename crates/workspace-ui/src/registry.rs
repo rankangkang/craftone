@@ -196,3 +196,8 @@ pub fn take_registries(ctx: &egui::Context) -> (Vec<(String, Rect)>, Vec<(String
 pub fn take_registry(ctx: &egui::Context) -> Vec<(String, Rect)> {
     take_registries(ctx).0
 }
+
+pub fn announce_disclosure(resp: &egui::Response, enabled: bool, expanded: bool, label: impl ToString) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, enabled, label.to_string()));
+    resp.ctx.accesskit_node_builder(resp.id, |node| node.set_expanded(expanded));
+}

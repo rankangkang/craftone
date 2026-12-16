@@ -107,3 +107,37 @@ pub fn template_file(name: &str) -> String {
     let stem = lightcraft_engine::slide_template::file_stem(name).unwrap_or_else(|| "Print Template".into());
     format!("{stem}.{}", lightcraft_engine::print::template::FILE_EXT)
 }
+
+pub fn browser_command(
+    s: &Session,
+    request: &lightcraft_workspace_api::printing::TemplateRequest,
+    path: Option<&str>,
+) -> Result<crate::edit::Command, String> {
+    use lightcraft_workspace_api::printing::TemplateIntent as I;
+    let action = match &request.action {
+        I::Save { name, folder } => TemplateAction::Save {
+            name,
+            folder: match folder {
+                None => Folder::Keep,
+                Some(None) => Folder::User,
+                Some(Some(n)) => Folder::Named(n),
+            },
+        },
+        I::Apply(n) => TemplateAction::Apply(n),
+        I::Delete(n) => TemplateAction::Delete(n),
+        I::Move { name, folder } => TemplateAction::Move { name, folder: folder.as_deref() },
+        I::Import { folder } => TemplateAction::Import { path: path.ok_or("Choose a template file to import")?, folder: folder.as_deref() },
+        I::Export { name } => TemplateAction::Export { name, path: path.ok_or("Choose a path to export the template")? },
+        I::CreateFolder(n) => TemplateAction::CreateFolder(n),
+        I::RenameFolder { from, to } => TemplateAction::RenameFolder { from, to },
+        I::DeleteFolder(n) => TemplateAction::DeleteFolder(n),
+    };
+    template_command(s, request.library, action)
+}
+pub fn browser_result(result: &Value) -> lightcraft_workspace_api::printing::TemplateResult {
+    lightcraft_workspace_api::printing::TemplateResult {
+        name: result["name"].as_str().map(str::to_owned),
+        path: result["path"].as_str().map(str::to_owned),
+        moved: result["moved"] == true,
+    }
+}

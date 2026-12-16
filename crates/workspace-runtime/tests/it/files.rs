@@ -220,3 +220,47 @@ fn relink_and_watched_folder_results_do_not_cross_an_open_library() {
     assert!(matches!(drain(&mut find), Update::Check(Report::Find(Err(message))) if message.contains("another library")));
     assert!(first.activity.list().is_empty());
 }
+
+#[test]
+fn album_choices_reuse_rows_and_invalidate_on_commands_and_library_replacement() {
+    use lightcraft_workspace_runtime::intake::AlbumChoices;
+    let mut s = Session::with_demo();
+    let mut cache = AlbumChoices::default();
+    let before = cache.read(&s);
+    assert!(std::sync::Arc::ptr_eq(&before, &cache.read(&s)));
+    let r = s.execute("album.create", &json!({"name":"P7 synthetic destination"})).unwrap();
+    let made = r["id"].as_u64().unwrap();
+    let after = cache.read(&s);
+    assert!(!std::sync::Arc::ptr_eq(&before, &after));
+    assert!(after.iter().any(|a| a.id == made && a.name == "P7 synthetic destination" && !a.folder && !a.smart));
+    let next = Session::with_demo();
+    let replaced = cache.read(&next);
+    assert!(!std::sync::Arc::ptr_eq(&after, &replaced));
+    assert!(!replaced.iter().any(|a| a.name == "P7 synthetic destination"));
+}
+#[test]
+fn import_recipe_and_browser_requests_cannot_commit_to_a_replacement_library() {
+    use lightcraft_workspace_api::{
+        files::SaveImportRecipe,
+        printing::{TemplateIntent, TemplateRequest},
+    };
+    use lightcraft_workspace_runtime::{intake, printing};
+    let mut first = Session::with_demo();
+    let next = Session::with_demo();
+    let recipe = std::collections::BTreeMap::from([("light.exposure".into(), 0.4)]);
+    let request = SaveImportRecipe { library: first.library_generation(), name: " P7 synthetic recipe ", recipe: &recipe };
+    assert!(intake::recipe_command(&next, request).is_err());
+    let request = SaveImportRecipe { library: first.library_generation(), name: " P7 synthetic recipe ", recipe: &recipe };
+    let (cmd, p) = intake::recipe_command(&first, request).unwrap();
+    let saved = first.execute(cmd, &p).unwrap();
+    let preset = first.presets.iter().find(|p| Some(p.id.as_str()) == saved["id"].as_str()).unwrap();
+    assert_eq!(preset.name, "P7 synthetic recipe");
+    assert!(!next.presets.iter().any(|p| p.name == "P7 synthetic recipe"));
+    let request = TemplateRequest { library: first.library_generation(), action: TemplateIntent::CreateFolder("P7 synthetic folder".into()) };
+    assert!(printing::browser_command(&next, &request, None).is_err());
+    let (cmd, p) = printing::browser_command(&first, &request, None).unwrap();
+    let reply = first.execute(cmd, &p).unwrap();
+    let result = printing::browser_result(&reply);
+    assert_eq!(result.name.as_deref(), Some("P7 synthetic folder"));
+    assert!(next.print_template_folders.iter().all(|f| f != "P7 synthetic folder"));
+}

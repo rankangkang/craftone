@@ -539,3 +539,118 @@ pub fn inspect_sources(sources: &[String]) -> SourceSummary {
         }
     }
 }
+
+pub fn template_help() -> &'static lightcraft_workspace_api::files::TemplateHelp {
+    use lightcraft_workspace_api::files::{TemplateHelp, TemplateToken};
+    static HELP: std::sync::OnceLock<TemplateHelp> = std::sync::OnceLock::new();
+    HELP.get_or_init(|| TemplateHelp {
+        tokens: lightcraft_engine::rename::TOKENS
+            .iter()
+            .map(|t| TemplateToken { tag: t.tag, meaning: t.meaning, aliases: t.aliases, example: lightcraft_engine::rename::token_example(t.tag) })
+            .collect(),
+        directives: lightcraft_engine::rename::DATE_DIRECTIVES,
+        notes: lightcraft_engine::rename::TEMPLATE_NOTES,
+    })
+}
+pub fn folder_error(template: &str) -> Option<String> {
+    lightcraft_engine::rename::folder_template_error(template)
+}
+pub fn unknown_tokens(template: &str) -> Vec<String> {
+    lightcraft_engine::rename::unknown_tokens(template)
+}
+
+use lightcraft_workspace_api::files::AlbumEntry;
+pub fn album_entries(cat: &lightcraft_catalog::Catalog) -> Vec<AlbumEntry> {
+    let kids = cat.album_children_by_parent();
+    let mut out = Vec::new();
+    // depth-first, guarded against a parent loop in a damaged catalog
+    let mut seen = std::collections::HashSet::new();
+    fn walk(
+        parent: Option<lightcraft_catalog::AlbumId>,
+        kids: &std::collections::HashMap<Option<lightcraft_catalog::AlbumId>, Vec<&lightcraft_catalog::Album>>,
+        seen: &mut std::collections::HashSet<lightcraft_catalog::AlbumId>,
+        out: &mut Vec<AlbumEntry>,
+        depth: usize,
+    ) {
+        if depth > 64 {
+            return;
+        }
+        for a in kids.get(&parent).map(Vec::as_slice).unwrap_or_default() {
+            if !seen.insert(a.id) {
+                continue;
+            }
+            out.push(AlbumEntry {
+                id: a.id.0,
+                name: a.name.clone(),
+                parent: a.parent.map(|p| p.0),
+                depth,
+                folder: a.folder,
+                smart: a.is_smart(),
+                blocked: None,
+            });
+            if a.folder {
+                walk(Some(a.id), kids, seen, out, depth + 1);
+            }
+        }
+    }
+    walk(None, &kids, &mut seen, &mut out, 0);
+    out
+}
+
+pub const RECIPE_CONTROLS: &[&str] = &[
+    "light.exposure",
+    "light.contrast",
+    "light.highlights",
+    "light.shadows",
+    "light.whites",
+    "light.blacks",
+    "color.vibrance",
+    "color.saturation",
+    "effects.clarity",
+    "effects.texture",
+    "effects.dehaze",
+    "detail.sharpenAmount",
+    "grain.amount",
+    "vignette.amount",
+];
+
+pub fn recipe_controls() -> &'static [lightcraft_workspace_api::files::Number<'static>] {
+    static CONTROLS: std::sync::OnceLock<Vec<lightcraft_workspace_api::files::Number<'static>>> = std::sync::OnceLock::new();
+    CONTROLS.get_or_init(|| {
+        RECIPE_CONTROLS
+            .iter()
+            .filter_map(|id| lightcraft_engine::develop::controls::find(id))
+            .map(|s| lightcraft_workspace_api::files::Number {
+                id: s.id,
+                label: s.label,
+                min: s.min,
+                max: s.max,
+                default: s.default,
+                step: s.step,
+                decimals: s.decimals,
+            })
+            .collect()
+    })
+}
+#[derive(Default, Clone)]
+pub struct AlbumChoices {
+    key: Option<(u64, u64)>,
+    rows: std::sync::Arc<Vec<AlbumEntry>>,
+}
+impl AlbumChoices {
+    pub fn read(&mut self, session: &Session) -> std::sync::Arc<Vec<AlbumEntry>> {
+        let key = (session.library_generation(), session.catalog.revision);
+        if self.key != Some(key) {
+            self.rows = std::sync::Arc::new(album_entries(&session.catalog).into_iter().filter(|a| a.folder || !a.smart).collect());
+            self.key = Some(key);
+        }
+        std::sync::Arc::clone(&self.rows)
+    }
+}
+
+pub fn recipe_command(session: &Session, request: lightcraft_workspace_api::files::SaveImportRecipe<'_>) -> Result<crate::edit::Command, String> {
+    if session.library_generation() != request.library {
+        return Err("The library changed before saving the recipe".into());
+    }
+    Ok(("preset.saveRecipe", json!({"name":request.name.trim(),"recipe":recipe_items(request.recipe)})))
+}

@@ -34,3 +34,28 @@ pub enum TemplateAction<'a> {
     RenameFolder { from: &'a str, to: &'a str },
     DeleteFolder(&'a str),
 }
+
+/// An owned browser intent. Native file selection is resolved by the platform host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemplateIntent {
+    Save { name: String, folder: Option<Option<String>> },
+    Import { folder: Option<String> },
+    Export { name: String },
+    Apply(String),
+    Delete(String),
+    Move { name: String, folder: Option<String> },
+    CreateFolder(String),
+    RenameFolder { from: String, to: String },
+    DeleteFolder(String),
+}
+pub struct TemplateRequest {
+    pub library: u64,
+    pub action: TemplateIntent,
+}
+
+/// Facts returned by the registered template command, without protocol JSON.
+pub struct TemplateResult {
+    pub name: Option<String>,
+    pub path: Option<String>,
+    pub moved: bool,
+}
