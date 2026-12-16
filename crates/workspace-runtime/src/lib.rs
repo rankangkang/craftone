@@ -100,3 +100,7 @@ pub mod people;
 pub mod places;
 pub mod printing;
 pub mod slides;
+
+pub mod locations;
+pub mod print_view;
+pub mod tracks;

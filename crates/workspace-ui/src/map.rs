@@ -1,0 +1,142 @@
+//! Map bars and pin menu. The host supplies counts and available sources.
+use crate::{form::register, labels::Labels, theme::Tokens};
+use egui::{FontId, Rect, Stroke, StrokeKind, pos2, vec2};
+use lightcraft_workspace_api::map as v;
+pub fn filter_bar(ui: &mut egui::Ui, canvas: Rect, model: &v::FilterBar, labels: &Labels) -> Option<v::Filter> {
+    let t = Tokens::get(ui.ctx());
+    let bar_rect = Rect::from_min_size(pos2(canvas.left() + 16.0, canvas.top() + 14.0), vec2(canvas.width() - 32.0, 36.0));
+    register(ui, "map:filterBar", bar_rect);
+
+    let bar_bg = t.chrome;
+    ui.painter().rect_filled(bar_rect, 6.0, bar_bg);
+    ui.painter().rect_stroke(bar_rect, 6.0, Stroke::new(1.0, t.button_border), StrokeKind::Inside);
+
+    let mut chosen = None;
+    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
+    bar_ui.horizontal_centered(|ui| {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(labels.text("Location Filter:")).strong().color(t.text));
+        ui.add_space(8.0);
+
+        let filters = [
+            (v::Filter::Visible, "Visible On Map", model.counts[0]),
+            (v::Filter::Tagged, "Tagged", model.counts[1]),
+            (v::Filter::Untagged, "Untagged", model.counts[2]),
+            (v::Filter::None, "None", model.counts[3]),
+        ];
+
+        for (f, name, n) in filters {
+            let active = model.filter == f;
+            let btn = ui.selectable_label(active, format!("{} ({n})", labels.text(name)));
+            register(ui, format!("map:filter:{}", f.id()), btn.rect);
+            if btn.clicked() && !active {
+                chosen = Some(f);
+            }
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(format!("{:.4}°, {:.4}°", model.center[0], model.center[1])).small().color(t.text_dim));
+        });
+    });
+    chosen
+}
+pub fn toolbar(ui: &mut egui::Ui, canvas: Rect, model: &v::Controls, state: &mut v::BarState, labels: &Labels) -> Vec<v::Action> {
+    let mut actions = Vec::new();
+    let zoom = &mut state.zoom;
+    let t = Tokens::get(ui.ctx());
+    let bar_h = 36.0;
+    let bar_rect = Rect::from_min_max(pos2(canvas.left(), canvas.bottom() - bar_h), canvas.max);
+
+    ui.painter().rect_filled(bar_rect, 0.0, t.chrome);
+    ui.painter().line_segment([pos2(bar_rect.left(), bar_rect.top()), pos2(bar_rect.right(), bar_rect.top())], Stroke::new(1.0, t.button_border));
+
+    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
+    bar_ui.horizontal_centered(|ui| {
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new(labels.text("Map Style:")).small().color(t.text_dim));
+
+        let max_zoom = model.max_zoom;
+        let offered = &model.sources;
+        let items: Vec<_> = offered.iter().enumerate().map(|(i, p)| (i, labels.text(&p.label), p.id.as_str())).collect();
+        let shown = offered.iter().position(|p| p.id == model.current).unwrap_or(usize::MAX);
+        if let Some(i) = crate::value_menu::value_menu(ui, "map:style", labels.text("Map Style"), "", &items, shown, None)
+            && let Some(source) = offered.get(i).filter(|p| p.id != model.current)
+        {
+            actions.push(v::Action::Source(source.id.clone()));
+        }
+        ui.add_space(12.0);
+        actions.extend(crate::tracks::button(ui, &model.track, model.can_load, labels).into_iter().map(v::Action::Track));
+        ui.add_space(6.0);
+        let fit = ui.button(labels.text("Fit to Photos"));
+        register(ui, "map:fit", fit.rect);
+        if fit.clicked() {
+            actions.push(v::Action::FitPhotos);
+        }
+
+        ui.add_space(12.0);
+        if ui.button("-").clicked() {
+            *zoom = (*zoom - 1.0).max(model.min_zoom);
+        }
+        ui.add(egui::Slider::new(zoom, model.min_zoom..=max_zoom).show_value(false));
+        if ui.button("+").clicked() {
+            *zoom = (*zoom + 1.0).min(max_zoom);
+        }
+
+        ui.add_space(12.0);
+        let pins_btn = ui.selectable_label(!state.show_pins, labels.text("Hide Pins"));
+        register(ui, "map:hidePins", pins_btn.rect);
+        if pins_btn.on_hover_text(labels.text("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
+            state.show_pins = !state.show_pins;
+        }
+        ui.add_space(6.0);
+        let lock_btn = ui.selectable_label(state.locked, labels.text("Lock Markers"));
+        register(ui, "map:lockMarkers", lock_btn.rect);
+        if lock_btn.on_hover_text(labels.text("Pins can't be dragged to move photos")).clicked() {
+            state.locked = !state.locked;
+        }
+    });
+    // the tile provider's credit, always visible at the map's bottom right, just above the toolbar
+    // (tile licences require it; in its own place so a long credit never covers the toolbar's
+    // buttons); an Esri layer's comes from its metadata once fetched
+    let credit = model.credit.clone();
+    if !credit.is_empty() {
+        let p = ui.painter();
+        let g = p.layout(credit, FontId::proportional(10.0), t.map_credit_text, (canvas.width() - 24.0).max(40.0));
+        let r = Rect::from_min_size(pos2(canvas.right() - g.size().x - 8.0, bar_rect.top() - g.size().y - 6.0), g.size() + vec2(8.0, 4.0));
+        p.rect_filled(r, 2.0, t.map_credit_plate);
+        p.galley(r.min + vec2(4.0, 2.0), g, t.map_credit_text);
+        register(ui, "map:attribution", r);
+    }
+    actions
+}
+
+pub fn remove_gps(ui: &mut egui::Ui, count: usize, labels: &Labels) -> bool {
+    let label = if count == 1 { "Remove GPS Coordinates" } else { "Remove GPS Coordinates of These Photos" };
+    let b = ui.button(labels.text(label));
+    register(ui, "map:pinMenu:removeGps", b.rect);
+    b.clicked()
+}
+
+pub const KEYS: &[&str] = &[
+    "Fit to Photos",
+    "Hide Pins",
+    "Hide the photo pins (H); saved locations and the track log stay",
+    "Location Filter:",
+    "Lock Markers",
+    "Map Style",
+    "Map Style:",
+    "Pins can't be dragged to move photos",
+    "Visible On Map",
+    "Tagged",
+    "Untagged",
+    "None",
+    "Remove GPS Coordinates",
+    "Remove GPS Coordinates of These Photos",
+    "OpenStreetMap",
+    "OpenTopoMap",
+    "Esri Streets",
+    "Esri Outdoor (topographic)",
+    "Offline (no tiles)",
+    "Custom tile server",
+];

@@ -84,6 +84,7 @@ pub mod files;
 pub mod host;
 
 pub mod activity;
+pub mod map;
 pub mod people;
 pub mod printing;
 

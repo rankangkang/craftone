@@ -210,3 +210,10 @@ pub mod template;
 pub mod template_browser;
 pub mod text_button;
 pub mod theme;
+
+pub mod hit_area;
+pub mod locations;
+pub mod map;
+pub mod print_view;
+pub mod tracks;
+pub mod value_menu;

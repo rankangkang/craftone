@@ -324,6 +324,7 @@ pub struct Edges {
     pub border: egui::Color32,
     pub divider: egui::Color32,
 }
+#[derive(Clone, Copy)]
 pub struct Options<'a> {
     pub menu: [&'a str; 4],
     pub edges: Option<Edges>,

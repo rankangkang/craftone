@@ -6,7 +6,7 @@ use lightcraft_workspace_api::{
     printing::{TemplateIntent, Templates},
 };
 use lightcraft_workspace_ui::{import, labels::Labels, registry, template_browser as browser, theme};
-fn setup(ctx: &egui::Context) {
+pub(super) fn setup(ctx: &egui::Context) {
     craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts).install(ctx);
     let mut fonts = FontDefinitions::default();
     // Use the same licensed Craft-fonts face as the host for Unicode draft input.
