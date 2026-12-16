@@ -10,32 +10,7 @@ use lightcraft_workspace_ui::{Palette, sheet::Action};
 use serde_json::json;
 
 pub(crate) fn palette(ui: &egui::Ui, t: &Tokens) -> Palette {
-    Palette {
-        cell: t.cell,
-        cell_selected: t.cell_selected,
-        ring_active: t.ring_active,
-        hover: t.hover,
-        canvas: t.canvas,
-        divider: t.divider,
-        inset: t.inset,
-        text_dim: t.text_dim,
-        skeleton: t.skeleton,
-        text: t.text,
-        text_label: t.text_label,
-        text_disabled: t.text_disabled,
-        button: t.button,
-        chrome: t.chrome,
-        tool_active: t.tool_active,
-        accent: t.accent,
-        caution: t.caution,
-        star: t.star,
-        icon: t.icon,
-        pick: t.pick,
-        reject: t.reject,
-        field: t.field,
-        ink: super::material::mat_ink(ui),
-        bold: t.semibold(12.).family,
-    }
+    lightcraft_workspace_ui::theme::palette(ui, t)
 }
 
 pub(crate) fn dispatch(app: &mut LightcraftApp, order: Order, action: Action, film: bool) -> Result<(), String> {

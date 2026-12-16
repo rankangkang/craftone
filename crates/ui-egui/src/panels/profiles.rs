@@ -2,15 +2,16 @@
 //! profile as a live thumbnail of the current photo, grouped (Favorites first), with a favourite
 //! star, the applied profile's amount, a temporary loupe preview while hovering and apply on click.
 
+#[cfg(test)]
 use crate::workspace::editing::profile;
-use egui::{Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
+use egui::{Align2, Rect, Sense, pos2, vec2};
 use lightcraft_catalog::PhotoId;
-use lightcraft_develop::DevelopSettings;
-use lightcraft_workspace_api::saved::{ProfileAction, Profiles};
-use lightcraft_workspace_ui::saved::{COLUMNS, ProfileCellIntent};
+#[cfg(test)]
+use lightcraft_workspace_api::saved::ProfileAction;
+#[cfg(test)]
+use lightcraft_workspace_ui::saved::ProfileCellIntent;
 use serde_json::json;
 
-use super::presets::cover_uv;
 use crate::icons::Icon;
 use crate::state::RightPanel;
 use crate::theme::Tokens;
@@ -21,17 +22,12 @@ use crate::{HoverPreview, LightcraftApp};
 const THUMB_EDGE: usize = 256;
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    show_with_thumbnail(app, ui, id, paint_thumbnail);
+    show_impl(app, ui, id, true);
 }
 
-fn show_with_thumbnail(
-    app: &mut LightcraftApp,
-    ui: &mut egui::Ui,
-    id: PhotoId,
-    thumbnail: impl Fn(&mut LightcraftApp, &egui::Painter, PhotoId, &DevelopSettings, Rect),
-) {
+fn show_impl(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, thumbnails: bool) {
     let t = Tokens::get(ui.ctx());
-    let d = (*app.session.develop_of(id).unwrap_or_default()).clone();
+    let d = app.session.develop_of(id).unwrap_or_default();
     // header: back + title
     let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
     let mut back = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(hr.min + vec2(12.0, 9.0), vec2(28.0, 28.0))));
@@ -52,29 +48,17 @@ fn show_with_thumbnail(
         ui.add_space(6.0);
     }
     divider(ui);
-    groups(app, ui, id, &d, false, &thumbnail);
+    groups(app, ui, id, false, thumbnails);
 }
 
 pub(crate) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let t = Tokens::get(ui.ctx());
-    ui.spacing_mut().item_spacing.y = 0.;
-    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Profiles")).font(t.semibold(13.)).color(t.text));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let done = crate::widgets::text_button(ui, "profilesDone", crate::i18n::tr("Done"), false);
-                crate::widgets::register_response("icon:profilesBack", done.rect, &done);
-                if done.clicked() {
-                    let _ = app.run("panel.profiles", json!({}));
-                }
-            });
-        });
-    });
-    divider(ui);
-    let d = app.session.develop_of(id).unwrap_or_default();
-    egui::ScrollArea::vertical().id_salt("profiles").auto_shrink([false, false]).show(ui, |ui| {
-        groups(app, ui, id, &d, true, &paint_thumbnail);
-    });
+    let Some(model) = app.caches.profile_browser.read(&app.session, id) else { return };
+    let text = browser_text(ui.ctx(), &model);
+    let shown = lightcraft_workspace_ui::profiles::browser(ui, &model, &text);
+    if shown.close && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+        let _ = app.run("panel.profiles", json!({}));
+    }
+    assemble(app, ui, &model, &text, shown, true);
 }
 
 fn hover_key(app: &LightcraftApp) -> egui::Id {
@@ -82,330 +66,123 @@ fn hover_key(app: &LightcraftApp) -> egui::Id {
     if app.ui.presentation().workspace_controls { id.with(app.session.library_generation()) } else { id }
 }
 
-fn groups(
+fn groups(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, side: bool, thumbnails: bool) {
+    let Some(model) = app.caches.profile_browser.read(&app.session, id) else { return };
+    let text = browser_text(ui.ctx(), &model);
+    let mut shown = lightcraft_workspace_ui::profiles::Shown::default();
+    lightcraft_workspace_ui::profiles::groups(ui, &model, &text, side, &mut shown);
+    assemble(app, ui, &model, &text, shown, thumbnails);
+}
+fn browser_text(
+    ctx: &egui::Context,
+    model: &std::sync::Arc<lightcraft_workspace_api::saved::ProfileBrowser>,
+) -> std::sync::Arc<lightcraft_workspace_ui::profiles::Text> {
+    use lightcraft_workspace_ui::{labels::Labels, profiles::Text};
+    use std::sync::Arc;
+    type Cached = (crate::i18n::Locale, Arc<lightcraft_workspace_api::saved::ProfileBrowser>, Arc<Text>);
+    let language = crate::i18n::language();
+    let key = egui::Id::unique("workspace-profile-text");
+    if let Some((_, _, text)) = ctx.data(|d| d.get_temp::<Cached>(key)).filter(|(l, m, _)| *l == language && Arc::ptr_eq(m, model)) {
+        return text;
+    }
+    let mut text = Text {
+        labels: Labels::new(lightcraft_workspace_ui::profiles::KEYS.iter().copied().map(|k| (k, crate::i18n::tr(k).to_owned()))),
+        ..Default::default()
+    };
+    for g in &model.groups {
+        text.groups.insert((g.title.clone(), g.imported), crate::i18n::builtin_label(&g.title, !g.imported).to_string());
+        for (id, name, group) in &g.entries {
+            let label = crate::i18n::profile_label(id, name).to_string();
+            let group = crate::i18n::builtin_label(group, lightcraft_engine::presets::profile(id).is_some());
+            text.tooltips.insert(id.clone(), format!("{label} ({group})"));
+            text.names.insert(id.clone(), label);
+        }
+    }
+    if let Some((_, name)) = &model.style {
+        text.style = crate::i18n::tr_format!("Capture style match · {name}", name = crate::i18n::tr(name));
+    }
+    let text = Arc::new(text);
+    ctx.data_mut(|d| d.insert_temp(key, (language, model.clone(), text.clone())));
+    text
+}
+fn assemble(
     app: &mut LightcraftApp,
-    ui: &mut egui::Ui,
-    id: PhotoId,
-    d: &DevelopSettings,
-    side: bool,
-    thumbnail: &impl Fn(&mut LightcraftApp, &egui::Painter, PhotoId, &DevelopSettings, Rect),
+    ui: &egui::Ui,
+    model: &lightcraft_workspace_api::saved::ProfileBrowser,
+    text: &lightcraft_workspace_ui::profiles::Text,
+    shown: lightcraft_workspace_ui::profiles::Shown,
+    thumbnails: bool,
 ) {
-    if let Some(style) =
-        app.session.catalog.photo(id).and_then(|p| p.meta.camera_style.as_deref()).and_then(lightcraft_engine::pipeline::profiles::camera::find)
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
+        return;
+    }
+    let key = hover_key(app);
+    let photo = model.stamp.photo;
+    let hovered = shown.hover.as_ref().filter(|id| **id != model.applied);
+    if let Some(id) = hovered {
+        ui.data_mut(|d| d.insert_temp(key, (photo, id.clone())));
+    } else if shown.hover.is_some() {
+        ui.data_mut(|d| d.remove::<(lightcraft_workspace_api::PhotoRef, String)>(key));
+    }
+    if !shown.pointer_inside {
+        ui.data_mut(|d| d.remove::<(lightcraft_workspace_api::PhotoRef, String)>(key));
+    }
+    let hover = hovered
+        .cloned()
+        .or_else(|| ui.data(|d| d.get_temp::<(lightcraft_workspace_api::PhotoRef, String)>(key)).filter(|(p, _)| *p == photo).map(|(_, id)| id));
+    if let Some(id) = hover
+        && let Some(settings) = lightcraft_workspace_runtime::saved::profile_preview(&app.session, model.stamp, &id)
     {
-        let name = crate::i18n::tr(style.name);
-        ui.label(crate::i18n::tr_format!("Capture style match · {name}", name = name));
-        if d.profile.id != style.id
-            && ui.button(crate::i18n::tr("Apply approximate style")).clicked()
-            && let Err(e) = profile(app, ProfileAction::Apply(style.id, Some(100)))
-        {
+        let name = text.names.get(&id).map_or(id.as_str(), String::as_str);
+        app.hover_preview = Some(HoverPreview { label: crate::i18n::tr_format!("Profile: {}", name), settings });
+    }
+    // Resolve pre-reserved picture shapes; the UI never receives develop settings or a renderer.
+    if thumbnails {
+        for picture in shown.pictures {
+            if let Some(settings) = lightcraft_workspace_runtime::saved::profile_preview(&app.session, model.stamp, &picture.profile)
+                && let Some(job) = app.session.variant_job(PhotoId(photo.id), &settings, THUMB_EDGE)
+                && let Some(texture) = app.renderer.variant(job)
+            {
+                picture.resolve(Some((texture.id(), texture.size)));
+            }
+        }
+    }
+    for request in shown.requests {
+        let apply = matches!(request.operation, lightcraft_workspace_api::saved::ProfileOperation::Apply(_));
+        if let Err(e) = lightcraft_workspace_runtime::saved::profile_request(&app.session, &request).and_then(|(id, p)| app.run(id, p)) {
             app.toast_error(ui.ctx(), e);
         }
-    }
-    for Profiles { title, tag, imported, entries } in lightcraft_workspace_runtime::saved::profiles(&app.session) {
-        if !profile_group_header(ui, &title, imported, entries.len()) {
-            continue;
+        if apply {
+            ui.data_mut(|d| d.remove::<(lightcraft_workspace_api::PhotoRef, String)>(key));
         }
-        for row in entries.chunks(COLUMNS) {
-            let (cells, th) = lightcraft_workspace_ui::saved::profile_row(ui, side);
-            for (cell, p) in cells.into_iter().zip(row) {
-                cell_ui(app, ui, d, id, ProfileCell { tag, p, cell, th }, thumbnail);
-            }
-        }
-        ui.add_space(6.0);
-    }
-    ui.add_space(30.0);
-    let last_hover_id = hover_key(app);
-    let pointer_in_profiles = ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|pos| ui.max_rect().contains(pos));
-    if pointer_in_profiles {
-        if app.hover_preview.is_none()
-            && let Some((saved_id, saved_profile_id)) = ui.data(|m| m.get_temp::<(PhotoId, String)>(last_hover_id))
-            && saved_id == id
-            && let Some((p_name, _)) = app.session.profile_info(&saved_profile_id)
-        {
-            let s = with_profile_id(d, &saved_profile_id);
-            app.hover_preview = Some(HoverPreview {
-                label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(&saved_profile_id, p_name)),
-                settings: s,
-            });
-        }
-    } else {
-        ui.data_mut(|m| m.remove::<(PhotoId, String)>(last_hover_id));
     }
 }
 
-/// A full-width profile header. State remains view-only and keyed exactly as before.
+#[cfg(test)]
 fn profile_group_header(ui: &mut egui::Ui, title: &str, imported: bool, count: usize) -> bool {
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-
-    let open_id = egui::Id::unique(("profile-group", imported, title));
-    let open = ui.data(|m| m.get_temp::<bool>(open_id)).unwrap_or(true);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-    let out = group_header::ProfileGroupHeader::new(ui, Bind::given(open), title, imported, count)
-        .id_salt(("profile-group-header", imported, title))
-        .show_at(ui, rect);
-    // Both layout engines may run this closure speculatively: never publish or persist those runs.
-    if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-        let key = if imported { format!("profileGroup:lut:{title}") } else { format!("profileGroup:{title}") };
-        crate::widgets::register_response(key, rect, &out.response);
-        if let Some(value) = out.value() {
-            ui.data_mut(|m| m.insert_temp(open_id, *value));
-        }
-    }
-    // Keep the existing expansion timing: this frame's body follows its starting open state.
-    open
-}
-
-/// The SDK Disclosure centers its glyph in its hit rectangle. A glyph-sized instance would
-/// lose the full-row target; a row-sized one would move the arrow over the title. This app
-/// leaf keeps the original face while the public SDK pipeline owns the single hit/focus stop,
-/// binding, keyboard/AT activation, cancellation and expanded accessibility state.
-mod group_header {
-    use crate::theme::Tokens;
-    use craft::behavior::{Metrics, Sense};
-    use craft::ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Props as _, Role};
-    use craft::ui::style::{ComponentStyle, FocusLook, StyleCx};
-    use egui::{Color32, Galley, Stroke, Vec2, pos2, vec2};
-    use std::sync::Arc;
-
-    #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-    pub(super) struct HeaderStyle {
-        #[style(metrics)]
-        metrics: Metrics,
-        #[style(focus)]
-        focus: FocusLook,
-    }
-
-    #[derive(Component)]
-    pub(super) struct ProfileGroupHeader<'a> {
-        #[common]
-        common: Common,
-        open: Bind<'a, bool>,
-        #[style_key]
-        focus: Color32,
-        label: Arc<Galley>,
-        count: Arc<Galley>,
-        ink: Color32,
-        dim: Color32,
-        opacity: f32,
-    }
-
-    impl<'a> ProfileGroupHeader<'a> {
-        pub(super) fn new(ui: &egui::Ui, open: Bind<'a, bool>, title: &str, imported: bool, count: usize) -> Self {
-            let t = Tokens::get(ui.ctx());
-            let label = crate::i18n::builtin_label(title, !imported);
-            Self {
-                common: Common::new(),
-                open,
-                focus: t.accent,
-                label: ui.painter().layout_no_wrap(label.to_string(), t.semibold(13.0), t.text_label),
-                count: ui.painter().layout_no_wrap(count.to_string(), t.font(12.0), t.text_dim),
-                ink: t.text_label,
-                dim: t.text_dim,
-                opacity: ui.opacity(),
-            }
-            .label(label.to_string())
-        }
-    }
-
-    impl Component for ProfileGroupHeader<'_> {
-        const ROLE: Role = Role::BUTTON;
-        const PARTS: bool = false;
-        const OVERLAYS: bool = false;
-        type Style = HeaderStyle;
-        type Output = EditResponse<bool>;
-
-        fn style(_: &StyleCx<'_>, key: ProfileGroupHeaderStyleKey) -> HeaderStyle {
-            HeaderStyle { metrics: Metrics::new(), focus: FocusLook::new(Stroke::new(2.0, key.focus), -2.0) }
-        }
-        fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
-            vec2(0.0, 32.0)
-        }
-        fn sense(&self) -> Sense {
-            Sense::CLICK | Sense::FOCUS
-        }
-        fn bind(&mut self) -> Option<BindMut<'_, bool>> {
-            Some(self.open.reborrow())
-        }
-        fn update(&mut self, cx: &mut Cx<'_, Self>) {
-            if cx.activation().is_some() {
-                cx.set(!cx.value().copied().unwrap_or(true));
-            }
-        }
-        fn access(&self, access: &mut craft::ui::contract::Access, cx: &Cx<'_, Self>) {
-            access.expanded(cx.value().copied().unwrap_or(true));
-        }
-        fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-            let r = cx.rect;
-            let center = pos2(r.left() + 22.0, r.center().y);
-            // Same 16pt chevron path and 1.2pt stroke as icons::paint, without a second widget.
-            let offsets = if cx.value().copied().unwrap_or(true) {
-                [vec2(-4.0, -2.0), vec2(0.0, 2.0), vec2(4.0, -2.0)]
-            } else {
-                [vec2(-2.0, -4.0), vec2(2.0, 0.0), vec2(-2.0, 4.0)]
-            };
-            let label_at = pos2(r.left() + 36.0, r.center().y - self.label.size().y / 2.0);
-            let count_at = pos2(r.right() - 22.0 - self.count.size().x, r.center().y - self.count.size().y / 2.0);
-            let text = |at, galley, color| egui::epaint::TextShape::new(at, galley, color).with_opacity_factor(self.opacity).into();
-            ui.reserve_slot(cx.visible).extend(
-                &cx.response.ctx,
-                vec![
-                    egui::Shape::line(offsets.map(|offset| center + offset).to_vec(), Stroke::new(1.2, self.ink.gamma_multiply(self.opacity))),
-                    text(label_at, Arc::clone(&self.label), self.ink),
-                    text(count_at, Arc::clone(&self.count), self.dim),
-                ],
-            );
-        }
-        fn finish(self, cx: Cx<'_, Self>) -> EditResponse<bool> {
-            cx.edit_response()
-        }
-    }
+    lightcraft_workspace_ui::profiles::group_header(ui, title, crate::i18n::builtin_label(title, !imported), imported, count)
 }
 
 #[cfg(test)]
 #[path = "profile_group_headers_external155_tests.rs"]
 mod profile_group_headers_external155_tests;
 
-/// `d` with profile `profile_id` (at 100 % unless it is the applied one).
-fn with_profile_id(d: &DevelopSettings, profile_id: &str) -> DevelopSettings {
-    let mut s = d.clone();
-    if s.profile.id != profile_id {
-        s.profile.id = profile_id.to_string();
-        s.profile.amount = 100.0;
-    }
-    s
-}
-
-fn paint_thumbnail(app: &mut LightcraftApp, painter: &egui::Painter, id: PhotoId, s: &DevelopSettings, thumb: Rect) {
-    if let Some(job) = app.session.variant_job(id, s, THUMB_EDGE)
-        && let Some(tex) = app.renderer.variant(job)
-    {
-        painter.image(tex.id(), thumb, cover_uv(thumb, tex.size), Color32::WHITE);
-    }
-}
-
-struct ProfileCell<'a> {
-    tag: &'a str,
-    p: &'a (String, String, String),
-    cell: Rect,
-    th: f32,
-}
-fn cell_ui(
-    app: &mut LightcraftApp,
-    ui: &mut egui::Ui,
-    d: &DevelopSettings,
-    id: PhotoId,
-    ProfileCell { tag, p, cell, th }: ProfileCell<'_>,
-    thumbnail: &impl Fn(&mut LightcraftApp, &egui::Painter, PhotoId, &DevelopSettings, Rect),
-) {
-    let (p_id, p_name, p_group) = (p.0.as_str(), p.1.as_str(), p.2.as_str());
-    let t = Tokens::get(ui.ctx());
-    let thumb = Rect::from_min_size(cell.min, vec2(cell.width(), th));
-    let star = Rect::from_center_size(pos2(thumb.right() - 13.0, thumb.top() + 13.0), vec2(20.0, 20.0));
-    let applied = d.profile.id == p_id;
-    let fav = app.session.profile_favorites.iter().any(|f| f == p_id);
-    // Reserve the unchanged face below the SDK controls so their keyboard focus rings stay visible.
-    let face = craft::ui::primitives::PaintSlot::reserve(ui.painter());
-    let controls = profile_cell_controls(ui, tag, p_id, p_name, (cell, star), applied, fav);
-    let painted = craft::ui::primitives::PaintSlot::reserve(ui.painter());
-    let hovered = controls.tile.hovered() || controls.star.hovered();
-    let over_star = controls.star.hovered();
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    let s = with_profile_id(d, p_id);
-    let painter = ui.painter();
-    painter.rect_filled(thumb, 3.0, t.canvas);
-    thumbnail(app, painter, id, &s, thumb);
-    if applied {
-        painter.rect_stroke(thumb.expand(1.0), 4.0, Stroke::new(2.0, t.pick), egui::StrokeKind::Outside);
-    } else if hovered {
-        painter.rect_stroke(thumb, 3.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Outside);
-    }
-    if controls.tile.has_focus() {
-        crate::widgets::focus_ring(painter, cell, &t);
-    }
-    let mark = if applied { 15. } else { 0. };
-    if applied {
-        crate::icons::paint(painter, Rect::from_center_size(pos2(cell.left() + 7., thumb.bottom() + 12.), vec2(13., 13.)), Icon::Check, t.text);
-    }
-    let name_color = if applied { t.text } else { t.text_label };
-    // cut short (with …) to the cell, so it never runs into its neighbour; the full name on hover
-    let g = one_line(painter, crate::i18n::profile_label(p_id, p_name), t.font(12.0), name_color, cell.width() - 2.0 - mark);
-    painter.galley(pos2(cell.left() + 2.0 + mark, thumb.bottom() + 12.0 - g.size().y / 2.0), g, name_color);
-    // favourite star (always shown when set, on hover otherwise)
-    if fav || hovered || controls.star_focus_visible {
-        painter.circle_filled(star.center(), 10.0, Color32::from_black_alpha(110));
-        crate::rating::paint_star(painter, star.shrink(4.0), fav, if fav || over_star { t.star } else { Color32::WHITE });
-    }
-    if real && hovered && !applied && !over_star {
-        app.hover_preview =
-            Some(HoverPreview { label: crate::i18n::tr_format!("Profile: {}", crate::i18n::profile_label(p_id, p_name)), settings: s.clone() });
-        ui.data_mut(|m| m.insert_temp(hover_key(app), (id, p_id.to_string())));
-    } else if real && hovered && applied {
-        // resting on the applied profile shows it (no preview), not the last other profile hovered
-        ui.data_mut(|m| m.remove::<(PhotoId, String)>(hover_key(app)));
-    }
-    // Move only this cell's original face, not either SDK focus ring, into its reserved layer slot.
-    face.extend(ui.ctx(), painted.take_after(ui.ctx()));
-    let tooltip = format!(
-        "{} ({})",
-        crate::i18n::profile_label(p_id, p_name),
-        crate::i18n::builtin_label(p_group, lightcraft_engine::presets::profile(p_id).is_some())
-    );
-    let _ = controls.tile.clone().on_hover_text(tooltip.clone());
-    let _ = controls.star.clone().on_hover_text(tooltip);
-    profile_cell_apply(app, ui, p_id, controls.intent);
-}
-
-/// The two independent owners for one cell. The later star wins the overlapping pointer
-/// region in the SDK sensing arena; it is never a coordinate branch of the tile's activation.
-struct ProfileCellControls {
-    tile: egui::Response,
-    star: egui::Response,
-    star_focus_visible: bool,
-    intent: ProfileCellIntent,
-}
-
+#[cfg(test)]
 fn profile_cell_controls(
     ui: &mut egui::Ui,
     tag: &str,
-    p_id: &str,
-    p_name: &str,
-    (cell, star): (Rect, Rect),
+    id: &str,
+    name: &str,
+    rects: (Rect, Rect),
     applied: bool,
     fav: bool,
-) -> ProfileCellControls {
-    use craft::ui::contract::{Props as _, Show as _};
-    let tile_key = if tag.is_empty() { format!("profileCell:{p_id}") } else { format!("profileCell:{tag}:{p_id}") };
-    let star_key = format!("profileStar:{}{}", if tag.is_empty() { "" } else { "fav:" }, p_id);
-    let label = crate::i18n::profile_label(p_id, p_name).to_string();
-    let tile = cell_action::ProfileCellAction::new(ui)
-        .id_salt(("profile-tile", tile_key.as_str()))
-        .label(label.clone())
-        .description(crate::i18n::tr(if applied { "On" } else { "Off" }).to_string())
-        .selected(applied)
-        .show_at(ui, cell);
-    let star_out = cell_action::ProfileCellAction::new(ui)
-        .id_salt(("profile-star", star_key.as_str()))
-        .label(format!("{}: {}", crate::i18n::tr("Favorite"), label))
-        .description(crate::i18n::tr(if fav { "On" } else { "Off" }).to_string())
-        .selected(fav)
-        .show_at(ui, star);
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    if real {
-        crate::widgets::register_response(tile_key, cell, &tile.response);
-        crate::widgets::register_response(star_key, star, &star_out.response);
-    }
-    // A single command at most, even if an activation source is ever shared by mistake.
-    let intent = lightcraft_workspace_ui::saved::profile_intent(
-        real,
-        craft::ui::contract::clicked(&star_out.response),
-        craft::ui::contract::clicked(&tile.response),
-        applied,
-    );
-    ProfileCellControls { tile: tile.response, star: star_out.response, star_focus_visible: star_out.focus_visible, intent }
+) -> lightcraft_workspace_ui::profiles::Controls {
+    let labels = lightcraft_workspace_ui::labels::Labels::new(["On", "Off", "Favorite"].into_iter().map(|k| (k, crate::i18n::tr(k).to_owned())));
+    lightcraft_workspace_ui::profiles::cell_controls(ui, tag, id, crate::i18n::profile_label(id, name), rects, (applied, fav), &labels)
 }
 
 /// Shared with in-memory tests: the real command boundary, not a model-mutating focus proxy.
+#[cfg(test)]
 fn profile_cell_apply(app: &mut LightcraftApp, ui: &egui::Ui, p_id: &str, intent: ProfileCellIntent) {
     if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
         return;
@@ -419,61 +196,6 @@ fn profile_cell_apply(app: &mut LightcraftApp, ui: &egui::Ui, p_id: &str, intent
             ui.data_mut(|m| m.remove::<(PhotoId, String)>(hover_key(app)));
         }
         ProfileCellIntent::None => {}
-    }
-}
-
-/// The tile and star keep their existing host-painted face. Each is a real SDK leaf with
-/// its own accessibility node and Tab stop; the pipeline alone owns activation and focus.
-mod cell_action {
-    use craft::behavior::{Metrics, Sense};
-    use craft::ui::contract::{Common, Component, Cx, Focus as _, NoValue, Outcome, PaintUi, Role};
-    use craft::ui::style::{ComponentStyle, FocusLook, StyleCx};
-    use egui::{Color32, Stroke};
-    #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-    pub(super) struct ActionStyle {
-        #[style(metrics)]
-        metrics: Metrics,
-        #[style(focus)]
-        focus: FocusLook,
-    }
-    #[derive(Component)]
-    pub(super) struct ProfileCellAction {
-        #[common]
-        common: Common,
-        #[style_key]
-        accent: Color32,
-    }
-    impl ProfileCellAction {
-        pub(super) fn new(ui: &egui::Ui) -> Self {
-            Self { common: Common::new(), accent: crate::theme::Tokens::get(ui.ctx()).accent }
-        }
-    }
-    pub(super) struct ActionOutput {
-        pub(super) response: egui::Response,
-        pub(super) focus_visible: bool,
-    }
-    impl Outcome for ActionOutput {
-        type Value = NoValue;
-        fn response(&self) -> &egui::Response {
-            &self.response
-        }
-    }
-    impl Component for ProfileCellAction {
-        const ROLE: Role = Role::BUTTON;
-        const PARTS: bool = false;
-        const OVERLAYS: bool = false;
-        type Style = ActionStyle;
-        type Output = ActionOutput;
-        fn style(_: &StyleCx<'_>, key: ProfileCellActionStyleKey) -> ActionStyle {
-            ActionStyle { metrics: Metrics::new(), focus: FocusLook::new(Stroke::new(2.0, key.accent), -2.0) }
-        }
-        fn sense(&self) -> Sense {
-            Sense::CLICK | Sense::FOCUS
-        }
-        fn paint(&mut self, _: &mut PaintUi<'_>, _: &Cx<'_, Self>) {}
-        fn finish(self, cx: Cx<'_, Self>) -> ActionOutput {
-            ActionOutput { response: cx.response.clone(), focus_visible: cx.focus_visible() }
-        }
     }
 }
 

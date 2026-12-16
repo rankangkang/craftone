@@ -317,6 +317,9 @@ impl LightcraftApp {
         let r = self.run_command(id, params);
         if r.is_ok() {
             self.caches.print_templates.changed(id);
+            if id.starts_with("profile.") || id.contains(".importDcp") || id.contains(".importLut") {
+                self.caches.profile_browser.changed();
+            }
             self.caches.print_view.changed(replaces_print);
         }
         if self.ui.stack_review.is_some() && crate::workspace::review::stack(self).is_none() {

@@ -665,11 +665,13 @@ pub struct Caches {
     print_templates: lightcraft_workspace_runtime::printing::TemplateCache,
     print_view: lightcraft_workspace_runtime::print_view::Cache,
     map_locations: lightcraft_workspace_runtime::locations::Cache,
+    map_view: lightcraft_workspace_runtime::map_view::Cache,
     photos: lightcraft_workspace_runtime::photos::Index,
     photo_info: lightcraft_workspace_runtime::metadata::Cache,
     menu_selection: lightcraft_workspace_runtime::menu::Cache,
     parameter_drag: Option<lightcraft_workspace_api::edit::Gesture>,
     timeline: lightcraft_workspace_runtime::saved::Cache,
+    profile_browser: lightcraft_workspace_runtime::saved::ProfileCache,
     export_rows: workspace::ExportRows,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,
     /// The Bursts panel's bursts, by the view's generation.
