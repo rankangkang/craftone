@@ -129,3 +129,99 @@ impl PresetCache {
         list
     }
 }
+
+#[derive(Default)]
+pub struct ProfileCache(Option<Arc<lightcraft_workspace_api::saved::ProfileBrowser>>);
+impl ProfileCache {
+    pub fn changed(&mut self) {
+        self.0 = None;
+    }
+    pub fn read(&mut self, s: &Session, id: PhotoId) -> Option<Arc<lightcraft_workspace_api::saved::ProfileBrowser>> {
+        let stamp = stamp(s, id);
+        if let Some(m) = &self.0
+            && m.stamp == stamp
+            && m.favorites == s.profile_favorites
+        {
+            return Some(m.clone());
+        }
+        let p = s.catalog.photo(id)?;
+        let style = p
+            .meta
+            .camera_style
+            .as_deref()
+            .and_then(lightcraft_engine::pipeline::profiles::camera::find)
+            .map(|s| (s.id.to_owned(), s.name.to_owned()));
+        let model = Arc::new(lightcraft_workspace_api::saved::ProfileBrowser {
+            stamp,
+            groups: profiles(s),
+            favorites: s.profile_favorites.clone(),
+            applied: p.develop.profile.id.clone(),
+            style,
+        });
+        self.0 = Some(model.clone());
+        Some(model)
+    }
+}
+pub fn profile_request(s: &Session, r: &lightcraft_workspace_api::saved::ProfileRequest) -> Result<Command, String> {
+    let id = photos::resolve(s, r.stamp.photo)?;
+    if s.active() != Some(id) || r.stamp != stamp(s, id) {
+        return Err("The editing target has changed".into());
+    }
+    Ok(profile(match &r.operation {
+        lightcraft_workspace_api::saved::ProfileOperation::Favorite(id) => ProfileAction::Favorite(id),
+        lightcraft_workspace_api::saved::ProfileOperation::Apply(id) => ProfileAction::Apply(id, Some(100)),
+    }))
+}
+pub fn profile_preview(s: &Session, key: Stamp, id: &str) -> Option<DevelopSettings> {
+    let photo = photos::resolve(s, key.photo).ok()?;
+    if stamp(s, photo) != key {
+        return None;
+    }
+    s.profile_info(id)?;
+    let mut d = (*s.develop_of(photo)?).clone();
+    if d.profile.id != id {
+        d.profile.id = id.to_owned();
+        d.profile.amount = 100.
+    }
+    Some(d)
+}
+
+pub enum TimelineResult {
+    Commands(Vec<Command>),
+    Rename { index: usize, name: String },
+}
+pub fn timeline_request(s: &Session, r: lightcraft_workspace_api::saved::TimelineRequest) -> Result<TimelineResult, String> {
+    use lightcraft_workspace_api::saved::TimelineOperation as T;
+    let id = photos::resolve(s, r.stamp.photo)?;
+    if s.active() != Some(id) || stamp(s, id) != r.stamp {
+        return Err("The editing target has changed".into());
+    }
+    let a = match r.operation {
+        T::Create => Action::Create(None),
+        T::RestoreVersion(i) => Action::RestoreVersion(i),
+        T::Update(i) => Action::Update(i),
+        T::Delete(i) => Action::Delete(i),
+        T::Restore(i) => Action::Restore(i),
+        T::Earlier(i) => Action::Earlier(i),
+        T::Clear => Action::Clear,
+        T::BeforeStep(i) => Action::BeforeStep(i),
+        T::BeforeVersion(i) => Action::BeforeVersion(i),
+        T::CopyVersion(index) => Action::Copy { index, history: false },
+        T::CopyStep(index) => Action::Copy { index, history: true },
+        T::Rename(index) => {
+            let name = s.catalog.photo(id).and_then(|p| p.versions.get(index)).ok_or("No such version")?.name.clone();
+            return Ok(TimelineResult::Rename { index, name });
+        }
+        T::CreateFromStep(index) => {
+            let label = &s.catalog.photo(id).and_then(|p| p.history.get(index)).ok_or("No such history step")?.label;
+            return Ok(TimelineResult::Commands(vec![command(s, r.stamp, Action::Restore(index))?, ("version.create", json!({"name":label}))]));
+        }
+    };
+    Ok(TimelineResult::Commands(vec![command(s, r.stamp, a)?]))
+}
+
+/// Validate deferred input against the same photo and saved-state revision it displayed.
+pub fn check_stamp(s: &Session, key: Stamp) -> Result<(), String> {
+    let id = photos::resolve(s, key.photo)?;
+    if s.active() != Some(id) || stamp(s, id) != key { Err("The editing target has changed".into()) } else { Ok(()) }
+}

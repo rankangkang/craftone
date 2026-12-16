@@ -140,3 +140,8 @@ pub const KEYS: &[&str] = &[
     "Offline (no tiles)",
     "Custom tile server",
 ];
+
+/// Top exclusion (including margin), bottom toolbar.
+pub fn heights(_width: f32) -> [f32; 2] {
+    [50., 36.]
+}

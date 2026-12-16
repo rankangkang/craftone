@@ -448,3 +448,32 @@ pub fn apply_kind(ctx: &egui::Context, kind: ThemeKind, animation_time: f32) {
         s.interaction.selectable_labels = false;
     });
 }
+
+pub fn palette(ui: &egui::Ui, t: &Tokens) -> crate::Palette {
+    crate::Palette {
+        cell: t.cell,
+        cell_selected: t.cell_selected,
+        ring_active: t.ring_active,
+        hover: t.hover,
+        canvas: t.canvas,
+        divider: t.divider,
+        inset: t.inset,
+        text_dim: t.text_dim,
+        skeleton: t.skeleton,
+        text: t.text,
+        text_label: t.text_label,
+        text_disabled: t.text_disabled,
+        button: t.button,
+        chrome: t.chrome,
+        tool_active: t.tool_active,
+        accent: t.accent,
+        caution: t.caution,
+        star: t.star,
+        icon: t.icon,
+        pick: t.pick,
+        reject: t.reject,
+        field: t.field,
+        ink: if ui.visuals().dark_mode { egui::Color32::from_gray(231) } else { egui::Color32::from_gray(31) },
+        bold: t.semibold(12.).family,
+    }
+}

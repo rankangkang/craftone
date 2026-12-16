@@ -217,3 +217,13 @@ pub mod map;
 pub mod print_view;
 pub mod tracks;
 pub mod value_menu;
+
+pub mod tiles;
+
+pub mod map_view;
+
+pub mod panel;
+
+pub mod profiles;
+
+pub mod timeline;

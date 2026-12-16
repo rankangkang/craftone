@@ -66,3 +66,44 @@ pub struct PresetMenu {
     pub generation: u64,
     pub entries: Vec<PresetOption>,
 }
+
+#[derive(Clone, Debug)]
+pub struct ProfileBrowser {
+    pub stamp: Stamp,
+    pub groups: Vec<Profiles>,
+    pub favorites: Vec<String>,
+    pub applied: String,
+    pub style: Option<(String, String)>,
+}
+#[derive(Clone, Debug)]
+pub enum ProfileOperation {
+    Favorite(String),
+    Apply(String),
+}
+#[derive(Clone, Debug)]
+pub struct ProfileRequest {
+    pub stamp: Stamp,
+    pub operation: ProfileOperation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineOperation {
+    Create,
+    RestoreVersion(usize),
+    Update(usize),
+    Delete(usize),
+    Restore(usize),
+    Earlier(usize),
+    Clear,
+    BeforeStep(usize),
+    BeforeVersion(usize),
+    CopyVersion(usize),
+    CopyStep(usize),
+    Rename(usize),
+    CreateFromStep(usize),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimelineRequest {
+    pub stamp: Stamp,
+    pub operation: TimelineOperation,
+}

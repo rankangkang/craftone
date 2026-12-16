@@ -196,7 +196,7 @@ fn crosses_workspace_boundary(from: &str, dep: &Dep) -> bool {
         }
         "workspace-runtime" => {
             if dep.workspace {
-                !matches!(to, "workspace-api" | "engine")
+                !matches!(to, "workspace-api" | "engine" | "geom") // engine map projection uses L0 screen geometry
             } else {
                 !matches!(to, "serde_json" | "web-time") // portable, non-UI timing of engine work
             }

@@ -150,3 +150,117 @@ pub struct LocationState {
     pub renaming: Option<(u64, String)>,
     pub confirm_delete: Option<u64>,
 }
+
+/// A geographic view requested by a surface. Projection is resolved by the runtime.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub center: [f64; 2],
+    pub zoom: f64,
+    pub size: [f64; 2],
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Navigation {
+    Pan(Point),
+    Zoom { anchor: Point, zoom: f64 },
+    Offset { delta: Point, zoom: f64 },
+}
+#[derive(Clone, Debug)]
+pub struct Pin {
+    pub ids: Arc<[u64]>,
+    pub center: Point,
+    pub position: [f64; 2],
+}
+#[derive(Clone, Debug)]
+pub struct Pins {
+    pub library: u64,
+    pub rows: Arc<[Pin]>,
+    pub selected: Arc<[usize]>,
+    pub with_gps: usize,
+    pub without_gps: usize,
+    pub cluster_ms: f64,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    Centre,
+    Radius,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocationMove {
+    pub id: u64,
+    pub handle: Handle,
+    pub at: Point,
+}
+#[derive(Clone, Debug)]
+pub struct Circle {
+    pub id: u64,
+    pub name: String,
+    pub private: bool,
+    pub center: Point,
+    pub radius: f32,
+    pub position: [f64; 2],
+    pub radius_m: f64,
+    pub active: bool,
+}
+#[derive(Clone, Debug)]
+pub struct Circles {
+    pub library: u64,
+    pub revision: u64,
+    pub rows: Vec<Circle>,
+}
+#[derive(Clone, Debug)]
+pub struct Card {
+    pub photo: PhotoRef,
+    pub position: Point,
+    pub name: String,
+    pub captured: Option<String>,
+}
+#[derive(Clone, Debug)]
+pub enum Operation {
+    Select { ids: Arc<[u64]>, add: bool },
+    Place { ids: Arc<[u64]>, view: View, at: Point },
+    MoveLocation { revision: u64, movement: LocationMove, view: View },
+    NewLocation { name: String, center: [f64; 2] },
+}
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub library: u64,
+    pub operation: Operation,
+}
+/// An opaque decoded tile version. Source URLs and engine objects stay in the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TileRef {
+    pub library: u64,
+    pub source: u64,
+    pub serial: u64,
+    pub tile: [u32; 3],
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Tile {
+    pub image: Option<TileRef>,
+    pub rect: [f32; 4],
+    pub uv: [f32; 4],
+    pub parent: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileStatus {
+    Online,
+    Offline,
+    Unsupported,
+}
+#[derive(Clone, Debug)]
+pub struct TilePlan {
+    pub status: TileStatus,
+    pub tiles: Vec<Tile>,
+    pub repaint_ms: Option<u64>,
+}
+pub struct TilePixels<'a> {
+    pub size: [usize; 2],
+    pub rgba: &'a [u8],
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TilesDrawn {
+    pub tiles: usize,
+    pub from_parent: usize,
+    pub missing: usize,
+    pub offline: bool,
+}

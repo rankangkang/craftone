@@ -104,3 +104,7 @@ pub mod slides;
 pub mod locations;
 pub mod print_view;
 pub mod tracks;
+
+pub mod map_view;
+
+pub mod tiles;

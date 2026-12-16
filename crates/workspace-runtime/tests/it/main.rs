@@ -314,3 +314,5 @@ fn local_sync_preview_and_one_step_undo_use_the_same_targets() {
 }
 
 mod print_map;
+
+mod map_view;

@@ -12,6 +12,7 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 pub struct Points {
+    generation: u64,
     stamp: Option<(u64, u64)>,
     pub points: Vec<MapPoint>,
     pub without: usize,
@@ -21,6 +22,9 @@ pub struct Points {
     locations: Option<(u64, Arc<[(u64, usize, bool)]>)>,
 }
 impl Points {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
     pub fn refresh(&mut self, s: &mut Session) {
         let (generation, list) = s.visible_base_shared();
         let stamp = (s.library_generation(), generation);
@@ -36,6 +40,7 @@ impl Points {
             .collect();
         self.without = list.len() - points.len();
         if self.stamp.is_none_or(|(lib, _)| lib != stamp.0) || self.points != points {
+            self.generation = self.generation.wrapping_add(1);
             self.points = points;
             self.inside = None;
             self.locations = None;

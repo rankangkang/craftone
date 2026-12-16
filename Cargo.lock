@@ -6253,6 +6253,7 @@ name = "lightcraft-workspace-runtime"
 version = "0.1.0"
 dependencies = [
  "lightcraft-engine",
+ "lightcraft-geom",
  "lightcraft-workspace-api",
  "serde_json",
  "web-time",
