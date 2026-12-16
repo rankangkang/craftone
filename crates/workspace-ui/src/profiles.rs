@@ -221,7 +221,22 @@ fn cell_ui(
         }
     }
 }
-pub const KEYS: &[&str] = &["Profiles", "Done", "Apply approximate style", "On", "Off", "Favorite"];
+pub const KEYS: &[&str] = &[
+    "Browse Profiles",
+    "Favorites",
+    "Recent",
+    "Browse…",
+    "Back to Edit",
+    "Profile",
+    "Add “{}” to Favorites",
+    "Remove “{}” from Favorites",
+    "Profiles",
+    "Done",
+    "Apply approximate style",
+    "On",
+    "Off",
+    "Favorite",
+];
 mod group_header {
     use crate::theme::Tokens;
     use craft::behavior::{Metrics, Sense};
@@ -374,4 +389,149 @@ mod cell_action {
             ActionOutput { response: cx.response.clone(), focus_visible: cx.focus_visible() }
         }
     }
+}
+
+pub struct MenuShown {
+    pub shown: Shown,
+    pub browse: bool,
+}
+pub fn menu(ui: &mut egui::Ui, m: &ProfileBrowser, text: &Text) -> MenuShown {
+    use craft::ui::contract::{Props as _, Show as _};
+    use craft::ui::menu::{Menu, MenuItem};
+    let mut out = MenuShown { shown: Shown::default(), browse: false };
+    let real = !form::measuring(ui);
+    let cur = m.applied.as_str();
+    let mut pick: (Option<String>, Option<String>) = (None, None);
+    let info = |id: &str| m.groups.iter().flat_map(|g| &g.entries).find(|p| p.0 == id);
+    let item = |ui: &mut egui::Ui, key: &str, id: &str, name: &str, pick: &mut (Option<String>, Option<String>)| {
+        let row = MenuItem::new(text.name(id, name).to_string()).id_salt(("profile-row", m.stamp.photo, key, id)).entry_checked(id == cur).show(ui);
+        if !form::measuring(ui) {
+            crate::registry::register_response(format!("profileMenu:{key}:{id}"), row.response.rect, &row.response);
+            if row.ran {
+                pick.0 = Some(id.into());
+            }
+            if row.response.hovered() {
+                pick.1 = Some(id.into());
+            }
+        }
+    };
+    let favorites: Vec<_> = m.favorites.iter().filter_map(|id| info(id)).map(|p| (p.0.as_str(), p.1.as_str())).collect();
+    let recent: Vec<_> = m.recent.iter().map(|p| (p.0.as_str(), p.1.as_str())).collect();
+    for (title, key, list) in [("Favorites", "fav", favorites), ("Recent", "recent", recent)] {
+        if list.is_empty() {
+            continue;
+        }
+        let _ = MenuItem::heading(text.labels.text(title).to_owned()).id_salt(("profile-heading", key)).show(ui);
+        for (id, name) in list {
+            item(ui, key, id, name, &mut pick);
+        }
+        craft::ui::display::Divider::horizontal().show(ui);
+    }
+    for g in m.groups.iter().filter(|g| g.tag != "fav") {
+        let group = text.groups.get(&(g.title.clone(), g.imported)).map_or(g.title.as_str(), String::as_str);
+        let row = ui.push_id((if g.imported { "profile-lut-group" } else { "profile-group" }, g.title.as_str()), |ui| {
+            Menu::submenu_row(ui, group.to_owned(), |ui, _| {
+                for p in &g.entries {
+                    item(ui, "group", &p.0, &p.1, &mut pick);
+                }
+                publish_level(ui, 2);
+            })
+        });
+        if real {
+            crate::registry::register_response(
+                format!("profileMenu:{}:{}", if g.imported { "lutGroupMenu" } else { "groupMenu" }, g.title),
+                row.inner.response.rect,
+                &row.inner.response,
+            );
+        }
+    }
+    craft::ui::display::Divider::horizontal().show(ui);
+    if let Some(name) = m.applied_name.as_deref() {
+        let key = if m.favorites.iter().any(|p| p == cur) { "Remove “{}” from Favorites" } else { "Add “{}” to Favorites" };
+        let label = text.labels.format(key, &[("", text.name(cur, name).into())]);
+        if crate::menus::menu_row(ui, ("profile-toggle-favorite", m.stamp.photo), Some("profileMenu:toggleFavorite"), &label, None, false, true) {
+            out.shown.requests.push(ProfileRequest { stamp: m.stamp, operation: ProfileOperation::Favorite(cur.into()) });
+        }
+    }
+    if crate::menus::menu_row(ui, ("profile-browse", m.stamp.photo), Some("profileMenu:browse"), text.labels.text("Browse…"), None, false, true) {
+        out.browse = true;
+    }
+    if !real {
+        return MenuShown { shown: Shown::default(), browse: false };
+    }
+    publish_level(ui, 1);
+    out.shown.hover = pick.1;
+    out.shown.pointer_inside = true;
+    if let Some(id) = pick.0 {
+        out.shown.requests.push(ProfileRequest { stamp: m.stamp, operation: ProfileOperation::Choose(id) });
+    }
+    out
+}
+fn publish_level(ui: &egui::Ui, depth: usize) {
+    if !form::measuring(ui) {
+        crate::registry::register(ui, format!("menu-level:{depth}"), ui.min_rect().intersect(ui.clip_rect().expand2(vec2(0., 16.))));
+    }
+}
+
+/// Classic header and selected-profile name use the same independent chrome and text.
+pub fn classic_header(ui: &mut egui::Ui, name: &str, text: &Text) -> bool {
+    use egui::Align2;
+    let t = Tokens::get(ui.ctx());
+    let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
+    let mut back = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(hr.min + vec2(12., 9.), vec2(28., 28.))));
+    let clicked =
+        crate::icon_button::show(&mut back, "profilesBack", Icon::ChevronLeft, vec2(28., 28.), false, true, text.labels.text("Back to Edit"))
+            .clicked();
+    ui.painter().text(pos2(hr.left() + 46., hr.center().y + 2.), Align2::LEFT_CENTER, text.labels.text("Profiles"), t.semibold(15.), t.text);
+    crate::panel::divider(ui);
+    let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+    ui.painter().text(pos2(cr.left() + 24., cr.center().y), Align2::LEFT_CENTER, text.labels.text("Profile"), t.font(13.), t.text_dim);
+    let g = crate::one_line(ui.painter(), name, t.font(14.), t.text_label, cr.width() - 108.);
+    ui.painter().galley(pos2(cr.left() + 84., cr.center().y - g.size().y / 2.), g, t.text_label);
+    clicked && !form::measuring(ui)
+}
+
+/// Profile opener, inline browser toggle, and the complete SDK menu share one photo model.
+pub struct PickerShown {
+    pub menu: Option<MenuShown>,
+    pub browse: bool,
+}
+pub fn picker(ui: &mut egui::Ui, m: &ProfileBrowser, text: &Text, workspace: bool, browsing: bool) -> PickerShown {
+    use craft::ui::contract::ShowContainer as _;
+    use craft::ui::contract::overlay::Trigger;
+    let t = Tokens::get(ui.ctx());
+    let mut out = PickerShown { menu: None, browse: false };
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 14, right: 14, top: 3, bottom: 3 }).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(text.labels.text("Profile")).font(t.font(13.)).color(t.text_dim));
+            let name = text.names.get(&m.applied).map_or("Color", String::as_str);
+            let max = ui.available_width() - 28. - ui.spacing().item_spacing.x;
+            let response = crate::value_menu::dropdown_within(ui, "profile", name, t.font(if workspace { 12.5 } else { 15. }), t.text_label, max);
+            if !form::measuring(ui) {
+                craft::ui::menu::Menu::new(text.labels.text("Profile").to_owned())
+                    .id_salt(("profile-menu", Some(m.stamp.photo.id)))
+                    .opened_by(&response, Trigger::Click)
+                    .show(ui, |ui, _| {
+                        out.menu = Some(menu(ui, m, text));
+                    });
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::icon_button::show(
+                    ui,
+                    "profileBrowser",
+                    Icon::ProfileGrid,
+                    vec2(28., 28.),
+                    browsing,
+                    true,
+                    text.labels.text("Browse Profiles"),
+                )
+                .clicked()
+                    && !form::measuring(ui)
+                {
+                    out.browse = true;
+                }
+            });
+        });
+    });
+    out
 }

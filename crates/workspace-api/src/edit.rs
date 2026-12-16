@@ -18,6 +18,8 @@ pub struct Parameter {
 pub enum Motion {
     Position(f64),
     Nudge(f64),
+    /// Parsed finite display input; the runtime applies the registered control's steps and range.
+    Typed(f64),
     Reset,
 }
 
@@ -119,4 +121,43 @@ pub struct Destination {
 pub struct LocalPreview {
     pub total: Counts,
     pub photos: Vec<Destination>,
+}
+
+/// Presentation hints for the original coloured tracks, independent of develop types.
+#[derive(Clone, Debug)]
+pub enum Ramp {
+    Plain,
+    Temp,
+    Tint,
+    Gradient { from: &'static str, to: &'static str },
+    Hue { band: u8 },
+    Sat { band: u8 },
+    Lum { band: u8 },
+    Rainbow,
+}
+#[derive(Clone, Debug)]
+pub struct Scalar {
+    pub parameter: Parameter,
+    pub label: &'static str,
+    pub shown: String,
+    pub ramp: Ramp,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasicSection {
+    Effects,
+    Calibration,
+}
+#[derive(Clone, Debug)]
+pub struct Basic {
+    pub photo: PhotoRef,
+    pub effects: Vec<Scalar>,
+    pub calibration: Vec<Scalar>,
+    pub vignette: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct SectionChange {
+    pub photo: PhotoRef,
+    pub section: String,
+    pub enabled: bool,
 }

@@ -27,6 +27,7 @@ pub fn resolve(spec: &ControlSpec, value: f64, motion: Motion) -> f64 {
         Motion::Reset => return spec.default,
         Motion::Position(p) => spec.value_at(p),
         Motion::Nudge(n) => value + n * nudge_unit(spec),
+        Motion::Typed(n) => n,
     };
     spec.clamp((raw / step).round() * step)
 }
@@ -215,4 +216,102 @@ pub fn display_settings(s: &mut Session, id: lightcraft_engine::catalog::PhotoId
         wb.tint = tint;
     }
     (d, raw)
+}
+
+pub fn ramp(t: &lightcraft_engine::develop::Track) -> lightcraft_workspace_api::edit::Ramp {
+    use lightcraft_engine::develop::Track as T;
+    use lightcraft_workspace_api::edit::Ramp as R;
+    match *t {
+        T::Plain | T::Centered => R::Plain,
+        T::Temp => R::Temp,
+        T::Tint => R::Tint,
+        T::Gradient { from, to } => R::Gradient { from, to },
+        T::Hue { band } => R::Hue { band },
+        T::Sat { band } => R::Sat { band },
+        T::Lum { band } => R::Lum { band },
+        T::Rainbow => R::Rainbow,
+    }
+}
+pub fn shown_value(spec: &ControlSpec, v: f64) -> String {
+    let text = if spec.id == "wb.temp" { format!("{v:.0}") } else { spec.format(v).replace("+0.00", "0").replace("-0.00", "0") };
+    if text == "+0" || text == "-0" { "0".to_string() } else { text }
+}
+pub fn scalar(d: &DevelopSettings, id: &str, enabled: bool) -> Option<lightcraft_workspace_api::edit::Scalar> {
+    let (spec, p) = global(d, id, enabled)?;
+    Some(lightcraft_workspace_api::edit::Scalar { parameter: p, label: spec.label, shown: shown_value(spec, p.value), ramp: ramp(&spec.track) })
+}
+struct BasicSnapshot {
+    stamp: lightcraft_workspace_api::saved::Stamp,
+    settings: std::sync::Arc<DevelopSettings>,
+    view: std::sync::Arc<lightcraft_workspace_api::edit::Basic>,
+}
+#[derive(Default)]
+pub struct BasicCache(Option<BasicSnapshot>);
+impl BasicCache {
+    pub fn read(&mut self, s: &Session, id: lightcraft_engine::catalog::PhotoId) -> Option<std::sync::Arc<lightcraft_workspace_api::edit::Basic>> {
+        let stamp = crate::saved::stamp(s, id);
+        let d = s.develop_of(id)?;
+        if let Some(old) = &self.0
+            && old.stamp == stamp
+            && std::sync::Arc::ptr_eq(&old.settings, &d)
+        {
+            return Some(old.view.clone());
+        }
+        let mut effects = Vec::new();
+        for key in ["effects.texture", "effects.clarity", "effects.dehaze"] {
+            if let Some(row) = scalar(&d, key, true) {
+                effects.push(row)
+            }
+        }
+        for key in ["vignette.amount", "vignette.midpoint", "vignette.feather", "vignette.roundness", "vignette.highlights"] {
+            if let Some(row) = scalar(&d, key, key == "vignette.amount" || d.vignette.amount != 0.) {
+                effects.push(row)
+            }
+        }
+        for key in ["grain.amount", "grain.size", "grain.roughness"] {
+            if let Some(row) = scalar(&d, key, key == "grain.amount" || d.grain.amount != 0.) {
+                effects.push(row)
+            }
+        }
+        let mut calibration = Vec::new();
+        for key in [
+            "calibration.shadowsTint",
+            "calibration.redHue",
+            "calibration.redSat",
+            "calibration.greenHue",
+            "calibration.greenSat",
+            "calibration.blueHue",
+            "calibration.blueSat",
+        ] {
+            if let Some(row) = scalar(&d, key, true) {
+                calibration.push(row)
+            }
+        }
+        use lightcraft_engine::develop::VignetteStyle as V;
+        let vignette = match d.vignette.style {
+            V::HighlightPriority => 0,
+            V::ColorPriority => 1,
+            V::PaintOverlay => 2,
+        };
+        let m = std::sync::Arc::new(lightcraft_workspace_api::edit::Basic { photo: stamp.photo, effects, calibration, vignette });
+        self.0 = Some(BasicSnapshot { stamp, settings: d, view: m.clone() });
+        Some(m)
+    }
+}
+pub fn vignette_style(s: &Session, photo: lightcraft_workspace_api::PhotoRef, index: usize) -> Result<Command, String> {
+    let id = crate::photos::resolve(s, photo)?;
+    if s.active() != Some(id) {
+        return Err("The editing target has changed".into());
+    }
+    use lightcraft_engine::develop::VignetteStyle as V;
+    let style = [V::HighlightPriority, V::ColorPriority, V::PaintOverlay].get(index).ok_or("Unknown vignette style")?;
+    Ok(("develop.merge", json!({"settings":{"vignette":{"style":style}}})))
+}
+
+pub fn section_change(s: &Session, r: lightcraft_workspace_api::edit::SectionChange) -> Result<Command, String> {
+    let id = crate::photos::resolve(s, r.photo)?;
+    if s.active() != Some(id) {
+        return Err("The editing target has changed".into());
+    }
+    Ok(("develop.sectionEnabled", json!({"section":r.section,"enabled":r.enabled})))
 }

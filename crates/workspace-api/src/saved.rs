@@ -72,11 +72,15 @@ pub struct ProfileBrowser {
     pub stamp: Stamp,
     pub groups: Vec<Profiles>,
     pub favorites: Vec<String>,
+    pub recent: Vec<(String, String)>,
     pub applied: String,
+    pub applied_name: Option<String>,
     pub style: Option<(String, String)>,
 }
 #[derive(Clone, Debug)]
 pub enum ProfileOperation {
+    /// Choose from the menu using the registered command's default amount policy.
+    Choose(String),
     Favorite(String),
     Apply(String),
 }

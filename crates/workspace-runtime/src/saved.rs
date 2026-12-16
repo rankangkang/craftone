@@ -131,16 +131,20 @@ impl PresetCache {
 }
 
 #[derive(Default)]
-pub struct ProfileCache(Option<Arc<lightcraft_workspace_api::saved::ProfileBrowser>>);
+pub struct ProfileCache {
+    model: Option<Arc<lightcraft_workspace_api::saved::ProfileBrowser>>,
+    recent: Vec<String>,
+}
 impl ProfileCache {
     pub fn changed(&mut self) {
-        self.0 = None;
+        self.model = None;
     }
     pub fn read(&mut self, s: &Session, id: PhotoId) -> Option<Arc<lightcraft_workspace_api::saved::ProfileBrowser>> {
         let stamp = stamp(s, id);
-        if let Some(m) = &self.0
+        if let Some(m) = &self.model
             && m.stamp == stamp
             && m.favorites == s.profile_favorites
+            && self.recent == s.profile_recent
         {
             return Some(m.clone());
         }
@@ -155,10 +159,13 @@ impl ProfileCache {
             stamp,
             groups: profiles(s),
             favorites: s.profile_favorites.clone(),
+            recent: s.profile_recent.iter().filter_map(|id| s.profile_info(id).map(|(name, _)| (id.clone(), name.to_string()))).collect(),
             applied: p.develop.profile.id.clone(),
+            applied_name: s.profile_info(&p.develop.profile.id).map(|(name, _)| name.to_string()),
             style,
         });
-        self.0 = Some(model.clone());
+        self.recent.clone_from(&s.profile_recent);
+        self.model = Some(model.clone());
         Some(model)
     }
 }
@@ -169,6 +176,7 @@ pub fn profile_request(s: &Session, r: &lightcraft_workspace_api::saved::Profile
     }
     Ok(profile(match &r.operation {
         lightcraft_workspace_api::saved::ProfileOperation::Favorite(id) => ProfileAction::Favorite(id),
+        lightcraft_workspace_api::saved::ProfileOperation::Choose(id) => ProfileAction::Apply(id, None),
         lightcraft_workspace_api::saved::ProfileOperation::Apply(id) => ProfileAction::Apply(id, Some(100)),
     }))
 }

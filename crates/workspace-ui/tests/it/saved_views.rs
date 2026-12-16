@@ -25,7 +25,9 @@ fn a_profile_press_cannot_apply_to_a_photo_that_replaced_its_owner() {
             entries: vec![("synthetic".into(), "Synthetic profile".into(), "Synthetic".into())],
         }],
         favorites: vec![],
+        recent: vec![],
         applied: "other".into(),
+        applied_name: Some("Color".into()),
         style: None,
     };
     let mut h = Harness::builder().with_context_setup(setup).with_size(vec2(400., 600.)).build_ui_state(
@@ -125,7 +127,9 @@ fn resolving_a_profile_picture_preserves_the_captured_face_opacity() {
                     entries: vec![("synthetic".into(), "Synthetic profile".into(), "Synthetic".into())],
                 }],
                 favorites: vec![],
+                recent: vec![],
                 applied: "other".into(),
+                applied_name: Some("Color".into()),
                 style: None,
             };
             let mut shown = profiles::Shown::default();
@@ -144,4 +148,47 @@ fn resolving_a_profile_picture_preserves_the_captured_face_opacity() {
             }
         });
     output.textures_delta.clear();
+}
+
+#[test]
+fn an_applied_profile_outside_the_current_groups_can_still_be_favorited_once() {
+    let model = v::ProfileBrowser {
+        stamp: v::Stamp { photo: PhotoRef { library: 42, id: 1 }, revision: 1 },
+        groups: vec![],
+        favorites: vec![],
+        recent: vec![],
+        applied: "synthetic-camera".into(),
+        applied_name: Some("Synthetic camera profile".into()),
+        style: None,
+    };
+    let mut h = Harness::builder().with_context_setup(setup).with_size(vec2(500., 600.)).build_ui_state(
+        |ui, s: &mut ProfileState| {
+            let _ = registry::take_registries(ui.ctx());
+            let picker = profiles::picker(ui, &s.model, &Default::default(), true, false);
+            if let Some(menu) = picker.menu {
+                s.requests.extend(menu.shown.requests);
+            }
+            s.rects = registry::take_registries(ui.ctx()).0;
+        },
+        ProfileState { model, requests: vec![], rects: vec![] },
+    );
+    h.run_steps(3);
+    let at = h.state().rects.iter().find(|(id, _)| id == "dropdown:profile").unwrap().1.center();
+    pointer(&mut h, at, true);
+    pointer(&mut h, at, false);
+    h.run_steps(3);
+    let favorite = h.state().rects.iter().find(|(id, _)| id == "profileMenu:toggleFavorite").unwrap().1;
+    let browse = h.state().rects.iter().find(|(id, _)| id == "profileMenu:browse").unwrap().1;
+    assert!(browse.width() >= favorite.width(), "the menu must stretch the shorter row to the same edge");
+    let at = favorite.center();
+    pointer(&mut h, at, true);
+    h.state_mut().model.stamp.photo.library += 1;
+    h.run_steps(2);
+    pointer(&mut h, at, false);
+    assert!(h.state().requests.is_empty());
+    pointer(&mut h, at, true);
+    pointer(&mut h, at, false);
+    h.run_steps(3);
+    assert_eq!(h.state().requests.len(), 1);
+    assert!(matches!(&h.state().requests[0].operation, v::ProfileOperation::Favorite(id) if id == "synthetic-camera"));
 }

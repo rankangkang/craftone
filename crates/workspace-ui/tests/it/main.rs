@@ -520,3 +520,7 @@ mod print_map;
 mod map_view;
 
 mod saved_views;
+
+mod numbers;
+
+mod sections;
