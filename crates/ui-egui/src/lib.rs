@@ -663,6 +663,8 @@ pub fn split_presets(dropped: Vec<String>) -> (Vec<String>, Vec<String>) {
 pub struct Caches {
     import_presets: lightcraft_workspace_runtime::saved::PresetCache,
     print_templates: lightcraft_workspace_runtime::printing::TemplateCache,
+    print_view: lightcraft_workspace_runtime::print_view::Cache,
+    map_locations: lightcraft_workspace_runtime::locations::Cache,
     photos: lightcraft_workspace_runtime::photos::Index,
     photo_info: lightcraft_workspace_runtime::metadata::Cache,
     menu_selection: lightcraft_workspace_runtime::menu::Cache,

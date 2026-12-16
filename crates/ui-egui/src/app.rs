@@ -313,9 +313,11 @@ impl LightcraftApp {
         // UI passes still counts as changed)
         self.selection_changes();
         let mask = self.session.active_mask;
+        let replaces_print = lightcraft_workspace_runtime::print_view::replaces_document(id, &params);
         let r = self.run_command(id, params);
         if r.is_ok() {
             self.caches.print_templates.changed(id);
+            self.caches.print_view.changed(replaces_print);
         }
         if self.ui.stack_review.is_some() && crate::workspace::review::stack(self).is_none() {
             self.ui.stack_review = None;

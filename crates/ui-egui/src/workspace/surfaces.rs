@@ -174,3 +174,45 @@ impl LightcraftApp {
         self.caches.import_presets.read(&self.session)
     }
 }
+
+impl crate::LightcraftApp {
+    pub(crate) fn print_view(&mut self, page: usize) -> lightcraft_workspace_api::printing::View {
+        lightcraft_workspace_runtime::print_view::view(&self.session, &mut self.caches.print_view, page)
+    }
+    pub(crate) fn print_image(
+        &mut self,
+        q: &lightcraft_workspace_api::printing::ImageQuery,
+        live: bool,
+    ) -> (Option<lightcraft_workspace_api::printing::Image>, Option<egui::TextureId>) {
+        let image = lightcraft_workspace_runtime::print_view::image(&self.session, &mut self.caches.print_view, q);
+        let texture = if let (Some(p), Some(image)) = (q.photo, image.as_ref()) {
+            let id = lightcraft_catalog::PhotoId(p.id);
+            if live {
+                let px = self.renderer.thumb_bucket(id).unwrap_or_else(|| (image.size[0].max(image.size[1]) * 2.0).clamp(64.0, 1024.0) as usize);
+                crate::panels::grid::request_thumb(self, id, px, 10);
+            }
+            self.renderer.thumb(id).map(|t| t.id())
+        } else {
+            None
+        };
+        (image, texture)
+    }
+    pub(crate) fn print_operation(
+        &mut self,
+        r: lightcraft_workspace_api::printing::Request,
+    ) -> Result<lightcraft_workspace_api::printing::ResultInfo, String> {
+        let (id, params) = lightcraft_workspace_runtime::print_view::command(&self.session, &mut self.caches.print_view, &r)?;
+        self.run(id, params).map(|v| lightcraft_workspace_runtime::print_view::result(&v))
+    }
+    pub(crate) fn print_browser(
+        &mut self,
+        key: lightcraft_workspace_api::printing::Key,
+        action: lightcraft_workspace_api::printing::TemplateIntent,
+        path: Option<&str>,
+    ) -> Result<lightcraft_workspace_api::printing::TemplateResult, String> {
+        self.caches.print_view.check(&self.session, key)?;
+        let request = lightcraft_workspace_api::printing::TemplateRequest { library: key.library, action };
+        let (id, params) = lightcraft_workspace_runtime::printing::browser_command(&self.session, &request, path)?;
+        self.run(id, params).map(|v| lightcraft_workspace_runtime::printing::browser_result(&v))
+    }
+}

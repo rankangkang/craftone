@@ -144,109 +144,54 @@ pub fn zoom_for(radius: f64) -> f64 {
 /// The navigator panel's list: each location with the photos in view inside it, a checkbox
 /// selecting them, a private mark, a right-click menu; `+` makes a new one.
 pub fn list(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &mut MapUi, center: &mut LatLon, zoom: &mut f64) {
-    let t = Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(crate::i18n::tr("Saved Locations")).strong().color(t.text));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(8.0);
-            let b = ui.button("+").on_hover_text(crate::i18n::tr("New saved location: around the selected photos, or at the map's centre"));
-            crate::widgets::register(ui, "map:location:new", b.rect);
-            if b.clicked() {
-                new_location(app, ui.ctx(), m, *center);
-            }
-        });
-    });
-    ui.add_space(6.0);
-    let rows = app.map_points.saved(&app.session, &mut app.caches.photos, app.selection_seen.1);
-    let mut action: Option<(u64, &'static str, Value)> = None;
-    egui::ScrollArea::vertical().id_salt("map-locations").show(ui, |ui| {
-        if rows.is_empty() {
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(crate::i18n::tr("No saved locations. Click + to save.")).small().italics().color(t.text_dim));
-            });
-        }
-        // Membership rows have the same revision and order as this slice.
-        // Searching by ID per row would make a long list quadratic.
-        for (l, &(id, count, selected)) in app.session.map.locations.list().iter().zip(rows.iter()) {
-            debug_assert_eq!(l.id, id);
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                // the checkbox: all its photos in view selected
-                let mut all = selected;
-                let cb = ui.add_enabled(count > 0, egui::Checkbox::without_text(&mut all));
-                crate::widgets::register(ui, format!("map:location:check:{}", l.id), cb.rect);
-                if cb.changed() {
-                    action = Some((l.id, if all { "select" } else { "deselect" }, Value::Null));
+    use lightcraft_workspace_api::map as v;
+    use lightcraft_workspace_runtime::locations as runtime;
+    if app.caches.map_locations.changed_library(&app.session) {
+        m.renaming = None;
+        m.confirm_delete = None;
+        m.active_location = None;
+    }
+    let counts = app.map_points.saved(&app.session, &mut app.caches.photos, app.selection_seen.1);
+    let model = app.caches.map_locations.view(&app.session, counts);
+    let mut state = v::LocationState { active: m.active_location, renaming: m.renaming.take(), confirm_delete: m.confirm_delete };
+    let labels = super::map_labels(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let action = lightcraft_workspace_ui::locations::list(ui, &mut state, &model, &labels, crate::text_field::options(&ctx));
+    m.active_location = state.active;
+    m.renaming = state.renaming;
+    m.confirm_delete = state.confirm_delete;
+    if let Some(r) = action {
+        let result = runtime::operation(&mut app.session, &r).and_then(|out| {
+            match out {
+                runtime::Outcome::New => {
+                    new_location(app, ui.ctx(), m, *center);
                 }
-                if m.renaming.as_ref().is_some_and(|(id, _)| *id == l.id) {
-                    if let Some((_, text)) = m.renaming.as_mut() {
-                        let r = crate::text_field::TextField::singleline("field:locationName", text).width(120.0).show(ui);
-                        if r.committed() {
-                            action = Some((l.id, "rename", json!(text.clone())));
-                        } else if r.cancelled() || !r.editing && !r.response.has_focus() && r.ending.is_some() {
-                            m.renaming = None;
-                        }
-                        if !r.editing {
-                            crate::text_field::focus(ui.ctx(), "field:locationName");
-                        }
+                runtime::Outcome::View { lat, lon, radius } => {
+                    if let Some(c) = LatLon::new(lat, lon) {
+                        *center = c;
+                        *zoom = zoom_for(radius);
+                        m.fitted = true;
                     }
-                } else {
-                    let label = if l.private { format!("🔒 {}", l.name) } else { l.name.clone() };
-                    let resp = ui.selectable_label(m.active_location == Some(l.id), label);
-                    crate::widgets::register(ui, format!("map:location:{}", l.id), resp.rect);
-                    if resp.clicked() {
-                        action = Some((l.id, "goto", Value::Null));
-                    }
-                    resp.context_menu(|ui| {
-                        for (key, label) in
-                            [("goto", "Go To"), ("select", "Select Photos"), ("rename", "Rename…"), ("private", "Private"), ("delete", "Delete…")]
-                        {
-                            let b = if key == "private" {
-                                let mut on = l.private;
-                                let r = ui.checkbox(&mut on, crate::i18n::tr(label));
-                                if r.clicked() {
-                                    action = Some((l.id, "private", json!(on)));
-                                    ui.close();
-                                }
-                                r
-                            } else {
-                                let r = ui.button(crate::i18n::tr(label));
-                                if r.clicked() {
-                                    action = Some((l.id, key, Value::Null));
-                                    ui.close();
-                                }
-                                r
-                            };
-                            crate::widgets::register(ui, format!("map:location:menu:{key}"), b.rect);
-                        }
-                    });
+                    m.active_location = Some(r.id);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(count.to_string()).small().color(t.text_dim));
-                });
-            });
-            // Delete… asks first
-            if m.confirm_delete == Some(l.id) {
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.label(egui::RichText::new(crate::i18n::tr_format!("Delete “{name}”?", name = l.name)).small().color(t.text));
-                    let d = ui.small_button(crate::i18n::tr("Delete"));
-                    crate::widgets::register(ui, "map:location:confirmDelete", d.rect);
-                    if d.clicked() {
-                        action = Some((l.id, "remove", Value::Null));
+                runtime::Outcome::Command(id, p) => {
+                    app.run(id, p)?;
+                    if matches!(r.action, v::LocationAction::Rename(_)) {
+                        m.renaming = None;
                     }
-                    if ui.small_button(crate::i18n::tr("Cancel")).clicked() {
+                    if matches!(r.action, v::LocationAction::Remove) {
                         m.confirm_delete = None;
+                        if m.active_location == Some(r.id) {
+                            m.active_location = None;
+                        }
                     }
-                });
-            }
+                }
+            };
+            Ok(())
+        });
+        if let Err(e) = result {
+            app.toast(ui.ctx(), e);
         }
-    });
-    if let Some((id, what, v)) = action {
-        act(app, ui.ctx(), m, (center, zoom), id, what, v);
     }
 }
 
@@ -276,70 +221,6 @@ fn new_location(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, cen
 
 /// What a list row, its menu or the confirmation asked for.
 /// (`view`: the map's centre and zoom, which Go To moves)
-fn act(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, view: (&mut LatLon, &mut f64), id: u64, what: &str, v: Value) {
-    let (center, zoom) = view;
-    let r = match what {
-        "goto" => {
-            if let Some(l) = app.session.map.locations.get(id)
-                && let Some(c) = LatLon::new(l.lat, l.lon)
-            {
-                *center = c;
-                *zoom = zoom_for(l.radius);
-                m.fitted = true;
-            }
-            m.active_location = Some(id);
-            Ok(Value::Null)
-        }
-        "select" | "deselect" => {
-            let inside: Vec<u64> = match app.session.execute("map.location.photos", &json!({"id": id, "inView": true})) {
-                Ok(r) => r["ids"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default(),
-                Err(e) => {
-                    app.toast(ctx, e.to_string());
-                    return;
-                }
-            };
-            if what == "select" {
-                app.run("library.select", json!({"ids": inside, "mode": "add"}))
-            } else {
-                // the selection without the location's photos (the active one kept when it stays);
-                // a set, so unticking a large location over a large selection stays linear
-                let inside: std::collections::HashSet<u64> = inside.into_iter().collect();
-                let rest: Vec<u64> = app.session.selection.ids.iter().map(|p| p.0).filter(|p| !inside.contains(p)).collect();
-                let active = app.session.selection.active.map(|a| a.0).filter(|a| rest.contains(a));
-                let mut q = json!({"ids": rest});
-                if let Some(a) = active {
-                    q["active"] = json!(a);
-                }
-                app.run("library.select", q)
-            }
-        }
-        "rename" if v.is_null() => {
-            m.renaming = app.session.map.locations.get(id).map(|l| (id, l.name.clone()));
-            Ok(Value::Null)
-        }
-        "rename" => {
-            m.renaming = None;
-            app.run("map.location.update", json!({"id": id, "name": v}))
-        }
-        "private" => app.run("map.location.update", json!({"id": id, "private": v})),
-        "delete" => {
-            m.confirm_delete = Some(id);
-            Ok(Value::Null)
-        }
-        "remove" => {
-            m.confirm_delete = None;
-            if m.active_location == Some(id) {
-                m.active_location = None;
-            }
-            app.run("map.location.remove", json!({"id": id}))
-        }
-        _ => Ok(Value::Null),
-    };
-    if let Err(e) = r {
-        app.toast(ctx, e);
-    }
-}
-
 /// `map.state` → `locations`: each location drawn last frame `{id, x, y, radiusPx, active}`.
 pub fn state(app: &LightcraftApp) -> Value {
     json!(

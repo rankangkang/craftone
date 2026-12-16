@@ -1034,11 +1034,13 @@ fn pin_menu(app: &mut LightcraftApp, resp: &egui::Response, clusters: &[Cluster]
     let ids = map_ui.menu_for.clone();
     let mut done = false;
     let open = resp.context_menu(|ui| {
-        let label = if ids.len() == 1 { "Remove GPS Coordinates" } else { "Remove GPS Coordinates of These Photos" };
-        let b = ui.button(crate::i18n::tr(label));
-        crate::widgets::register(ui, "map:pinMenu:removeGps", b.rect);
-        if b.clicked() {
-            if let Err(e) = app.run("photo.removeGps", json!({"ids": ids})) {
+        if lightcraft_workspace_ui::map::remove_gps(ui, ids.len(), &map_labels(ui.ctx())) {
+            let library = app.session.library_generation();
+            let request = lightcraft_workspace_api::map::RemoveGps {
+                library,
+                ids: ids.iter().map(|id| lightcraft_workspace_api::PhotoRef { library, id: *id }).collect(),
+            };
+            if let Err(e) = lightcraft_workspace_runtime::tracks::remove_gps(&app.session, request).and_then(|p| app.run("photo.removeGps", p)) {
                 app.toast(ui.ctx(), e);
             }
             done = true;
@@ -1129,52 +1131,53 @@ fn drop_indicator(p: &Painter, t: &Tokens, at: Pos2, n: usize) {
     }
 }
 
+fn map_labels(ctx: &egui::Context) -> std::sync::Arc<lightcraft_workspace_ui::labels::Labels> {
+    use lightcraft_workspace_ui::labels::Labels;
+    use std::sync::Arc;
+    type Cached = (crate::i18n::Locale, Arc<Labels>);
+    let language = crate::i18n::language();
+    let id = egui::Id::unique("workspace-map-labels");
+    if let Some((_, labels)) = ctx.data(|d| d.get_temp::<Cached>(id)).filter(|(old, _)| *old == language) {
+        return labels;
+    }
+    let words = lightcraft_workspace_ui::map::KEYS
+        .iter()
+        .chain(lightcraft_workspace_ui::tracks::KEYS)
+        .chain(lightcraft_workspace_ui::locations::KEYS)
+        .copied()
+        .map(|k| (k, crate::i18n::tr(k).to_string()));
+    let labels = Arc::new(Labels::new(
+        words.chain(tracks::formats()).chain([("Delete “{name}”?", crate::i18n::tr_format!("Delete “{name}”?", name = "{name}"))]),
+    ));
+    ctx.data_mut(|d| d.insert_temp(id, (language, labels.clone())));
+    labels
+}
 fn render_top_filter_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect, map_ui: &mut crate::state::MapUi, center: LatLon) {
-    let t = Tokens::get(ui.ctx());
-    let bar_rect = Rect::from_min_size(pos2(canvas.left() + 16.0, canvas.top() + 14.0), vec2(canvas.width() - 32.0, 36.0));
-    crate::widgets::register(ui, "map:filterBar", bar_rect);
-
-    let bar_bg = t.chrome;
-    ui.painter().rect_filled(bar_rect, 6.0, bar_bg);
-    ui.painter().rect_stroke(bar_rect, 6.0, Stroke::new(1.0, t.button_border), StrokeKind::Inside);
-
-    // counted from the photos before the location filter, for the view as drawn this frame
+    use lightcraft_workspace_api::map as v;
     let counts = {
         let saved = std::mem::replace(&mut app.ui.map, map_ui.clone());
-        let s = location_state(app);
+        let result = location_state(app);
         app.ui.map = saved;
-        s
+        result
     };
-    let count = |k: &str| counts[k].as_u64().unwrap_or(0);
-    let mut chosen = None;
-    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
-    bar_ui.horizontal_centered(|ui| {
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(crate::i18n::tr("Location Filter:")).strong().color(t.text));
-        ui.add_space(8.0);
-
-        let filters = [
-            (LocationFilter::VisibleOnMap, "Visible On Map", count("visible")),
-            (LocationFilter::Tagged, "Tagged", count("tagged")),
-            (LocationFilter::Untagged, "Untagged", count("untagged")),
-            (LocationFilter::None, "None", count("all")),
-        ];
-
-        for (f, name, n) in filters {
-            let active = map_ui.filter == f;
-            let btn = ui.selectable_label(active, format!("{} ({n})", crate::i18n::tr(name)));
-            crate::widgets::register(ui, format!("map:filter:{}", f.id()), btn.rect);
-            if btn.clicked() && !active {
-                chosen = Some(f);
-            }
-        }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new(format!("{:.4}°, {:.4}°", center.lat, center.lon)).small().color(t.text_dim));
-        });
-    });
-    if let Some(f) = chosen {
+    let filter = match map_ui.filter {
+        LocationFilter::VisibleOnMap => v::Filter::Visible,
+        LocationFilter::Tagged => v::Filter::Tagged,
+        LocationFilter::Untagged => v::Filter::Untagged,
+        LocationFilter::None => v::Filter::None,
+    };
+    let model = v::FilterBar {
+        filter,
+        counts: ["visible", "tagged", "untagged", "all"].map(|k| counts[k].as_u64().unwrap_or(0) as usize),
+        center: [center.lat, center.lon],
+    };
+    if let Some(f) = lightcraft_workspace_ui::map::filter_bar(ui, canvas, &model, &map_labels(ui.ctx())) {
+        let f = match f {
+            v::Filter::Visible => LocationFilter::VisibleOnMap,
+            v::Filter::Tagged => LocationFilter::Tagged,
+            v::Filter::Untagged => LocationFilter::Untagged,
+            v::Filter::None => LocationFilter::None,
+        };
         let mut probe = crate::state::MapUi { center_lat: center.lat, center_lon: center.lon, ..map_ui.clone() };
         choose_location(&mut probe, f);
         map_ui.filter = probe.filter;
@@ -1182,79 +1185,34 @@ fn render_top_filter_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rec
         map_ui.seen_area = None;
     }
 }
-
 fn render_bottom_toolbar(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect, map_ui: &mut crate::state::MapUi, zoom: &mut f64) -> bool {
-    let mut fit_clicked = false;
-    let t = Tokens::get(ui.ctx());
-    let bar_h = 36.0;
-    let bar_rect = Rect::from_min_max(pos2(canvas.left(), canvas.bottom() - bar_h), canvas.max);
-
-    ui.painter().rect_filled(bar_rect, 0.0, t.chrome);
-    ui.painter().line_segment([pos2(bar_rect.left(), bar_rect.top()), pos2(bar_rect.right(), bar_rect.top())], Stroke::new(1.0, t.button_border));
-
-    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
-    bar_ui.horizontal_centered(|ui| {
-        ui.add_space(12.0);
-        ui.label(egui::RichText::new(crate::i18n::tr("Map Style:")).small().color(t.text_dim));
-
-        let current = app.session.map.effective_source();
-        let max_zoom = f64::from(current.max_zoom());
-        // only the sources usable now: the Esri layers are not offered (docs/map.md)
-        let offered = app.session.map.offered();
-        let items: Vec<(usize, &str, &str)> = offered.iter().enumerate().map(|(i, p)| (i, p.label(), p.id())).collect();
-        let shown = offered.iter().position(|p| *p == current).unwrap_or(usize::MAX);
-        let chosen = crate::widgets::menu_dropdown(ui, "map:style", "Map Style", "", &items, shown)
-            .and_then(|i| offered.get(i))
-            .filter(|p| **p != current)
-            .map(|p| p.id().to_string());
-        if let Some(id) = chosen
-            && let Err(e) = app.run("map.tileSource", json!({"id": id}))
-        {
-            app.ui.toast = Some((e, app.tick_now() + 6.0, None));
+    use lightcraft_workspace_api::map as v;
+    use lightcraft_workspace_runtime::tracks as r;
+    let model = r::controls(
+        &app.session,
+        &mut app.map_tracks,
+        app.selection_seen.1,
+        MIN_ZOOM,
+        app.services.pick_tracklog.is_some() || app.services.picker.is_some(),
+    );
+    let mut state = v::BarState { zoom: *zoom, show_pins: map_ui.show_pins, locked: map_ui.locked };
+    let mut fit = false;
+    for action in lightcraft_workspace_ui::map::toolbar(ui, canvas, &model, &mut state, &map_labels(ui.ctx())) {
+        match action {
+            v::Action::Source(id) => {
+                let result = r::source(&app.session, model.library, &id).and_then(|p| app.run("map.tileSource", p));
+                if let Err(e) = result {
+                    app.ui.toast = Some((e, app.tick_now() + 6.0, None));
+                }
+            }
+            v::Action::Track(action) => tracks::run(app, ui.ctx(), model.track.key, action),
+            v::Action::FitPhotos => fit = true,
         }
-
-        ui.add_space(12.0);
-        tracks::button(app, ui);
-        ui.add_space(6.0);
-        let fit = ui.button(crate::i18n::tr("Fit to Photos"));
-        crate::widgets::register(ui, "map:fit", fit.rect);
-        fit_clicked = fit.clicked();
-
-        ui.add_space(12.0);
-        if ui.button("-").clicked() {
-            *zoom = (*zoom - 1.0).max(min_zoom(max_zoom));
-        }
-        ui.add(egui::Slider::new(zoom, min_zoom(max_zoom)..=max_zoom).show_value(false));
-        if ui.button("+").clicked() {
-            *zoom = (*zoom + 1.0).min(max_zoom);
-        }
-
-        ui.add_space(12.0);
-        let pins_btn = ui.selectable_label(!map_ui.show_pins, crate::i18n::tr("Hide Pins"));
-        crate::widgets::register(ui, "map:hidePins", pins_btn.rect);
-        if pins_btn.on_hover_text(crate::i18n::tr("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
-            map_ui.show_pins = !map_ui.show_pins;
-        }
-        ui.add_space(6.0);
-        let lock_btn = ui.selectable_label(map_ui.locked, crate::i18n::tr("Lock Markers"));
-        crate::widgets::register(ui, "map:lockMarkers", lock_btn.rect);
-        if lock_btn.on_hover_text(crate::i18n::tr("Pins can't be dragged to move photos")).clicked() {
-            map_ui.locked = !map_ui.locked;
-        }
-    });
-    // the tile provider's credit, always visible at the map's bottom right, just above the toolbar
-    // (tile licences require it; in its own place so a long credit never covers the toolbar's
-    // buttons); an Esri layer's comes from its metadata once fetched
-    let credit = app.session.map.attribution();
-    if !credit.is_empty() {
-        let p = ui.painter();
-        let g = p.layout(credit, FontId::proportional(10.0), t.map_credit_text, (canvas.width() - 24.0).max(40.0));
-        let r = Rect::from_min_size(pos2(canvas.right() - g.size().x - 8.0, bar_rect.top() - g.size().y - 6.0), g.size() + vec2(8.0, 4.0));
-        p.rect_filled(r, 2.0, t.map_credit_plate);
-        p.galley(r.min + vec2(4.0, 2.0), g, t.map_credit_text);
-        crate::widgets::register(ui, "map:attribution", r);
     }
-    fit_clicked
+    *zoom = state.zoom;
+    map_ui.show_pins = state.show_pins;
+    map_ui.locked = state.locked;
+    fit
 }
 
 fn render_legend_overlay(ui: &mut egui::Ui, canvas: Rect, _map_ui: &mut crate::state::MapUi) {
