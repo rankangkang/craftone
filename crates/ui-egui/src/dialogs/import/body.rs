@@ -154,7 +154,8 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
     let top = ui.cursor().top();
     if controls::measuring(ui) {
         // Keep speculative disabled state on a child, never on the caller's real Ui.
-        ui.scope_builder(egui::UiBuilder::new().disabled(), |ui| body_inner(app, ui, &mut d.clone()));
+        // Controls suppress input in this pass; only the small options draft needs a speculative copy.
+        ui.scope_builder(egui::UiBuilder::new().disabled(), |ui| body_inner(app, ui, d));
         let took = ui.min_rect().bottom() - top;
         if let Some(height) = ui.ctx().data(|m| m.get_temp::<f32>(real_height)).filter(|height| *height > took) {
             ui.allocate_space(vec2(0.0, height - took));
