@@ -153,12 +153,7 @@ pub(super) fn dialog_field(ui: &mut egui::Ui, widget: &str, text: &mut String, h
 
 /// A field in a dialog's body took this pass's Escape (`TextFieldResponse::cancelled`) and the dialog closes on it,
 /// as it would on an Escape nothing took (read back by `escaped_field`).
-pub(crate) fn field_escape_closes(ui: &egui::Ui) {
-    if ui.is_enabled() && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-        let pass = ui.ctx().cumulative_pass_nr();
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("lightcraft.dialog.field-escaped"), pass));
-    }
-}
+pub(crate) use lightcraft_workspace_ui::form::field_escape_closes;
 
 /// Whether a dialog's one field (`dialog_field`) took an Escape in this pass.
 pub(super) fn escaped_field(ctx: &egui::Context) -> bool {
@@ -167,18 +162,7 @@ pub(super) fn escaped_field(ctx: &egui::Context) -> bool {
 
 /// The dialog part `key` is drawn this frame but wasn't the frame before: the dialog has just
 /// opened (to give its first field the focus once).
-pub(super) fn just_opened(ui: &egui::Ui, key: &str) -> bool {
-    // A measuring run of the dialog's body (the framework measures it before it places the layer) is not a showing:
-    // it must neither take the opening nor use it up for the real run of the same pass.
-    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-        return false;
-    }
-    let id = egui::Id::unique(("dialog-shown", key));
-    let pass = ui.ctx().cumulative_pass_nr();
-    let last: Option<u64> = ui.data_mut(|d| d.get_temp(id));
-    ui.data_mut(|d| d.insert_temp(id, pass));
-    last.and_then(|l| l.checked_add(1)) != Some(pass)
-}
+pub(super) use lightcraft_workspace_ui::form::just_opened;
 
 /// How a dialog's confirm button looks: [`ConfirmStyle::Primary`] (the accent's fill) when it
 /// makes or brings in something, plain when it deletes or removes (never the eye-catching

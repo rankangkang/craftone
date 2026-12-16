@@ -1,9 +1,7 @@
-use craft::ui::contract::{Props as _, Show as _};
 use egui::pos2;
 use serde_json::json;
 
-use super::controls::{self, button, choice, register};
-use super::tags::{tag_field_width, tag_help, tag_toggle, unknown_tags_warning};
+use super::controls::{self, button, register};
 use super::{ImportDialog, LightcraftApp, Rect, Sense, Slot, Tokens, vec2};
 use lightcraft_workspace_ui::files::{self, Navigation};
 
@@ -350,402 +348,138 @@ fn candidate_grid(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
 }
 
 fn import_options(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
-    let t = Tokens::get(ui.ctx());
-    // options
-    if !d.sources.is_empty() {
-        field(ui, "Source", |ui| {
-            // (whether each source is a folder is checked off the UI thread, once)
-            let joined = d.sources.join("\n");
-            let summary = (!controls::measuring(ui))
+    use lightcraft_workspace_api::files::{ImportDraft, SaveImportRecipe};
+    use lightcraft_workspace_runtime::intake;
+    use lightcraft_workspace_ui::import::{self as view, Action};
+    // Models are prepared before the form borrows its one draft. Photos and candidates stay put.
+    let library = app.current_library_id();
+    if d.library.is_some_and(|old| old != library) {
+        return;
+    }
+    let joined = d.sources.join("\n");
+    let source = if d.sources.is_empty() {
+        None
+    } else {
+        Some(
+            (!controls::measuring(ui))
                 .then(|| {
                     crate::panels::left::fs_cached(ui, "import-source", &joined, f64::INFINITY, |s| {
                         inspect_sources(&s.split('\n').map(str::to_string).collect::<Vec<_>>())
                     })
                 })
                 .flatten()
-                .map(|summary| display_source(&summary))
-                .unwrap_or_else(|| crate::i18n::tr_format!("{} item{}", d.sources.len(), if d.sources.len() == 1 { "" } else { "s" }));
-            let r = ui.label(egui::RichText::new(summary).color(t.text_label)).on_hover_text(joined);
-            register(ui, "label:importSource", r.rect);
-        });
-        ui.label(
-            egui::RichText::new(crate::i18n::tr("Importing scans the source for photos; it doesn't add the folder to Local (use Local → Browse Folder… to work in a folder without importing)."))
-                .color(t.text_dim)
-                .small(),
-        );
+                .map(|s| display_source(&s))
+                .unwrap_or_else(|| crate::i18n::tr_format!("{} item{}", d.sources.len(), if d.sources.len() == 1 { "" } else { "s" })),
+        )
+    };
+    let presets = preset_entries(app, ui);
+    let album_key = egui::Id::unique("import-album-choices");
+    let mut cache = ui.data(|data| data.get_temp::<intake::AlbumChoices>(album_key)).unwrap_or_default();
+    let albums = cache.read(&app.session);
+    ui.data_mut(|data| data.insert_temp(album_key, cache));
+    let metadata = app.session.metadata_presets.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+    let folder_error = intake::folder_error(&d.folder_template);
+    let unknown_folder = intake::unknown_tokens(&d.folder_template);
+    let unknown_rename = intake::unknown_tokens(&d.rename);
+    let destination = d.copy.then(|| example_destination(app, d)).flatten();
+    let backup = destination.as_ref().and_then(|_| example_backup(app, d));
+    let info = view::Info {
+        source: source.as_deref().map(|summary| (summary, joined.as_str())),
+        can_copy: app.session.library.as_ref().is_some_and(|l| l.on_disk) || app.services.pick_folder.is_some(),
+        pick_folder: app.services.pick_folder.is_some(),
+        field_edges: crate::text_field::options(ui.ctx()).edges,
+        skip_browsed: d.options_skip_browsed(),
+        has_deleted: d.trashed.iter().any(|t| *t),
+        albums: &albums,
+        presets: &presets,
+        metadata: &metadata,
+        recipe: intake::recipe_controls(),
+        folder_error: folder_error.as_deref(),
+        unknown_folder: &unknown_folder,
+        unknown_rename: &unknown_rename,
+        destination_example: destination.as_deref(),
+        backup_example: backup.as_deref(),
+        help: intake::template_help(),
+    };
+    let labels = super::tags::labels(ui.ctx());
+    let mut draft = ImportDraft {
+        copy: d.copy,
+        move_files: d.move_files,
+        dng: d.dng,
+        album: d.album,
+        new_album: std::mem::take(&mut d.new_album),
+        preset: std::mem::take(&mut d.preset),
+        metadata_preset: std::mem::take(&mut d.metadata_preset),
+        recipe: std::mem::take(&mut d.recipe),
+        recipe_name: std::mem::take(&mut d.recipe_name),
+        keywords: std::mem::take(&mut d.keywords),
+        destination: std::mem::take(&mut d.destination),
+        backup: std::mem::take(&mut d.backup),
+        organize: std::mem::take(&mut d.organize),
+        folder_template: std::mem::take(&mut d.folder_template),
+        rename: std::mem::take(&mut d.rename),
+        on_deleted: std::mem::take(&mut d.on_deleted),
+    };
+    let old_deleted = draft.on_deleted.clone();
+    let measuring = controls::measuring(ui);
+    let actions = if measuring { view::show(ui, &mut draft.clone(), &info, &labels) } else { view::show(ui, &mut draft, &info, &labels) };
+    // Apply mode transitions through the existing candidate policy, once after rendering.
+    if measuring {
+        d.copy = draft.copy;
+        d.move_files = draft.move_files;
+    } else {
+        d.set_transfer(draft.copy, draft.move_files);
     }
-    field(ui, "Transfer", |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if choice(ui, "importAdd", crate::i18n::tr("Add in place"), !d.copy)
-            .on_hover_text(crate::i18n::tr("Reference the files where they are"))
-            .clicked()
-        {
-            d.set_transfer(false, false);
-        }
-        let can_copy = app.session.library.as_ref().is_some_and(|l| l.on_disk) || app.services.pick_folder.is_some();
-        let r = ui.add_enabled_ui(can_copy, |ui| choice(ui, "importCopy", crate::i18n::tr("Copy"), d.copy && !d.move_files)).inner;
-        if r.on_hover_text(crate::i18n::tr("Copy the files (into the library's Originals/, or a folder you choose)")).clicked() {
-            d.set_transfer(true, false);
-        }
-        let r = ui.add_enabled_ui(can_copy, |ui| choice(ui, "importMove", crate::i18n::tr("Move"), d.copy && d.move_files)).inner;
-        if r.on_hover_text(crate::i18n::tr("Move the files (into the library's Originals/, or a folder you choose), removing them from the source"))
-            .clicked()
-        {
-            d.set_transfer(true, true);
-        }
-    });
-    let r = ui.label(
-        egui::RichText::new(crate::i18n::tr(match (d.copy, d.move_files) {
-            (true, false) => {
-                "Copy: the files are copied to the folder below and the library uses the copies; the originals are left as they are."
-            }
-            (true, true) => {
-                "Move: the files are moved to the folder below; each original (and its XMP sidecar) is removed from the source only after its copy is verified. Duplicates and files that fail stay where they are."
-            }
-            _ => "Add in place: the library references the files where they are; nothing is copied or moved.",
-        }))
-        .color(if d.copy && d.move_files { t.caution } else { t.text_dim })
-        .small(),
-    );
-    register(ui, "label:importModeHelp", r.rect);
-    if d.copy {
-        field(ui, if d.move_files { "Move to" } else { "Copy to" }, |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let shown = if d.destination.trim().is_empty() { crate::i18n::tr("Library Originals").to_string() } else { d.destination.clone() };
-            ui.label(egui::RichText::new(shown).color(Tokens::get(ui.ctx()).text_label));
-            if app.services.pick_folder.is_some()
-                && button(ui, "importDest", crate::i18n::tr("Choose…"), false).clicked()
-                && let Some(f) = app.services.pick_folder.as_mut().and_then(|f| f())
-            {
-                d.destination = f;
-            }
-            if !d.destination.is_empty() && button(ui, "importDestReset", crate::i18n::tr("Library"), false).clicked() {
-                d.destination.clear();
-            }
-        });
-        // an optional second, verified copy of each file, mirroring the destination's folders and names
-        field(ui, "Backup to", |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let t = Tokens::get(ui.ctx());
-            let none = d.backup.trim().is_empty();
-            let shown = if none { crate::i18n::tr("No backup copy").to_string() } else { d.backup.clone() };
-            let r = ui.label(egui::RichText::new(shown).color(if none { t.text_dim } else { t.text_label }));
-            register(ui, "label:importBackup", r.rect);
-            if app.services.pick_folder.is_some()
-                && button(ui, "importBackup", crate::i18n::tr("Choose…"), false)
-                    .on_hover_text(crate::i18n::tr(
-                        "Also copy each file to this folder (a backup drive or a network share), with the same folders and names as above",
-                    ))
-                    .clicked()
-                && let Some(f) = app.services.pick_folder.as_mut().and_then(|f| f())
-            {
-                d.backup = f;
-            }
-            if !none && button(ui, "importBackupClear", crate::i18n::tr("None"), false).clicked() {
-                d.backup.clear();
-            }
-        });
-        field(ui, "Folders", |ui| {
-            let opts = [
-                ("date", "By day (YYYY/YYYY-MM-DD)"),
-                ("month", "By month (YYYY/YYYY-MM)"),
-                ("flat", "Into one folder"),
-                ("custom", "Custom template…"),
-            ];
-            let key = if d.organize.is_empty() { "date".to_string() } else { d.organize.clone() };
-            if let Some(key) = controls::select(ui, "importOrganize", "Organize into", &key, &opts, true) {
-                d.organize = key;
-                if d.organize == "custom" && d.folder_template.trim().is_empty() {
-                    d.folder_template = DEFAULT_FOLDER_TEMPLATE.into();
-                }
-            }
-        });
-        if d.organize == "custom" {
-            let folders_id = egui::Id::unique("import-folder-template");
-            let tags_open = field(ui, "Template", |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let w = tag_field_width(ui);
-                native_template(ui, "field:importFolderTemplate", &mut d.folder_template, folders_id, DEFAULT_FOLDER_TEMPLATE, w);
-                native_tags(ui, "importFolders")
-            });
-            if tags_open {
-                native_tag_help(ui, "importFolders", &mut d.folder_template, folders_id);
-            }
-            let t = Tokens::get(ui.ctx());
-            match lightcraft_engine::rename::folder_template_error(&d.folder_template) {
-                Some(e) => {
-                    ui.label(egui::RichText::new(e).color(t.caution));
-                }
-                None => unknown_tags_warning(ui, &d.folder_template),
-            }
-            ui.label(
-                egui::RichText::new(crate::i18n::tr(
-                    "Each / starts a folder level; tags are filled in per photo (a level with missing metadata is \"unknown\").",
-                ))
-                .color(t.text_dim)
-                .small(),
-            );
-        }
-        if !d.move_files {
-            field(ui, "Raw files", |ui| {
-                controls::check(ui, "check:importDng", "Copy as DNG", &mut d.dng);
-            });
-        }
-        let rename_id = egui::Id::unique("import-rename");
-        let tags_open = field(ui, "Rename", |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let w = tag_field_width(ui);
-            native_template(ui, "field:importRename", &mut d.rename, rename_id, crate::i18n::tr("keep names — or e.g. {date}_{seq:3}"), w);
-            native_tags(ui, "importRename")
-        });
-        if tags_open {
-            native_tag_help(ui, "importRename", &mut d.rename, rename_id);
-        }
-        unknown_tags_warning(ui, &d.rename);
-        if let Some(example) = example_destination(app, d) {
-            let t = Tokens::get(ui.ctx());
-            let r = ui.label(egui::RichText::new(crate::i18n::tr_format!("Example: {example}", example = example)).color(t.text_dim));
-            register(ui, "label:importExample", r.rect);
-            if let Some(b) = example_backup(app, d) {
-                let r = ui.label(egui::RichText::new(crate::i18n::tr_format!("Backup: {example}", example = b)).color(t.text_dim));
-                register(ui, "label:importBackupExample", r.rect);
-            }
-            ui.label(
-                egui::RichText::new(crate::i18n::tr("Folders and {date} use the capture time; a photo without one uses today's date."))
-                    .color(t.text_dim)
-                    .small(),
-            );
-        }
+    d.dng = draft.dng;
+    d.album = draft.album;
+    d.new_album = draft.new_album;
+    d.preset = draft.preset;
+    d.metadata_preset = draft.metadata_preset;
+    d.recipe = draft.recipe;
+    d.recipe_name = draft.recipe_name;
+    d.keywords = draft.keywords;
+    d.destination = draft.destination;
+    d.backup = draft.backup;
+    d.organize = draft.organize;
+    d.folder_template = draft.folder_template;
+    d.rename = draft.rename;
+    d.on_deleted = old_deleted;
+    if !measuring {
+        d.set_on_deleted(&draft.on_deleted);
     }
-    if d.options_skip_browsed() {
-        let t = Tokens::get(ui.ctx());
-        ui.label(
-            egui::RichText::new(crate::i18n::tr("Keywords and presets apply to new files only, not to photos already in Local"))
-                .color(t.text_dim)
-                .small(),
-        );
-    }
-    if d.trashed.iter().any(|t| *t) {
-        field(ui, "In Recently Deleted", |ui| {
-            if let Some(value) = controls::select(
-                ui,
-                "importOnDeleted",
-                "Recently deleted files",
-                &d.on_deleted,
-                &[("restore", "Restore them"), ("fresh", "Import as new"), ("", "Leave them")],
-                true,
-            ) {
-                d.set_on_deleted(&value);
-            }
-            let t = Tokens::get(ui.ctx());
-            ui.label(
-                egui::RichText::new(crate::i18n::tr("Restore keeps their edits; Import as new deletes the old record first."))
-                    .color(t.text_dim)
-                    .small(),
-            );
-        });
-    }
-    let mut albums = crate::album_picker::entries_from(&app.session.catalog, |_| None);
-    albums.retain(|a| a.folder || !a.smart);
-    // Catalog changes while the review is open must not leave a hidden, unselectable destination.
-    d.album = d.album.filter(|id| albums.iter().any(|a| a.id == *id && !a.folder));
-    field(ui, "Album", |ui| {
-        ui.vertical(|ui| {
-            if controls::measuring(ui) {
-                // The retained native picker must not register its real widget or mutate focus.
-                ui.allocate_exact_size(vec2(ui.available_width(), ui.spacing().interact_size.y), Sense::hover());
-                if d.album.is_none() && !d.new_album.is_empty() {
-                    controls::text(ui, "field:importAlbumName", "New album", &mut d.new_album, "", f32::INFINITY);
-                }
-                return;
-            }
-            let mut chosen = d.album;
-            let mut extra = None;
-            let empty = crate::i18n::tr(if d.new_album.is_empty() { "None" } else { "New album" });
-            let response = crate::album_picker::AlbumPicker::new("import-album", &mut chosen, &albums)
-                .width(ui.available_width())
-                .empty_text(empty)
-                .show_with_choices(ui, |ui| {
-                    // The picker's own choices before its albums: framework rows, the current one selected.
-                    for (name, label, new, current) in [
-                        ("importAlbum:none", "None", false, d.album.is_none() && d.new_album.is_empty()),
-                        ("importAlbum:new", "New album…", true, d.album.is_none() && !d.new_album.is_empty()),
-                    ] {
-                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.spacing().interact_size.y.max(24.0)), Sense::hover());
-                        let row = craft::ui::buttons::Button::new(crate::i18n::tr(label).to_owned())
-                            .id_salt(("import-album-choice", name))
-                            .variant(craft::theme::Variant::GHOST)
-                            .align(craft::ui::primitives::HAlign::Start)
-                            .selected(current)
-                            .show_at(ui, rect);
-                        crate::widgets::register_response(name, rect, &row.response);
-                        if row.clicked() {
-                            extra = Some(new);
-                        }
-                    }
-                    craft::ui::display::Divider::horizontal().show(ui);
-                    extra.is_some()
-                });
-            if response.changed() {
-                d.album = chosen;
-                d.new_album.clear();
-            }
-            if let Some(new) = extra {
-                d.album = None;
-                if !new {
-                    d.new_album.clear();
-                } else if d.new_album.is_empty() {
-                    d.new_album = crate::i18n::tr("Imported Photos").into();
-                }
-            }
-            if d.album.is_none() && !d.new_album.is_empty() {
-                controls::text(ui, "field:importAlbumName", "New album", &mut d.new_album, "", f32::INFINITY);
-            }
-        });
-    });
-    field(ui, "Preset", |ui| {
-        // "" is no preset; a preset that has gone shows as None until another is chosen
-        let entries = preset_entries(app, ui);
-        if let Some(pid) = crate::widgets::select(
-            ui,
-            "combo:importPreset",
-            crate::i18n::tr("Preset"),
-            d.preset.clone(),
-            entries.as_slice(),
-            Some(crate::i18n::tr("None").to_owned()),
-            None,
-        ) {
-            d.preset = pid;
-        }
-    });
-    if !app.session.metadata_presets.is_empty() {
-        field(ui, "Metadata", |ui| {
-            let mut options = vec![("", crate::i18n::tr("None"))];
-            options.extend(app.session.metadata_presets.iter().map(|m| (m.name.as_str(), m.name.as_str())));
-            if let Some(value) = controls::select(ui, "importMetadata", "Metadata preset", &d.metadata_preset, &options, false) {
-                d.metadata_preset = value;
-            }
-        });
-    }
-    field(ui, "Keywords", |ui| {
-        controls::text(ui, "field:importKeywords", "Keywords", &mut d.keywords, "comma, separated", f32::INFINITY);
-    });
-    recipe_section(app, ui, d);
-}
-
-/// The remaining caret-aware native editors are never mounted by speculative layout.
-fn native_template(ui: &mut egui::Ui, key: &str, value: &mut String, id: egui::Id, hint: &str, width: f32) {
     if controls::measuring(ui) {
-        ui.allocate_exact_size(vec2(width, ui.spacing().interact_size.y), Sense::hover());
-    } else {
-        super::tags::template_field(ui, key, crate::i18n::tr("Template"), value, id, hint, width);
-    }
-}
-
-fn native_tags(ui: &mut egui::Ui, key: &str) -> bool {
-    if controls::measuring(ui) {
-        ui.allocate_exact_size(vec2(crate::widgets::text_button_size(ui, "Tags"), 24.0), Sense::hover());
-        ui.ctx().data(|data| data.get_temp::<bool>(egui::Id::unique((key, "tags-open")))).unwrap_or(false)
-    } else {
-        tag_toggle(ui, key)
-    }
-}
-
-fn native_tag_help(ui: &mut egui::Ui, key: &str, text: &mut String, id: egui::Id) {
-    let height_key = egui::Id::unique((key, "native-help-height"));
-    if controls::measuring(ui) {
-        // Reuse the last visible height. A first speculative pass reserves the bounded scroll
-        // section plus its explanatory line and frame; it never mounts native tag buttons.
-        let height = ui.ctx().data(|data| data.get_temp::<f32>(height_key)).unwrap_or(212.0);
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    } else {
-        let shown = ui.scope(|ui| tag_help(ui, key, text, id));
-        ui.ctx().data_mut(|data| data.insert_temp(height_key, shown.response.rect.height()));
-    }
-}
-
-/// The develop controls offered in the import review's optional batch-edit recipe: the everyday
-/// adjustments, not a second editor. Each must be one a recipe may name (`library.import` refuses
-/// the others: no white balance, geometry or crop); a test holds the list to that. Anything else is
-/// reached by choosing or saving a preset.
-pub(super) const RECIPE_CONTROLS: &[&str] = &[
-    "light.exposure",
-    "light.contrast",
-    "light.highlights",
-    "light.shadows",
-    "light.whites",
-    "light.blacks",
-    "color.vibrance",
-    "color.saturation",
-    "effects.clarity",
-    "effects.texture",
-    "effects.dehaze",
-    "detail.sharpenAmount",
-    "grain.amount",
-    "vignette.amount",
-];
-
-pub(super) use lightcraft_workspace_runtime::intake::recipe_items;
-
-/// Record a slider's new value in the recipe: a control back at its default is no longer named.
-pub(super) fn note_recipe_value(recipe: &mut std::collections::BTreeMap<String, f64>, spec: &lightcraft_develop::controls::ControlSpec, value: f64) {
-    if (value - spec.default).abs() < 1e-9 {
-        recipe.remove(spec.id);
-    } else {
-        recipe.insert(spec.id.to_string(), value);
-    }
-}
-
-/// The optional "Batch edits" section of the import review: a small recipe of develop controls set
-/// on every photo this import adds, on top of its XMP sidecar, camera default and the chosen preset.
-/// The recipe lives only in the dialog until the import runs, so cancelling changes neither the
-/// catalog nor the preset collections; "Save as Preset" is the explicit way to keep one for reuse.
-fn recipe_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
-    let t = Tokens::get(ui.ctx());
-    let open_id = egui::Id::unique("import-recipe-open");
-    let mut open = ui.ctx().data(|m| m.get_temp::<bool>(open_id)).unwrap_or(false);
-    field(ui, "Batch edits", |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if choice(ui, "importRecipeToggle", if open { "Hide adjustments" } else { "Adjust…" }, open).clicked() {
-            open = !open;
-        }
-        let n = d.recipe.len();
-        let summary = if n == 0 { crate::i18n::tr("None").to_string() } else { crate::i18n::tr_format!("Adjustments: {n}", n = n) };
-        ui.label(egui::RichText::new(summary).color(if n == 0 { t.text_dim } else { t.text_label }));
-    });
-    if !controls::measuring(ui) {
-        ui.ctx().data_mut(|m| m.insert_temp(open_id, open));
-    }
-    if !open {
         return;
     }
-    ui.label(
-        egui::RichText::new(crate::i18n::tr(
-            "Set on every photo this import adds, after its XMP sidecar and the preset above; photos the library already has are left alone. A slider left at its default changes nothing. Nothing is saved unless you save it as a preset.",
-        ))
-        .color(t.text_dim)
-        .small(),
-    );
-    for &id in RECIPE_CONTROLS {
-        let Some(spec) = lightcraft_develop::controls::find(id) else { continue };
-        let v = d.recipe.get(id).copied().unwrap_or(spec.default);
-        if let Some(nv) = controls::number(ui, spec, v) {
-            note_recipe_value(&mut d.recipe, spec, nv);
+    for action in actions {
+        if app.current_library_id() != library {
+            break;
         }
-    }
-    field(ui, "Recipe", |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        controls::text(ui, "field:importRecipeName", "Recipe name", &mut d.recipe_name, "name for a saved preset", 160.0);
-        let can = !d.recipe.is_empty() && !d.recipe_name.trim().is_empty();
-        let b = ui.add_enabled_ui(can, |ui| button(ui, "importRecipeSave", "Save as Preset", false)).inner;
-        if b.clicked() {
-            let params = json!({"name": d.recipe_name.trim(), "recipe": recipe_items(&d.recipe)});
-            match app.run("preset.saveRecipe", params) {
-                Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Saved as a preset")),
-                Err(e) => app.toast_error(ui.ctx(), e),
+        match action {
+            Action::PickDestination | Action::PickBackup => {
+                if let Some(path) = app.services.pick_folder.as_mut().and_then(|pick| pick())
+                    && app.current_library_id() == library
+                {
+                    match action {
+                        Action::PickDestination => d.destination = path,
+                        _ => d.backup = path,
+                    }
+                }
+            }
+            Action::SaveRecipe => {
+                let command = intake::recipe_command(&app.session, SaveImportRecipe { library, name: &d.recipe_name, recipe: &d.recipe });
+                match command.and_then(|(id, params)| app.run(id, params)) {
+                    Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Saved as a preset")),
+                    Err(e) => app.toast_error(ui.ctx(), e),
+                }
             }
         }
-    });
+    }
+}
+#[cfg(test)]
+pub(super) use lightcraft_workspace_runtime::intake::{RECIPE_CONTROLS, recipe_items};
+#[cfg(test)]
+pub(super) fn note_recipe_value(recipe: &mut std::collections::BTreeMap<String, f64>, spec: &lightcraft_develop::controls::ControlSpec, value: f64) {
+    lightcraft_workspace_ui::import::note_recipe_value(recipe, spec.id, spec.default, value)
 }
 
 /// A cell's tooltip: path, size, format and capture time, after, for an unreadable file, the error
@@ -820,7 +554,7 @@ fn candidate_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDial
 }
 
 /// The folder template the Custom choice starts with (`2026/20260114/`).
-pub const DEFAULT_FOLDER_TEMPLATE: &str = "{date:%Y}/{date:%Y%m%d}";
+pub use lightcraft_workspace_ui::import::DEFAULT_FOLDER_TEMPLATE;
 
 /// Where the first selected photo would be copied to (destination, folders, name), for the
 /// dialog's example line; `None` without a photo or with an unusable folder template.
@@ -878,19 +612,6 @@ fn display_source(summary: &SourceSummary) -> String {
 }
 
 use lightcraft_workspace_runtime::intake::inspect_sources;
-
-/// A labelled row (fixed label column).
-fn field<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let t = Tokens::get(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(vec2(78.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_min_width(78.0);
-            ui.label(egui::RichText::new(crate::i18n::tr(label)).color(t.text_label));
-        });
-        add(ui)
-    })
-    .inner
-}
 
 #[cfg(test)]
 #[path = "recipe_controls_flow_tests.rs"]

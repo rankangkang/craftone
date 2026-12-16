@@ -16,9 +16,8 @@ use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos
 use lightcraft_catalog::PhotoId;
 use lightcraft_engine::print::compose;
 use lightcraft_engine::print::layout::{self, Snap, Style, Unit};
-use lightcraft_engine::print::template::{DEFAULT_FOLDER, PrintSettings};
+use lightcraft_engine::print::template::PrintSettings;
 use lightcraft_engine::print_color::{ManagedSpace, PrintColorSettings, PrintIntent, PrintMedia, PrintProfile, PrintSharpen};
-use lightcraft_workspace_api::printing::{Folder, TemplateAction};
 use lightcraft_workspace_runtime::printing;
 use serde_json::{Value, json};
 
@@ -65,7 +64,7 @@ pub struct PrintUi {
     pub folder_edit: Option<FolderEdit>,
     /// The folder whose Delete Folder waits for a confirmation.
     pub delete_folder: Option<String>,
-    /// Template Browser folders shown closed, by [`folder_key`].
+    /// Template Browser folders shown closed, by their case-insensitive key.
     pub closed_folders: Vec<String>,
     /// The template being dragged onto a folder.
     pub dragging_template: Option<String>,
@@ -73,26 +72,10 @@ pub struct PrintUi {
     pub new_cell: Option<(f64, f64)>,
 }
 
-/// New Folder… (`from: None`) or Rename Folder… of the folder `from`, with the name typed so far.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FolderEdit {
-    pub from: Option<String>,
-    pub name: String,
-}
+pub use lightcraft_workspace_ui::template_browser::FolderEdit;
 
 fn run(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Option<Value> {
     match app.run(id, params) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            app.toast(ctx, e);
-            None
-        }
-    }
-}
-
-fn template(app: &mut LightcraftApp, ctx: &egui::Context, action: TemplateAction<'_>) -> Option<Value> {
-    let library = app.print_templates().library;
-    match app.print_template(library, action) {
         Ok(v) => Some(v),
         Err(e) => {
             app.toast(ctx, e);
@@ -279,359 +262,105 @@ pub fn body(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) -> bool {
 }
 
 pub use lightcraft_workspace_ui::printing::SaveFolder;
-
-/// The folder a command names for `folder` (`None`: User Templates).
-fn folder_param(folder: Option<&str>) -> &str {
-    folder.unwrap_or(DEFAULT_FOLDER)
-}
-
-/// The key a folder's open or closed state is kept under: its name in ASCII lowercase, the case the
-/// engine ignores when it keeps folder names unique.
-fn folder_key(folder: &str) -> String {
-    folder.to_ascii_lowercase()
-}
-
-/// How the Template Browser names `folder`: User Templates in the interface's language, a folder
-/// of the user's as it was typed.
-fn folder_label(folder: Option<&str>) -> String {
-    folder.map_or_else(|| crate::i18n::tr("User Templates").to_string(), str::to_string)
-}
-
-/// The folder the Folder selector shows, where Save puts the template: the one picked, or until a
-/// folder is picked, the folder of the saved template with the typed name (any ASCII case).
-fn shown_save_folder(app: &mut LightcraftApp, pu: &PrintUi) -> Option<String> {
-    match &pu.save_folder {
-        SaveFolder::Named(name) => return Some(name.clone()),
-        SaveFolder::User => return None,
-        SaveFolder::Unpicked => {}
-    }
-    let name = pu.template_name.trim();
-    {
-        let view = app.print_templates();
-        view.rows
-            .iter()
-            .enumerate()
-            .find(|(_, rows)| rows.iter().any(|t| t.name.eq_ignore_ascii_case(name)))
-            .and_then(|(i, _)| view.folders[i].clone())
-    }
-}
-
-/// The print templates: save the settings as one into a folder, import, and the Template Browser:
-/// its folders (New Folder…, Rename Folder…, Delete Folder) and in each the saved templates to
-/// apply, export, delete, and drag onto another folder or move there from their menu.
-fn templates_section(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, pu: &mut PrintUi) -> bool {
-    let ctx = ui.ctx().clone();
-    heading(ui, t, "Templates");
-    // a folder deleted or renamed by a command is no longer the one Save uses
-    if let SaveFolder::Named(name) = &pu.save_folder
-        && !app.print_templates().folders.iter().any(|f| f.as_ref() == Some(name))
-    {
-        pu.save_folder = SaveFolder::Unpicked;
-    }
-    ui.horizontal(|ui| {
-        let name = crate::text_field::TextField::singleline("field:printTemplateName", &mut pu.template_name)
-            .hint(crate::i18n::tr("Template name"))
-            .width(140.0)
-            .show(ui);
-        // The field resets its draft on Escape; the same key also dismisses uncovered Print.
-        if name.cancelled() {
-            crate::dialogs::field_escape_closes(ui);
-        }
-        let folder = folder_param(shown_save_folder(app, pu).as_deref()).to_string();
-        let sent = pu.save_folder.sent().map(|f| f.map(str::to_string));
-        if text_button(ui, "printSaveTemplate", "Save", false).clicked() && !pu.template_name.trim().is_empty() {
-            let folder = match &sent {
-                None => Folder::Keep,
-                Some(None) => Folder::User,
-                Some(Some(n)) => Folder::Named(n),
-            };
-            template(app, &ctx, TemplateAction::Save { name: &pu.template_name, folder });
-        }
-        if app.services.pick_print_templates.is_some() && text_button(ui, "printTemplateImport", "Import…", false).clicked() {
-            let paths = app.services.pick_print_templates.as_mut().map(|pick| pick()).unwrap_or_default();
-            for path in paths {
-                if let Some(r) = template(app, &ctx, TemplateAction::Import { path: &path, folder: Some(&folder) }) {
-                    app.toast(&ctx, crate::i18n::tr_format!("Imported {name}", name = r["name"].as_str().unwrap_or_default()));
-                }
-            }
-        }
-    });
-    let view = app.print_templates();
-    let folders = &view.folders;
-    let shown = shown_save_folder(app, pu);
-    // (a framework dropdown opens a menu, and a menu opened twice in one pass is two open stages with the same id: the
-    // measuring and sizing passes draw this column too, so only the real pass opens it)
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(crate::i18n::tr("Folder")).color(t.text_label));
-        if !real {
-            // (the face only, painted whole: a label here would be squeezed and cut to "User Tem…")
-            let (rect, _) = ui.allocate_exact_size(vec2(160.0, 24.0), egui::Sense::hover());
-            ui.painter().text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, folder_label(shown.as_deref()), t.font(12.0), t.text);
-            return;
-        }
-        // A folder pick closes its popup before Save can receive the next click. Take the picked value only after
-        // the menu body has returned; measuring the menu does not commit a pick.
-        let picked: std::cell::Cell<Option<Option<String>>> = std::cell::Cell::new(None);
-        crate::widgets::dropdown_menu(ui, "combo:printSaveFolder", crate::i18n::tr("Folder"), &folder_label(shown.as_deref()), Some(160.0), |ui| {
-            for (j, f) in folders.iter().enumerate() {
-                let id = format!("item:printSaveFolder-{j}");
-                if crate::widgets::menu_row(ui, j, Some(&id), &folder_label(f.as_deref()), None, shown == *f, true) {
-                    picked.set(Some(f.clone()));
-                }
-            }
-        });
-        if let Some(folder) = picked.into_inner() {
-            pu.save_folder = folder.map_or(SaveFolder::User, SaveFolder::Named);
-        }
-        if text_button(ui, "printTemplateNewFolder", "New Folder…", false).clicked() {
-            pu.folder_edit = Some(FolderEdit::default());
-            pu.delete_folder = None;
-        }
-    });
-    folder_editor(app, ui, &ctx, pu);
-    folder_delete_confirmation(app, ui, t, &ctx, pu);
-    // Moving or deleting a template during the loop would change later rows' indices or draw a moved row twice.
-    let mut change = None;
-    for (j, _) in folders.iter().enumerate() {
-        folder_rows(app, ui, t, pu, j, folders, &mut change);
-    }
-    match change {
-        Some(TemplateChange::Move { name, folder }) => move_template(app, &ctx, &name, folder.as_deref()),
-        Some(TemplateChange::Delete { name }) => {
-            template(app, &ctx, TemplateAction::Delete(&name));
-        }
-        None => {}
-    }
-    template_drag_feedback(&ctx, t, pu);
-    // nothing in the Templates column closes the dialog
-    false
-}
-
-/// The New Folder… / Rename Folder… field under the Save row, while one is open: Return or its
-/// button runs the command, Esc or Cancel closes it. A refused name keeps it open, with the reason
-/// in a toast.
-fn folder_editor(app: &mut LightcraftApp, ui: &mut Ui, ctx: &egui::Context, pu: &mut PrintUi) {
-    let Some(mut edit) = pu.folder_edit.take() else { return };
-    let (mut confirm, mut cancel) = (false, false);
-    ui.horizontal(|ui| {
-        let r = crate::text_field::TextField::singleline("field:printFolderName", &mut edit.name)
-            .hint(crate::i18n::tr("Folder name"))
-            .width(140.0)
-            .select_on_focus(true)
-            .show(ui);
-        if super::frame::just_opened(ui, "printFolderName") {
-            r.response.request_focus();
-        }
-        match r.ending {
-            Some(crate::text_field::Ending::Return) => confirm = true,
-            Some(crate::text_field::Ending::Escape) => cancel = true,
-            _ => {}
-        }
-        confirm |= text_button(ui, "printFolderOk", if edit.from.is_some() { "Rename" } else { "Create" }, false).clicked();
-        cancel |= text_button(ui, "printFolderCancel", "Cancel", false).clicked();
-    });
-    if cancel {
-        return;
-    }
-    if confirm {
-        let action = match &edit.from {
-            None => TemplateAction::CreateFolder(&edit.name),
-            Some(from) => TemplateAction::RenameFolder { from, to: &edit.name },
-        };
-        if let Some(r) = template(app, ctx, action) {
-            let made = r["name"].as_str().map(str::to_string);
-            // a new folder is where the next Save goes; a renamed one keeps its place there and its closed state
-            if edit.from.is_none() || pu.save_folder == SaveFolder::Named(edit.from.clone().unwrap_or_default()) {
-                pu.save_folder = made.as_deref().map_or(SaveFolder::User, |n| SaveFolder::Named(n.to_string()));
-            }
-            if edit.from.is_none() {
-                // (a new folder is where the next Save goes)
-            }
-            if let (Some(from), Some(to)) = (&edit.from, &made) {
-                for c in &mut pu.closed_folders {
-                    if *c == folder_key(from) {
-                        *c = folder_key(to);
-                    }
-                }
-            }
-            return;
-        }
-    }
-    pu.folder_edit = Some(edit);
-}
-
-/// Delete Folder's question, while it is asked: the folder's templates move to User Templates.
-fn folder_delete_confirmation(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context, pu: &mut PrintUi) {
-    let Some(name) = pu.delete_folder.clone() else { return };
-    let question =
-        format!("{} {}", crate::i18n::tr_format!("Delete “{name}”?", name = name), crate::i18n::tr("Its templates move to User Templates."));
-    ui.label(egui::RichText::new(question).color(t.text_label));
-    ui.horizontal(|ui| {
-        if text_button(ui, "printFolderDeleteConfirm", "Delete Folder", false).clicked()
-            && template(app, ctx, TemplateAction::DeleteFolder(&name)).is_some()
-        {
-            pu.delete_folder = None;
-            pu.closed_folders.retain(|c| *c != folder_key(&name));
-        }
-        if text_button(ui, "printFolderDeleteCancel", "Cancel", false).clicked() {
-            pu.delete_folder = None;
-        }
-    });
-}
-
-/// Moves the template `name` to `folder` and says so; nothing when it is there already.
-fn move_template(app: &mut LightcraftApp, ctx: &egui::Context, name: &str, folder: Option<&str>) {
-    if let Some(r) = template(app, ctx, TemplateAction::Move { name, folder })
-        && r["moved"] == true
-    {
-        app.toast(ctx, crate::i18n::tr_format!("Moved {name} to {folder}", name = name, folder = folder_label(folder)));
-    }
-}
-
-enum TemplateChange {
-    Move { name: String, folder: Option<String> },
-    Delete { name: String },
-}
-
-/// One Template Browser folder: its row (a click opens or closes it, a template dropped on it moves
-/// there, its menu has New Folder… and, for the user's folders, Rename Folder… and Delete Folder),
-/// then, while it is open, its templates.
-fn folder_rows(
+fn browser_request(
     app: &mut LightcraftApp,
-    ui: &mut Ui,
-    t: &Tokens,
-    pu: &mut PrintUi,
-    j: usize,
-    folders: &[Option<String>],
-    change: &mut Option<TemplateChange>,
-) {
-    let folder = folders[j].as_deref();
+    ctx: &egui::Context,
+    request: &lightcraft_workspace_api::printing::TemplateRequest,
+    path: Option<&str>,
+) -> Option<lightcraft_workspace_api::printing::TemplateResult> {
+    match printing::browser_command(&app.session, request, path).and_then(|(id, params)| app.run(id, params)) {
+        Ok(result) => Some(printing::browser_result(&result)),
+        Err(e) => {
+            app.toast(ctx, e);
+            None
+        }
+    }
+}
+fn templates_section(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens, pu: &mut PrintUi) -> bool {
+    use lightcraft_workspace_api::printing::{TemplateIntent as I, TemplateRequest};
+    use lightcraft_workspace_ui::template_browser as view;
     let ctx = ui.ctx().clone();
-    let label = folder_label(folder);
-    let key = folder_key(folder_param(folder));
-    let open = !pu.closed_folders.contains(&key);
-    let view = app.print_templates();
-    let count = view.rows.get(j).map_or(0, Vec::len);
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-    crate::widgets::announce_disclosure(&resp, true, open, &label);
-    register(ui, format!("printTemplateFolder-{j}"), r);
-    let pointer = ui.input(|i| i.pointer.latest_pos());
-    let under_drag = pu.dragging_template.is_some() && crate::docking::drop_target(ui, r, pointer);
-    if under_drag {
-        ui.painter().rect_stroke(r.shrink(1.0), 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(r, 4.0, t.hover.gamma_multiply(0.6));
-    }
-    crate::icons::paint(
-        ui.painter(),
-        Rect::from_center_size(pos2(r.left() + 8.0, r.center().y), vec2(14.0, 14.0)),
-        if open { crate::icons::Icon::ChevronDown } else { crate::icons::Icon::ChevronRight },
-        t.text_label,
-    );
-    ui.painter().text(pos2(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, &label, t.semibold(12.0), t.text);
-    ui.painter().text(pos2(r.right() - 4.0, r.center().y), Align2::RIGHT_CENTER, count.to_string(), t.font(11.0), t.text_dim);
-    if resp.clicked() {
-        if open {
-            pu.closed_folders.push(key);
-        } else {
-            pu.closed_folders.retain(|c| *c != key);
-        }
-    }
-    if !measuring(ui)
-        && under_drag
-        && ui.input(|i| i.pointer.primary_released())
-        && let Some(name) = pu.dragging_template.take()
-    {
-        *change = Some(TemplateChange::Move { name, folder: folder.map(str::to_owned) });
-    }
-    crate::panels::detail::host::context_menu(ui, &resp, &label, |ui| {
-        use crate::widgets::menu_row;
-        let new = format!("item:printFolderNew-{j}");
-        if menu_row(ui, "new", Some(&new), crate::i18n::tr("New Folder…"), None, false, true) {
-            pu.folder_edit = Some(FolderEdit::default());
-            pu.delete_folder = None;
-        }
-        if let Some(f) = folder {
-            let rename = format!("item:printFolderRename-{j}");
-            if menu_row(ui, "rename", Some(&rename), crate::i18n::tr("Rename Folder…"), None, false, true) {
-                pu.folder_edit = Some(FolderEdit { from: Some(f.to_string()), name: f.to_string() });
-                pu.delete_folder = None;
+    let templates = app.print_templates();
+    let labels = super::import::tags::labels(&ctx);
+    let floating = crate::docking::floating_rects(&ctx);
+    let info = view::Info {
+        can_import: app.services.pick_print_templates.is_some(),
+        can_export: app.services.save_print_template.is_some(),
+        floating: &floating,
+        field_edges: crate::text_field::options(&ctx).edges,
+    };
+    let mut state = view::State {
+        template_name: std::mem::take(&mut pu.template_name),
+        save_folder: std::mem::take(&mut pu.save_folder),
+        folder_edit: std::mem::take(&mut pu.folder_edit),
+        delete_folder: std::mem::take(&mut pu.delete_folder),
+        closed_folders: std::mem::take(&mut pu.closed_folders),
+        dragging_template: std::mem::take(&mut pu.dragging_template),
+    };
+    let actions = view::show(ui, t, &mut state, &templates, &info, &labels);
+    if !measuring(ui) {
+        for action in actions {
+            if app.current_library_id() != templates.library {
+                break;
             }
-            let delete = format!("item:printFolderDelete-{j}");
-            if menu_row(ui, "delete", Some(&delete), crate::i18n::tr("Delete Folder"), None, false, true) {
-                pu.delete_folder = Some(f.to_string());
-                pu.folder_edit = None;
-            }
-        }
-    });
-    if !open {
-        return;
-    }
-    let Some(rows) = view.rows.get(j) else { return };
-    for item in rows {
-        let (i, name) = (item.index, item.name.as_str());
-        ui.horizontal(|ui| {
-            ui.add_space(20.0);
-            let resp = ui.add(egui::Label::new(egui::RichText::new(name).color(t.text_label)).sense(Sense::click_and_drag()));
-            register(ui, format!("printTemplate-{i}"), resp.rect);
-            if resp.drag_started() {
-                pu.dragging_template = Some(name.to_string());
-            }
-            crate::panels::detail::host::context_menu(ui, &resp, name, |ui| {
-                let header = ui.label(crate::i18n::tr("Move to Folder"));
-                if !measuring(ui) {
-                    register(ui, format!("item:printTemplateMoveMenu-{i}"), header.rect);
-                }
-                for (k, f) in folders.iter().enumerate().filter(|(_, f)| f.as_deref() != folder) {
-                    let item = format!("item:printTemplateMove-{i}-{k}");
-                    if crate::widgets::menu_row(ui, k, Some(&item), &folder_label(f.as_deref()), None, false, true) {
-                        *change = Some(TemplateChange::Move { name: name.to_owned(), folder: f.clone() });
+            let request = TemplateRequest { library: templates.library, action };
+            match &request.action {
+                I::Import { .. } => {
+                    let paths = app.services.pick_print_templates.as_mut().map(|pick| pick()).unwrap_or_default();
+                    for path in paths {
+                        if let Some(r) = browser_request(app, &ctx, &request, Some(&path)) {
+                            app.toast(&ctx, crate::i18n::tr_format!("Imported {name}", name = r.name.as_deref().unwrap_or_default()));
+                        }
                     }
                 }
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if text_button(ui, &format!("printTemplateDelete-{i}"), "Delete", false).clicked() {
-                    *change = Some(TemplateChange::Delete { name: name.to_owned() });
-                }
-                if app.services.save_print_template.is_some() && text_button(ui, &format!("printTemplateExport-{i}"), "Export…", false).clicked() {
+                I::Export { name } => {
                     let file = printing::template_file(name);
                     if let Some(path) = app.services.save_print_template.as_mut().and_then(|save| save(&file))
-                        && let Some(r) = template(app, &ctx, TemplateAction::Export { name, path: &path })
+                        && let Some(r) = browser_request(app, &ctx, &request, Some(&path))
                     {
-                        app.toast(&ctx, crate::i18n::tr_format!("Exported to {path}", path = r["path"].as_str().unwrap_or_default()));
+                        app.toast(&ctx, crate::i18n::tr_format!("Exported to {path}", path = r.path.as_deref().unwrap_or_default()));
                     }
                 }
-                if text_button(ui, &format!("printTemplateApply-{i}"), "Apply", false).clicked() {
-                    template(app, &ctx, TemplateAction::Apply(name));
+                I::Move { name, folder } => {
+                    if let Some(r) = browser_request(app, &ctx, &request, None)
+                        && r.moved
+                    {
+                        let label = folder.as_deref().unwrap_or_else(|| crate::i18n::tr("User Templates"));
+                        app.toast(&ctx, crate::i18n::tr_format!("Moved {name} to {folder}", name = name, folder = label));
+                    }
+                }
+                I::CreateFolder(_) | I::RenameFolder { .. } => {
+                    if let Some(r) = browser_request(app, &ctx, &request, None) {
+                        let from = match &request.action {
+                            I::RenameFolder { from, .. } => Some(from.as_str()),
+                            _ => None,
+                        };
+                        view::folder_saved(&mut state, from, r.name.as_deref());
+                    }
+                }
+                I::DeleteFolder(name) => {
+                    if browser_request(app, &ctx, &request, None).is_some() {
+                        view::folder_deleted(&mut state, name)
+                    }
+                }
+                I::Apply(_) => {
+                    browser_request(app, &ctx, &request, None);
                     pu.page = 0;
                     pu.selected = None;
                 }
-            });
-        });
+                _ => {
+                    browser_request(app, &ctx, &request, None);
+                }
+            }
+        }
     }
-}
-
-/// A template being dragged: its name follows the pointer, and the drag ends with the button's
-/// release (after the folder rows, which take the drop) or with Esc.
-fn template_drag_feedback(ctx: &egui::Context, t: &Tokens, pu: &mut PrintUi) {
-    let Some(name) = pu.dragging_template.clone() else { return };
-    let (released, down, at, esc) =
-        ctx.input(|i| (i.pointer.any_released(), i.pointer.any_down(), i.pointer.latest_pos(), i.key_pressed(egui::Key::Escape)));
-    if released || !down || esc {
-        pu.dragging_template = None;
-        return;
-    }
-    let Some(at) = at else { return };
-    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-    egui::Area::new(egui::Id::unique("drag-print-template")).order(egui::Order::Tooltip).interactable(false).fixed_pos(at + vec2(14.0, 10.0)).show(
-        ctx,
-        |ui| {
-            egui::Frame::NONE.fill(t.accent).corner_radius(10.0).inner_margin(egui::Margin::symmetric(9, 3)).show(ui, |ui| {
-                ui.label(egui::RichText::new(name).color(Color32::WHITE).font(t.semibold(12.0)));
-            });
-        },
-    );
+    pu.template_name = state.template_name;
+    pu.save_folder = state.save_folder;
+    pu.folder_edit = state.folder_edit;
+    pu.delete_folder = state.delete_folder;
+    pu.closed_folders = state.closed_folders;
+    pu.dragging_template = state.dragging_template;
+    false
 }
 
 /// The image settings: zoom, rotation, border and stroke.

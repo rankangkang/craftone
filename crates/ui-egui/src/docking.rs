@@ -528,6 +528,11 @@ pub(crate) fn drop_target(ui: &egui::Ui, rect: egui::Rect, pointer: Option<egui:
     })
 }
 
+pub(crate) fn floating_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
+    let Some(Some(rendered)) = ctx.data(|data| data.get_temp::<Option<Arc<Workspace>>>(rendered_key())) else { return Vec::new() };
+    rendered.layout().floating.iter().map(|window| window.rect).collect()
+}
+
 /// Whether a floating dock window the last pass drew lies under `pos`. The framework's floating windows are not egui
 /// areas, so egui's layer test (the title bar's empty area asks it) does not see them.
 pub(crate) fn floating_window_at(ctx: &egui::Context, pos: egui::Pos2) -> bool {

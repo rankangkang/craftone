@@ -27,7 +27,7 @@ mod controls;
 mod scan;
 #[cfg(test)]
 mod sdk_tests;
-mod tags;
+pub(super) mod tags;
 mod task;
 
 #[cfg(test)]
