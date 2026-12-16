@@ -49,7 +49,10 @@ pub fn bindable() -> &'static [Bindable] {
 }
 
 pub fn find_bindable(id: &str) -> Option<&'static Bindable> {
-    bindable().iter().find(|b| b.id == id)
+    // Menus and window-key ownership resolve saved commands repeatedly each frame.
+    // The registry is immutable; index it once without caching the mutable keymap.
+    static BY_ID: OnceLock<std::collections::HashMap<&'static str, &'static Bindable>> = OnceLock::new();
+    BY_ID.get_or_init(|| bindable().iter().map(|b| (b.id, b)).collect()).get(id).copied()
 }
 
 /// The shortcut `id` has now: the user's choice (`""` = none), else the declared one. An entry
