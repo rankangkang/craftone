@@ -95,3 +95,33 @@ fn saved_location_operations_share_membership_and_refuse_reused_ids() {
     let mut other = Session::with_demo();
     assert!(locations::operation(&mut other, &request).is_err());
 }
+
+#[test]
+fn opening_another_real_library_keeps_the_print_layout_but_not_its_photo_bindings() {
+    use lightcraft_engine::{catalog::MemStore, library::LibraryStores};
+    let mut s = Session::new();
+    let memory =
+        |name: &str| LibraryStores { dir: name.into(), catalog: Box::new(MemStore::new()), files: Box::new(MemStore::new()), on_disk: false };
+    s.open_library_in(memory("print-first"), true).unwrap();
+    let mut cache = print::Cache::default();
+    let key = print::view(&s, &mut cache, 0).key;
+    submit(&mut s, &mut cache, key, p::Operation::Change(p::Change::Style(p::Style::CustomPackage)));
+    let key = print::view(&s, &mut cache, 0).key;
+    let id = submit(&mut s, &mut cache, key, p::Operation::AddCell { width: 3., height: 2. }).cell.unwrap();
+    let photo = s.visible_shared().1[1];
+    submit(&mut s, &mut cache, key, p::Operation::Photo { id, photo: Some(PhotoRef { library: key.library, id: photo.0 }) });
+    let before = s.print.clone();
+    assert!(before.layout.cells.iter().any(|cell| cell.photo == Some(photo.0)));
+    let old_query = p::ImageQuery { key, photo: Some(PhotoRef { library: key.library, id: photo.0 }), size: [200., 100.] };
+    s.open_library_in(memory("print-second"), true).unwrap();
+    assert!(s.catalog.photo(photo).is_some(), "the new library really reuses the old numeric ID");
+    assert_ne!(s.library_generation(), key.library);
+    assert!(s.print.layout.cells.iter().all(|cell| cell.photo.is_none()), "old assignments must not silently target a new photo");
+    let mut expected = before;
+    for cell in &mut expected.layout.cells {
+        cell.photo = None;
+    }
+    assert_eq!(s.print, expected, "page layout and print preferences are retained");
+    assert!(print::image(&s, &mut cache, &old_query).is_none());
+    assert!(print::command(&s, &mut cache, &p::Request { key, operation: p::Operation::Photo { id, photo: None } }).is_err());
+}

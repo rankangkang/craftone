@@ -880,6 +880,12 @@ impl Session {
         }
     }
 
+    fn forget_print_photos(&mut self) {
+        for cell in &mut self.print.layout.cells {
+            cell.photo = None;
+        }
+    }
+
     /// Open `stores`; the new library takes `lock` once nothing can fail any more. `folder` is the
     /// folder they write to, when they write to one: the thumbnail cache asks it too.
     fn open_stores(&mut self, stores: LibraryStores, seed_demo: bool, lock: &mut Option<LibraryLock>, folder: Option<OpenedFolder>) -> Result<()> {
@@ -951,6 +957,9 @@ impl Session {
         self.interaction = None;
         self.pending_log.clear();
         self.selection = Selection::default();
+        // Cell assignments are catalog-local too. Keep the layout and print preferences,
+        // but never reinterpret an old photo number against the newly opened catalog.
+        self.forget_print_photos();
         self.source = LibrarySource::All;
         self.library_folder = None;
         if report.created && seed_demo {
