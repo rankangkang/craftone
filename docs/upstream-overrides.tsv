@@ -42,6 +42,7 @@ M	product	apps/lightcraft-web/Cargo.toml
 M	web	apps/lightcraft-web/index.html
 M	product	apps/lightcraft-web/src/backup.rs
 M	web	apps/lightcraft-web/src/bench.rs
+M	test	apps/lightcraft-web/src/drop_gate.rs
 M	product	apps/lightcraft-web/src/safety.rs
 M	product	apps/lightcraft-web/src/store.rs
 M	web	apps/lightcraft-web/src/web.rs
@@ -346,9 +347,12 @@ M	panel	crates/ui-egui/src/panels/filterbar.rs
 M	panel	crates/ui-egui/src/panels/grid.rs
 M	panel	crates/ui-egui/src/panels/histogram.rs
 M	panel	crates/ui-egui/src/panels/left.rs
+M	panel	crates/ui-egui/src/panels/left/folders.rs
+M	panel	crates/ui-egui/src/panels/left/local.rs
 M	panel	crates/ui-egui/src/panels/library_problem.rs
 M	panel	crates/ui-egui/src/panels/map.rs
 M	panel	crates/ui-egui/src/panels/map/locations.rs
+M	panel	crates/ui-egui/src/panels/map/tiles.rs
 M	panel	crates/ui-egui/src/panels/map/tracks.rs
 M	test	crates/ui-egui/src/panels/mask_brush_settings_flow_tests.rs
 M	panel	crates/ui-egui/src/panels/mask_effects.rs
@@ -367,6 +371,7 @@ M	panel	crates/ui-egui/src/panels/right/history.rs
 M	test	crates/ui-egui/src/panels/right/history_sdk_action_tests.rs
 M	panel	crates/ui-egui/src/panels/right/info.rs
 M	test	crates/ui-egui/src/panels/right/info_draft_tests.rs
+M	panel	crates/ui-egui/src/panels/right/keywords.rs
 M	test	crates/ui-egui/src/panels/right/remove_controls_flow_tests.rs
 M	test	crates/ui-egui/src/panels/save_effect_flow_tests.rs
 M	panel	crates/ui-egui/src/panels/second.rs
@@ -389,6 +394,9 @@ M	test	crates/ui-egui/src/tests/activity.rs
 M	test	crates/ui-egui/src/tests/compare.rs
 M	test	crates/ui-egui/src/tests/copy_paste_dialogs.rs
 M	test	crates/ui-egui/src/tests/curve.rs
+M	test	crates/ui-egui/src/tests/dialog_copy.rs
+M	test	crates/ui-egui/src/tests/dialog_settings_keyboard_guards.rs
+M	test	crates/ui-egui/src/tests/dialog_tab.rs
 M	test	crates/ui-egui/src/tests/drop_import.rs
 M	test	crates/ui-egui/src/tests/import_thumbnails.rs
 M	test	crates/ui-egui/src/tests/keymap.rs
@@ -399,6 +407,7 @@ M	test	crates/ui-egui/src/tests/merge_preview.rs
 M	test	crates/ui-egui/src/tests/progress.rs
 M	test	crates/ui-egui/src/tests/quit_unsaved.rs
 M	test	crates/ui-egui/src/tests/switch_library.rs
+M	test	crates/ui-egui/src/tests/text_prompt.rs
 M	test	crates/ui-egui/src/tests/welcome.rs
 M	panel	crates/ui-egui/src/theme.rs
 M	bridge	crates/ui-egui/src/thumb.rs
