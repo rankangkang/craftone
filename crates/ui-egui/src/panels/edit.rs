@@ -8,7 +8,6 @@ use egui::epaint::{Mesh, Vertex};
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{ControlSpec, DevelopSettings, Section, Track, WbMode, controls};
-use lightcraft_pipeline::{PARAM_AMOUNTS, ParametricGraph};
 use lightcraft_raster::Histogram;
 use lightcraft_workspace_api::edit::Adjustment;
 use lightcraft_workspace_ui::develop;
@@ -638,7 +637,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 
 pub(crate) fn editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings, key: &str) {
     match key {
-        "curve" => curve_editor(app, ui, id, d),
+        "curve" => curve_editor(app, ui, id),
         "mixer" => mixer(app, ui, d),
         "grading" => grading(app, ui, d, id),
         _ => {}
@@ -690,7 +689,7 @@ pub(super) fn mask_light(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcr
         app.ui.toggle_flyout("maskCurve");
     }
     if open {
-        curve::mask_curve(app, ui, m);
+        curve::mask_curve(app, ui, m.id);
     }
     if let Some(d) = app.session.active().and_then(|id| app.session.develop_of(id)) {
         zone_panel(app, ui, &d, Some(m));

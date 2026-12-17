@@ -673,6 +673,7 @@ pub struct Caches {
     timeline: lightcraft_workspace_runtime::saved::Cache,
     profile_browser: lightcraft_workspace_runtime::saved::ProfileCache,
     basic: lightcraft_workspace_runtime::edit::BasicCache,
+    curve: lightcraft_workspace_runtime::curve::Cache,
     export_rows: workspace::ExportRows,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,
     /// The Bursts panel's bursts, by the view's generation.

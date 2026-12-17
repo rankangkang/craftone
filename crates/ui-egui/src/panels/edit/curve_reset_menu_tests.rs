@@ -55,9 +55,8 @@ impl CurveResetFrames {
         let _ = take_registries(&self.ctx);
         self.time += 0.02;
         let raw = crate::headless::HeadlessView::raw_input(Vec2::new(900.0, 1400.0), 1.0, self.time, events);
-        let settings = self.settings();
         let photo = self.app.session.active().unwrap();
-        let mut output = self.ctx.run_ui(raw, |ui| curve_editor(&mut self.app, ui, photo, &settings));
+        let mut output = self.ctx.run_ui(raw, |ui| curve_editor(&mut self.app, ui, photo));
         output.textures_delta.clear();
         if let Some(update) = output.platform_output.accesskit_update {
             for (_, node) in update.nodes {

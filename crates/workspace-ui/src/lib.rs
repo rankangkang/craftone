@@ -235,3 +235,5 @@ pub mod basic;
 pub mod icon_button;
 
 pub mod sections;
+
+pub mod curve;

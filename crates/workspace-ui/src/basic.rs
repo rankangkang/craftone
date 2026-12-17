@@ -48,48 +48,47 @@ pub fn group(ui: &mut egui::Ui, model: &Basic, kind: BasicSection, scope: Scope,
         {
             subtitle(ui, text.text(title));
         }
-        let t = Tokens::get(ui.ctx());
-        let palette = crate::theme::palette(ui, &t);
-        let stops = number::track_stops(&s.ramp);
-        let style = parameter::Style { palette: &palette, height: t.slider_row_h, plain: t.track, stops: stops.as_deref() };
-        let caption = text.text(s.label);
-        let value_name = text.format("{name} value", &[("name", caption.into())]);
-        let r = parameter::row(
-            ui,
-            &style,
-            ui.scope_id().with((s.parameter.id, scope.epoch, scope.salt)),
-            s.parameter,
-            parameter::Labels {
-                caption,
-                spoken: caption,
-                shown: &s.shown,
-                reset: &text.format("{name} — double-click to reset it", &[("name", caption.into())]),
-                reset_name: &text.format("Reset {name}", &[("name", caption.into())]),
-                value_name: &value_name,
-                value_hint: text.text("Click to type a value, drag to change it"),
-            },
-        );
-        if !crate::form::measuring(ui) {
-            let p = r.parts();
-            for (prefix, rect, resp) in
-                [("sliderLabel", p.label, &r.label), ("slider", p.track, &r.track), ("sliderValue", p.value, &r.value_response)]
-            {
-                crate::registry::register_response(format!("{prefix}:{}", s.parameter.id), rect, resp);
-            }
-        }
-        let range_hint = text.format(
-            "Enter a number from {min} to {max}. Esc cancels.",
-            &[("min", s.parameter.min.to_string()), ("max", s.parameter.max.to_string())],
-        );
-        let words = number::Text { value_name: &value_name, range_hint: &range_hint };
-        let entry = number::edit(ui, &r, &s.shown, &words, options);
-        if entry.invalid {
-            number::error(ui, &r, &s.shown, &words);
-        }
-        shown.rows.push(Placed { index: i, row: r, entry, stops });
+        shown.rows.push(scalar(ui, s, i, scope, text, options));
     }
     ui.add_space(8.);
     shown
+}
+pub fn scalar(ui: &mut egui::Ui, s: &Scalar, i: usize, scope: Scope, text: &Labels, options: crate::text_field::Options<'_>) -> Placed {
+    let t = Tokens::get(ui.ctx());
+    let palette = crate::theme::palette(ui, &t);
+    let stops = number::track_stops(&s.ramp);
+    let style = parameter::Style { palette: &palette, height: t.slider_row_h, plain: t.track, stops: stops.as_deref() };
+    let caption = text.text(s.label);
+    let value_name = text.format("{name} value", &[("name", caption.into())]);
+    let r = parameter::row(
+        ui,
+        &style,
+        ui.scope_id().with((s.parameter.id, scope.epoch, scope.salt)),
+        s.parameter,
+        parameter::Labels {
+            caption,
+            spoken: caption,
+            shown: &s.shown,
+            reset: &text.format("{name} — double-click to reset it", &[("name", caption.into())]),
+            reset_name: &text.format("Reset {name}", &[("name", caption.into())]),
+            value_name: &value_name,
+            value_hint: text.text("Click to type a value, drag to change it"),
+        },
+    );
+    if !crate::form::measuring(ui) {
+        let p = r.parts();
+        for (prefix, rect, resp) in [("sliderLabel", p.label, &r.label), ("slider", p.track, &r.track), ("sliderValue", p.value, &r.value_response)] {
+            crate::registry::register_response(format!("{prefix}:{}", s.parameter.id), rect, resp);
+        }
+    }
+    let range_hint = text
+        .format("Enter a number from {min} to {max}. Esc cancels.", &[("min", s.parameter.min.to_string()), ("max", s.parameter.max.to_string())]);
+    let words = number::Text { value_name: &value_name, range_hint: &range_hint };
+    let entry = number::edit(ui, &r, &s.shown, &words, options);
+    if entry.invalid {
+        number::error(ui, &r, &s.shown, &words);
+    }
+    Placed { index: i, row: r, entry, stops }
 }
 pub fn paint(ui: &egui::Ui, p: &Placed, s: &Scalar, parameter: lightcraft_workspace_api::edit::Parameter, shown: &str, text: &Labels) {
     let t = Tokens::get(ui.ctx());
