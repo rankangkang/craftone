@@ -13,6 +13,8 @@
 //! The stage runs after the tone map and Process V4's calibrated Contrast and Blacks, before the colour stage. It
 //! replaces the curves of V17 and earlier on encoded output values; the tone map leaves Whites to it.
 
+/// Exact point-curve evaluation alongside the process-aware parametric graph.
+pub use lightcraft_color::spline::MonotoneCurve as PointGraph;
 use lightcraft_color::spline::{Lut1, MonotoneCurve};
 use lightcraft_color::transfer::{linear_to_srgb, srgb_to_linear};
 use lightcraft_develop::{DevelopSettings, Process, ToneCurve};

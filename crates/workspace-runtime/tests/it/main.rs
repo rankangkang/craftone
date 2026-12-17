@@ -318,3 +318,5 @@ mod print_map;
 mod map_view;
 
 mod basic;
+
+mod curve;

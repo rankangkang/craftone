@@ -108,3 +108,5 @@ pub mod tracks;
 pub mod map_view;
 
 pub mod tiles;
+
+pub mod curve;

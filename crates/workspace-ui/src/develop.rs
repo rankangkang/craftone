@@ -126,16 +126,7 @@ pub fn guides(ui: &egui::Ui, t: &Palette, wheel: Wheel, label: &str) {
     ui.painter().text(pos2(c.x, c.y + rad + 12.0), Align2::CENTER_CENTER, label, t.font(12.0), t.text_label);
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Point {
-    pub x: f64,
-    pub y: f64,
-}
-impl Point {
-    pub fn new(x: f64, y: f64) -> Self {
-        Self { x, y }
-    }
-}
+pub use lightcraft_workspace_api::curve::Point;
 /// The closest two points of a point curve may be in x (a fraction of the graph's width). A drag
 /// stops there, and no point is added closer than that to one already on the graph: the curve would
 /// fall off a cliff between the two.

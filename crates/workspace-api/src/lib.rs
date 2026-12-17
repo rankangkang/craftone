@@ -102,3 +102,5 @@ pub struct Search<'a> {
     pub library: u64,
     pub text: &'a str,
 }
+
+pub mod curve;
