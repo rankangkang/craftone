@@ -281,6 +281,11 @@ impl Session {
         self.denoise.models_dir = dir;
         self.denoise.touch();
     }
+
+    /// The folder AI denoise keeps its models in, when the host provided one.
+    pub fn denoise_models_dir(&self) -> Option<&std::path::Path> {
+        self.denoise.models_dir.as_deref()
+    }
 }
 
 #[cfg(test)]

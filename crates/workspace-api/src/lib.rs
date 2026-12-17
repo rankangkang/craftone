@@ -104,3 +104,5 @@ pub struct Search<'a> {
 }
 
 pub mod curve;
+
+pub mod denoise;

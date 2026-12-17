@@ -1,4 +1,5 @@
 //! Real engine jobs with procedural inputs and temporary libraries only.
+mod denoise;
 mod files;
 mod surfaces;
 use lightcraft_engine::Session;
