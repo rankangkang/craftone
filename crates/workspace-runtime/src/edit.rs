@@ -32,6 +32,31 @@ pub fn resolve(spec: &ControlSpec, value: f64, motion: Motion) -> f64 {
     spec.clamp((raw / step).round() * step)
 }
 
+/// Resolve a linear presentation-only parameter (brush preferences and other UI-owned values).
+pub fn resolve_display(parameter: Parameter, motion: Motion) -> f64 {
+    let step = parameter.step.max(1e-9);
+    let unit = ((parameter.max - parameter.min) / 200.0 / step).round().max(1.0) * step;
+    let raw = match motion {
+        Motion::Reset => parameter.default,
+        Motion::Position(position) => parameter.min + position.clamp(0.0, 1.0) * (parameter.max - parameter.min),
+        Motion::Nudge(n) => parameter.value + n * unit,
+        Motion::Typed(value) => value,
+    };
+    spec_clamp((raw / step).round() * step, parameter.min, parameter.max)
+}
+
+/// A display parameter after live input, with its linear position kept in step.
+pub fn shown_parameter(mut parameter: Parameter, value: f64) -> Parameter {
+    parameter.value = spec_clamp(value, parameter.min, parameter.max);
+    let span = (parameter.max - parameter.min).max(1e-12);
+    parameter.position = ((parameter.value - parameter.min) / span).clamp(0.0, 1.0);
+    parameter
+}
+
+fn spec_clamp(value: f64, min: f64, max: f64) -> f64 {
+    if value.is_finite() { value.clamp(min, max) } else { min }
+}
+
 pub fn target(s: &Session, object: Object) -> Option<Target> {
     let photo = crate::photos::key(s, s.active()?);
     Some(Target { photo, object })

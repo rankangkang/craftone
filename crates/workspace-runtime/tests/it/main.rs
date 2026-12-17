@@ -320,4 +320,7 @@ mod map_view;
 
 mod basic;
 
+mod aidefringe;
 mod curve;
+mod lens_blur;
+mod optics;

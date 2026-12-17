@@ -112,3 +112,9 @@ pub mod tiles;
 pub mod curve;
 
 pub mod denoise;
+
+pub mod optics;
+
+pub mod aidefringe;
+
+pub mod lens_blur;
