@@ -372,7 +372,7 @@ pub fn detail_status(ui: &mut Ui, detail: &Detail, status: &DetailStatus, text: 
     match &status.state {
         PhotoState::NotApplicable | PhotoState::Ready => {}
         PhotoState::Idle if amount > 0.0 && status.auto => {
-            out.expedite_pump = true;
+            out.expedite_pump = !measuring(ui);
             egui::Frame::NONE.inner_margin(pad).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     progress::spinner(ui, 12.0);
@@ -436,7 +436,7 @@ pub fn hot_pixels(ui: &mut Ui, detail: &Detail, text: &Labels) -> Option<bool> {
         .inner_margin(Margin { left: 24, right: 22, top: 4, bottom: 0 })
         .show(ui, |ui| {
             let shown = Checkbox::new(Bind::given(current))
-                .id_salt(("settings-check", "detail.nrOutliers"))
+                .id_salt(("settings-check", "detail.nrOutliers", detail.photo))
                 .label(text.text("Remove Hot Pixels").to_owned())
                 .show(ui);
             if measuring(ui) {
@@ -827,6 +827,11 @@ fn model_row(ui: &mut Ui, model: &Model, download: Option<&Download>, can_run: b
 
 /// Settings ▸ AI Denoise. Returns one scoped request when the user activates a control.
 pub fn settings_page(ui: &mut Ui, settings: &Settings, text: &Labels, options: SettingsOptions<'_>) -> Option<SettingsRequest> {
+    // A replacement library or model folder starts a new widget identity, cancelling pending presses.
+    ui.push_id(settings.scope, |ui| settings_page_body(ui, settings, text, options)).inner
+}
+
+fn settings_page_body(ui: &mut Ui, settings: &Settings, text: &Labels, options: SettingsOptions<'_>) -> Option<SettingsRequest> {
     heading(ui, "AI Denoise", text);
     if settings.dir.is_none() {
         hint(ui, text.text("This build has nowhere to keep your own denoise models, so it cannot use one. (The desktop app has.)"));

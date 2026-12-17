@@ -15,6 +15,13 @@ use lightcraft_workspace_api::{
 };
 use lightcraft_workspace_ui::{denoise, labels::Labels, registry};
 
+fn pointer<S>(h: &Harness<'_, S>, at: egui::Pos2, pressed: bool) {
+    if pressed {
+        h.event(Event::PointerMoved(at));
+    }
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+}
+
 fn photo() -> PhotoRef {
     PhotoRef { library: 11, id: 42 }
 }
@@ -219,6 +226,81 @@ fn detail_status_hands_pending_work_back_as_one_request_and_exposes_progress() {
 }
 
 #[test]
+fn speculative_detail_status_passes_do_not_request_a_pump() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Pass {
+        Real,
+        Measure,
+        Sizing,
+    }
+    struct State {
+        detail: Detail,
+        status: DetailStatus,
+        pass: Pass,
+        expedite: usize,
+    }
+    let mut detail = detail(true);
+    detail.enabled = true;
+    let mut h = Harness::builder().with_context_setup(setup).with_size(vec2(420., 180.)).build_ui_state(
+        |ui, s: &mut State| {
+            let ctx = ui.ctx().clone();
+            let out = match s.pass {
+                Pass::Real => denoise::detail_status(ui, &s.detail, &s.status, &Labels::default()),
+                Pass::Measure => craft::ui::runtime::measure::run(&ctx, || denoise::detail_status(ui, &s.detail, &s.status, &Labels::default())),
+                Pass::Sizing => {
+                    let mut child = ui.new_child(egui::UiBuilder::new().sizing_pass().max_rect(ui.max_rect()));
+                    denoise::detail_status(&mut child, &s.detail, &s.status, &Labels::default())
+                }
+            };
+            s.expedite += usize::from(out.expedite_pump);
+        },
+        State { detail, status: DetailStatus { state: PhotoState::Idle, auto: true }, pass: Pass::Real, expedite: 0 },
+    );
+    h.run_steps(2);
+    assert!(h.state().expedite > 0);
+    for pass in [Pass::Measure, Pass::Sizing] {
+        h.state_mut().pass = pass;
+        h.state_mut().expedite = 0;
+        h.run_steps(2);
+        assert_eq!(h.state().expedite, 0, "speculative passes must not ask the host to expedite the pump");
+    }
+}
+
+#[test]
+fn a_held_hot_pixel_checkbox_does_not_carry_over_to_another_photo() {
+    struct State {
+        detail: Detail,
+        events: Vec<(PhotoRef, bool)>,
+        rect: Option<Rect>,
+    }
+    let mut h = Harness::builder().with_context_setup(setup).with_size(vec2(420., 160.)).build_ui_state(
+        |ui, s: &mut State| {
+            let _ = registry::take_registries(ui.ctx());
+            if let Some(on) = denoise::hot_pixels(ui, &s.detail, &Labels::default()) {
+                s.events.push((s.detail.photo, on));
+            }
+            s.rect = registry::take_registries(ui.ctx()).0.into_iter().find(|(id, _)| id == "check:detail.nrOutliers").map(|(_, rect)| rect);
+        },
+        State { detail: detail(true), events: Vec::new(), rect: None },
+    );
+    h.run_steps(3);
+    let at = h.state().rect.expect("hot-pixel checkbox registered").center();
+    pointer(&h, at, true);
+    h.run_steps(3);
+    assert!(h.state().events.is_empty());
+    h.state_mut().detail.photo = PhotoRef { library: 11, id: 43 };
+    h.run_steps(2);
+    pointer(&h, at, false);
+    h.run_steps(3);
+    assert!(h.state().events.is_empty(), "a held release from the previous photo must not edit the new one");
+    pointer(&h, at, true);
+    h.run_steps(3);
+    pointer(&h, at, false);
+    h.run_steps(3);
+    assert_eq!(h.state().events, [(PhotoRef { library: 11, id: 43 }, true)]);
+}
+
+#[test]
 fn unavailable_methods_stay_explicit_and_an_installed_replacement_can_be_chosen() {
     struct State {
         detail: Detail,
@@ -384,6 +466,53 @@ fn model_rows_keep_default_install_download_and_removal_requests_scoped() {
     h.run_steps(2);
     assert_eq!(h.state_mut().requests.pop(), Some(SettingsRequest { scope, action: SettingsAction::Download("beta".into()) }));
     assert!(h.state().requests.is_empty());
+}
+
+#[test]
+fn held_settings_presses_do_not_cross_into_a_replaced_scope() {
+    struct State {
+        settings: Settings,
+        requests: Vec<SettingsRequest>,
+        rects: Vec<(String, Rect)>,
+    }
+    let mut h = Harness::builder().with_context_setup(setup).with_size(vec2(760., 1100.)).build_ui_state(
+        |ui, s: &mut State| {
+            let _ = registry::take_registries(ui.ctx());
+            let options = denoise::SettingsOptions { can_pick_file: true, rejected: None, joined_choices: false };
+            if let Some(request) = denoise::settings_page(ui, &s.settings, &Labels::default(), options) {
+                s.requests.push(request);
+            }
+            s.rects = registry::take_registries(ui.ctx()).0;
+        },
+        State { settings: settings(), requests: Vec::new(), rects: Vec::new() },
+    );
+    let controls = [
+        ("denoise:queueAll", SettingsAction::QueueAll),
+        ("check:settings.denoiseAuto", SettingsAction::SetAuto(true)),
+        ("denoise:off:studio", SettingsAction::SelectDefault(None)),
+        ("denoise:installFile", SettingsAction::PickModelFile),
+    ];
+    for (index, (id, expected)) in controls.into_iter().enumerate() {
+        let old = StoreScope { library: 20 + index as u64, models: 30 + index as u64 };
+        let next = StoreScope { library: old.library + 100, models: old.models + 100 };
+        h.state_mut().settings.scope = old;
+        h.state_mut().requests.clear();
+        h.run_steps(3);
+        let at = h.state().rects.iter().find(|(rid, _)| rid == id).unwrap_or_else(|| panic!("{id} registered")).1.center();
+        pointer(&h, at, true);
+        h.run_steps(3);
+        assert!(h.state().requests.is_empty(), "{id}: press alone emits nothing");
+        h.state_mut().settings.scope = next;
+        h.run_steps(2);
+        pointer(&h, at, false);
+        h.run_steps(3);
+        assert!(h.state().requests.is_empty(), "{id}: release after scope replacement must be dropped");
+        pointer(&h, at, true);
+        h.run_steps(3);
+        pointer(&h, at, false);
+        h.run_steps(3);
+        assert_eq!(h.state().requests, [SettingsRequest { scope: next, action: expected }], "{id}: fresh activation in the new scope works");
+    }
 }
 
 #[test]
