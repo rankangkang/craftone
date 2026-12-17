@@ -4,6 +4,8 @@
 use crate::journal::{LOG, SNAPSHOT, VERSION, encode_record};
 use crate::*;
 
+mod workspace;
+
 fn photo(c: &mut Catalog) -> Op {
     let id = c.alloc_photo_id();
     Op::AddPhoto { photo: Box::new(Photo::new(id, Source::File { path: format!("/p/{}.jpg", id.0) }, "p.jpg", "JPEG", 4, 3, "2026-01-01")) }
@@ -1247,40 +1249,3 @@ fn a_library_before_chosen_lens_profiles_is_upgraded() {
         assert_eq!(c.photo(id).unwrap().embedded_lens.as_ref().map(|l| l.source), Some(LensSource::Chosen), "v{older}");
     }
 }
-
-#[test]
-fn workspace_stamp_separates_stock_and_custom_snapshots() {
-    let (base, _, _) = legacy_parts();
-    for old in [14, 15, 16, 17, 18, 19, 20] {
-        let m = MemStore::new();
-        m.set(SNAPSHOT, snap_at(old, &base, ""));
-        let (_, _, report) = Journal::open(Box::new(m.clone())).unwrap();
-        assert_eq!(report.upgraded_from, Some(old));
-        assert!(snapshot_version(&m) > 20);
-        let (_, _, reopened) = Journal::open(Box::new(m.clone())).unwrap();
-        assert_eq!(reopened.upgraded_from, None);
-    }
-    for unknown in [21, VERSION - 1, VERSION + 1] {
-        let m = MemStore::new();
-        m.set(SNAPSHOT, snap_at(unknown, &base, ""));
-        assert_refused_untouched(&m);
-    }
-}
-
-#[test]
-fn deferred_upgrade_protects_workspace_edits_without_a_denoiser_pin() {
-    let (base, _, _) = legacy_parts();
-    let m = MemStore::new();
-    m.set(SNAPSHOT, snap_at(17, &base, ""));
-    let (mut journal, _, report) = Journal::open(Box::new(Refusing { files: m.clone(), refuse: |name| name == SNAPSHOT })).unwrap();
-    assert_eq!(report.upgraded_from, None);
-    let change = Op::SetEarlierEdits { id: base.photos().next().unwrap().id, steps: vec![] };
-    journal.append(std::slice::from_ref(&change)).unwrap();
-    let log = String::from_utf8(m.get(LOG).unwrap()).unwrap();
-    let line = log.lines().last().unwrap();
-    assert_eq!(journal::decode_record(line), Some((journal.seq(), change)));
-    let old_reader: serde_json::Value = serde_json::from_str(line).unwrap();
-    assert!(serde_json::from_value::<Op>(old_reader["op"].clone()).is_err());
-}
-
-mod workspace;

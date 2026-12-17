@@ -20,7 +20,7 @@ const MAX_LSB: u8 = 3;
 const HDR_MEAN_STEPS: f64 = 0.02;
 const HDR_MAX_STEPS: f64 = 1.0;
 
-fn gpu() -> bool {
+pub(super) fn gpu() -> bool {
     let ok = lightcraft_gpu::available();
     if !ok {
         let why = lightcraft_gpu::unavailable_reason().unwrap_or_default();
@@ -299,7 +299,7 @@ fn proraw_tone() -> Arc<lightcraft_pipeline::proraw::ProRawTone> {
     Arc::new(lightcraft_pipeline::proraw::ProRawTone::new(knots, -0.3, Some(-4.0)).unwrap())
 }
 
-fn scene(i: usize, w: usize, h: usize) -> Arc<Rgb32f> {
+pub(super) fn scene(i: usize, w: usize, h: usize) -> Arc<Rgb32f> {
     Arc::new(lightcraft_scenes::demo_library()[i].render(w, h))
 }
 
@@ -319,7 +319,7 @@ fn diff(a: &Rgba8, b: &Rgba8) -> (f64, u8, f64) {
     (sum as f64 / n, max, over as f64 / n)
 }
 
-fn check(name: &str, src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest) -> (f64, u8) {
+pub(super) fn check(name: &str, src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest) -> (f64, u8) {
     let cpu = render(src, info, s, req).image;
     let gpu = lightcraft_gpu::render(src, info, s, req, None).expect("gpu render");
     let (mean, max, over) = diff(&cpu, &gpu.image);
@@ -1913,44 +1913,6 @@ fn device_histogram_is_exact() {
     let r = lightcraft_gpu::render(&src, &raw, &s, &req, None).expect("gpu render");
     assert_eq!((r.image.width, r.image.height), (500, 400));
     assert_eq!(r.histogram, lightcraft_raster::Histogram::of_srgb8(&r.image), "window");
-}
-
-#[test]
-fn mask_curves_and_exposure_zones_match_with_overlapping_masks() {
-    if !gpu() {
-        return;
-    }
-    let src = scene(0, 360, 240);
-    let mut s = DevelopSettings::default();
-    s.light.zone_shadows = 1.5;
-    for id in 1..=3 {
-        let mut m = Mask {
-            id,
-            components: vec![MaskComponent {
-                name: None,
-                op: MaskOp::Add,
-                invert: false,
-                shape: MaskShape::Linear { start: Point::new(0.1, 0.4), end: Point::new(0.9, 0.6) },
-            }],
-            ..Default::default()
-        };
-        m.adjust.amount = 175.;
-        if id == 2 {
-            m.adjust.zone_midtones = -1.9;
-            m.adjust.curves = Some(
-                lightcraft_develop::LocalCurves {
-                    luma: vec![[0., 0.], [0.3, 0.45], [1., 1.]],
-                    blue: vec![[0., 0.], [1., 0.92]],
-                    ..Default::default()
-                }
-                .into(),
-            );
-        } else if id == 3 {
-            m.adjust.curves = Some(lightcraft_develop::LocalCurves { green: vec![[0., 0.], [1., 0.9]], ..Default::default() }.into());
-        }
-        s.masks.push(m);
-    }
-    check("mask curves + zones", &src, &SourceInfo::default(), &s, &RenderRequest::fit(360, 240));
 }
 
 /// The full output controls the budget even when we only draw a tiny window.

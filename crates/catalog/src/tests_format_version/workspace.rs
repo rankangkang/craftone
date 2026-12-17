@@ -2,7 +2,7 @@
 //! Fields are from the stock 4ddea79fa and workspace 8d2a58698 format tables.
 //! Deliberately omit defaultable fields so new writers cannot update these cases
 //! automatically. All paths are inert strings in a MemStore.
-use super::{LOG, Refusing, SNAPSHOT, assert_refused_untouched, snapshot_version};
+use super::{LOG, Refusing, SNAPSHOT, assert_refused_untouched, legacy_parts, snap_at, snapshot_version};
 use crate::{Catalog, Journal, MemStore, Op, PhotoId, journal};
 use lightcraft_develop::LensSource;
 use serde_json::{Value, json};
@@ -202,4 +202,39 @@ fn a_deferred_upgrade_protects_even_a_nested_edit_and_recovers_after_write_failu
     assert_eq!(c.photo(id).unwrap().meta.camera_style.as_deref(), Some("workspace"));
     let (_, reopened, _) = Journal::open(Box::new(m)).unwrap();
     assert_eq!(c.to_snapshot(), reopened.to_snapshot());
+}
+
+#[test]
+fn workspace_stamp_separates_stock_and_custom_snapshots() {
+    let (base, _, _) = legacy_parts();
+    for old in [14, 15, 16, 17, 18, 19, 20] {
+        let m = MemStore::new();
+        m.set(SNAPSHOT, snap_at(old, &base, ""));
+        let (_, _, report) = Journal::open(Box::new(m.clone())).unwrap();
+        assert_eq!(report.upgraded_from, Some(old));
+        assert!(snapshot_version(&m) > 20);
+        let (_, _, reopened) = Journal::open(Box::new(m.clone())).unwrap();
+        assert_eq!(reopened.upgraded_from, None);
+    }
+    for unknown in [21, journal::VERSION - 1, journal::VERSION + 1] {
+        let m = MemStore::new();
+        m.set(SNAPSHOT, snap_at(unknown, &base, ""));
+        assert_refused_untouched(&m);
+    }
+}
+
+#[test]
+fn deferred_upgrade_protects_workspace_edits_without_a_denoiser_pin() {
+    let (base, _, _) = legacy_parts();
+    let m = MemStore::new();
+    m.set(SNAPSHOT, snap_at(17, &base, ""));
+    let (mut journal, _, report) = Journal::open(Box::new(Refusing { files: m.clone(), refuse: |name| name == SNAPSHOT })).unwrap();
+    assert_eq!(report.upgraded_from, None);
+    let change = Op::SetEarlierEdits { id: base.photos().next().unwrap().id, steps: vec![] };
+    journal.append(std::slice::from_ref(&change)).unwrap();
+    let log = String::from_utf8(m.get(LOG).unwrap()).unwrap();
+    let line = log.lines().last().unwrap();
+    assert_eq!(journal::decode_record(line), Some((journal.seq(), change)));
+    let old_reader: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert!(serde_json::from_value::<Op>(old_reader["op"].clone()).is_err());
 }

@@ -100,7 +100,6 @@ M	catalog	crates/catalog/src/query.rs
 M	catalog	crates/catalog/src/shared.rs
 M	test	crates/catalog/src/tests_format_version.rs
 M	test	crates/catalog/src/tests_grids.rs
-M	test	crates/catalog/src/tests_index.rs
 M	test	crates/catalog/src/tests_lock.rs
 M	test	crates/catalog/src/tests_search_text.rs
 M	pixels	crates/codecs/src/convert.rs
@@ -148,15 +147,14 @@ M	files	crates/engine/src/export/batch.rs
 M	product	crates/engine/src/export/encoding.rs
 M	files	crates/engine/src/export/place.rs
 M	files	crates/engine/src/export/prepare.rs
-M	test	crates/engine/src/export/tests.rs
 M	files	crates/engine/src/files.rs
 M	files	crates/engine/src/files/fs.rs
 M	files	crates/engine/src/files/probe.rs
+M	test	crates/engine/src/import.rs
 M	files	crates/engine/src/import/commit.rs
 M	files	crates/engine/src/import/job.rs
 M	product	crates/engine/src/import/reads.rs
 M	files	crates/engine/src/import/scan.rs
-M	test	crates/engine/src/import/tests_known.rs
 M	files	crates/engine/src/import/types.rs
 M	files	crates/engine/src/import_move.rs
 M	product	crates/engine/src/lensfun_download.rs
@@ -187,13 +185,10 @@ M	test	crates/engine/src/slide_template/tests.rs
 M	engine	crates/engine/src/slideshow.rs
 M	engine	crates/engine/src/sync_same.rs
 M	test	crates/engine/src/tests.rs
-M	test	crates/engine/src/tests/color.rs
 M	test	crates/engine/src/tests/crop_angle.rs
 M	test	crates/engine/src/tests/dcp.rs
-M	test	crates/engine/src/tests/export.rs
 M	test	crates/engine/src/tests/face_models.rs
 M	test	crates/engine/src/tests/history_cursor.rs
-M	test	crates/engine/src/tests/import.rs
 M	test	crates/engine/src/tests/import_move.rs
 M	test	crates/engine/src/tests/libops.rs
 M	test	crates/engine/src/tests/library.rs
@@ -202,7 +197,6 @@ M	test	crates/engine/src/tests/map.rs
 M	test	crates/engine/src/tests/mask_effects.rs
 M	test	crates/engine/src/tests/mask_geometry.rs
 M	test	crates/engine/src/tests/merge.rs
-M	test	crates/engine/src/tests/organize.rs
 M	test	crates/engine/src/tests/persist.rs
 M	test	crates/engine/src/tests/prefs.rs
 M	test	crates/engine/src/tests/segment.rs
@@ -218,6 +212,7 @@ M	product	crates/gpu/src/sam3.rs
 M	product	crates/gpu/src/sam3/neck.rs
 M	pixels	crates/gpu/src/wgsl/finish.wgsl
 M	test	crates/gpu/tests/it/equivalence.rs
+M	test	crates/gpu/tests/it/main.rs
 M	test	crates/gpu/tests/mask_geometry.rs
 M	test	crates/gpu/tests/shutdown.rs
 M	automation	crates/mcp/src/backend.rs
@@ -239,6 +234,7 @@ M	product	crates/meta/src/xmp.rs
 M	test	crates/meta/src/xmp/tests.rs
 M	pixels	crates/pipeline/src/auto.rs
 M	pixels	crates/pipeline/src/bridge.rs
+M	engine	crates/pipeline/src/curve_stage.rs
 M	pixels	crates/pipeline/src/finish.rs
 M	pixels	crates/pipeline/src/lens_blur.rs
 M	pixels	crates/pipeline/src/lib.rs
@@ -249,7 +245,6 @@ M	pixels	crates/pipeline/src/optics.rs
 M	pixels	crates/pipeline/src/profiles.rs
 M	pixels	crates/pipeline/src/spots.rs
 M	pixels	crates/pipeline/src/spots/pinned.rs
-M	test	crates/pipeline/src/tests_local.rs
 M	test	crates/pipeline/src/tests_mask_geometry.rs
 M	test	crates/pipeline/src/tests_signed_retouch.rs
 M	test	crates/pipeline/src/tests_window.rs
@@ -397,6 +392,7 @@ M	bridge	crates/ui-egui/src/state.rs
 M	bridge	crates/ui-egui/src/state/dialog.rs
 M	bridge	crates/ui-egui/src/sync.rs
 M	bridge	crates/ui-egui/src/tasks.rs
+M	test	crates/ui-egui/src/tests.rs
 M	test	crates/ui-egui/src/tests/activity.rs
 M	test	crates/ui-egui/src/tests/compare.rs
 M	test	crates/ui-egui/src/tests/copy_paste_dialogs.rs
@@ -412,7 +408,6 @@ M	test	crates/ui-egui/src/tests/library_problem.rs
 M	test	crates/ui-egui/src/tests/masking.rs
 M	test	crates/ui-egui/src/tests/merge_preview.rs
 M	test	crates/ui-egui/src/tests/progress.rs
-M	test	crates/ui-egui/src/tests/quit_unsaved.rs
 M	test	crates/ui-egui/src/tests/switch_library.rs
 M	test	crates/ui-egui/src/tests/text_prompt.rs
 M	test	crates/ui-egui/src/tests/welcome.rs
@@ -423,8 +418,10 @@ M	panel	crates/ui-egui/src/widgets/album_picker.rs
 M	panel	crates/ui-egui/src/widgets/button.rs
 M	test	crates/ui-egui/src/widgets/date_picker/interaction_tests.rs
 M	panel	crates/ui-egui/src/widgets/hit_area.rs
+M	panel	crates/ui-egui/src/widgets/icon_button.rs
 M	test	crates/ui-egui/src/widgets/icon_button_tests.rs
 M	panel	crates/ui-egui/src/widgets/menu_field.rs
+M	panel	crates/ui-egui/src/widgets/progress.rs
 M	panel	crates/ui-egui/src/widgets/rating.rs
 M	panel	crates/ui-egui/src/widgets/slider.rs
 M	test	crates/ui-egui/src/widgets/tests_text_button.rs
@@ -541,6 +538,3 @@ M	tools	xtask/src/ci_quick.rs
 M	tools	xtask/src/layers.rs
 M	tools	xtask/src/main.rs
 M	tools	xtask/src/web.rs
-M	panel	crates/ui-egui/src/widgets/icon_button.rs
-M	panel	crates/ui-egui/src/widgets/progress.rs
-M	engine	crates/pipeline/src/curve_stage.rs

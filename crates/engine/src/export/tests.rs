@@ -401,7 +401,7 @@ fn watermark_draws_in_the_anchored_corner_only() {
     for p in img.data.iter_mut() {
         *p = [0, 0, 0, 255];
     }
-    let o = ExportOptions::from_json(&serde_json::json!({"watermark": {"text": "Craftone", "size": 0.08, "opacity": 1.0, "shadow": false}}));
+    let o = ExportOptions::from_json(&serde_json::json!({"watermark": {"text": "LightCraft", "size": 0.08, "opacity": 1.0, "shadow": false}}));
     let wm = o.watermark.clone().unwrap();
     draw_watermark(&mut img, &wm);
     let lit = |x0: usize, x1: usize, y0: usize, y1: usize| {
@@ -460,7 +460,7 @@ fn watermark_rotation_turns_the_text_in_its_corner() {
         let (y0, y1) = (on.iter().map(|p| p.1).min().unwrap(), on.iter().map(|p| p.1).max().unwrap());
         (x0, x1, y0, y1, img)
     };
-    let base = Watermark { text: "Craftone".into(), size: 0.08, opacity: 1.0, shadow: false, inset_x: 0.0, inset_y: 0.0, ..Default::default() };
+    let base = Watermark { text: "LightCraft".into(), size: 0.08, opacity: 1.0, shadow: false, inset_x: 0.0, inset_y: 0.0, ..Default::default() };
     let (a0, a1, b0, b1, flat) = lit(&base);
     assert!(a1 - a0 > 2 * (b1 - b0), "unturned text is wide");
     for rotation in [90, 270] {
@@ -486,7 +486,7 @@ fn watermark_rotation_turns_the_text_in_its_corner() {
 /// clamped to 6 px in a 150 px export covers the same share of a 600 px preview.
 #[test]
 fn watermark_preview_scales_the_minimum_text_size() {
-    let wm = Watermark { text: "Craftone".into(), size: 0.01, opacity: 1.0, shadow: false, ..Default::default() };
+    let wm = Watermark { text: "LightCraft".into(), size: 0.01, opacity: 1.0, shadow: false, ..Default::default() };
     let rows = |img: &Rgba8| (0..img.height).filter(|&y| (0..img.width).any(|x| img.get(x, y)[0] > 64)).count() as f32;
     let mut export = Rgba8::new(200, 150);
     draw_watermark(&mut export, &wm);
@@ -523,7 +523,7 @@ fn japanese_watermark_options_and_legacy_defaults() {
 #[test]
 fn watermarks_work_without_craft_fonts() {
     assert_eq!(watermark_fonts(&[]).len(), 1, "Inter only");
-    for wm in [vertical_japanese(), Watermark { text: "Craftone 日本語".into(), ..Watermark::default() }] {
+    for wm in [vertical_japanese(), Watermark { text: "LightCraft 日本語".into(), ..Watermark::default() }] {
         let mut covered = 0usize;
         watermark_coverage(400, 300, &wm, &[], 1.0, |_, _, k, _| covered += usize::from(k > 0.0));
         assert!(covered > 0, "{:?} draws something", wm.text);
@@ -1916,43 +1916,6 @@ fn a_graphic_past_the_pixel_cap_is_refused_before_it_is_decoded() {
     let e = read_graphic(&path.to_string_lossy()).unwrap_err();
     assert!(e.contains("too large") || e.contains("10000"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn destination_check_predicts_conflicts_without_writing() {
-    let dir = std::env::temp_dir().join(format!("lc-file-check-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let mut session = crate::Session::with_demo();
-    let ids = session.visible_cloned();
-    session.execute("library.select", &json!({"ids":[ids[0],ids[1]]})).unwrap();
-    let opts = ExportOptions::default();
-    let path = dir.join(opts.file_name_for(session.catalog.photo(ids[0]).unwrap(), 1));
-    std::fs::write(&path, b"existing").unwrap();
-    for (conflict, want) in [(Conflict::Unique, Placement::Renumber), (Conflict::Overwrite, Placement::Replace), (Conflict::Skip, Placement::Skip)] {
-        let check = DestinationCheck::new(&mut session, ExportOptions { conflict, ..opts.clone() }, dir.to_str().unwrap().into());
-        let results = check.check();
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[0].action, want);
-        assert_eq!(results[1].action, Placement::Write);
-        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-    }
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(dir).unwrap();
-}
-
-#[test]
-fn preflight_keeps_the_actual_source_name_when_a_template_replaces_it() {
-    let mut session = crate::Session::with_demo();
-    let id = session.active().unwrap();
-    session.execute("library.select", &json!({"ids":[id]})).unwrap();
-    let source = session.catalog.photo(id).unwrap().file_name.clone();
-    let opts = ExportOptions { naming: "print-{seq}".to_string(), ..ExportOptions::default() };
-    let expected = opts.file_name_for(session.catalog.photo(id).unwrap(), 1);
-    let files = DestinationCheck::new(&mut session, opts, std::env::temp_dir().to_string_lossy().into_owned()).check();
-    assert_eq!(files[0].source_name, source);
-    assert_ne!(files[0].source_name, expected);
-    assert!(std::path::Path::new(&files[0].path).ends_with(&expected));
 }
 
 /// Two photos of one batch that get the same export name (a raw and the JPEG beside it, naming

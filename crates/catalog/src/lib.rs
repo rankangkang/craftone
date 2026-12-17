@@ -1823,6 +1823,8 @@ mod tests_grids;
 #[cfg(test)]
 mod tests_index;
 #[cfg(test)]
+mod tests_index_craftone;
+#[cfg(test)]
 mod tests_journal;
 #[cfg(test)]
 mod tests_local;

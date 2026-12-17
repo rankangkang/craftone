@@ -110,6 +110,7 @@ mod profile_menu;
 mod profiles_layout;
 mod progress;
 mod quit_unsaved;
+mod quit_unsaved_craftone;
 mod rating;
 mod recheck;
 mod reduce_motion;
