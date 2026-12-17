@@ -86,6 +86,7 @@ pub mod maintenance;
 pub mod menu;
 pub mod merge;
 pub mod metadata;
+pub mod negative;
 pub mod photos;
 pub mod preview;
 pub mod render;

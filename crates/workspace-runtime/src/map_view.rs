@@ -169,9 +169,13 @@ pub fn fit(points: &Points, current: v::View, top: f64, bottom: f64, max: f64) -
     let center = full.to_lat_lon(Point::new(current.size[0] / 2., current.size[1] - target));
     Some(view(Viewport::new(center, v.zoom.max(1f64.min(max)), current.size[0], current.size[1])))
 }
-pub fn new_location(s: &Session, name: String, center: [f64; 2]) -> Value {
+pub fn new_location(s: &Session, name: String, center: [f64; 2], folder: Option<u64>) -> Value {
     let placed = s.selection.ids.iter().any(|id| s.catalog.photo(*id).is_some_and(|p| lightcraft_engine::map::from_gps(p.meta.gps).is_some()));
-    if placed { json!({"name":name,"fromSelection":true}) } else { json!({"name":name,"lat":center[0],"lon":center[1],"radius":1000.}) }
+    let mut p = if placed { json!({"name":name,"fromSelection":true}) } else { json!({"name":name,"lat":center[0],"lon":center[1],"radius":1000.}) };
+    if let Some(f) = folder.filter(|f| s.map.locations.folder(*f).is_some()) {
+        p["folder"] = json!(f);
+    }
+    p
 }
 pub fn command(s: &Session, r: &v::Request) -> Result<(&'static str, Value), String> {
     if r.library != s.library_generation() {
@@ -217,6 +221,6 @@ pub fn command(s: &Session, r: &v::Request) -> Result<(&'static str, Value), Str
                 },
             ))
         }
-        v::Operation::NewLocation { name, center } => Ok(("map.location.add", new_location(s, name.clone(), *center))),
+        v::Operation::NewLocation { name, center, folder } => Ok(("map.location.add", new_location(s, name.clone(), *center, *folder))),
     }
 }

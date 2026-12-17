@@ -66,21 +66,27 @@ pub struct NavigationModel<'a> {
     pub max_zoom: f64,
     pub locked: bool,
     pub carrying: bool,
+    /// A hover card or other overlay over the map that takes the pointer.
+    pub blocked: Option<Rect>,
+    /// The wheel is over the canvas (including through a toast painted over it).
+    pub wheel_over: bool,
 }
 pub fn navigate(ui: &egui::Ui, canvas: &Canvas, model: NavigationModel<'_>, state: &mut Gestures) -> NavigationInput {
     let mut out = NavigationInput { movement: Vec::new(), operation: None };
     if crate::form::measuring(ui) {
         return out;
     }
-    let NavigationModel { pins, circles, view, max_zoom, locked, carrying } = model;
+    let NavigationModel { pins, circles, view, max_zoom, locked, carrying, blocked, wheel_over } = model;
     let resp = &canvas.response;
+    let pointer = ui.input(|i| i.pointer.latest_pos());
+    let blocked = blocked.is_some_and(|r| pointer.is_some_and(|p| r.contains(p)));
     if state.pin.is_some_and(|d| d.library != pins.library) {
         state.pin = None
     }
     if state.location.is_some_and(|d| d.library != circles.library || d.revision != circles.revision) {
         state.location = None
     }
-    if resp.drag_started() {
+    if !blocked && resp.drag_started() {
         state.location = None;
         state.pin = None;
         if !locked && let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
@@ -111,7 +117,6 @@ pub fn navigate(ui: &egui::Ui, canvas: &Canvas, model: NavigationModel<'_>, stat
         state.pin = None;
         state.location = None;
     }
-    let pointer = ui.input(|i| i.pointer.latest_pos());
     if let Some(d) = state.location.as_mut()
         && let Some(at) = pointer
     {
@@ -125,12 +130,12 @@ pub fn navigate(ui: &egui::Ui, canvas: &Canvas, model: NavigationModel<'_>, stat
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing)
     }
     let busy = state.location.is_some();
-    if resp.dragged() && !resp.drag_started() && state.pin.is_none() && !busy {
+    if !blocked && resp.dragged() && !resp.drag_started() && state.pin.is_none() && !busy {
         let d = resp.drag_delta();
         out.movement.push(v::Navigation::Pan(v::Point { x: f64::from(d.x), y: f64::from(d.y) }))
     }
-    let hovered = pointer.filter(|p| canvas.rect.contains(*p)).and_then(|p| hit(&pins.rows, local(p, canvas.rect)));
-    if resp.hovered() {
+    let hovered = (!blocked).then(|| pointer.filter(|p| canvas.rect.contains(*p)).and_then(|p| hit(&pins.rows, local(p, canvas.rect)))).flatten();
+    if !blocked && (resp.hovered() || wheel_over) {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         let dz = if resp.double_clicked() && hovered.is_none() {
             1.
@@ -176,6 +181,7 @@ pub struct PinInput {
     pub zoom_target: Option<([f64; 2], f64)>,
     pub hovered: Option<usize>,
     pub focused: Option<(usize, Pos2)>,
+    pub card_step: i64,
     move_from: Option<(Pos2, egui::Vec2)>,
     pub drawn: Vec<(usize, Pos2)>,
 }
@@ -184,12 +190,22 @@ pub struct PinOptions {
     pub moving: Option<u64>,
     pub locked: bool,
     pub zoom: f64,
+    /// A hover card or other overlay over the map that takes the pointer.
+    pub blocked: Option<Rect>,
 }
 pub fn pins(ui: &egui::Ui, painter: &Painter, model: &v::Pins, canvas: &Canvas, options: PinOptions, labels: &Labels) -> PinInput {
-    let pointer = canvas.response.hover_pos();
     let clusters = &model.rows;
-    let mut input =
-        PinInput { clicked: None, double_clicked_photo: None, zoom_target: None, hovered: None, focused: None, move_from: None, drawn: Vec::new() };
+    let mut input = PinInput {
+        clicked: None,
+        double_clicked_photo: None,
+        zoom_target: None,
+        hovered: None,
+        focused: None,
+        card_step: 0,
+        move_from: None,
+        drawn: Vec::new(),
+    };
+    let pointer = canvas.response.hover_pos().filter(|p| !options.blocked.is_some_and(|r| r.contains(*p)));
     let t = Tokens::get(ui.ctx());
     let busy = options.busy || crate::form::measuring(ui);
     let hovered = if busy { None } else { pointer.filter(|p| canvas.rect.contains(*p)).and_then(|p| hit(clusters, local(p, canvas.rect))) };
@@ -208,6 +224,14 @@ pub fn pins(ui: &egui::Ui, painter: &Painter, model: &v::Pins, canvas: &Canvas, 
             && seen.insert(first)
         {
             focusable.push((first, at));
+            // Shift+← / → step a focused group's hover card; a single pin has no card to step
+            let mut step = 0;
+            if c.ids.len() > 1 && ui.memory(|m| m.has_focus(places::pin_focus_id(first))) {
+                step = ui.input_mut(|inp| {
+                    i64::from(inp.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowRight))
+                        - i64::from(inp.consume_key(egui::Modifiers::SHIFT, egui::Key::ArrowLeft))
+                });
+            }
             let name = match c.ids.len() {
                 1 if selected > 0 => labels.text("Photo pin, selected").to_string(),
                 1 => labels.text("Photo pin").to_string(),
@@ -216,6 +240,9 @@ pub fn pins(ui: &egui::Ui, painter: &Painter, model: &v::Pins, canvas: &Canvas, 
             let h = places::target(ui, painter, first, at, (&name, selected), busy, t.accent);
             if h.focus.is_some() {
                 input.focused = Some((i, at));
+                if c.ids.len() > 1 {
+                    input.card_step = step;
+                }
                 if let Some(dir) = h.direction {
                     input.move_from = Some((at, dir))
                 }
@@ -267,10 +294,7 @@ pub fn ink(t: &Tokens) -> places::Ink {
 pub fn legend(ui: &mut egui::Ui, canvas: Rect, labels: &Labels) {
     let t = Tokens::get(ui.ctx());
     // above the tile credit (which sits just above the toolbar and must stay visible)
-    let legend_rect = Rect::from_min_size(
-        pos2(canvas.right() - 210.0, canvas.bottom() - crate::map::heights(canvas.width())[1] - 30.0 - 124.0),
-        vec2(196.0, 124.0),
-    );
+    let legend_rect = legend_box(canvas);
     let p = ui.painter();
 
     p.rect_filled(legend_rect, 6.0, t.chrome);
@@ -283,6 +307,10 @@ pub fn legend(ui: &mut egui::Ui, canvas: Rect, labels: &Labels) {
         p.circle_filled(pos2(legend_rect.left() + 20.0, y), 5.0, *color);
         p.text(pos2(legend_rect.left() + 34.0, y), Align2::LEFT_CENTER, labels.text(text), FontId::proportional(11.0), t.text);
     }
+}
+/// The legend's box: above the tile credit (which sits just above the toolbar and must stay visible).
+pub fn legend_box(canvas: Rect) -> Rect {
+    Rect::from_min_size(pos2(canvas.right() - 210.0, canvas.bottom() - crate::map::heights(canvas.width())[1] - 30.0 - 124.0), vec2(196.0, 124.0))
 }
 pub fn drop_indicator(p: &Painter, t: &Tokens, at: Pos2, n: usize) {
     p.circle_stroke(at, 20.0, Stroke::new(2.0, t.accent.gamma_multiply(0.8)));

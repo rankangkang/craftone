@@ -95,8 +95,5 @@ pub fn picture(s: &Session, id: PhotoId) -> Option<(usize, f32, bool)> {
 
 pub fn second(s: &mut Session, photo: lightcraft_workspace_api::PhotoRef, size: [usize; 2]) -> Option<lightcraft_engine::RenderJob> {
     let id = crate::photos::resolve(s, photo).ok()?;
-    if s.active() != Some(id) {
-        return None;
-    }
     s.loupe_job(id, size[0], size[1], true)
 }

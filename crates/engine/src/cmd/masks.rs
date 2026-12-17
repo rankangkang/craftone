@@ -401,7 +401,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add/Subtract/Intersect Mask",
             [],
             None,
-            "{id?: maskId, op: add|subtract|intersect, kind, ...shape params}",
+            "{id?: maskId, op: add|subtract|intersect, kind, ...shape params, interaction?: number}",
             has_active,
             |s, p| {
                 let kind = str_param(p, "kind").unwrap_or("brush").to_string();
@@ -533,19 +533,27 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(out)
             }
         ),
-        cmd!("mask.update", "Update Mask Shape", [], None, "{id?, component?: index (0), shape: MaskShape JSON}", has_active, |s, p| {
-            let mut shape: MaskShape =
-                serde_json::from_value(p.get("shape").cloned().unwrap_or_default()).map_err(|e| bad("mask.update", e.to_string()))?;
-            cap_color_range_samples(&mut shape);
-            let comp = optional_index(p, "component", "mask.update")?.unwrap_or(0);
-            let mid = mask_id(p, s.active_mask, "mask.update")?;
-            masks_edit(s, "mask.update", "Edit Mask", |masks, _| {
-                let i = find(masks, mid, "mask.update")?;
-                let c = masks[i].components.get_mut(comp).ok_or_else(|| bad("mask.update", "no such component"))?;
-                c.shape = shape;
-                Ok(())
-            })
-        }),
+        cmd!(
+            "mask.update",
+            "Update Mask Shape",
+            [],
+            None,
+            "{id?, component?: index (0), shape: MaskShape JSON, interaction?: number}",
+            has_active,
+            |s, p| {
+                let mut shape: MaskShape =
+                    serde_json::from_value(p.get("shape").cloned().unwrap_or_default()).map_err(|e| bad("mask.update", e.to_string()))?;
+                cap_color_range_samples(&mut shape);
+                let comp = optional_index(p, "component", "mask.update")?.unwrap_or(0);
+                let mid = mask_id(p, s.active_mask, "mask.update")?;
+                masks_edit(s, "mask.update", "Edit Mask", |masks, _| {
+                    let i = find(masks, mid, "mask.update")?;
+                    let c = masks[i].components.get_mut(comp).ok_or_else(|| bad("mask.update", "no such component"))?;
+                    c.shape = shape;
+                    Ok(())
+                })
+            }
+        ),
         cmd!(
             "mask.sampleColor",
             "Sample Mask Color",
@@ -752,7 +760,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "AI Mask Settings",
             [],
             None,
-            "{runOn?: auto | cpu} → {runOn} — where SAM 3 runs (Settings ▸ Performance ▸ AI masks): `auto` (the default) the GPU when there is one (Metal on macOS; elsewhere the parts Craftone's wgpu kernels run, while GPU rendering is allowed, and the rest on the CPU: `segment.model.status` → `backend` says which), `cpu` all of it on the CPU on every platform (for a GPU that can't run it). Local inference only: a remote worker (`LIGHTCRAFT_SAM3_REMOTE`) runs on its Mac's Metal device either way. Kept with the app's settings; a loaded model moves at its next request",
+            "{runOn?: auto | cpu} → {runOn} — where SAM 3 runs (Settings → Performance → AI masks): `auto` (the default) the GPU when there is one (Metal on macOS; elsewhere the parts Craftone's wgpu kernels run, while GPU rendering is allowed, and the rest on the CPU: `segment.model.status` → `backend` says which), `cpu` all of it on the CPU on every platform (for a GPU that can't run it). Local inference only: a remote worker (`LIGHTCRAFT_SAM3_REMOTE`) runs on its Mac's Metal device either way. Kept with the app's settings; a loaded model moves at its next request",
             super::always,
             |s, p| {
                 let c = "segment.settings";
@@ -801,7 +809,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Refine Mask Edges",
             [],
             None,
-            "{id?, value: 0..100} — the mask's edges snap to the photo's (guided filter; rendered on the CPU)",
+            "{id?, value: 0..100, interaction?: number} — the mask's edges snap to the photo's (guided filter; rendered on the CPU)",
             has_active,
             |s, p| {
                 let v = f64_or(p, "value", 0.0).clamp(0.0, 100.0);

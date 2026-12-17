@@ -149,7 +149,8 @@ impl Prepared {
                     skipped.push(json!({"photo":id,"reason":"unavailable"}));
                 }
                 Ok(src) => {
-                    if let Some(tone) = estimate_tone(&src.image, &src.info_or(info), &target.before) {
+                    let positive = lightcraft_pipeline::negative::positive(&src.image, &target.before);
+                    if let Some(tone) = estimate_tone(&positive, &src.info_or(info), &target.before) {
                         if let Some(wb) = src.info.as_ref().and_then(Session::decoded_as_shot_wb) {
                             learned.push((id, wb));
                         }

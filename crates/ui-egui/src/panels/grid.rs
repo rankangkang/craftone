@@ -221,7 +221,10 @@ impl GridCache {
             Some((k, r)) if *k == key && self.read.as_ref().is_some_and(|read| read.shapes.is_some() == shaped) => r.clone(),
             _ => {
                 stats.view_builds += 1;
-                let dates = key.1.map(|sort| (sort, key.2)).filter(|(sort, by)| lightcraft_catalog::dates::groups_by_date(*sort, *by));
+                // (each photo's own group is the same for Automatic and Day, so the read follows the
+                // list across the two; only the folding below differs)
+                let read_by = if key.2 == GroupBy::Auto { GroupBy::Day } else { key.2 };
+                let dates = key.1.map(|sort| (sort, read_by)).filter(|(sort, by)| lightcraft_catalog::dates::groups_by_date(*sort, *by));
                 let read = match self.read.take() {
                     // (the same list, read at this revision)
                     Some(r) if Arc::ptr_eq(&r.ids, ids) && r.revision == cat.revision && r.dates == dates && r.shapes.is_some() == shaped => r,
@@ -232,7 +235,7 @@ impl GridCache {
                     Some(_) if !ids.is_empty() => {
                         let stacks = self.stacks(stats, cat, key.0);
                         let group = |i: usize, _: PhotoId| read.groups.get(i).and_then(|g| read.names.get(*g as usize)).map_or("", String::as_str);
-                        lightcraft_catalog::dates::date_runs_of(ids, &stacks, group)
+                        lightcraft_catalog::dates::date_runs_of(ids, &stacks, key.2, group)
                     }
                     _ => Vec::new(),
                 });
@@ -254,6 +257,12 @@ impl GridCache {
     #[cfg(test)]
     pub(crate) fn runs_and_shapes(&self) -> Option<(Arc<Vec<DateRun>>, Vec<f32>)> {
         Some((self.runs.as_ref()?.1.clone(), self.shapes().to_vec()))
+    }
+
+    /// Number of date headers in the grid as last laid out.
+    #[cfg(test)]
+    pub(crate) fn header_count(&self) -> usize {
+        self.layout.as_ref().map_or(0, |(_, l)| l.headers.len())
     }
 
     fn stacks(&mut self, stats: &mut GridStats, cat: &Catalog, generation: u64) -> Arc<StackIndex> {
@@ -374,11 +383,7 @@ fn show_inner(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let target = app.ui.thumb_size;
     let avail_w = ui.available_width() - 8.0;
     let by = resolve_group(app.session.sort.group, target);
-    let group_key = match app.session.source {
-        lightcraft_engine::LibrarySource::RecentlyDeleted => None,
-        lightcraft_engine::LibrarySource::RecentlyAdded => Some(SortKey::ImportDate),
-        _ => Some(app.session.sort.key),
-    };
+    let group_key = app.session.source.group_key(app.session.sort.key);
     let runs_key = (generation, group_key, by);
     let stats = &mut app.caches.grid_stats;
     let runs = app.caches.grid.runs(stats, &app.session.catalog, &ids, runs_key, square);
@@ -493,7 +498,7 @@ pub fn row_distance(app: &mut LightcraftApp, down: bool) -> Option<u64> {
 /// years when zoomed far out.
 pub fn resolve_group(by: GroupBy, thumb_size: f32) -> GroupBy {
     match by {
-        GroupBy::Auto if thumb_size >= 150.0 => GroupBy::Day,
+        GroupBy::Auto if thumb_size >= 150.0 => GroupBy::Auto,
         GroupBy::Auto if thumb_size >= 110.0 => GroupBy::Month,
         GroupBy::Auto => GroupBy::Year,
         other => other,
@@ -519,8 +524,9 @@ pub(crate) fn selection_ring(p: &egui::Painter, t: &Tokens, photo: Rect, state: 
     }
 }
 
-/// A date header: "Wednesday, 30 September 2026 · 12 photos". Clicking it selects the group
-/// (Cmd/Shift: adds to the selection).
+/// A date header: "Wednesday, 30 September 2026 · 12 photos" (a fold of sparse days reads
+/// "September 2026, 1–18 · 5 photos"). Clicking it selects the group (Cmd/Shift: adds to the
+/// selection).
 fn group_header(app: &mut LightcraftApp, ui: &mut egui::Ui, run: &DateRun, ids: &[PhotoId], r: Rect, pinned: bool) {
     let t = Tokens::get(ui.ctx());
     // the header's name is the text it shows (date, then count), so Voice Control's "click Sunday" finds it
@@ -675,6 +681,9 @@ fn cell(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, r: Rect, view: 
     } else {
         r
     };
+    if let Some(resp) = &resp {
+        super::second::thumbnail(app, id, resp);
+    }
     let flags = ThumbFlags {
         state: if instrument { lightcraft_engine::SelectionState::NotSelected } else { state },
         onscreen,
@@ -1653,7 +1662,8 @@ mod tests {
         assert_eq!(l.cells[3].left(), 4.0);
         assert!(l.cells[3].top() > l.cells[0].bottom() + HEADER_H - 1.0);
         assert!((l.cells[0].width() - l.cells[0].height()).abs() < 0.01);
-        assert_eq!(resolve_group(GroupBy::Auto, 220.0), GroupBy::Day);
+        assert_eq!(resolve_group(GroupBy::Auto, 220.0), GroupBy::Auto);
+        assert_eq!(resolve_group(GroupBy::Day, 90.0), GroupBy::Day);
         assert_eq!(resolve_group(GroupBy::Auto, 120.0), GroupBy::Month);
         assert_eq!(resolve_group(GroupBy::Auto, 90.0), GroupBy::Year);
         assert_eq!(resolve_group(GroupBy::None, 220.0), GroupBy::None);

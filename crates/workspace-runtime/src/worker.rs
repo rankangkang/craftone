@@ -2,8 +2,9 @@
 //! repaint signal cross the thread boundary. The session stays with the caller.
 use crate::{
     delivery::{SharedWrite, Variants},
-    jobs::{End, Measurements, Probed, Reload, Search},
+    jobs::{End, ExportFolder, ExportFolderResult, Measurements, Probed, Reload, Search},
     maintenance::{Check, Checked, Report},
+    negative,
 };
 use lightcraft_engine::{
     EngineError, Session,
@@ -34,6 +35,8 @@ pub enum Work {
     Transfer(Box<PreparedTransfer>),
     Similar(Search),
     Reload(Reload),
+    Negative(negative::Job),
+    ExportFolder(ExportFolder),
     Outputs(Box<Variants>, SharedWrite),
     #[cfg(not(target_arch = "wasm32"))]
     Copy(crate::host::CopyPlan),
@@ -50,6 +53,8 @@ enum Done {
     Transfer(Box<lightcraft_engine::Result<CompletedTransfer>>),
     Similar(Measurements),
     Reload(usize, Probed),
+    Negative(Box<negative::Finished>),
+    ExportFolder(ExportFolderResult),
     Outputs(Result<Value, String>),
     #[cfg(not(target_arch = "wasm32"))]
     Copy(std::io::Result<lightcraft_engine::library::archive::ArchiveReport>),
@@ -66,7 +71,9 @@ pub enum Update {
     Auto(lightcraft_engine::Result<Value>),
     Transfer(Option<lightcraft_engine::Result<Value>>),
     Similar(End),
-    Reload(usize, Result<Option<(usize, usize)>, String>),
+    Reload(usize, Result<Option<crate::jobs::ReloadResult>, String>),
+    Negative(negative::Outcome),
+    ExportFolder(ExportFolderResult),
     Outputs(Result<Value, String>),
     #[cfg(not(target_arch = "wasm32"))]
     Copy(std::io::Result<lightcraft_engine::library::archive::ArchiveReport>),
@@ -92,12 +99,14 @@ impl Work {
             Self::Transfer(_) => ("transfer", Default::default()),
             Self::Similar(job) => (similar::KIND, job.cancel.clone()),
             Self::Reload(job) => ("reload", job.cancel.clone()),
+            Self::Negative(job) => (job.kind(), job.cancel()),
+            Self::ExportFolder(_) => ("export", Default::default()),
             Self::Outputs(..) => ("multiExport", Default::default()),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Copy(_) => ("archive", Default::default()),
         };
         let action = match &self {
-            Self::Check(Check::Raw(..) | Check::Lenses(..) | Check::Find(..)) => Cancel::No,
+            Self::Check(Check::Raw(..) | Check::Lenses(..) | Check::Find(..)) | Self::ExportFolder(_) => Cancel::No,
             _ => Cancel::Flag(cancel.clone()),
         };
         let guard = session.activity.start(kind, label, action);
@@ -116,6 +125,8 @@ impl Work {
             Self::Transfer(plan) => Done::Transfer(Box::new(plan.run(Some(&handle)))),
             Self::Similar(job) => Done::Similar(job.run(handle)),
             Self::Reload(job) => Done::Reload(job.count(), job.run(handle)),
+            Self::Negative(job) => Done::Negative(Box::new(job.run(handle))),
+            Self::ExportFolder(job) => Done::ExportFolder(job.run()),
             Self::Outputs(plan, writer) => Done::Outputs(plan.run(writer, handle)),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Copy(job) => Done::Copy(job.run(handle)),
@@ -168,6 +179,8 @@ impl Running {
             Done::Highlights(..) if self.cancel.load(Ordering::Relaxed) => Update::Obsolete,
             Done::Highlights(read, target) => Update::Highlights(read, target),
             Done::Similar(result) => Update::Similar(result.finish(session)),
+            Done::Negative(result) => Update::Negative((*result).finish(session)),
+            Done::ExportFolder(result) => Update::ExportFolder(result),
             _ if stale => Update::Obsolete,
             #[cfg(not(target_arch = "wasm32"))]
             Done::Folder(listing) => Update::Folder(listing),

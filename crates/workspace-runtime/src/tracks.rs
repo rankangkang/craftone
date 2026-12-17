@@ -29,6 +29,9 @@ pub struct Cache {
     pub clip_ms: f64,
     pending: Option<(std::sync::mpsc::Receiver<Result<lightcraft_engine::tracklog::LoadedTrack, String>>, String, Arc<AtomicBool>)>,
     menu: Option<((u64, u64, u64, usize, usize), Arc<v::TrackMenu>)>,
+    recent_paths: Vec<String>,
+    recent_gone: Vec<String>,
+    recent_checked: Option<web_time::Instant>,
 }
 impl Drop for Cache {
     fn drop(&mut self) {
@@ -77,7 +80,7 @@ impl Cache {
 pub enum Poll {
     Idle,
     Waiting,
-    Installed,
+    Installed(String),
     Failed(String),
 }
 fn now_ms() -> f64 {
@@ -124,10 +127,10 @@ pub fn poll(s: &mut lightcraft_engine::Session, cache: &mut Cache) -> Poll {
     let Some((rx, _, _)) = cache.pending.as_ref() else { return Poll::Idle };
     match rx.try_recv() {
         Ok(Ok(t)) => {
-            cache.pending = None;
+            let Some((_, path, _)) = cache.pending.take() else { return Poll::Idle };
             lightcraft_engine::tracklog::install(s, t);
             cache.fit_pending = true;
-            Poll::Installed
+            Poll::Installed(path)
         }
         Ok(Err(e)) => {
             cache.pending = None;
@@ -139,6 +142,26 @@ pub fn poll(s: &mut lightcraft_engine::Session, cache: &mut Cache) -> Poll {
             Poll::Idle
         }
     }
+}
+
+/// The recent track log rows, checking once in a while (and whenever the list changes) whether
+/// each file is still there.
+pub fn recent(cache: &mut Cache, paths: &[String]) -> Vec<v::RecentTrack> {
+    let now = web_time::Instant::now();
+    let stale = cache.recent_checked.is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(100));
+    if cache.recent_paths != paths || stale {
+        cache.recent_paths = paths.to_vec();
+        cache.recent_gone = paths.iter().filter(|p| !std::path::Path::new(p).is_file()).cloned().collect();
+        cache.recent_checked = Some(now);
+    }
+    paths
+        .iter()
+        .map(|path| v::RecentTrack {
+            path: path.clone(),
+            name: std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned()),
+            available: !cache.recent_gone.contains(path),
+        })
+        .collect()
 }
 
 /// The zoom whose simplification the view uses: the next whole zoom (finer than needed between).
@@ -287,6 +310,7 @@ pub fn command(s: &Session, cache: &mut Cache, r: v::TrackRequest) -> Result<(&'
         A::AutoTag => ("map.trackLog.autoTag", json!({})),
         A::Fit => ("map.trackLog.fit", json!({})),
         A::Clear => ("map.trackLog", json!({"clear":true})),
+        A::LoadRecent(_) | A::ClearRecent => return Err("Recent tracklogs are handled by the app".into()),
     })
 }
 pub fn state(s: &Session, tr: &Cache) -> Value {

@@ -19,8 +19,9 @@ pub enum RatingOp {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Filter {
-    /// Free-text search: every token must match filename, title, caption, keywords, camera, lens,
+    /// Free-text search: every token must match filename, title, caption, keywords or synonyms, camera, lens,
     /// location, format or copy name. Tokens like `rating:3`, `rating:>=3`, `flag:pick`, `iso:>800`, `camera:x2` are fielded.
+    /// `keyword:travel` includes the named keyword and its descendants. `-keyword:travel` excludes them.
     pub text: String,
     pub rating: u8,
     pub rating_op: RatingOp,
@@ -97,6 +98,7 @@ pub enum SortKey {
     EditDate,
     FileName,
     Rating,
+    /// Picks first in descending order, rejects first in ascending order.
     Flag,
     ColorLabel,
     Extension,
@@ -131,15 +133,7 @@ impl Sort {
             SortKey::EditDate => a.edited.cmp(&b.edited),
             SortKey::FileName => cmp_name(&a.file_name, &b.file_name),
             SortKey::Rating => a.rating.cmp(&b.rating),
-            SortKey::Flag => {
-                // Descending: picks first, rejected photos last.
-                let rank = |flag| match flag {
-                    Flag::Pick => 2,
-                    Flag::None => 1,
-                    Flag::Reject => 0,
-                };
-                rank(a.flag).cmp(&rank(b.flag))
-            }
+            SortKey::Flag => flag_rank(a.flag).cmp(&flag_rank(b.flag)),
             SortKey::ColorLabel => a.label.cmp(&b.label),
             SortKey::Extension => cmp_extension(&a.file_name, &b.file_name),
             SortKey::FileModified => a.file_modified.cmp(&b.file_modified),
@@ -161,6 +155,14 @@ impl Sort {
         .then_with(|| if self.key == SortKey::FileName { Equal } else { cmp_name(&a.file_name, &b.file_name) })
         .then(a.id.cmp(&b.id));
         if self.ascending { o } else { o.reverse() }
+    }
+}
+
+fn flag_rank(flag: Flag) -> u8 {
+    match flag {
+        Flag::Reject => 0,
+        Flag::None => 1,
+        Flag::Pick => 2,
     }
 }
 
@@ -276,7 +278,10 @@ fn token_matches(p: &Photo, t: &str, hay: &Hay) -> bool {
             "focal" => p.meta.focal_mm.is_some_and(|a| cmp32(a, val)),
             "camera" => contains_lowered(&p.meta.camera, val),
             "lens" => contains_lowered(&p.meta.lens, val),
-            "keyword" | "kw" => p.meta.keywords.iter().any(|k| crate::keywords::is_under(k, val)),
+            "keyword" | "kw" | "-keyword" | "-kw" => {
+                // While typing a name, an empty exclusion must not match the entire library.
+                !val.trim().is_empty() && hay.keyword(val, quoted.starts_with('"')) != field.starts_with('-')
+            }
             "person" | "who" => has_person(p, val),
             "type" | "kind" => format!("{:?}", p.kind).eq_ignore_ascii_case(val),
             "edited" => (val == "true" || val == "yes") == p.is_edited(),
@@ -311,10 +316,21 @@ impl Hay<'_> {
         }
     }
 
+    fn keyword(&self, value: &str, quoted: bool) -> bool {
+        self.p.meta.keywords.iter().any(|k| crate::keywords::is_under(k, value))
+            || (!value.is_empty()
+                && self.cat.matches_synonym(&self.p.meta.keywords, |s| {
+                    // In keyword:Zebra Crossing the second word is a separate
+                    // text token. Quotes ask for the entire synonym as a phrase.
+                    crate::keywords::same(s, value) || (!quoted && s.split_whitespace().any(|w| crate::keywords::same(w, value)))
+                }))
+    }
+
     /// Whether `t` (lower-cased) is in one field of the photo ([`crate::index::PhotoText::contains`]): a word with NUL
     /// is read from the fields themselves, for the joined text separates them with NUL.
     fn contains(&self, t: &str) -> bool {
-        if t.contains('\0') { crate::index::PhotoText::field_contains(self.p, t) } else { self.text().contains(t) }
+        let direct = if t.contains('\0') { crate::index::PhotoText::field_contains(self.p, t) } else { self.text().contains(t) };
+        direct || self.cat.matches_synonym(&self.p.meta.keywords, |s| contains_lowered(s, t))
     }
 }
 

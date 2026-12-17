@@ -35,16 +35,28 @@ impl LightcraftApp {
     }
 
     pub(crate) fn person_details(&mut self, name: &str, now: f64) -> Arc<PersonPage> {
-        let (rev, indexed) = (self.session.catalog.revision, self.caches.faces_indexed);
+        let (rev, indexed) = (self.session.catalog.revision, self.session.face_index_generation());
         if let Some((n, r, i, at, page)) = &self.caches.person_page
             && n == name
             && *r == rev
-            && (*i == indexed || now - *at < 1.0)
+            && !page.updating
+            && ((*i == indexed && page.pending == 0) || now - *at < 1.0)
         {
             return page.clone();
         }
-        let page = Arc::new(people::page(&mut self.session, name));
-        self.caches.person_page = Some((name.to_string(), rev, indexed, now, page.clone()));
+        let previous = self.caches.person_page.as_ref().filter(|(n, r, i, _, page)| n == name && *r == rev && (page.updating || *i == indexed));
+        let retained = previous.map(|(_, _, i, _, page)| (*i, page.clone()));
+        let mut page = people::page(&mut self.session, name, Some(4), retained.is_some());
+        let confirmed_indexed = if let Some((i, previous)) = retained {
+            page.name = previous.name.clone();
+            page.total = previous.total;
+            page.confirmed = previous.confirmed.clone();
+            i
+        } else {
+            indexed
+        };
+        let page = Arc::new(page);
+        self.caches.person_page = Some((name.to_string(), rev, confirmed_indexed, now, page.clone()));
         page
     }
     pub(crate) fn unknown_faces(&mut self, now: f64) -> Arc<Unnamed> {
@@ -63,9 +75,6 @@ impl LightcraftApp {
         list
     }
     pub(crate) fn secondary_texture(&mut self, photo: PhotoRef, size: [usize; 2], physical: [f32; 2]) -> Option<(egui::TextureId, [usize; 2])> {
-        if self.active_photo_ref() != Some(photo) {
-            return None;
-        }
         let id = lightcraft_catalog::PhotoId(photo.id);
         if let Some(job) = slides::second(&mut self.session, photo, size).map(|j| self.renderer.job_for(Slot::Second, j))
             && self.renderer.textures.get(&Slot::Second).is_none_or(|t| t.key != job.key)

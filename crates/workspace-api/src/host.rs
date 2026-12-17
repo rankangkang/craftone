@@ -65,9 +65,24 @@ pub struct Space {
     pub total: u64,
     pub cache: u64,
 }
+/// What a library warning is about, so the UI can give it the right heading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    Upgraded,
+    Unlocked,
+    Settings,
+    MapSource,
+    Sidecars,
+}
+/// A library warning at the workspace boundary: its category and text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub text: String,
+}
 pub struct Notices {
     pub library: u64,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Notice>,
     pub disk: Option<Space>,
     pub poll: Option<std::time::Duration>,
     pub gpu: Option<Option<String>>,

@@ -1,8 +1,9 @@
-//! Design tokens (colours, sizes, fonts). Values measured from black-box observation of the
-//! reference app's dark theme (see plan/lightroom/10-observed-ui.md); everything is our own code.
+//! Design tokens (colours, sizes, fonts). The surfaces are layered by design (canvas, field, panel,
+//! control, hover, pressed), each a clear step from the one below, and the tests in this file hold
+//! those relations; everything is our own code.
 //!
 //! Themes come in two families, picked by the Appearance Mode setting (Settings ▸ Interface):
-//! - dark: **Charcoal** (the default, the observed dark look) and **Midnight** (near black);
+//! - dark: **Charcoal** (the default dark look) and **Midnight** (near black);
 //! - light: **Silver** (light grey chrome) and **Paper** (near white).
 
 use std::sync::Arc;
@@ -266,6 +267,138 @@ mod tests {
             }
             // the thin inner line of the active ring is the ring's opposite: it parts the ring from the photo's edge
             assert!(contrast(t.ring_inner, t.ring_active) >= 3.0, "{kind:?}: inner line against the active ring");
+        }
+    }
+
+    /// `a` is lighter than `b` (contrast against black rises with luminance).
+    fn lighter(a: Color32, b: Color32) -> bool {
+        contrast(a, Color32::BLACK) > contrast(b, Color32::BLACK)
+    }
+
+    /// #5668, #5667: text reaches 4.5:1 on every surface it is written on (panels, cells, insets,
+    /// fields, buttons in rest and hover, the selected cell and the active tool), in every theme,
+    /// so dim secondary text stays readable. Text and labels also read on a pressed button.
+    #[test]
+    fn text_is_legible_on_every_surface_in_every_theme() {
+        for kind in ThemeKind::ALL {
+            let t = Tokens::for_kind(kind);
+            let surfaces = [
+                ("chrome", t.chrome),
+                ("cell", t.cell),
+                ("inset", t.inset),
+                ("field", t.field),
+                ("button", t.button),
+                ("hover", t.hover),
+                ("selected cell", t.cell_selected),
+                ("active tool", t.tool_active),
+            ];
+            for (name, ink) in [("text", t.text), ("text_label", t.text_label), ("text_dim", t.text_dim)] {
+                for (what, surface) in surfaces {
+                    let ratio = contrast(ink, surface);
+                    assert!(ratio >= 4.5, "{kind:?}: {name} on {what}: {ratio:.2}");
+                }
+            }
+            for (name, ink) in [("text", t.text), ("text_label", t.text_label)] {
+                let ratio = contrast(ink, t.pressed);
+                assert!(ratio >= 4.5, "{kind:?}: {name} on pressed: {ratio:.2}");
+            }
+        }
+    }
+
+    /// #5667: a control is a clear step off the panel it sits on, in every theme, and the
+    /// surfaces layer: dark themes rise from the canvas to the pressed fill; light themes keep
+    /// the panel under the canvas and the field above the panel, with its border.
+    #[test]
+    fn controls_are_a_clear_step_off_their_panel_in_every_theme() {
+        const STEP: f32 = 1.12;
+        for kind in ThemeKind::ALL {
+            let t = Tokens::for_kind(kind);
+            let (on_chrome, on_hover) = (contrast(t.button, t.chrome), contrast(t.button, t.hover));
+            assert!(on_chrome >= STEP, "{kind:?}: button off the panel: {on_chrome:.2}");
+            assert!(on_hover >= STEP, "{kind:?}: button off hover: {on_hover:.2}");
+            if kind.is_dark() {
+                let stack = [("canvas", t.canvas), ("chrome", t.chrome), ("button", t.button), ("hover", t.hover), ("pressed", t.pressed)];
+                for pair in stack.windows(2) {
+                    let ((below, under), (above, over)) = (pair[0], pair[1]);
+                    assert!(lighter(over, under), "{kind:?}: {above} is not lighter than {below}");
+                }
+            } else {
+                assert!(lighter(t.chrome, t.canvas), "{kind:?}: chrome is not lighter than canvas");
+                assert!(lighter(t.field, t.chrome), "{kind:?}: field is not lighter than chrome");
+                let ratio = contrast(t.field_border, t.field);
+                assert!(ratio >= 1.3, "{kind:?}: the field's border barely shows: {ratio:.2}");
+            }
+        }
+    }
+
+    /// #5667: the surfaces a control or a row is drawn on stay a visible step off their panel and
+    /// off the control, in every theme: a button on a scope card (the card is a field), the
+    /// selected cell (the Library's selected row in the dark themes), and, in the dark themes, the
+    /// inset (Library row hover, mask tiles, flyout rows).
+    #[test]
+    fn inset_and_card_surfaces_stay_visible_in_every_theme() {
+        const STEP: f32 = 1.1;
+        for kind in ThemeKind::ALL {
+            let t = Tokens::for_kind(kind);
+            let on_card = contrast(t.button, t.field);
+            assert!(on_card >= STEP, "{kind:?}: a button on a scope card: {on_card:.2}");
+            // strips filled with the canvas (filter chips, the preview-only notice) outline their
+            // text buttons, because Paper's button fill is within 1.01:1 of its canvas
+            let outline = contrast(t.button_border, t.canvas);
+            assert!(outline >= 1.3, "{kind:?}: the outline of a button on the canvas: {outline:.2}");
+            let cell = contrast(t.cell_selected, t.chrome);
+            assert!(cell >= STEP, "{kind:?}: the selected cell off the panel: {cell:.2}");
+            if kind.is_dark() {
+                let inset = contrast(t.inset, t.chrome);
+                assert!(inset >= STEP, "{kind:?}: the inset off the panel: {inset:.2}");
+            }
+        }
+    }
+
+    /// #5667: hover and pressed are two different fills, in every theme.
+    #[test]
+    fn hover_and_pressed_differ_in_every_theme() {
+        for kind in ThemeKind::ALL {
+            let t = Tokens::for_kind(kind);
+            let ratio = contrast(t.hover, t.pressed);
+            assert!(ratio >= 1.2, "{kind:?}: hover against pressed: {ratio:.2}");
+        }
+    }
+
+    /// #5667: the active tool is tinted with a hue, where a pressed button is grey, and its
+    /// icon still reads on it, in every theme.
+    #[test]
+    fn the_active_tool_is_tinted_not_pressed_in_every_theme() {
+        let spread = |c: Color32| c.r().max(c.g()).max(c.b()) - c.r().min(c.g()).min(c.b());
+        for kind in ThemeKind::ALL {
+            let t = Tokens::for_kind(kind);
+            assert_ne!(t.tool_active, t.pressed, "{kind:?}: the active tool looks pressed");
+            assert!(spread(t.tool_active) >= 16, "{kind:?}: the active tool has no hue: {}", spread(t.tool_active));
+            assert_eq!(spread(t.pressed), 0, "{kind:?}: the pressed fill is not grey");
+            // the active tool's glyph is painted in `pick`, not `icon`
+            let ratio = contrast(t.pick, t.tool_active);
+            assert!(ratio >= 3.0, "{kind:?}: the glyph on the active tool: {ratio:.2}");
+        }
+    }
+
+    /// #5667: the tool strip's glyphs reach 3:1 as they are drawn (the icon on the bare panel at
+    /// rest, the brighter glyph on the translucent hover plate when hovered or pressed), and the
+    /// keyboard focus ring reaches 3:1 on the panel and on a control at rest, hovered and
+    /// pressed, in every theme.
+    #[test]
+    fn icons_and_focus_rings_read_on_every_control_state() {
+        for kind in ThemeKind::ALL {
+            let t = Tokens::for_kind(kind);
+            // the icon button's plate: clear at rest, the hover fill at 70 % over the panel when hovered or pressed
+            let plate = t.chrome.lerp_to_gamma(t.hover, 0.7);
+            let icon = contrast(t.icon, t.chrome);
+            assert!(icon >= 3.0, "{kind:?}: icon on the panel: {icon:.2}");
+            let hovered = contrast(t.text, plate);
+            assert!(hovered >= 3.0, "{kind:?}: hovered glyph on its plate: {hovered:.2}");
+            for (what, surface) in [("panel", t.chrome), ("button", t.button), ("hover", t.hover), ("pressed", t.pressed)] {
+                let ring = contrast(t.focus, surface);
+                assert!(ring >= 3.0, "{kind:?}: focus ring on {what}: {ring:.2}");
+            }
         }
     }
 

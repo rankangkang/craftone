@@ -11,6 +11,7 @@
 //! no "same" number and moves by as much as the active photo instead.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{DevelopSettings, WbMode};
@@ -106,23 +107,34 @@ pub(crate) fn synced_wb(
 impl Session {
     /// Each other selected photo's own Auto white balance, worked out on its own pixels, when
     /// Auto Sync is about to carry the active photo's (`id`) switch to Auto (`new`) over. Empty
-    /// otherwise. A photo whose pixels don't load is left out (it keeps its white balance).
+    /// otherwise. A photo whose pixels don't load is left out (it keeps its white balance) and noted in [`Session::auto_wb_kept`]. (A photo
+    /// the sync converts differently has its Auto worked out again when the sync is committed:
+    /// [`Session::refresh_auto_wb`].)
     pub(crate) fn own_auto_wb(&mut self, id: PhotoId, new: &DevelopSettings, label: &str) -> HashMap<PhotoId, (f64, f64)> {
         let mut own = HashMap::new();
-        if !self.auto_sync_applies(id, label) || new.wb.mode != WbMode::Auto || self.develop_of(id).is_some_and(|old| old.wb == new.wb) {
+        let Some(old) = self.develop_of(id) else { return own };
+        if !self.auto_sync_applies(id, label) {
             return own;
         }
-        let others: Vec<PhotoId> = self.selection.ids.iter().copied().filter(|x| *x != id).collect();
+        let to_auto = new.wb.mode == WbMode::Auto && old.wb != new.wb;
+        if !to_auto {
+            return own;
+        }
+        // each photo is read as the sync leaves it (its conversion included), not as it is now
+        let delta = Self::auto_sync_delta(&old, new);
+        let after = |d: &DevelopSettings| delta.as_ref().map_or_else(|| d.clone(), |delta| lightcraft_develop::apply_partial(d, delta, 1.0));
         // Keep full decodes sequential. Only small proxies share a batch.
         use crate::media::SourceLevel;
         let mut levels = [Vec::new(), Vec::new(), Vec::new()];
-        for x in others {
-            let slot = match self.analysis_level(x) {
+        for x in self.selection.ids.iter().copied().filter(|x| *x != id) {
+            let settings = Arc::new(after(&self.develop_of(x).unwrap_or_default()));
+            let level = self.catalog.photo(x).map_or(SourceLevel::Thumb, |p| SourceLevel::for_analysis(p, &settings));
+            let slot = match level {
                 SourceLevel::Thumb => 0,
                 SourceLevel::Preview => 1,
                 SourceLevel::Full => 2,
             };
-            levels[slot].push(x);
+            levels[slot].push((x, settings));
         }
         for (photos, (level, batch)) in levels.into_iter().zip([
             (SourceLevel::Thumb, rayon::current_num_threads().clamp(1, 16)),
@@ -130,16 +142,22 @@ impl Session {
             (SourceLevel::Full, 1),
         ]) {
             for chunk in photos.chunks(batch) {
-                for (x, src) in self.sources_now(chunk, level) {
+                let asked: Vec<(PhotoId, Option<Arc<DevelopSettings>>)> = chunk.iter().map(|(x, d)| (*x, Some(d.clone()))).collect();
+                for ((x, d), (_, src)) in chunk.iter().zip(self.sources_with(&asked, level)) {
                     match src {
                         Ok((src, info)) => {
-                            if let Some(settings) = self.develop_of(x)
-                                && let Some(wb) = lightcraft_pipeline::auto::auto_wb_for(&src, &info, &settings)
-                            {
-                                own.insert(x, wb);
+                            let positive = lightcraft_pipeline::negative::positive(&src, d);
+                            if let Some(wb) = crate::photo_auto_wb(&positive, &info, d) {
+                                own.insert(*x, wb);
+                            } else {
+                                log::warn!("Auto Sync: no consistent neutral colours in the crop of photo {}", x.0);
+                                self.auto_wb_kept.push(*x);
                             }
                         }
-                        Err(e) => log::warn!("Auto Sync: Auto white balance on photo {}: {e}", x.0),
+                        Err(e) => {
+                            log::warn!("Auto Sync: Auto white balance on photo {}: {e}", x.0);
+                            self.auto_wb_kept.push(*x);
+                        }
                     }
                 }
             }

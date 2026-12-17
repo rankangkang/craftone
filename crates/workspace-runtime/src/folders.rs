@@ -3,7 +3,7 @@
 use lightcraft_engine::{
     Session,
     activity::{Cancel, TaskGuard},
-    sync::{FolderChanges, SyncChoice, SyncCommit, SyncInput, SyncJob, SyncProgress, SyncReport, SyncStep, scan_with},
+    sync::{FolderChanges, SyncChoice, SyncCommit, SyncInput, SyncJob, SyncMode, SyncProgress, SyncReport, SyncStep, scan_with_mode},
 };
 use serde_json::Value;
 use std::sync::{Arc, atomic::Ordering};
@@ -21,13 +21,13 @@ pub struct SyncTask {
 }
 
 impl SyncTask {
-    pub fn scan(session: &mut Session, path: &str, name: &str, disk: bool) -> Result<Self, String> {
+    pub fn scan(session: &mut Session, path: &str, name: &str, disk: bool, mode: SyncMode) -> Result<Self, String> {
         let input = SyncInput::new(session, path, disk).map_err(|e| e.to_string())?;
         let progress = Arc::new(SyncProgress::default());
         let (tx, rx) = std::sync::mpsc::channel();
         let p = progress.clone();
         let job = move || {
-            let _ = tx.send(scan_with(input, &p));
+            let _ = tx.send(scan_with_mode(input, &p, mode));
         };
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::Builder::new().name("lc-scan".into()).spawn(job).map_err(|e| e.to_string())?;
@@ -106,8 +106,9 @@ impl SyncRun {
             tx,
         )
     }
-    pub fn start(session: &mut Session, path: &str, name: &str, choice: SyncChoice) -> Result<Self, String> {
-        let changes = session.take_folder_changes(path).ok_or_else(|| format!("{path} changed since it was scanned: scan again"))?;
+    pub fn start(session: &mut Session, path: &str, name: &str, choice: SyncChoice, mode: SyncMode) -> Result<Self, String> {
+        let changes =
+            session.take_folder_changes(path).filter(|c| c.mode == mode).ok_or_else(|| format!("{path} changed since it was scanned: scan again"))?;
         let (work, commit) = SyncJob::start(session, changes, choice).map_err(|e| e.to_string())?;
         let (mut run, tx) = Self::channel(session, name);
         run.commit = Some(commit);
@@ -125,6 +126,14 @@ impl SyncRun {
         job();
 
         Ok(run)
+    }
+    /// A run whose worker reports `done` of `total` pieces and then ends when its returned sender
+    /// drops; used by host tests to exercise cancellation without a real folder race.
+    pub fn simulated(session: &Session, name: &str, done: usize, total: usize) -> (Self, std::sync::mpsc::Sender<SyncStep>) {
+        let (run, tx) = Self::channel(session, name);
+        run.progress.checked.store(done, Ordering::Relaxed);
+        run.progress.to_check.store(total, Ordering::Relaxed);
+        (run, tx)
     }
     pub fn current(&self, session: &Session) -> bool {
         self.library == session.library_generation()
@@ -148,12 +157,14 @@ impl SyncRun {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => break true,
             }
         };
-        let mut commit = run.commit.take()?;
+        let mut commit = run.commit.take();
         let mut not_saved = Vec::new();
         for step in steps {
             // (a step that went in but couldn't be saved — a full disk — is said at the end)
             if let Err(e) = session.execute_fn("folder.synchronize", |s| {
-                commit.apply(s, step);
+                if let Some(commit) = &mut commit {
+                    commit.apply(s, step);
+                }
                 Ok(Value::Null)
             }) {
                 not_saved.push(e.to_string());
@@ -162,15 +173,18 @@ impl SyncRun {
 
         run.not_saved.extend(not_saved);
         if !finished {
-            run.commit = Some(commit);
+            run.commit = commit;
             return None;
         }
+        let (done, total) = run.counts();
         let (name, stopped, crashed, mut not_saved) =
-            (run.name.clone(), run.stopping, run.crashed.load(Ordering::Relaxed), std::mem::take(&mut run.not_saved));
+            (run.name.clone(), run.stopping && done < total, run.crashed.load(Ordering::Relaxed), std::mem::take(&mut run.not_saved));
 
         let mut report = None;
         if let Err(e) = session.execute_fn("folder.synchronize", |s| {
-            report = Some(commit.finish(s));
+            if let Some(commit) = commit.take() {
+                report = Some(commit.finish(s));
+            }
             Ok(Value::Null)
         }) {
             not_saved.push(e.to_string());

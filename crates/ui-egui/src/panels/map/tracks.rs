@@ -12,7 +12,8 @@ pub fn load(app: &mut LightcraftApp, path: String) -> Result<Value, String> {
 }
 pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     match runtime::poll(&mut app.session, &mut app.map_tracks) {
-        runtime::Poll::Installed => {
+        runtime::Poll::Installed(path) => {
+            remember(app, path);
             fit(app);
             ctx.request_repaint();
         }
@@ -20,6 +21,14 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
         runtime::Poll::Failed(e) => app.toast_error(ctx, e),
         runtime::Poll::Idle => {}
     }
+}
+
+/// A track log that loaded goes first in Recent Tracklogs (once; the oldest past the limit drops).
+pub(super) fn remember(app: &mut LightcraftApp, path: String) {
+    let recent = &mut app.ui.map.recent_tracks;
+    recent.retain(|p| *p != path);
+    recent.insert(0, path);
+    recent.truncate(crate::state::RECENT_TRACKS);
 }
 pub fn draw(app: &mut LightcraftApp, painter: &egui::Painter, t: &Tokens, canvas: Rect, vp: &Viewport) {
     let drawing = runtime::drawing(&app.session, &mut app.map_tracks, app.selection_seen.1, vp);
@@ -57,11 +66,27 @@ pub(super) fn run(
     key: lightcraft_workspace_api::map::TrackKey,
     action: lightcraft_workspace_api::map::TrackAction,
 ) {
+    use lightcraft_workspace_api::map::TrackAction as A;
+    match action {
+        A::LoadRecent(i) => {
+            if let Some(path) = app.ui.map.recent_tracks.get(i).cloned()
+                && let Err(e) = load(app, path)
+            {
+                app.toast(ctx, e);
+            }
+            return;
+        }
+        A::ClearRecent => {
+            app.ui.map.recent_tracks.clear();
+            return;
+        }
+        _ => {}
+    }
     let result = runtime::command(&app.session, &mut app.map_tracks, lightcraft_workspace_api::map::TrackRequest { key, action })
         .and_then(|(id, p)| app.run(id, p));
     match result {
         Ok(_) => {
-            if matches!(action, lightcraft_workspace_api::map::TrackAction::Active(_) | lightcraft_workspace_api::map::TrackAction::Fit) {
+            if matches!(action, A::Active(_) | A::Fit) {
                 app.map_tracks.fit_pending = true;
             }
         }
@@ -117,7 +142,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
                     let req = crate::pick::PickRequest::file(crate::i18n::tr("Load Tracklog"), crate::i18n::tr("GPS Track Log"), &["gpx"]);
                     match crate::pick::ask(app, id, p, "path", req, |s| s.pick_tracklog.as_mut().map(|f| f())) {
                         crate::pick::Picked::Now(v) => v.into_iter().next(),
-                        crate::pick::Picked::Later | crate::pick::Picked::Unavailable => None,
+                        crate::pick::Picked::Later | crate::pick::Picked::Unavailable | crate::pick::Picked::Failed(_) => None,
                     }
                 }
             };
@@ -161,7 +186,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
         }
         "map.trackLog.autoTag" => {
             let Some(track) = app.session.map.track.as_ref() else {
-                return Some(Err("map.trackLog.autoTag: no track log is loaded (Tracklog ▸ Load Tracklog…)".into()));
+                return Some(Err("map.trackLog.autoTag: no track log is loaded (Tracklog → Load Tracklog…)".into()));
             };
             let has_offset = track.offset_minutes.is_some();
             let mut params = p.as_object().cloned().unwrap_or_default();

@@ -96,6 +96,38 @@ fn saved_location_operations_share_membership_and_refuse_reused_ids() {
     assert!(locations::operation(&mut other, &request).is_err());
 }
 
+/// A folder's count is the union of its locations' photos in view, and its checkbox is ticked only
+/// when every photo in it, at any depth, is selected.
+#[test]
+fn folder_membership_covers_nested_locations_and_selection() {
+    let mut s = Session::with_demo();
+    let ids = s.visible_cloned();
+    let europe = s.execute("map.folder.add", &json!({"name": "Europe"})).unwrap()["id"].as_u64().unwrap();
+    let france = s.execute("map.folder.add", &json!({"name": "France", "parent": europe})).unwrap()["id"].as_u64().unwrap();
+    s.execute("map.location.add", &json!({"name":"Paris", "lat":48.857, "lon":2.33, "radius":3000, "folder":france})).unwrap();
+    s.execute("map.location.add", &json!({"name":"London", "lat":51.505, "lon":-0.1, "radius":5000, "folder":europe})).unwrap();
+    for (i, id) in ids[..5].iter().enumerate() {
+        let (lat, lon) = if i < 3 { (48.857, 2.33) } else { (51.505, -0.1) };
+        s.execute("photo.setGps", &json!({"ids": [id], "lat": lat, "lon": lon})).unwrap();
+    }
+    let mut points = Points::default();
+    points.refresh(&mut s);
+    let mut index = Index::default();
+    let mut cache = locations::Cache::default();
+    let counts = points.saved(&s, &mut index, 1);
+    let view = cache.view_with_inside(&s, counts, points.inside.as_ref());
+    let folder = |view: &m::Locations| view.folders.iter().find(|f| f.id == europe).map(|f| (f.count, f.all_selected));
+    assert_eq!(folder(&view), Some((5, false)), "all five photos in Europe, none selected yet");
+    s.execute("library.select", &json!({"ids": ids[..5]})).unwrap();
+    let counts = points.saved(&s, &mut index, 2);
+    let view = cache.view_with_inside(&s, counts, points.inside.as_ref());
+    assert_eq!(folder(&view), Some((5, true)), "every photo in the nested folder is selected");
+    s.execute("library.select", &json!({"ids": ids[..4]})).unwrap();
+    let counts = points.saved(&s, &mut index, 3);
+    let view = cache.view_with_inside(&s, counts, points.inside.as_ref());
+    assert_eq!(folder(&view), Some((5, false)), "one photo unselected unticks the folder");
+}
+
 #[test]
 fn opening_another_real_library_keeps_the_print_layout_but_not_its_photo_bindings() {
     use lightcraft_engine::{catalog::MemStore, library::LibraryStores};

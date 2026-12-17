@@ -110,6 +110,8 @@ fn present(app: &mut LightcraftApp, ctx: &egui::Context, update: Update, route: 
         Update::Transfer(result) => crate::transfer::present(app, ctx, result, route.preview),
         Update::Reload(count, result) => crate::reload::present(app, ctx, count, result),
         Update::Similar(end) => crate::find_similar::present(app, ctx, end, route.reply),
+        Update::Negative(outcome) => crate::negative_task::present(app, ctx, outcome),
+        Update::ExportFolder(result) => crate::menus::export_previous_present(app, ctx, result),
         Update::Auto(result) => crate::auto_settings::present(app, ctx, result),
         Update::Outputs(result) => crate::export_task::present(app, ctx, result),
         #[cfg(not(target_arch = "wasm32"))]

@@ -31,6 +31,8 @@ pub struct PersonPage {
     /// Recognition is on, so an empty "More" means "none yet" and not "not looking".
     pub ready: bool,
     pub pending: usize,
+    pub updating: bool,
+    pub matching: (usize, usize),
 }
 
 /// One unnamed face: which photo and region, the box to show it by, and a suggested name.

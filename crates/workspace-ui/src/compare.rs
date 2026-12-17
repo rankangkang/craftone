@@ -54,15 +54,30 @@ pub fn toolbar(ui: &mut Ui, t: &Palette, m: Toolbar<'_>) -> (Vec<(Action, Respon
     (buttons, title)
 }
 
-pub fn panes(canvas: Rect) -> [Rect; 2] {
+pub fn panes(canvas: Rect, top_bottom: bool) -> [Rect; 2] {
     let area = canvas.shrink(18.);
-    let half = ((area.width() - 16.) / 2.).max(0.);
-    [Rect::from_min_size(area.min, vec2(half, area.height())), Rect::from_min_size(pos2(area.right() - half, area.top()), vec2(half, area.height()))]
+    if top_bottom {
+        let half = ((area.height() - 16.) / 2.).max(0.);
+        [
+            Rect::from_min_size(area.min, vec2(area.width(), half)),
+            Rect::from_min_size(pos2(area.left(), area.bottom() - half), vec2(area.width(), half)),
+        ]
+    } else {
+        let half = ((area.width() - 16.) / 2.).max(0.);
+        [
+            Rect::from_min_size(area.min, vec2(half, area.height())),
+            Rect::from_min_size(pos2(area.right() - half, area.top()), vec2(half, area.height())),
+        ]
+    }
 }
-pub fn divider(ui: &Ui, canvas: Rect, color: egui::Color32) {
+pub fn divider(ui: &Ui, canvas: Rect, color: egui::Color32, top_bottom: bool) {
     let area = canvas.shrink(18.);
-    let mid = area.center().x;
-    ui.painter().line_segment([pos2(mid, area.top()), pos2(mid, area.bottom())], Stroke::new(1., color));
+    let (a, b) = if top_bottom {
+        (pos2(area.left(), area.center().y), pos2(area.right(), area.center().y))
+    } else {
+        (pos2(area.center().x, area.top()), pos2(area.center().x, area.bottom()))
+    };
+    ui.painter().line_segment([a, b], Stroke::new(1., color));
 }
 
 pub fn activate(clicked: bool, photo: PhotoRef) -> Option<Action> {

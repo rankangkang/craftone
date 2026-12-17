@@ -106,7 +106,7 @@ pub(super) struct Placer<'a> {
 /// disk folds them (`ϴ` and `θ`, `ẞ` and `ß`). Decomposed before the case change, so canonically
 /// equivalent names give one key. Wider than a disk's own folding, which only costs a
 /// [`Disk::same_file`] question.
-fn fold_key(path: &str) -> String {
+pub(crate) fn fold_key(path: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     path.nfd().collect::<String>().to_lowercase().to_uppercase().nfd().collect()
 }
@@ -335,6 +335,9 @@ impl<'a> Placer<'a> {
                 if let Some(why) = &e.gpu_fallback {
                     entry["gpuFallback"] = json!(why);
                 }
+                if let Some(why) = &e.location_removed {
+                    entry["locationRemoved"] = json!(why);
+                }
                 self.out.push(entry);
             }
             Err(err) if self.stop_on_error => return Err(err),
@@ -428,6 +431,7 @@ impl DestinationCheck {
                         height: 0,
                         sidecars: if sidecar { vec![("xmp", vec![])] } else { vec![] },
                         gpu_fallback: None,
+                        location_removed: None,
                     };
                     placer.place(photo, name.clone(), folder, Some(&self.subfolder), &self.originals, Ok(file))?;
                     let entry = placer.out.pop().ok_or("Missing export result")?;

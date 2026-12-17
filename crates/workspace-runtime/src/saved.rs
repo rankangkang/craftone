@@ -163,6 +163,7 @@ impl ProfileCache {
             applied: p.develop.profile.id.clone(),
             applied_name: s.profile_info(&p.develop.profile.id).map(|(name, _)| name.to_string()),
             style,
+            shown_size: p.shown_size(),
         });
         self.recent.clone_from(&s.profile_recent);
         self.model = Some(model.clone());

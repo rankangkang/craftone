@@ -1,6 +1,6 @@
 //! Read-only library discovery and the single save/quit sequence used by every window.
 use lightcraft_engine::Session;
-use lightcraft_workspace_api::host::{Close, Launch, Notices, Space, Unavailable};
+use lightcraft_workspace_api::host::{Close, Launch, Notice, NoticeKind, Notices, Space, Unavailable};
 use std::path::{Path, PathBuf};
 
 pub fn launch(memory: bool, flag: Option<PathBuf>, env: Option<PathBuf>, ask: bool, last: Option<&str>, default: Option<PathBuf>) -> Launch {
@@ -93,7 +93,21 @@ pub fn cancel_for_close(session: &mut Session) -> Result<(), String> {
 
 pub fn notices(session: &mut Session, disk: bool, check_gpu: bool) -> Notices {
     use lightcraft_engine::gpu;
-    let warnings = session.take_library_warnings();
+    let warnings = session
+        .take_library_notices()
+        .into_iter()
+        .map(|w| {
+            use lightcraft_engine::library::LibraryWarningKind as K;
+            let kind = match w.kind {
+                K::Upgraded => NoticeKind::Upgraded,
+                K::Unlocked => NoticeKind::Unlocked,
+                K::Settings => NoticeKind::Settings,
+                K::MapSource => NoticeKind::MapSource,
+                K::Sidecars => NoticeKind::Sidecars,
+            };
+            Notice { kind, text: w.text }
+        })
+        .collect();
     let mut poll = None;
     let mut space = None;
     if disk {

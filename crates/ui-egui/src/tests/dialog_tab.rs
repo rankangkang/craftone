@@ -59,7 +59,7 @@ fn tab_order(dialog: Dialog) -> Vec<String> {
 
 #[test]
 fn new_album_opens_on_its_name_and_tab_reaches_the_check_box_cancel_and_ok() {
-    let order = tab_order(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true });
+    let order = tab_order(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true, ids: None });
     assert_eq!(order[..4], ["field:albumName", "check:albumIncludeSelected", "button:dialogCancel", "button:dialogOk"], "{order:?}");
 }
 
@@ -89,7 +89,7 @@ fn save_metadata_preset_opens_on_its_name_and_tab_reaches_cancel_and_ok() {
 #[test]
 fn shift_tab_goes_back_from_ok_to_the_name() {
     let mut h = demo_with_selection();
-    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true });
+    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true, ids: None });
     for _ in 0..4 {
         h.step();
     }
@@ -106,7 +106,7 @@ fn shift_tab_goes_back_from_ok_to_the_name() {
 #[test]
 fn the_name_still_takes_typing_and_enter_after_opening() {
     let mut h = demo_with_selection();
-    h.app.ui.dialog = Some(Dialog::NewAlbum { name: String::new(), folder: false, parent: None, include_selected: false });
+    h.app.ui.dialog = Some(Dialog::NewAlbum { name: String::new(), folder: false, parent: None, include_selected: false, ids: None });
     for _ in 0..4 {
         h.step();
     }
@@ -122,7 +122,7 @@ fn the_name_still_takes_typing_and_enter_after_opening() {
 #[test]
 fn escape_still_cancels_after_tabbing_away_from_the_name() {
     let mut h = demo_with_selection();
-    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true });
+    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true, ids: None });
     for _ in 0..4 {
         h.step();
     }
@@ -134,7 +134,7 @@ fn escape_still_cancels_after_tabbing_away_from_the_name() {
 #[test]
 fn a_click_on_a_check_box_leaves_return_confirming_the_name() {
     let mut h = demo_with_selection();
-    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true });
+    h.app.ui.dialog = Some(Dialog::NewAlbum { name: "Trip".into(), folder: false, parent: None, include_selected: true, ids: None });
     for _ in 0..4 {
         h.step();
     }
@@ -151,7 +151,7 @@ fn a_click_on_a_check_box_leaves_return_confirming_the_name() {
 #[test]
 fn a_refused_return_leaves_the_name_focused_for_the_correction() {
     let mut h = demo_with_selection();
-    h.app.ui.dialog = Some(Dialog::NewAlbum { name: String::new(), folder: false, parent: None, include_selected: false });
+    h.app.ui.dialog = Some(Dialog::NewAlbum { name: String::new(), folder: false, parent: None, include_selected: false, ids: None });
     for _ in 0..4 {
         h.step();
     }

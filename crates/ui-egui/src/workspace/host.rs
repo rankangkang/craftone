@@ -64,7 +64,19 @@ impl LightcraftApp {
         host::active_original(&self.session)
     }
     pub(crate) fn active_photo_ref(&self) -> Option<PhotoRef> {
-        self.session.active().map(|id| lightcraft_workspace_runtime::photos::key(&self.session, id))
+        self.session.active().map(|id| self.photo_ref(id))
+    }
+    pub(crate) fn active_photo_id(&self) -> Option<lightcraft_catalog::PhotoId> {
+        self.session.active()
+    }
+    pub(crate) fn photo_ref(&self, id: lightcraft_catalog::PhotoId) -> PhotoRef {
+        lightcraft_workspace_runtime::photos::key(&self.session, id)
+    }
+    pub(crate) fn photo_exists(&self, id: lightcraft_catalog::PhotoId) -> bool {
+        self.session.catalog.photo(id).is_some()
+    }
+    pub(crate) fn photo_file_name(&self, id: lightcraft_catalog::PhotoId) -> Option<&str> {
+        self.session.catalog.photo(id).map(|p| p.file_name.as_str())
     }
     pub fn first_visible(&mut self) -> Option<PhotoRef> {
         host::first_visible(&mut self.session)

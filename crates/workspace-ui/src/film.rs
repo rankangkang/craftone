@@ -186,9 +186,5 @@ pub fn mount(ui: &Ui, t: &Palette, resp: &egui::Response, ph: Photo, names: bool
         );
         p.text(pos2(cr.right() - 8.0, cr.top() + 10.0), Align2::RIGHT_CENTER, ph.format, t.semibold(8.5), t.text_dim);
     }
-    if stock.is_none() {
-        Rect::from_min_max(cr.min + vec2(6., if names { 21. } else { 6. }), cr.max - vec2(6., 21.))
-    } else {
-        Rect::from_min_max(cr.min + vec2(10.0, 22.0), cr.max - vec2(10.0, 8.0))
-    }
+    Rect::from_min_max(cr.min + vec2(10.0, 22.0), cr.max - vec2(10.0, 8.0))
 }

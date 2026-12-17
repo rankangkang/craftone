@@ -44,6 +44,13 @@ pub struct TrackMenu {
     pub on_track: Option<usize>,
     pub can_tag: bool,
     pub more: usize,
+    pub recent: Vec<RecentTrack>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecentTrack {
+    pub path: String,
+    pub name: String,
+    pub available: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackAction {
@@ -53,6 +60,8 @@ pub enum TrackAction {
     AutoTag,
     Fit,
     Clear,
+    LoadRecent(usize),
+    ClearRecent,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct TrackRequest {
@@ -102,6 +111,7 @@ pub struct BarState {
     pub zoom: f64,
     pub show_pins: bool,
     pub locked: bool,
+    pub toolbar_hidden: Vec<String>,
 }
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -114,28 +124,55 @@ pub struct RemoveGps {
     pub ids: Vec<PhotoRef>,
 }
 
-#[derive(Clone, Debug)]
+/// Maximum nesting depth of location folders (the engine's own limit).
+pub const MAX_DEPTH: usize = 16;
+
+#[derive(Clone, Debug, Default)]
 pub struct Location {
     pub id: u64,
     pub name: String,
     pub private: bool,
     pub count: usize,
     pub selected: bool,
+    pub folder: Option<u64>,
+    pub radius: f64,
+}
+#[derive(Clone, Debug, Default)]
+pub struct LocationFolder {
+    pub id: u64,
+    pub name: String,
+    pub parent: Option<u64>,
+    pub open: bool,
+    pub count: usize,
+    pub all_selected: bool,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Locations {
     pub library: u64,
     pub revision: u64,
     pub rows: Vec<Location>,
+    pub folders: Vec<LocationFolder>,
+    pub incomplete: bool,
+    pub writable: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum LocationAction {
     New,
+    NewFolder(Option<u64>),
     GoTo,
     Select(bool),
     Rename(String),
     Private(bool),
     Remove,
+    FolderOpen(bool),
+    FolderSelect(bool),
+    FolderRename(String),
+    FolderRemove,
+    MoveLocation(Option<u64>),
+    MoveFolder(Option<u64>),
+    SetRadius(String),
+    DropPhotos,
+    ConfirmList,
 }
 #[derive(Clone, Debug)]
 pub struct LocationRequest {
@@ -147,8 +184,17 @@ pub struct LocationRequest {
 #[derive(Clone, Debug, Default)]
 pub struct LocationState {
     pub active: Option<u64>,
+    pub active_folder: Option<u64>,
     pub renaming: Option<(u64, String)>,
+    pub renaming_folder: Option<(u64, String)>,
     pub confirm_delete: Option<u64>,
+    pub confirm_delete_folder: Option<u64>,
+    pub editing_radius: Option<(u64, String)>,
+    pub radius_typed: bool,
+    pub radius_unit: String,
+    pub said: Option<String>,
+    /// Photos are being dragged from the filmstrip/grid: a location row can take them.
+    pub carrying: bool,
 }
 
 /// A geographic view requested by a surface. Projection is resolved by the runtime.
@@ -219,7 +265,7 @@ pub enum Operation {
     Select { ids: Arc<[u64]>, add: bool },
     Place { ids: Arc<[u64]>, view: View, at: Point },
     MoveLocation { revision: u64, movement: LocationMove, view: View },
-    NewLocation { name: String, center: [f64; 2] },
+    NewLocation { name: String, center: [f64; 2], folder: Option<u64> },
 }
 #[derive(Clone, Debug)]
 pub struct Request {

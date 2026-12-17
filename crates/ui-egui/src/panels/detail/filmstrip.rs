@@ -50,8 +50,9 @@ pub(super) use lightcraft_workspace_ui::film::film_label;
 pub(crate) use lightcraft_workspace_ui::film::film_thumb_edge;
 use lightcraft_workspace_ui::{film, sheet};
 /// Draw the horizontal filmstrip in `r`: selectable thumbnail cells with names and format when
-/// film names are on, badges when film badges are on, and stack counts, following the active
-/// photo and scrolling sideways with the wheel. Clicks select: Command toggles and Shift extends
+/// film names are on (else only under the pointer or with the keyboard focus), badges when film
+/// badges are on, and stack counts, following the active photo and scrolling sideways with the
+/// wheel. Clicks select: Command toggles and Shift extends
 /// the range; in Compare they adjust the pair's selection, and a plain click replaces the active
 /// side.
 pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
@@ -90,6 +91,8 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
     film::scroll(scoped).show_viewport(&mut child, |ui, vp| {
         let window = film::window(ui, vp, r, order, follow, wheel);
         app.film_scroll = Some(vp.left());
+        app.film_hover = None;
+        let mut pointer = false;
         for i in window.range.clone() {
             let id = &view.ids[i];
             let (cr, visible) = window.cell(i);
@@ -102,6 +105,13 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
                 _ => film_spoken(name, failure.is_some()),
             };
             let resp = film::target(ui, cr, row, &caption);
+            // the Map view pulses the pin of the hovered (or keyboard-focused) photo
+            if resp.hovered() {
+                app.film_hover = Some(id.0);
+                pointer = true;
+            } else if resp.has_focus() && !pointer {
+                app.film_hover = Some(id.0);
+            }
             if let Some(w) = app.ui.workflow.as_mut() {
                 w.navigation.strip.focus(&resp, row.active, visible);
             }
@@ -125,8 +135,9 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
                 };
                 crate::theme::label_background(base, row.marks.label.map(lightcraft_workspace_runtime::photos::color), selected)
             });
-            let names = app.ui.settings.film_names;
+            let names = app.ui.settings.film_names || resp.contains_pointer() || resp.has_focus();
             let img_area = film::mount(ui, &style, &resp, row, names, stock);
+            super::super::second::thumbnail(app, *id, &resp);
             crate::panels::grid::request_thumb(app, *id, film_thumb_edge(ppp), 8);
             let mut badge = None;
             if let Some(photo) = app.session.catalog.photo(*id).cloned() {

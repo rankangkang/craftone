@@ -83,6 +83,7 @@ fn menu(ui: &mut egui::Ui, r: &v::TrackMenu, can_load: bool, labels: &Labels, ac
             ui.close();
             actions.push(v::TrackAction::Load);
         }
+        recent_menu(ui, r, labels, actions);
         return;
     }
     let dim = |s: String| egui::RichText::new(s).font(t.font(11.5)).color(t.text_label);
@@ -165,9 +166,45 @@ fn menu(ui: &mut egui::Ui, r: &v::TrackMenu, can_load: bool, labels: &Labels, ac
         ui.close();
         actions.push(v::TrackAction::Load);
     }
+    recent_menu(ui, r, labels, actions);
     if item(ui, "clear", true, labels.text("Clear Tracklog")).clicked() {
         ui.close();
         actions.push(v::TrackAction::Clear);
+    }
+}
+
+/// Recent Tracklogs ▸: the logs loaded last (a file that is gone greyed, its path on hover), then
+/// Clear Recent Tracklogs.
+fn recent_menu(ui: &mut egui::Ui, r: &v::TrackMenu, labels: &Labels, actions: &mut Vec<v::TrackAction>) {
+    if r.recent.is_empty() {
+        return;
+    }
+    let mut load = None;
+    let mut clear = false;
+    let menu = ui.menu_button(labels.text("Recent Tracklogs"), |ui| {
+        for (i, item) in r.recent.iter().enumerate() {
+            // a greyed entry still shows its path (egui shows no hover text on a disabled widget)
+            let b = ui
+                .add_enabled(item.available, egui::Button::new(&item.name))
+                .on_hover_text(item.path.as_str())
+                .on_disabled_hover_text(item.path.as_str());
+            register(ui, format!("map:tracklog:recent:{i}"), b.rect);
+            if b.clicked() {
+                load = Some(i);
+            }
+        }
+        ui.separator();
+        let c = ui.button(labels.text("Clear Recent Tracklogs"));
+        register(ui, "map:tracklog:recentClear", c.rect);
+        clear = c.clicked();
+    });
+    register(ui, "map:tracklog:recent", menu.response.rect);
+    if let Some(i) = load {
+        ui.close();
+        actions.push(v::TrackAction::LoadRecent(i));
+    } else if clear {
+        ui.close();
+        actions.push(v::TrackAction::ClearRecent);
     }
 }
 
@@ -176,12 +213,14 @@ pub const KEYS: &[&str] = &[
     "Auto-Tag Selected Photo",
     "Auto-Tag {n} Selected Photos",
     "Clear Tracklog",
+    "Clear Recent Tracklogs",
     "Duration:",
     "End:",
     "Fit Map to Tracklog",
     "Load Another Tracklog…",
     "Load Tracklog…",
     "Load a GPS track log (GPX) to show it on the map and tag photos from it",
+    "Recent Tracklogs",
     "Set Time Zone Offset…",
     "Set Time Zone Offset… (UTC{o})",
     "Start:",

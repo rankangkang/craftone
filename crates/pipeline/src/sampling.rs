@@ -89,7 +89,13 @@ pub fn sample(src: &Rgb32f, info: &SourceInfo, edit: &DevelopSettings, pos: Poin
         if c < 0.002 || !h.is_finite() {
             return Err("Choose a more colourful part of the photo");
         }
-        Ok(Sample::Bands(crate::colorops::band_weights(h)))
+        // V18's measured mixer stage has bands of its own shape; the B&W mix keeps the earlier bands.
+        let weights = if stage == Stage::Mixer && settings.process.process() >= lightcraft_develop::Process::V18 {
+            crate::mixer_stage::band_weights(h)
+        } else {
+            crate::colorops::band_weights(h)
+        };
+        Ok(Sample::Bands(weights))
     } else {
         Ok(Sample::Curve(rgb))
     }

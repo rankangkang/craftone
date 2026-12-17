@@ -187,11 +187,10 @@ fn track_and_location_menus_emit_one_typed_request_from_keyboard() {
             let model = m::Locations {
                 library: 42,
                 revision: 3,
-                rows: vec![m::Location { id: 5, name: "Synthetic".into(), private: false, count: 2, selected: false }],
+                rows: vec![m::Location { id: 5, name: "Synthetic".into(), private: false, count: 2, selected: false, folder: None, radius: 0.0 }],
+                ..Default::default()
             };
-            if let Some(r) = locations::list(ui, &mut s.ui, &model, &Labels::default(), Default::default()) {
-                s.location.push(r);
-            }
+            s.location.extend(locations::list(ui, &mut s.ui, &model, &Labels::default(), Default::default()));
         },
         State::default(),
     );
@@ -209,4 +208,29 @@ fn track_and_location_menus_emit_one_typed_request_from_keyboard() {
     assert_eq!(h.state().location.len(), 1);
     assert_eq!(h.state().location[0].action, m::LocationAction::GoTo);
     assert_eq!(h.state().location[0].library, 42);
+}
+
+/// Screen readers tell the folder/location rows and their checkboxes apart by the row they select.
+#[test]
+fn saved_location_tree_names_rows_and_checkboxes() {
+    #[derive(Default)]
+    struct State {
+        ui: m::LocationState,
+    }
+    let model = m::Locations {
+        library: 42,
+        revision: 3,
+        rows: vec![m::Location { id: 2, name: "Home".into(), private: false, count: 1, selected: false, folder: Some(1), radius: 100.0 }],
+        folders: vec![m::LocationFolder { id: 1, name: "Trips".into(), parent: None, open: true, count: 1, all_selected: false }],
+        ..Default::default()
+    };
+    let h = Harness::builder().with_context_setup(setup).with_size(vec2(600., 600.)).build_ui_state(
+        move |ui, s: &mut State| {
+            let _ = locations::list(ui, &mut s.ui, &model, &Labels::default(), Default::default());
+        },
+        State::default(),
+    );
+    let _ = h.get_by_label("Trips (folder)");
+    let _ = h.get_by_label("Select the photos in “Trips”");
+    let _ = h.get_by_label("Select the photos in “Home”");
 }

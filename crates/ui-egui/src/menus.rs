@@ -24,7 +24,7 @@ mod ui_commands;
 
 pub(crate) use files::partial_reveal_text;
 pub use files::{confirm_delete, delete_in_album, reveal_label, reveal_path, show_in_folders_enabled};
-pub(crate) use run::{find_missing_done, find_missing_for_control, resize_brush, run_ui_typed};
+pub(crate) use run::{export_previous_present, find_missing_done, find_missing_for_control, resize_brush, run_ui_typed};
 pub use run::{parse_rgb, run_ui_command};
 pub use ui_commands::{LANGUAGE_COMMANDS, UI_COMMANDS, language_from_command, ui_commands};
 
@@ -71,7 +71,14 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         "dialog.slideshowExport" | "app.slideshowExport" => {
             !cfg!(target_arch = "wasm32") && !app.session.slideshow_export.as_ref().is_some_and(|r| r.running())
         }
-        "photo.showInMap" => app.session.active().is_some(),
+        "photo.showInMap" | "photo.convertNegative" => app.session.active().is_some(),
+        "map.copyCoordinates" => app
+            .session
+            .active()
+            .and_then(|id| app.session.catalog.photo(id))
+            .is_some_and(|ph| lightcraft_catalog::rules::valid_gps(ph.meta.gps).is_some()),
+        // the selection, or the active photo when nothing is selected (what the command falls back to)
+        "map.pasteCoordinates" => app.ui.map.copied_gps.is_some() && (!app.session.selection.ids.is_empty() || app.session.active().is_some()),
         "panel.map" | "map.navigator" | "map.filterBar" | "map.legend" | "map.lock" => true,
         s if s.starts_with("panel.") || s.starts_with("tool.") || s.starts_with("section.") => app.session.active().is_some() || s == "panel.close",
         "dialog.exportHistory" => {
@@ -103,6 +110,7 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         "file.exportPresets" => app.session.presets.iter().any(|p| !p.builtin),
         "file.exportMaskEffects" => !app.session.mask_effects.is_empty(),
         "dialog.saveMaskEffect" => app.session.active().is_some() && app.session.active_mask.is_some(),
+        "view.maskEffects" => app.mask_preview_photo().is_some(),
         "file.exportCurvePresets" => !app.session.curve_presets.is_empty(),
         "view.compare" => app.session.catalog.len() > 1,
         "dialog.removeRejected" => app.session.source != lightcraft_engine::LibrarySource::RecentlyDeleted,
@@ -120,10 +128,13 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         "file.addFolder" => app.services.pick_folder.is_some() && !crate::lightroom_import::is_running(app),
         "file.archiveLibrary" => desktop_library(app) && !app.session.activity.any_of(&["archive"]),
         "file.backupLibrary" => app.services.backup_library.is_some() || (desktop_library(app) && !app.session.activity.any_of(&["archive"])),
+        // a host with no catalog dialog has it off, as its empty library leaves the button out; the
+        // browser build can't read a catalog at all, whatever picker its host offers (#3655)
+        "file.importLightroom" => !cfg!(target_arch = "wasm32") && (app.services.pick_lightroom_catalog.is_some() || app.services.picker.is_some()),
         "app.openLogFolder" => app.services.reveal.is_some() && app.services.log_file.is_some(),
         "file.restoreLibrary" => app.services.restore_library.is_some() || (desktop_picker(app) && !app.session.activity.any_of(&["archive"])),
         "app.clearRecentLibraries" => !app.ui.settings.recent_libraries.is_empty(),
-        "compare.swap" | "compare.makeSelect" | "compare.set" => app.ui.view == ViewMode::Compare,
+        "compare.swap" | "compare.makeSelect" | "compare.set" | "compare.topBottom" => app.ui.view == ViewMode::Compare,
         "slideshow.togglePause" | "slideshow.next" | "slideshow.previous" | "slideshow.end" => app.ui.slideshow.is_some(),
         s if s.starts_with("dialog.merge") || (s.starts_with("merge.") && s.ends_with("Last")) => {
             app.session.selection.ids.len() >= 2 && app.merge.final_task.is_none()

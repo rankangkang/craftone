@@ -82,6 +82,11 @@ pub mod person {
             more: faces("more"),
             ready: v["ready"] == true,
             pending: v["pendingPhotos"].as_u64().map_or(0, |n| usize::try_from(n).unwrap_or(0)),
+            updating: v["complete"] == false,
+            matching: (
+                v["matching"]["done"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
+                v["matching"]["total"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
+            ),
         }
     }
 }
@@ -116,8 +121,12 @@ pub fn at_or_above(more: &[&Face], score: f32) -> Vec<(u64, usize)> {
     more.iter().filter(|f| f.score >= score).map(|f| (f.photo, f.index)).collect()
 }
 
-pub fn page(s: &mut Session, name: &str) -> PersonPage {
-    person::parse(&s.execute("faces.person", &json!({"name":name})).unwrap_or(Value::Null))
+pub fn page(s: &mut Session, name: &str, budget_ms: Option<u32>, more_only: bool) -> PersonPage {
+    let mut p = json!({"name": name, "moreOnly": more_only});
+    if let Some(ms) = budget_ms {
+        p["budgetMs"] = json!(ms);
+    }
+    person::parse(&s.execute("faces.person", &p).unwrap_or(Value::Null))
 }
 pub fn unknown(s: &mut Session) -> Unnamed {
     unnamed::parse(&s.execute("faces.unnamed", &json!({})).unwrap_or(Value::Null))

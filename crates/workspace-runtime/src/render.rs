@@ -258,6 +258,7 @@ pub struct Schedule<P: Pack> {
     shown_ids: HashMap<Slot, u64>,
     pub epoch: u64,
     pool: JobPool<Slot, Finished<P::Image>>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     offload: Option<Box<dyn RenderOffload>>,
     queue: Vec<Queued>,
     seq: u64,
@@ -273,6 +274,7 @@ impl<P: Pack> Schedule<P> {
         Self {
             binding: None,
             pool: JobPool::new(threads),
+            wake: None,
             offload: None,
             seq: 0,
             epoch: 0,
@@ -362,7 +364,14 @@ impl<P: Pack> Schedule<P> {
         self.offload_looks.len()
     }
     pub fn replace_workers(&mut self, threads: usize) {
-        self.pool = JobPool::new(threads)
+        self.pool = JobPool::new(threads);
+        if let Some(wake) = self.wake.clone() {
+            self.pool.set_wake(wake);
+        }
+    }
+    pub fn set_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.pool.set_wake(wake.clone());
+        self.wake = Some(wake);
     }
     pub fn next_native(&mut self) -> Option<(Slot, Finished<P::Image>, f64)> {
         self.pool.try_recv().map(|done| (done.slot, done.result, done.ms))

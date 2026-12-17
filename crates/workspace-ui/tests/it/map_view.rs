@@ -23,7 +23,7 @@ fn narrow_map_controls_stay_inside_the_canvas_without_overlapping_each_other() {
                     track: Default::default(),
                     can_load: true,
                 };
-                map::toolbar(ui, canvas, &model, &mut v::BarState { zoom: 12., show_pins: true, locked: false }, &labels);
+                map::toolbar(ui, canvas, &model, &mut v::BarState { zoom: 12., show_pins: true, locked: false, toolbar_hidden: Vec::new() }, &labels);
                 *rects = registry::take_registries(ui.ctx()).0;
             },
             Vec::new(),
@@ -76,7 +76,16 @@ fn map_pin_keys_move_real_focus_and_activate_only_the_focused_pin() {
             let _ = view::navigate(
                 ui,
                 &canvas,
-                view::NavigationModel { pins: &model, circles: &circles, view: current, max_zoom: 19., locked: false, carrying: false },
+                view::NavigationModel {
+                    pins: &model,
+                    circles: &circles,
+                    view: current,
+                    max_zoom: 19.,
+                    locked: false,
+                    carrying: false,
+                    blocked: None,
+                    wheel_over: false,
+                },
                 &mut s.gestures,
             );
             let out = view::pins(
@@ -84,7 +93,7 @@ fn map_pin_keys_move_real_focus_and_activate_only_the_focused_pin() {
                 ui.painter(),
                 &model,
                 &canvas,
-                view::PinOptions { busy: false, moving: None, locked: false, zoom: 10. },
+                view::PinOptions { busy: false, moving: None, locked: false, zoom: 10., blocked: None },
                 &Labels::default(),
             );
             if let Some((ids, _)) = out.clicked {

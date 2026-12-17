@@ -377,6 +377,8 @@ struct Target {
     before: Arc<DevelopSettings>,
     source: Option<(SourceRef, lightcraft_pipeline::SourceInfo)>,
     geometry: Option<Geometry>,
+    /// A scan read with the target's post-paste settings for a conversion that needs its own measurement.
+    measure: Option<crate::media::FrameRead>,
 }
 
 struct Geometry {
@@ -406,7 +408,9 @@ pub struct CompletedTransfer {
     command: &'static str,
     label: &'static str,
     preview: bool,
+    keep: crate::LensBlurKeep,
     changes: Vec<(PhotoId, DevelopSettings)>,
+    not_measured: Vec<(PhotoId, String)>,
     report: Report,
     previous: Option<PhotoId>,
 }
@@ -456,6 +460,10 @@ pub fn prepare_transfer(s: &mut Session, command: &str, p: &Value) -> Result<Pre
     let obj = patch.as_object_mut().ok_or_else(|| super::bad(cmd, "invalid settings"))?;
     let incoming: Option<Vec<Mask>> = obj.remove("masks").map(serde_json::from_value).transpose().map_err(|e| super::bad(cmd, format!("{e}")))?;
     let repairs: Option<Vec<Spot>> = obj.remove("spots").map(serde_json::from_value).transpose().map_err(|e| super::bad(cmd, format!("{e}")))?;
+    let measure_conversion = patch
+        .get("negative")
+        .and_then(Value::as_object)
+        .is_some_and(|n| !n.contains_key("measured") && n.keys().any(|k| !lightcraft_develop::presets::MEASUREMENT_KEYS.contains(&k.as_str())));
     let local = incoming.is_some() || repairs.is_some();
     if local && origin.is_none() {
         return Err(super::bad(cmd, "missing source geometry"));
@@ -468,6 +476,8 @@ pub fn prepare_transfer(s: &mut Session, command: &str, p: &Value) -> Result<Pre
         photos: vec![],
     };
     let mut targets = Vec::with_capacity(ids.len());
+    let mut measure_asked = Vec::new();
+    let mut measure_at = Vec::new();
     for id in ids.into_iter().chain(source) {
         let photo = s.catalog.photo(id).ok_or_else(|| super::bad(cmd, "missing transfer photo"))?;
         let before = s.develop_of(id).ok_or_else(|| super::bad(cmd, "missing settings"))?;
@@ -475,6 +485,9 @@ pub fn prepare_transfer(s: &mut Session, command: &str, p: &Value) -> Result<Pre
         if Some(id) == source {
             continue;
         }
+        let measure = measure_conversion
+            .then(|| lightcraft_develop::apply_partial(&before, &patch, 1.0))
+            .filter(|d| d.negative.enabled && d.negative.measured.is_none());
         let geometry = local.then(|| Geometry {
             width: photo.width.max(1) as usize,
             height: photo.height.max(1) as usize,
@@ -487,7 +500,18 @@ pub fn prepare_transfer(s: &mut Session, command: &str, p: &Value) -> Result<Pre
         } else {
             None
         };
-        targets.push(Target { id, before, source, geometry });
+        let at = targets.len();
+        targets.push(Target { id, before, source, geometry, measure: None });
+        if let Some(after) = measure {
+            measure_asked.push((id, Some(Arc::new(after))));
+            measure_at.push(at);
+        }
+    }
+    if !measure_asked.is_empty() {
+        let reads = s.frame_reads(&measure_asked, super::negative::SCAN);
+        for (at, read) in measure_at.into_iter().zip(reads) {
+            targets[at].measure = Some(read);
+        }
     }
     Ok(PreparedTransfer {
         command: cmd,
@@ -535,13 +559,15 @@ impl PreparedTransfer {
 
     pub fn run(self, progress: Option<&TaskHandle>) -> Result<CompletedTransfer> {
         let Self { command, label, mode, preview, origin, patch, incoming, repairs, snapshot, targets, previous } = self;
+        let keep = crate::LensBlurKeep::of_partial(&patch);
         let mut changes = Vec::new();
+        let mut not_measured = Vec::new();
         let mut report = Report::default();
         let total = targets.len() as u64;
         let check = || {
             if progress.is_some_and(TaskHandle::is_cancelled) { Err(crate::EngineError::Other("Settings transfer cancelled".into())) } else { Ok(()) }
         };
-        for (i, Target { id, before: old, source, geometry }) in targets.into_iter().enumerate() {
+        for (i, Target { id, before: old, source, geometry, measure }) in targets.into_iter().enumerate() {
             check()?;
             let mut d = lightcraft_develop::apply_partial(&old, &patch, 1.);
             if let (Some(from), Some(geometry)) = (origin.as_ref(), geometry) {
@@ -600,6 +626,18 @@ impl PreparedTransfer {
                 }
                 report.add(id, mask_counts, spot_counts);
             }
+            if let Some(read) = measure
+                && d.negative.enabled
+                && d.negative.measured.is_none()
+            {
+                match read.load() {
+                    Ok(loaded) => match super::negative::measure_loaded(&loaded.image, &d, "paste") {
+                        Ok(measured) => d.negative.measured = Some(measured),
+                        Err(u) => not_measured.push((id, u.why)),
+                    },
+                    Err(why) => not_measured.push((id, why)),
+                }
+            }
             // An ordinary Paste is a history step even when the requested
             // settings already match. Repeating linked local edits stays idempotent.
             if d != *old || (command == "develop.paste" && incoming.is_none() && repairs.is_none()) {
@@ -610,7 +648,7 @@ impl PreparedTransfer {
             }
         }
         check()?;
-        Ok(CompletedTransfer { snapshot, command, label, preview, changes, report, previous })
+        Ok(CompletedTransfer { snapshot, command, label, preview, keep, changes, not_measured, report, previous })
     }
 }
 
@@ -620,7 +658,7 @@ impl CompletedTransfer {
     }
 
     pub fn apply(self, s: &mut Session) -> Result<Value> {
-        let Self { snapshot, command, label, preview, changes, report, previous } = self;
+        let Self { snapshot, command, label, preview, keep, changes, not_measured, report, previous } = self;
         if s.library_generation() != snapshot.library
             || s.catalog.revision != snapshot.revision
             || snapshot.clipboard.is_some_and(|g| g != s.clipboard_generation())
@@ -634,13 +672,16 @@ impl CompletedTransfer {
         if !preview && changed != 0 {
             let ops = changes
                 .into_iter()
-                .map(|(id, d)| s.develop_op(id, d, label).ok_or_else(|| super::bad(command, "photo removed during transfer")))
+                .map(|(id, d)| s.develop_op_with_lens_blur(id, d, label, keep).ok_or_else(|| super::bad(command, "photo removed during transfer")))
                 .collect::<Result<Vec<_>>>()?;
             s.commit(label, Op::Batch { ops })?;
         }
         let mut result = json!({"changed":changed,"local":report,"preview":preview});
         if let Some(id) = previous {
             result["from"] = json!(id.0);
+        }
+        if !not_measured.is_empty() {
+            result["notMeasured"] = super::negative::not_measured_json(&not_measured);
         }
         Ok(result)
     }

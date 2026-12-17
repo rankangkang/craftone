@@ -123,7 +123,7 @@ fn check_workspace(c: &Catalog, version: u32) {
 
 #[test]
 fn identical_stamps_have_distinct_stock_and_workspace_payloads() {
-    for version in 15..=17 {
+    for version in 15..=19 {
         let mut data = base();
         stock_fields(&mut data, version);
         let m = store(version, data, json!({"op":"setRating","id":1,"rating":3}));
@@ -136,7 +136,7 @@ fn identical_stamps_have_distinct_stock_and_workspace_payloads() {
             assert_eq!(c.paired_original(p.id), None);
         });
     }
-    for version in 15..=20 {
+    for version in [15, 16, 17, 18, 19, FIRST_SPLIT] {
         let mut data = base();
         workspace_fields(&mut data, version);
         let op = if version >= 18 { json!({"op":"setCopyName","id":3,"name":"Renamed"}) } else { json!({"op":"setRating","id":1,"rating":4}) };
@@ -172,7 +172,7 @@ fn first_split_snapshot_and_protected_batch_keep_both_families_of_edits() {
 
 #[test]
 fn unknown_operation_in_a_valid_batch_is_never_partly_applied_or_compacted() {
-    for v in [17, 18, 19, 20, FIRST_SPLIT] {
+    for v in [17, 18, 19, journal::VERSION, FIRST_SPLIT] {
         let m = store(v, base(), json!({"op":"batch","ops":[{"op":"setRating","id":1,"rating":5},{"op":"futureEdit"}]}));
         assert_refused_untouched(&m);
     }
@@ -194,7 +194,7 @@ fn a_deferred_upgrade_protects_even_a_nested_edit_and_recovers_after_write_failu
     let bytes = m.get(LOG).unwrap();
     let line = std::str::from_utf8(&bytes).unwrap().lines().last().unwrap();
     let wire: Value = serde_json::from_str(line).unwrap();
-    assert_eq!(wire["op"]["op"], "workspaceV1");
+    assert_eq!(wire["op"]["op"], "workspaceV2");
     assert_eq!(journal::decode_record(line), Some((5, edit)));
     let (_, c, r) = Journal::open(Box::new(m.clone())).unwrap();
     assert_eq!(r.upgraded_from, Some(17));
@@ -207,16 +207,16 @@ fn a_deferred_upgrade_protects_even_a_nested_edit_and_recovers_after_write_failu
 #[test]
 fn workspace_stamp_separates_stock_and_custom_snapshots() {
     let (base, _, _) = legacy_parts();
-    for old in [14, 15, 16, 17, 18, 19, 20] {
+    for old in [14, 15, 16, 17, 18, 19, FIRST_SPLIT] {
         let m = MemStore::new();
         m.set(SNAPSHOT, snap_at(old, &base, ""));
         let (_, _, report) = Journal::open(Box::new(m.clone())).unwrap();
         assert_eq!(report.upgraded_from, Some(old));
-        assert!(snapshot_version(&m) > 20);
+        assert_eq!(snapshot_version(&m), u64::from(journal::VERSION));
         let (_, _, reopened) = Journal::open(Box::new(m.clone())).unwrap();
         assert_eq!(reopened.upgraded_from, None);
     }
-    for unknown in [21, journal::VERSION - 1, journal::VERSION + 1] {
+    for unknown in [20, 21, journal::VERSION - 1, journal::VERSION + 1] {
         let m = MemStore::new();
         m.set(SNAPSHOT, snap_at(unknown, &base, ""));
         assert_refused_untouched(&m);
@@ -237,4 +237,29 @@ fn deferred_upgrade_protects_workspace_edits_without_a_denoiser_pin() {
     assert_eq!(journal::decode_record(line), Some((journal.seq(), change)));
     let old_reader: serde_json::Value = serde_json::from_str(line).unwrap();
     assert!(serde_json::from_value::<Op>(old_reader["op"].clone()).is_err());
+    assert_eq!(old_reader["op"]["op"], "workspaceV2");
+}
+
+#[test]
+fn deferred_upgrade_from_first_split_uses_tag_unknown_to_1017001() {
+    let (base, _, _) = legacy_parts();
+    let m = MemStore::new();
+    m.set(SNAPSHOT, snap_at(FIRST_SPLIT, &base, ""));
+    let (mut journal, _, report) = Journal::open(Box::new(Refusing { files: m.clone(), refuse: |name| name == SNAPSHOT })).unwrap();
+    assert_eq!(report.upgraded_from, None);
+    let id = base.photos().next().unwrap().id;
+    let mut settings = lightcraft_develop::DevelopSettings::default();
+    settings.negative.measure_border = 0.12;
+    let change = Op::SetDevelop { id, settings: std::sync::Arc::new(settings), label: "Border".into(), edited: None };
+    journal.append(std::slice::from_ref(&change)).unwrap();
+    let log = String::from_utf8(m.get(LOG).unwrap()).unwrap();
+    let line = log.lines().last().unwrap();
+    assert_eq!(journal::decode_record(line), Some((journal.seq(), change)));
+    let raw: serde_json::Value = serde_json::from_str(line).unwrap();
+    // 1_017_001 knows `workspaceV1` and would silently drop v19's `measure_border`.
+    assert_eq!(raw["op"]["op"], "workspaceV2");
+    // Legacy `workspaceV1` records written by 1_017_001 remain readable.
+    let v1_body = serde_json::json!({"op":"workspaceV1","change":{"op":"setEarlierEdits","id":id,"steps":[]}}).to_string();
+    let v1_line = format!("{{\"seq\":99,\"crc\":{},\"op\":{v1_body}}}", crc32fast::hash(v1_body.as_bytes()));
+    assert_eq!(journal::decode_record(&v1_line), Some((99, Op::SetEarlierEdits { id, steps: vec![] })));
 }

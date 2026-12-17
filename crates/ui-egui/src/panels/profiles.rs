@@ -17,8 +17,16 @@ use crate::state::RightPanel;
 use crate::widgets::divider;
 use crate::{HoverPreview, LightcraftApp};
 
-/// Long edge of the variant thumbnails (px).
-const THUMB_EDGE: usize = 256;
+/// Test shim for the `workspace-ui` profile browser's focus retention.
+#[cfg(test)]
+pub(crate) struct Held;
+
+#[cfg(test)]
+impl Held {
+    pub(crate) fn hold_for_test(ctx: &egui::Context, tag: &str, p_id: &str) {
+        lightcraft_workspace_ui::profiles::Held::hold_for_test(ctx, tag, p_id);
+    }
+}
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     show_impl(app, ui, id, true);
@@ -142,9 +150,10 @@ fn assemble(
     }
     // Resolve pre-reserved picture shapes; the UI never receives develop settings or a renderer.
     if thumbnails {
-        for picture in shown.pictures {
+        app.renderer.want_variants(shown.pictures.len());
+        for picture in &shown.pictures {
             if let Some(settings) = lightcraft_workspace_runtime::saved::profile_preview(&app.session, model.stamp, &picture.profile)
-                && let Some(job) = app.session.variant_job(PhotoId(photo.id), &settings, THUMB_EDGE)
+                && let Some(job) = app.session.variant_job(PhotoId(photo.id), &settings, lightcraft_engine::media::thumb_bucket(picture.need))
                 && let Some(texture) = app.renderer.variant(job)
             {
                 picture.resolve(Some((texture.id(), texture.size)));

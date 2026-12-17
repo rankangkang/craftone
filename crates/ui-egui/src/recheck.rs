@@ -17,7 +17,7 @@ pub fn tick(app: &mut LightcraftApp) {
         return;
     }
     app.ui.rechecked_library = Some(library);
-    let Some(work) = Check::raw(&app.session) else { return };
+    let Some(work) = Check::raw(&mut app.session) else { return };
     if let Err(e) = crate::tasks::submit(app, LABEL, work, Default::default()) {
         log::warn!("{e}");
     }

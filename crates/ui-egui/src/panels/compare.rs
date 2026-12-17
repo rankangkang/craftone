@@ -1,4 +1,4 @@
-//! Culling views: **Compare** (the "select" and a "candidate" side by side, with synced zoom and
+//! Culling views: **Compare** (the "select" and a "candidate" side by side or stacked, with synced zoom and
 //! pan) and **Survey** (the selected photos tiled). Rating, flag and label keys act on the active
 //! photo only here, and with Auto Advance on they move to the next candidate / photo.
 
@@ -442,6 +442,8 @@ fn photo_tile(
     if photo.flag == Flag::Reject {
         p.rect_filled(display, 0.0, Color32::from_black_alpha(110));
     }
+    let grid = app.ui.view == ViewMode::Survey && app.ui.composition_grid;
+    super::detail::composition_grid(&p, &t, grid.then_some(display));
     if app.ui.settings.focus_point {
         super::detail::draw_focus_point(&p, display, &photo, &format!("compare:focusPoint:{}", id.0));
     }
@@ -647,7 +649,7 @@ pub fn show_compare(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         super::empty_message(ui, canvas, "Nothing to compare", "Select two photos, then choose View → Compare (Shift+C)");
         return;
     };
-    let [left, right] = paired::panes(canvas);
+    let [left, right] = paired::panes(canvas, app.ui.compare_top_bottom);
     let panes = [(sel, left, "Select", 0u8), (cand, right, "Candidate", 1u8)];
     for (id, r, label, i) in panes {
         // Resolve the two view transforms only while painting this pane. A drag
@@ -684,11 +686,15 @@ pub fn show_compare(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             if compare_action(ui, "compare:makeSelect", "Make Candidate the Select") {
                 let _ = apply(app, ReviewAction::Promote);
             }
+            let label = if app.ui.compare_top_bottom { "Compare Side by Side" } else { "Compare Top and Bottom" };
+            if compare_action(ui, "compare:topBottom", label) {
+                let _ = app.run("compare.topBottom", json!({}));
+            }
             craft::ui::display::Divider::horizontal().show(ui);
             super::grid::context_menu(app, ui, id);
         });
     }
-    paired::divider(ui, canvas, Tokens::get(ui.ctx()).divider);
+    paired::divider(ui, canvas, Tokens::get(ui.ctx()).divider, app.ui.compare_top_bottom);
 }
 
 pub fn show_survey(app: &mut LightcraftApp, ui: &mut egui::Ui) {
@@ -766,7 +772,7 @@ pub fn show_reference(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         super::empty_message(ui, canvas, "No reference photo", "Right-click a photo → Set as Reference Photo, then View → Reference View (Shift+R)");
         return;
     };
-    let [left, right] = paired::panes(canvas);
+    let [left, right] = paired::panes(canvas, false);
     let zoom = app.ui.zoom;
     let (_, _, lresp) = photo_tile(app, ui, r, Slot::Compare(0), left, "Reference", zoom);
     let (img, _, _) = photo_tile(app, ui, active, Slot::Compare(1), right, "Active", zoom);
@@ -777,5 +783,5 @@ pub fn show_reference(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             app.ui.view = ViewMode::Detail;
         }
     });
-    paired::divider(ui, canvas, Tokens::get(ui.ctx()).divider);
+    paired::divider(ui, canvas, Tokens::get(ui.ctx()).divider, false);
 }

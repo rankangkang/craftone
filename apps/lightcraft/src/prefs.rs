@@ -270,7 +270,10 @@ impl PrefsWriter {
             Err(e) => {
                 if !self.failing {
                     log::warn!("{e}");
-                    app.notices.push(format!("{e}. Craftone keeps trying."));
+                    app.notices.push(lightcraft_ui_egui::panels::notices::Notice::new(
+                        lightcraft_ui_egui::panels::notices::SETTINGS_NOT_SAVED,
+                        format!("{e}. Craftone keeps trying."),
+                    ));
                 }
                 self.failing = true;
                 // don't retry every frame

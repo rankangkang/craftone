@@ -29,7 +29,7 @@ pub struct ExportTask {
     /// The export's row in the activity stack (`activity.cancel` sets `cancel`).
     guard: TaskGuard,
     /// Why the files' folder isn't what the settings suggest (English, the translation key): `{album}` in the
-    /// subfolder came out empty ([`lightcraft_engine::export::subfolder_album_warning`]). Said when the batch ends.
+    /// subfolder came out empty ([`lightcraft_engine::export::subfolder_album_warning_for`]). Said when the batch ends.
     pub warning: Option<String>,
 }
 
@@ -102,7 +102,7 @@ impl Images {
         let background = p.get("background").and_then(Value::as_bool).unwrap_or(false) && worker;
         // `{album}` in the subfolder that comes out empty: in the result, and in what the background export says when
         // it ends (the Export dialog, Export with Previous, Export with Preset)
-        let warning = lightcraft_engine::export::subfolder_album_warning(session, &opts, Some(&to), ids.len());
+        let warning = lightcraft_engine::export::subfolder_album_warning_for(session, &opts, &to, &ids);
 
         Ok(Self { library: session.library_generation(), params: p, ids, opts, to, after, background, warning })
     }

@@ -38,6 +38,21 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, cancel: bool) {
     }
 }
 
+/// A targeted drag for menu-finish tests, without touching the read queue.
+#[cfg(test)]
+pub(crate) fn test_drag(at: lightcraft_geom::Point, acc: f32) -> super::Gesture {
+    super::Gesture::Targeted(Drag {
+        tool: "tat:hue".into(),
+        params: json!({"target": "hue", "x": at.x, "y": at.y}),
+        token: Arc::new(AtomicBool::new(false)),
+        ready: false,
+        released: false,
+        last_y: 0.0,
+        acc,
+        pick: false,
+    })
+}
+
 fn flush(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(Gesture::Targeted(d)) = &mut app.gesture else { return };
     if !d.ready {

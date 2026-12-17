@@ -76,6 +76,7 @@ pub struct ProfileBrowser {
     pub applied: String,
     pub applied_name: Option<String>,
     pub style: Option<(String, String)>,
+    pub shown_size: (f64, f64),
 }
 #[derive(Clone, Debug)]
 pub enum ProfileOperation {

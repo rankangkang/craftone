@@ -219,6 +219,9 @@ pub struct Renderer {
     #[cfg(test)]
     pub(crate) import_jobs_built: usize,
     schedule: Schedule<TexturePack>,
+    /// The context the render pool's workers wake (see [`Self::wake_pool_for`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    woken: Option<egui::Context>,
     #[cfg(test)]
     failure_messages: Vec<String>,
     /// The render decisions [`Self::decided`] logged.
@@ -333,6 +336,14 @@ pub struct Renderer {
 /// How many [`Slot::QuickAhead`] stand-ins the loupe keeps ready.
 pub const AHEAD_SLOTS: u8 = 6;
 
+/// How soon a finished render asks for a frame. Not zero: egui draws two frames for an immediate
+/// request and one for a delayed one, and renders that finish together share a frame.
+#[cfg(not(target_arch = "wasm32"))]
+const RESULT_WAKE: std::time::Duration = std::time::Duration::from_millis(4);
+
+/// While renders are pending, the longest the window sleeps without a wake. A safety net only.
+const PENDING_FALLBACK: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// After this long without renders the GPU renderer's pool of recycled buffers is freed.
 #[cfg(not(target_arch = "wasm32"))]
 const IDLE_TRIM: std::time::Duration = std::time::Duration::from_secs(3);
@@ -402,6 +413,8 @@ impl Renderer {
             #[cfg(test)]
             import_jobs_built: 0,
             schedule: Schedule::new(threads),
+            #[cfg(not(target_arch = "wasm32"))]
+            woken: None,
             #[cfg(test)]
             failure_messages: Vec::new(),
             #[cfg(test)]
@@ -1049,6 +1062,12 @@ impl Renderer {
         self.schedule.pending.contains_key(&slot)
     }
 
+    /// Whether a stand-in was asked for in `slot` and not forgotten since: made, on its way, or
+    /// failed ([`Self::request_quick`] asks once per key; [`Self::forget`] lets it ask again).
+    pub fn quick_asked(&self, slot: Slot) -> bool {
+        self.quick_tried.contains_key(&slot)
+    }
+
     /// The app is closing: drop the jobs that have not started and wait up to `timeout` for the
     /// ones running on the worker threads. Returns whether all of them have ended. Nothing is
     /// rendered afterwards.
@@ -1274,6 +1293,9 @@ impl Renderer {
         self.follow_catalog(&session.catalog, &session.media.availability);
         self.frame += 1;
         self.trim_stages();
+        // before the results are collected: one that comes later wakes the window
+        #[cfg(not(target_arch = "wasm32"))]
+        self.wake_pool_for(ctx);
         // wasm: run one job per frame on this thread, timed with the host clock
         #[cfg(target_arch = "wasm32")]
         let inline_ms = {
@@ -1288,9 +1310,24 @@ impl Renderer {
         #[cfg(not(target_arch = "wasm32"))]
         self.trim_when_idle(ctx);
         if !self.schedule.pending.is_empty() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            // inline jobs run one per frame, and an offload isn't required to wake the window
+            let frame = cfg!(target_arch = "wasm32") || self.schedule.offloaded();
+            ctx.request_repaint_after(if frame { std::time::Duration::from_millis(16) } else { PENDING_FALLBACK });
         }
         changed
+    }
+
+    /// Make the pool's workers wake `ctx` when a result is ready, so the window sleeps meanwhile.
+    /// The root viewport is named: a plain request from another thread would go to whichever
+    /// viewport is being drawn.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wake_pool_for(&mut self, ctx: &egui::Context) {
+        if self.woken.as_ref() == Some(ctx) {
+            return;
+        }
+        let wake = ctx.clone();
+        self.schedule.set_wake(Arc::new(move || wake.request_repaint_after_for(RESULT_WAKE, egui::ViewportId::ROOT)));
+        self.woken = Some(ctx.clone());
     }
 
     /// In a slider drag, give the loupe's draft (just requested) until `budget` to finish, so that it

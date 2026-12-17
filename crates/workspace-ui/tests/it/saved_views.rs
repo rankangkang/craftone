@@ -29,6 +29,7 @@ fn a_profile_press_cannot_apply_to_a_photo_that_replaced_its_owner() {
         applied: "other".into(),
         applied_name: Some("Color".into()),
         style: None,
+        shown_size: (1.0, 1.0),
     };
     let mut h = Harness::builder().with_context_setup(setup).with_size(vec2(400., 600.)).build_ui_state(
         |ui, s: &mut ProfileState| {
@@ -131,6 +132,7 @@ fn resolving_a_profile_picture_preserves_the_captured_face_opacity() {
                 applied: "other".into(),
                 applied_name: Some("Color".into()),
                 style: None,
+                shown_size: (1.0, 1.0),
             };
             let mut shown = profiles::Shown::default();
             profiles::groups(ui, &model, &Default::default(), true, &mut shown);
@@ -160,6 +162,7 @@ fn an_applied_profile_outside_the_current_groups_can_still_be_favorited_once() {
         applied: "synthetic-camera".into(),
         applied_name: Some("Synthetic camera profile".into()),
         style: None,
+        shown_size: (1.0, 1.0),
     };
     let mut h = Harness::builder().with_context_setup(setup).with_size(vec2(500., 600.)).build_ui_state(
         |ui, s: &mut ProfileState| {

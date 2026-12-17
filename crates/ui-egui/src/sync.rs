@@ -4,7 +4,7 @@
 //! the scan the dialog showed (see `lightcraft_engine::sync`). Both the scan and the run show a row in the activity
 //! stack (issue #345); its ✕ stops them like the dialog's Cancel.
 
-use lightcraft_engine::sync::{SyncChoice, SyncProgress};
+use lightcraft_engine::sync::{SyncChoice, SyncMode, SyncProgress};
 use lightcraft_workspace_runtime::folders::SyncEnd;
 pub use lightcraft_workspace_runtime::folders::{SyncRun, SyncTask};
 use serde_json::{Value, json};
@@ -32,10 +32,26 @@ fn listing_text(folders: usize, files: usize) -> String {
     crate::i18n::tr_format!("Listing folders — folders: {folders}, files: {files}", folders = folders, files = files)
 }
 
+/// Changing modes discards the old results and any choices made against them.
+pub(crate) fn set_mode(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
+    let mode: SyncMode = serde_json::from_value(p["mode"].clone()).map_err(|_| "mode must be fast or full")?;
+    if mode != app.ui.settings.sync_mode {
+        let old = std::mem::replace(&mut app.ui.settings.sync_mode, mode);
+        if let Some(Dialog::SynchronizeFolder { path, name, disk, .. }) = app.ui.dialog.clone()
+            && let Err(e) = open(app, &path, &name, disk)
+        {
+            app.ui.settings.sync_mode = old;
+            return Err(e);
+        }
+    }
+    Ok(json!({"mode":mode}))
+}
+
 /// Open the dialog for folder `path` (called `name` in it) and start scanning.
 pub fn open(app: &mut LightcraftApp, path: &str, name: &str, disk: bool) -> Result<(), String> {
     cancel(app);
-    app.sync = Some(SyncTask::scan(&mut app.session, path, name, disk)?);
+    let mode = app.ui.settings.sync_mode;
+    app.sync = Some(SyncTask::scan(&mut app.session, path, name, disk, mode)?);
     let d = SyncChoice::default();
     app.ui.dialog = Some(Dialog::SynchronizeFolder {
         path: path.to_string(),
@@ -101,6 +117,8 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     };
     app.sync = None;
     let c = SyncCounts {
+        mode: changes.mode,
+        sidecars: changes.sidecars,
         offline: changes.offline,
         new: changes.new.len(),
         duplicates: changes.duplicates,
@@ -136,7 +154,7 @@ fn progress(app: &LightcraftApp) -> Option<ScanStage> {
 }
 
 /// The dialog's body.
-pub fn body(app: &LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
+pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::SynchronizeFolder { path, name, counts, import_new, relink_moved, remove_missing, read_metadata, .. } = dlg else { return };
     let t = Tokens::get(ui.ctx());
     ui.set_min_width(420.0);
@@ -144,6 +162,29 @@ pub fn body(app: &LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
     ui.label(egui::RichText::new(name.as_str()).strong());
     ui.label(egui::RichText::new(path.as_str()).color(t.text_dim));
     ui.add_space(6.0);
+    let mode = app.ui.settings.sync_mode;
+    let modes = [
+        craft::ui::contract::Entry::new(SyncMode::Full, crate::i18n::tr("Full").to_string()),
+        craft::ui::contract::Entry::new(SyncMode::Fast, crate::i18n::tr("Fast").to_string()),
+    ];
+    let label = crate::i18n::tr("Scan mode");
+    let selected = ui
+        .horizontal(|ui| {
+            ui.label(label);
+            crate::widgets::select(ui, "combo:syncMode", label, mode, &modes, None, None)
+        })
+        .inner;
+    if let Some(next) = selected
+        && next != mode
+    {
+        if let Err(e) = app.run("view.syncMode", json!({"mode":next})) {
+            app.toast_error(ui.ctx(), e);
+        }
+        return;
+    }
+    if mode == SyncMode::Fast {
+        ui.label(crate::i18n::tr("Fast compares names for known photos. Choose Full to check sizes and read sidecar updates."));
+    }
     let Some(c) = counts.as_ref() else {
         ui.horizontal(|ui| {
             crate::progress::spinner(ui, 14.0);
@@ -184,10 +225,15 @@ pub fn body(app: &LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
             }
         });
     }
+    if c.mode == SyncMode::Fast {
+        dim(ui, &count("Photos with a listed XMP sidecar", c.sidecars));
+    }
     if c.up_to_date() {
         // nothing to choose: the answer takes the choices' place, and the one button closes
         // (`only_shows`)
-        if c.changed == 0 {
+        if c.mode == SyncMode::Fast {
+            ui.label(crate::i18n::tr("No photos to import, relink or remove."));
+        } else if c.changed == 0 {
             ui.label(crate::i18n::tr("The library is up to date with this folder."));
         }
         skipped(ui);
@@ -196,7 +242,9 @@ pub fn body(app: &LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
     choice(ui, import_new, c.new, count("Import new photos", c.new), "syncImportNew");
     choice(ui, relink_moved, c.moved, count("Relink photos whose file was renamed or moved", c.moved), "syncRelinkMoved");
     choice(ui, remove_missing, c.missing, count("Remove missing photos from the library", c.missing), "syncRemoveMissing");
-    choice(ui, read_metadata, c.metadata, count("Read metadata updates from XMP sidecars", c.metadata), "syncReadMetadata");
+    if c.mode == SyncMode::Full {
+        choice(ui, read_metadata, c.metadata, count("Read metadata updates from XMP sidecars", c.metadata), "syncReadMetadata");
+    }
     ui.add_space(6.0);
     if c.missing > 0 {
         dim(ui, crate::i18n::tr("Missing photos move to Recently Deleted and can be restored; no file on disk is touched."));
@@ -220,6 +268,9 @@ pub fn confirm(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, String> {
     // synchronize can't clash with it, and the dialog closes either way. Like every result the
     // dialog shows, it is the scan's: a file added since is found by the next Synchronize)
     if counts.up_to_date() {
+        if counts.mode == SyncMode::Fast {
+            return Ok(json!({"mode":"fast","namesUnchanged":true,"sidecars":counts.sidecars}));
+        }
         return Ok(json!({"upToDate": true}));
     }
     if app.sync_run.is_some() {
@@ -231,7 +282,7 @@ pub fn confirm(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, String> {
     }
     let choice = SyncChoice { import_new: *import_new, relink_moved: *relink_moved, remove_missing: *remove_missing, read_metadata: *read_metadata };
     app.sync_owns_changes = false;
-    match SyncRun::start(&mut app.session, path, name, choice) {
+    match SyncRun::start(&mut app.session, path, name, choice, counts.mode) {
         Ok(run) => app.sync_run = Some(run),
         Err(e) => {
             // look again, in the background, keeping what was ticked
@@ -255,6 +306,21 @@ pub(crate) fn stall_run(app: &mut LightcraftApp, name: &str) -> Box<dyn std::any
     let (run, tx) = SyncRun::channel(&app.session, name);
     app.sync_run = Some(run);
     Box::new(tx)
+}
+
+/// Tests: a synchronize whose worker is over once the returned sender is dropped, having done
+/// `done` of `total` pieces of work (what [`SyncRun::counts`] says): the end of a run, without a
+/// real folder to race against. It has nothing to commit; the caller cancels it (or not) before
+/// the drop.
+#[cfg(test)]
+pub(crate) fn ending_run(
+    app: &mut LightcraftApp,
+    name: &str,
+    (done, total): (usize, usize),
+) -> std::sync::mpsc::Sender<lightcraft_engine::sync::SyncStep> {
+    let (run, tx) = SyncRun::simulated(&app.session, name, done, total);
+    app.sync_run = Some(run);
+    tx
 }
 
 /// Commit what the worker readied (called every frame); when it is done, one undo step and a

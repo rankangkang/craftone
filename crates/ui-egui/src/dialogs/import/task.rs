@@ -70,7 +70,9 @@ pub fn start_paths(app: &mut LightcraftApp, paths: Vec<String>) -> Result<Value,
 pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(mut task) = app.import.take() else { return };
     let wake = if task.listed() { None } else { Some(crate::tasks::waker(ctx)) };
+    let warnings_before = task.warnings.len();
     let state = task.advance(&mut app.session, wake.as_ref().unwrap_or(std::task::Waker::noop()));
+    log_warnings(&task.warnings[warnings_before..]);
     for diagnostic in task.diagnostics.drain(..) {
         log::warn!("{diagnostic}");
     }
@@ -85,6 +87,14 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
             log::warn!("import: {e}");
             app.toast(ctx, crate::i18n::tr_format!("Import failed: {e}", e = e));
         }
+    }
+}
+
+/// Every XMP warning in the log with its photo (#3050): the toast counts photos without naming them
+/// and caps its lines and fields, so the log (Help ▸ Open Log Folder) keeps the whole list.
+fn log_warnings(warnings: &[ImportWarning]) {
+    for w in warnings {
+        log::warn!("import: XMP warning {:?} for {}: profile {:?}, mode {:?}, fields {:?}", w.code, w.path, w.profile, w.mode, w.fields);
     }
 }
 
@@ -130,17 +140,108 @@ fn xmp_warning_text(warning: &ImportWarning) -> String {
             }
         },
         ImportWarningCode::UnmappedXmp => {
-            crate::i18n::tr_format!("XMP adjustments were not imported for {path}: {fields}.", path = path, fields = warning.fields.join(", "),)
+            crate::i18n::tr_format!("XMP adjustments were not imported for {path}: {fields}.", path = path, fields = field_list(&warning.fields),)
+        }
+    }
+}
+
+/// The most warning lines the finish toast shows before a "+N more" line (#3050): the overlay
+/// must not grow with the import.
+const MAX_WARNING_LINES: usize = 6;
+
+/// The most field names one warning line lists before "+N more", for one photo or several.
+const MAX_WARNING_FIELDS: usize = 8;
+
+/// Warnings that say the same thing about different photos, one entry per distinct message in
+/// first-seen order: the warning to render and how many photos it covers. A profile groups by
+/// name, Upright by what its line says, unmapped fields by the field set; a group of one keeps its photo's
+/// path in [`xmp_warning_text`].
+fn grouped_warnings(warnings: &[ImportWarning]) -> Vec<(&ImportWarning, usize)> {
+    let mut by_key: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut groups: Vec<(&ImportWarning, usize)> = Vec::new();
+    for w in warnings {
+        let key = match w.code {
+            ImportWarningCode::CameraProfile => format!("profile:{}", w.profile.as_deref().unwrap_or_default()),
+            ImportWarningCode::UprightGeometry => match w.mode.unwrap_or(ImportUprightMode::Unknown) {
+                // a counted line names the mode only where it will be recalculated; Off, Guided and an
+                // unknown mode all read "unsupported or ignored", so they are one line
+                mode @ (ImportUprightMode::Auto | ImportUprightMode::Level | ImportUprightMode::Vertical | ImportUprightMode::Full) => {
+                    format!("upright:{mode:?}")
+                }
+                _ => "upright:unsupported".to_owned(),
+            },
+            ImportWarningCode::UnmappedXmp => {
+                let mut fields = w.fields.clone();
+                fields.sort_unstable();
+                format!("xmp:{}", fields.join("\u{1f}"))
+            }
+        };
+        match by_key.get(&key) {
+            Some(&i) => groups[i].1 = groups[i].1.saturating_add(1),
+            None => {
+                by_key.insert(key, groups.len());
+                groups.push((w, 1));
+            }
+        }
+    }
+    groups
+}
+
+/// The field names one warning line lists: in the grouping key's canonical order, capped with
+/// "+N more" (#3050).
+fn field_list(fields: &[String]) -> String {
+    let mut fields = fields.to_vec();
+    fields.sort_unstable();
+    let mut list = fields.iter().take(MAX_WARNING_FIELDS).map(String::as_str).collect::<Vec<_>>().join(", ");
+    if fields.len() > MAX_WARNING_FIELDS {
+        list.push_str(", ");
+        list.push_str(&crate::i18n::tr_format!("+{n} more", n = fields.len() - MAX_WARNING_FIELDS));
+    }
+    list
+}
+
+/// One line for a group of `n` photos the same warning covers: a single photo keeps the detailed
+/// per-photo message with its path; several collapse into the count instead of repeating (#3050).
+fn warning_line(w: &ImportWarning, n: usize) -> String {
+    if n == 1 {
+        return xmp_warning_text(w);
+    }
+    // a group here has two photos or more: "photos" is literal (a `{s}` capture breaks once a catalog
+    // translates the message, `build.rs` moving its text into a macro)
+    match w.code {
+        ImportWarningCode::CameraProfile => crate::i18n::tr_format!(
+            "XMP profile \"{profile}\" was not applied for {n} photos; colors may differ from Lightroom.",
+            n = n,
+            profile = w.profile.as_deref().unwrap_or_default(),
+        ),
+        ImportWarningCode::UprightGeometry => {
+            let recalculated = |mode: &str| {
+                crate::i18n::tr_format!("Lightroom geometry was not preserved for {n} photos; {mode} will be recalculated.", n = n, mode = mode,)
+            };
+            match w.mode.unwrap_or(ImportUprightMode::Unknown) {
+                ImportUprightMode::Auto => recalculated(crate::i18n::tr("Auto")),
+                ImportUprightMode::Level => recalculated(crate::i18n::tr("Level")),
+                ImportUprightMode::Vertical => recalculated(crate::i18n::tr("Vertical")),
+                ImportUprightMode::Full => recalculated(crate::i18n::tr("Full")),
+                _ => crate::i18n::tr_format!(
+                    "Lightroom geometry for {n} photos was not preserved; the saved transform is unsupported or ignored.",
+                    n = n,
+                ),
+            }
+        }
+        ImportWarningCode::UnmappedXmp => {
+            crate::i18n::tr_format!("XMP adjustments were not imported for {n} photos: {fields}.", n = n, fields = field_list(&w.fields),)
         }
     }
 }
 
 fn xmp_warnings_text(warnings: &[ImportWarning]) -> String {
-    crate::i18n::tr_format!(
-        "Import warnings ({n}):\n{warnings}",
-        n = warnings.len(),
-        warnings = warnings.iter().map(xmp_warning_text).collect::<Vec<_>>().join("\n"),
-    )
+    let groups = grouped_warnings(warnings);
+    let mut lines: Vec<String> = groups.iter().take(MAX_WARNING_LINES).map(|(w, n)| warning_line(w, *n)).collect();
+    if groups.len() > MAX_WARNING_LINES {
+        lines.push(crate::i18n::tr_format!("+{n} more", n = groups.len() - MAX_WARNING_LINES));
+    }
+    crate::i18n::tr_format!("Import warnings ({n}):\n{warnings}", n = warnings.len(), warnings = lines.join("\n"),)
 }
 
 /// The name of the import's one undo step.

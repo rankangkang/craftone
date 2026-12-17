@@ -45,6 +45,11 @@ impl<'a> TextField<'a> {
     pub(crate) fn begin_edit(self, on: bool) -> Self {
         Self(self.0.begin_edit(on))
     }
+    pub(crate) fn show_control_rows(self, ui: &mut egui::Ui) -> TextFieldResponse {
+        let ctx = ui.ctx().clone();
+        let opts = options(&ctx);
+        self.0.show_control_rows(ui, opts)
+    }
     pub fn show(self, ui: &mut egui::Ui) -> TextFieldResponse {
         let ctx = ui.ctx().clone();
         let opts = options(&ctx);

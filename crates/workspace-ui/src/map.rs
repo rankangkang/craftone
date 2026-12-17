@@ -93,10 +93,40 @@ pub fn filter_bar(ui: &mut egui::Ui, canvas: Rect, model: &v::FilterBar, labels:
     }
     if crate::form::measuring(ui) { None } else { chosen }
 }
+/// What the bottom toolbar can show, `(key, label)`, in its order.
+pub const TOOLBAR_ITEMS: [(&str, &str); 6] =
+    [("style", "Map Style"), ("tracklog", "Tracklog"), ("fit", "Fit to Photos"), ("zoom", "Zoom"), ("pins", "Hide Pins"), ("lock", "Lock Markers")];
+
+fn toolbar_items_menu(ui: &mut egui::Ui, state: &mut v::BarState, labels: &Labels) {
+    let menu = crate::icon_button::show(
+        ui,
+        "map:toolbar",
+        crate::icons::Icon::ChevronDown,
+        vec2(20., 20.),
+        false,
+        true,
+        labels.text("Choose what the toolbar shows"),
+    );
+    egui::Popup::menu(&menu.response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        for (key, label) in TOOLBAR_ITEMS {
+            let mut on = !state.toolbar_hidden.iter().any(|hidden| hidden == key);
+            let row = ui.checkbox(&mut on, labels.text(label));
+            register(ui, format!("map:toolbar:{key}"), row.rect);
+            if row.clicked() {
+                state.toolbar_hidden.retain(|hidden| hidden != key);
+                if !on {
+                    state.toolbar_hidden.push(key.to_string());
+                }
+            }
+        }
+    });
+}
+
 pub fn toolbar(ui: &mut egui::Ui, canvas: Rect, model: &v::Controls, state: &mut v::BarState, labels: &Labels) -> Vec<v::Action> {
     let mut actions = Vec::new();
-    let zoom = &mut state.zoom;
     let t = Tokens::get(ui.ctx());
+    let hidden = state.toolbar_hidden.clone();
+    let shown = |key: &str| !hidden.iter().any(|h| h == key);
     let bar_h = heights(canvas.width())[1];
     let bar_rect = Rect::from_min_max(pos2(canvas.left(), canvas.bottom() - bar_h), canvas.max);
 
@@ -107,46 +137,58 @@ pub fn toolbar(ui: &mut egui::Ui, canvas: Rect, model: &v::Controls, state: &mut
     if canvas.width() >= 980. {
         bar_ui.horizontal_centered(|ui| {
             ui.add_space(12.0);
-            ui.label(egui::RichText::new(labels.text("Map Style:")).small().color(t.text_dim));
+            toolbar_items_menu(ui, state, labels);
+            if shown("style") {
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new(labels.text("Map Style:")).small().color(t.text_dim));
 
-            let offered = &model.sources;
-            let items: Vec<_> = offered.iter().enumerate().map(|(i, p)| (i, labels.text(&p.label), p.id.as_str())).collect();
-            let shown = offered.iter().position(|p| p.id == model.current).unwrap_or(usize::MAX);
-            if let Some(i) = crate::value_menu::value_menu(ui, "map:style", labels.text("Map Style"), "", &items, shown, None)
-                && let Some(source) = offered.get(i).filter(|p| p.id != model.current)
-            {
-                actions.push(v::Action::Source(source.id.clone()));
+                let offered = &model.sources;
+                let items: Vec<_> = offered.iter().enumerate().map(|(i, p)| (i, labels.text(&p.label), p.id.as_str())).collect();
+                let current = offered.iter().position(|p| p.id == model.current).unwrap_or(usize::MAX);
+                if let Some(i) = crate::value_menu::value_menu(ui, "map:style", labels.text("Map Style"), "", &items, current, None)
+                    && let Some(source) = offered.get(i).filter(|p| p.id != model.current)
+                {
+                    actions.push(v::Action::Source(source.id.clone()));
+                }
             }
-            ui.add_space(12.0);
-            actions.extend(crate::tracks::button(ui, &model.track, model.can_load, labels).into_iter().map(v::Action::Track));
-            ui.add_space(6.0);
-            let fit = ui.button(labels.text("Fit to Photos"));
-            register(ui, "map:fit", fit.rect);
-            if fit.clicked() {
-                actions.push(v::Action::FitPhotos);
+            if shown("tracklog") {
+                ui.add_space(12.0);
+                actions.extend(crate::tracks::button(ui, &model.track, model.can_load, labels).into_iter().map(v::Action::Track));
             }
-
-            ui.add_space(12.0);
-            if ui.button("-").on_hover_text(labels.text("Zoom Out")).clicked() {
-                *zoom = (*zoom - 1.0).max(model.min_zoom);
+            if shown("fit") {
+                ui.add_space(6.0);
+                let fit = ui.button(labels.text("Fit to Photos"));
+                register(ui, "map:fit", fit.rect);
+                if fit.clicked() {
+                    actions.push(v::Action::FitPhotos);
+                }
             }
-            let slider = ui.add(egui::Slider::new(zoom, model.min_zoom..=model.max_zoom).show_value(false));
-            ui.ctx().accesskit_node_builder(slider.id, |n| n.set_label(labels.text("Zoom").to_owned()));
-            if ui.button("+").on_hover_text(labels.text("Zoom In")).clicked() {
-                *zoom = (*zoom + 1.0).min(model.max_zoom);
+            if shown("zoom") {
+                ui.add_space(12.0);
+                if ui.button("-").on_hover_text(labels.text("Zoom Out")).clicked() {
+                    state.zoom = (state.zoom - 1.0).max(model.min_zoom);
+                }
+                let slider = ui.add(egui::Slider::new(&mut state.zoom, model.min_zoom..=model.max_zoom).show_value(false));
+                ui.ctx().accesskit_node_builder(slider.id, |n| n.set_label(labels.text("Zoom").to_owned()));
+                if ui.button("+").on_hover_text(labels.text("Zoom In")).clicked() {
+                    state.zoom = (state.zoom + 1.0).min(model.max_zoom);
+                }
             }
-
-            ui.add_space(12.0);
-            let pins_btn = ui.selectable_label(!state.show_pins, labels.text("Hide Pins"));
-            register(ui, "map:hidePins", pins_btn.rect);
-            if pins_btn.on_hover_text(labels.text("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
-                state.show_pins = !state.show_pins;
+            if shown("pins") {
+                ui.add_space(12.0);
+                let pins_btn = ui.selectable_label(!state.show_pins, labels.text("Hide Pins"));
+                register(ui, "map:hidePins", pins_btn.rect);
+                if pins_btn.on_hover_text(labels.text("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
+                    state.show_pins = !state.show_pins;
+                }
             }
-            ui.add_space(6.0);
-            let lock_btn = ui.selectable_label(state.locked, labels.text("Lock Markers"));
-            register(ui, "map:lockMarkers", lock_btn.rect);
-            if lock_btn.on_hover_text(labels.text("Pins can't be dragged to move photos")).clicked() {
-                state.locked = !state.locked;
+            if shown("lock") {
+                ui.add_space(6.0);
+                let lock_btn = ui.selectable_label(state.locked, labels.text("Lock Markers"));
+                register(ui, "map:lockMarkers", lock_btn.rect);
+                if lock_btn.on_hover_text(labels.text("Pins can't be dragged to move photos")).clicked() {
+                    state.locked = !state.locked;
+                }
             }
         });
     } else {
@@ -156,19 +198,41 @@ pub fn toolbar(ui: &mut egui::Ui, canvas: Rect, model: &v::Controls, state: &mut
             bar_ui.allocate_ui_with_layout(vec2(canvas.width(), 36.), egui::Layout::left_to_right(egui::Align::Center), |ui| match (rows, row) {
                 (_, 0) => {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new(labels.text("Map Style:")).small().color(t.text_dim));
+                    toolbar_items_menu(ui, state, labels);
+                    if shown("style") {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(labels.text("Map Style:")).small().color(t.text_dim));
 
-                    let offered = &model.sources;
-                    let items: Vec<_> = offered.iter().enumerate().map(|(i, p)| (i, labels.text(&p.label), p.id.as_str())).collect();
-                    let shown = offered.iter().position(|p| p.id == model.current).unwrap_or(usize::MAX);
-                    if let Some(i) = crate::value_menu::value_menu(ui, "map:style", labels.text("Map Style"), "", &items, shown, None)
-                        && let Some(source) = offered.get(i).filter(|p| p.id != model.current)
-                    {
-                        actions.push(v::Action::Source(source.id.clone()));
+                        let offered = &model.sources;
+                        let items: Vec<_> = offered.iter().enumerate().map(|(i, p)| (i, labels.text(&p.label), p.id.as_str())).collect();
+                        let current = offered.iter().position(|p| p.id == model.current).unwrap_or(usize::MAX);
+                        if let Some(i) = crate::value_menu::value_menu(ui, "map:style", labels.text("Map Style"), "", &items, current, None)
+                            && let Some(source) = offered.get(i).filter(|p| p.id != model.current)
+                        {
+                            actions.push(v::Action::Source(source.id.clone()));
+                        }
                     }
                     if rows == 2 {
+                        if shown("tracklog") {
+                            ui.add_space(12.0);
+                            actions.extend(crate::tracks::button(ui, &model.track, model.can_load, labels).into_iter().map(v::Action::Track));
+                        }
+                        if shown("fit") {
+                            ui.add_space(6.0);
+                            let fit = ui.button(labels.text("Fit to Photos"));
+                            register(ui, "map:fit", fit.rect);
+                            if fit.clicked() {
+                                actions.push(v::Action::FitPhotos);
+                            }
+                        }
+                    }
+                }
+                (4, 1) => {
+                    if shown("tracklog") {
                         ui.add_space(12.0);
                         actions.extend(crate::tracks::button(ui, &model.track, model.can_load, labels).into_iter().map(v::Action::Track));
+                    }
+                    if shown("fit") {
                         ui.add_space(6.0);
                         let fit = ui.button(labels.text("Fit to Photos"));
                         register(ui, "map:fit", fit.rect);
@@ -177,55 +241,55 @@ pub fn toolbar(ui: &mut egui::Ui, canvas: Rect, model: &v::Controls, state: &mut
                         }
                     }
                 }
-                (4, 1) => {
-                    ui.add_space(12.0);
-                    actions.extend(crate::tracks::button(ui, &model.track, model.can_load, labels).into_iter().map(v::Action::Track));
-                    ui.add_space(6.0);
-                    let fit = ui.button(labels.text("Fit to Photos"));
-                    register(ui, "map:fit", fit.rect);
-                    if fit.clicked() {
-                        actions.push(v::Action::FitPhotos);
-                    }
-                }
                 (4, 2) | (2, 1) => {
                     ui.spacing_mut().slider_width = if rows == 4 { (canvas.width() - 90.).max(40.) } else { 100. };
-                    ui.add_space(12.0);
-                    if ui.button("-").on_hover_text(labels.text("Zoom Out")).clicked() {
-                        *zoom = (*zoom - 1.0).max(model.min_zoom);
-                    }
-                    let slider = ui.add(egui::Slider::new(zoom, model.min_zoom..=model.max_zoom).show_value(false));
-                    ui.ctx().accesskit_node_builder(slider.id, |n| n.set_label(labels.text("Zoom").to_owned()));
-                    if ui.button("+").on_hover_text(labels.text("Zoom In")).clicked() {
-                        *zoom = (*zoom + 1.0).min(model.max_zoom);
+                    if shown("zoom") {
+                        ui.add_space(12.0);
+                        if ui.button("-").on_hover_text(labels.text("Zoom Out")).clicked() {
+                            state.zoom = (state.zoom - 1.0).max(model.min_zoom);
+                        }
+                        let slider = ui.add(egui::Slider::new(&mut state.zoom, model.min_zoom..=model.max_zoom).show_value(false));
+                        ui.ctx().accesskit_node_builder(slider.id, |n| n.set_label(labels.text("Zoom").to_owned()));
+                        if ui.button("+").on_hover_text(labels.text("Zoom In")).clicked() {
+                            state.zoom = (state.zoom + 1.0).min(model.max_zoom);
+                        }
                     }
 
                     if rows == 2 {
+                        if shown("pins") {
+                            ui.add_space(12.0);
+                            let pins_btn = ui.selectable_label(!state.show_pins, labels.text("Hide Pins"));
+                            register(ui, "map:hidePins", pins_btn.rect);
+                            if pins_btn.on_hover_text(labels.text("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
+                                state.show_pins = !state.show_pins;
+                            }
+                        }
+                        if shown("lock") {
+                            ui.add_space(6.0);
+                            let lock_btn = ui.selectable_label(state.locked, labels.text("Lock Markers"));
+                            register(ui, "map:lockMarkers", lock_btn.rect);
+                            if lock_btn.on_hover_text(labels.text("Pins can't be dragged to move photos")).clicked() {
+                                state.locked = !state.locked;
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if shown("pins") {
                         ui.add_space(12.0);
                         let pins_btn = ui.selectable_label(!state.show_pins, labels.text("Hide Pins"));
                         register(ui, "map:hidePins", pins_btn.rect);
                         if pins_btn.on_hover_text(labels.text("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
                             state.show_pins = !state.show_pins;
                         }
+                    }
+                    if shown("lock") {
                         ui.add_space(6.0);
                         let lock_btn = ui.selectable_label(state.locked, labels.text("Lock Markers"));
                         register(ui, "map:lockMarkers", lock_btn.rect);
                         if lock_btn.on_hover_text(labels.text("Pins can't be dragged to move photos")).clicked() {
                             state.locked = !state.locked;
                         }
-                    }
-                }
-                _ => {
-                    ui.add_space(12.0);
-                    let pins_btn = ui.selectable_label(!state.show_pins, labels.text("Hide Pins"));
-                    register(ui, "map:hidePins", pins_btn.rect);
-                    if pins_btn.on_hover_text(labels.text("Hide the photo pins (H); saved locations and the track log stay")).clicked() {
-                        state.show_pins = !state.show_pins;
-                    }
-                    ui.add_space(6.0);
-                    let lock_btn = ui.selectable_label(state.locked, labels.text("Lock Markers"));
-                    register(ui, "map:lockMarkers", lock_btn.rect);
-                    if lock_btn.on_hover_text(labels.text("Pins can't be dragged to move photos")).clicked() {
-                        state.locked = !state.locked;
                     }
                 }
             });

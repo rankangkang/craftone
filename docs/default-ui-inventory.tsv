@@ -88,9 +88,9 @@ brush.smaller	Decrease Brush Size	Window/Tools	Window/Tools	[	Registered / menu 
 cameraStyles.list	List Camera Styles	Added	Automation / Develop > Profiles			crates/engine/src/tests/library.rs::camera_style_changes_render_but_not_the_users_sliders_and_survives_reopen		Engine	—	crates/engine/src/cmd/query.rs
 catalog.query	Query Photos	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests/organize.rs::virtual_copies_are_independent_and_persist		Engine read-only	—	crates/engine/src/cmd/query.rs
 catalog.stats	Catalog Statistics	Engine command (panel or automation)	Engine command (panel or automation)		Registered	crates/engine/src/tests.rs::demo_library_loads		Engine read-only	—	crates/engine/src/cmd/query.rs
-compare.makeSelect	Make Candidate the Select	View	View · workspace-ui/compare + workspace-runtime/review		Registered / menu model			UI	View	crates/ui-egui/src/menus/ui_commands.rs
+compare.makeSelect	Make Candidate the Select	View	View · workspace-ui/compare + workspace-runtime/review		Registered / menu model			UI	View > Compare Options	crates/ui-egui/src/menus/ui_commands.rs
 compare.set	Show in Compare	panels/detail	panels/detail · workspace-ui/compare + workspace-runtime/review		Registered			UI	—	crates/ui-egui/src/menus/ui_commands.rs
-compare.swap	Swap Compare Photos	View	View · workspace-ui/compare + workspace-runtime/review		Registered / menu model			UI	View	crates/ui-egui/src/menus/ui_commands.rs
+compare.swap	Swap Compare Photos	View	View · workspace-ui/compare + workspace-runtime/review		Registered / menu model			UI	View > Compare Options	crates/ui-egui/src/menus/ui_commands.rs
 crop.aspect	Crop Aspect	panels/right	panels/right		Registered	crates/engine/src/tests.rs::masks_crop_and_render		Engine	—	crates/engine/src/cmd/develop.rs
 crop.autoStraighten	Auto Straighten	Engine command (panel or automation)	Engine command (panel or automation)		Registered			Engine	—	crates/engine/src/cmd/develop.rs
 crop.drag	Drag Crop Handle	panels/detail	panels/detail		Registered	crates/engine/src/tests.rs::crop_drag_rejects_non_numeric_points		Engine	—	crates/engine/src/cmd/develop.rs
@@ -738,3 +738,47 @@ view.vectorscope	Vectorscope		Window					UI	Window	crates/ui-egui/src/menus/ui_c
 view.waveform	Waveform		Window					UI	Window	crates/ui-egui/src/menus/ui_commands.rs
 workspace.bottomBar	Bottom bar		Window > Workspace · workspace-ui/edges + layout			crates/ui-egui/src/workspace/tests.rs::folding_each_outer_edge_returns_space_and_keeps_the_handle_reachable		UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
 workspace.topBar	Top bar		Window > Workspace · workspace-ui/edges + layout			crates/ui-egui/src/workspace/tests.rs::folding_each_outer_edge_returns_space_and_keeps_the_handle_reachable		UI	Window > Workspace	crates/ui-egui/src/menus/ui_commands.rs
+compare.topBottom	Compare Top and Bottom		View > Compare Options					UI	View > Compare Options	crates/ui-egui/src/menus/ui_commands.rs
+develop.decreaseFocused	Decrease Focused Slider		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+develop.decreaseFocusedLarge	Decrease Focused Slider by Five Steps		Command registry				Shift+-	UI	—	crates/ui-egui/src/menus/ui_commands.rs
+develop.focusNextControl	Focus Next Edit Slider		Command registry				.	UI	—	crates/ui-egui/src/menus/ui_commands.rs
+develop.focusPreviousControl	Focus Previous Edit Slider		Command registry				,	UI	—	crates/ui-egui/src/menus/ui_commands.rs
+develop.increaseFocusedLarge	Increase Focused Slider by Five Steps		Command registry				Shift+=	UI	—	crates/ui-egui/src/menus/ui_commands.rs
+develop.negative	Convert Negative		Command registry					Engine	—	crates/engine/src/cmd/negative.rs
+develop.negativePick	Film Base Selector		Command registry					Engine	—	crates/engine/src/cmd/negative.rs
+develop.negativeRoll	Measure Selection as a Roll		Command registry					Engine	—	crates/engine/src/cmd/negative.rs
+develop.nudgeFocused	Increase Focused Slider		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+geometry.upright.auto	Perspective Correction — Auto		Command registry					Engine	—	crates/engine/src/cmd/develop.rs
+geometry.upright.full	Perspective Correction — Full		Command registry					Engine	—	crates/engine/src/cmd/develop.rs
+geometry.upright.level	Perspective Correction — Level		Command registry					Engine	—	crates/engine/src/cmd/develop.rs
+geometry.upright.off	Perspective Correction — Off		Command registry					Engine	—	crates/engine/src/cmd/develop.rs
+geometry.upright.vertical	Perspective Correction — Vertical		Command registry					Engine	—	crates/engine/src/cmd/develop.rs
+map.copyCoordinates	Copy Coordinates		Photo > Metadata					UI	Photo > Metadata	crates/ui-egui/src/menus/ui_commands.rs
+map.find	Find on Map		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+map.folder.add	New Location Folder		Command registry					Engine	—	crates/engine/src/cmd/map.rs
+map.folder.photos	Photos in Location Folder		Command registry					Engine	—	crates/engine/src/cmd/map.rs
+map.folder.remove	Delete Location Folder		Command registry					Engine	—	crates/engine/src/cmd/map.rs
+map.folder.update	Edit Location Folder		Command registry					Engine	—	crates/engine/src/cmd/map.rs
+map.hoverCard	Map Hover Card		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+map.locations.confirm	Keep Saved Locations List		Command registry					Engine	—	crates/engine/src/cmd/map.rs
+map.pasteCoordinates	Paste Coordinates		Photo > Metadata					UI	Photo > Metadata	crates/ui-egui/src/menus/ui_commands.rs
+map.search	Search the Map		Command registry					Engine read-only	—	crates/engine/src/cmd/geocode.rs
+map.showAlbums	Map Albums		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+map.style1	Map Style 1		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+map.style2	Map Style 2		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+map.style3	Map Style 3		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+map.style4	Map Style 4		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+map.style5	Map Style 5		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+map.style6	Map Style 6		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+map.toolbar	Map Toolbar Items		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+panel.negative	Convert Negative		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+photo.convertNegative	Convert Negative		Photo					UI	Photo	crates/ui-egui/src/menus/ui_commands.rs
+preset.createGroup	New Preset Group		Command registry					Engine	—	crates/engine/src/cmd/preset_groups.rs
+preset.deleteGroup	Delete Preset Group		Command registry					Engine	—	crates/engine/src/cmd/preset_groups.rs
+preset.favoriteGroup	Favorite Preset Group		Command registry					Engine	—	crates/engine/src/cmd/preset_groups.rs
+preset.renameGroup	Rename Preset Group		Command registry					Engine	—	crates/engine/src/cmd/preset_groups.rs
+tool.negBase	Film Base Selector		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+tool.negGray	Gray Point Selector		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs
+view.compositionGrid	3×3 Composition Grid		View > Loupe Overlay					UI	View > Loupe Overlay	crates/ui-egui/src/menus/ui_commands.rs
+view.maskEffects	Mask Adjustments		View > Mask Overlay					UI	View > Mask Overlay	crates/ui-egui/src/menus/ui_commands.rs
+view.syncMode	Folder Scan Mode		Command registry					UI	—	crates/ui-egui/src/menus/ui_commands.rs

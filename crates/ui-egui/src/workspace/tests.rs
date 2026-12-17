@@ -256,8 +256,11 @@ fn sparse_auto_groups_pack_the_sheet_but_explicit_days_keep_their_headers() {
     for _ in 0..3 {
         h.step();
     }
-    let headers = |app: &LightcraftApp| app.widgets.iter().filter(|(id, _)| id.starts_with("group:")).count();
+    let photos = h.app.session.visible_cloned().len();
+    let headers = |app: &LightcraftApp| app.caches.grid.header_count();
     let automatic = headers(&h.app);
+    assert!(automatic > 0 && automatic < photos, "auto folds sparse days under fewer headers");
+    assert!(h.app.widgets.iter().any(|(id, _)| id.starts_with("group:")));
     h.app.run("library.sort", json!({"group":"day"})).unwrap();
     for _ in 0..3 {
         h.step();

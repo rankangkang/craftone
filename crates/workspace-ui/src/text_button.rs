@@ -21,14 +21,14 @@ struct Palette {
     button: Color32,
     hover: Color32,
     pressed: Color32,
-    border: Color32,
     text: Color32,
     focus: Color32,
+    border: Color32,
 }
 
 impl From<&Tokens> for Palette {
     fn from(t: &Tokens) -> Self {
-        Self { button: t.button, hover: t.hover, pressed: t.pressed, border: t.button_border, text: t.text, focus: t.accent }
+        Self { button: t.button, hover: t.hover, pressed: t.pressed, text: t.text, focus: t.focus, border: t.button_border }
     }
 }
 
@@ -42,6 +42,16 @@ struct DenseStyle {
     metrics: Metrics,
 }
 
+/// How the dense button is painted. `Outlined` is for a strip filled with the canvas colour,
+/// where the plain fill would vanish. `Quiet` has no fill until hovered (the Ghost rule in
+/// `button.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Face {
+    Filled,
+    Outlined,
+    Quiet,
+}
+
 #[derive(Component)]
 struct DenseTextButton {
     #[common]
@@ -50,15 +60,19 @@ struct DenseTextButton {
     palette: Palette,
     #[style_key]
     active: bool,
+    #[style_key]
+    face: Face,
     galley: Arc<Galley>,
     opacity: f32,
 }
 
 impl DenseTextButton {
-    fn new(ui: &Ui, label: &str, active: bool) -> Self {
+    fn new(ui: &Ui, label: &str, active: bool, face: Face) -> Self {
         let t = Tokens::get(ui.ctx());
         let galley = ui.painter().layout_no_wrap(label.to_owned(), t.semibold(11.5), t.text);
-        Self { common: Common::new(), palette: Palette::from(&t), active, galley, opacity: ui.opacity() }.label(label.to_owned()).selected(active)
+        Self { common: Common::new(), palette: Palette::from(&t), active, face, galley, opacity: ui.opacity() }
+            .label(label.to_owned())
+            .selected(active)
     }
 
     fn desired_size(&self) -> Vec2 {
@@ -80,11 +94,16 @@ impl Component for DenseTextButton {
         // fades its painter; do not fade its colours twice or change the selected surface.
         let fill = if key.active {
             Stateful::new(color(p.pressed))
+        } else if key.face == Face::Quiet {
+            let idle = color(Color32::TRANSPARENT);
+            Stateful::new(idle).off(States::new(idle, color(p.hover), color(p.pressed), idle))
         } else {
             Stateful::new(color(p.button)).off(States::new(color(p.button), color(p.hover), color(p.hover), color(p.button)))
         };
+        let surface = SurfaceLook::new(fill).radius(CornerRadius::same(4));
+        let surface = if key.face == Face::Outlined { surface.border(Stateful::new(color(p.border)), 1.0) } else { surface };
         DenseStyle {
-            surface: SurfaceLook::new(fill).radius(CornerRadius::same(4)).border(Stateful::new(color(p.border)), 1.0),
+            surface,
             // Inside the control so narrow/mobile clipping never hides the keyboard focus ring.
             focus: FocusLook::new(Stroke::new(2.0, p.focus), -2.0),
             metrics: Metrics::new(),
@@ -147,14 +166,18 @@ impl Outcome for TextButtonOutput {
 }
 
 pub fn show(ui: &mut Ui, id: &str, label: &str, active: bool) -> TextButtonOutput {
-    show_keyed(ui, id, label, active, ("lightcraft-text-button", id))
+    show_keyed(ui, id, label, active, Face::Filled, ("lightcraft-text-button", id))
 }
 /// Bind an action to its displayed object without adding a layout or accessibility container.
 pub fn show_owned(ui: &mut Ui, id: &str, label: &str, active: bool, owner: egui::Id) -> TextButtonOutput {
-    show_keyed(ui, id, label, active, ("lightcraft-text-button", id, owner))
+    show_keyed(ui, id, label, active, Face::Filled, ("lightcraft-text-button", id, owner))
 }
-fn show_keyed(ui: &mut Ui, id: &str, label: &str, active: bool, key: impl egui::AsIdSalt) -> TextButtonOutput {
-    let button = DenseTextButton::new(ui, label, active);
+/// Draw the dense face with an explicit fill treatment.
+pub fn show_face(ui: &mut Ui, id: &str, label: &str, active: bool, face: Face) -> TextButtonOutput {
+    show_keyed(ui, id, label, active, face, ("lightcraft-text-button", id))
+}
+fn show_keyed(ui: &mut Ui, id: &str, label: &str, active: bool, face: Face, key: impl egui::AsIdSalt) -> TextButtonOutput {
+    let button = DenseTextButton::new(ui, label, active, face);
     // Use the existing egui layout allocation, not SDK flow allocation, to retain horizontal_wrapped
     // rows and RTL placement. It reserves the room and senses nothing: only the SDK leaf owns clicks.
     let (_, rect) = ui.allocate_space(button.desired_size());

@@ -9,7 +9,7 @@ use crate::{
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::{Color32, Rect, Sense, Stroke, pos2, vec2};
 use lightcraft_workspace_api::saved::{ProfileBrowser, ProfileOperation, ProfileRequest};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 #[derive(Default)]
 pub struct Text {
     pub groups: HashMap<(String, bool), String>,
@@ -74,6 +74,8 @@ pub fn group_header(ui: &mut egui::Ui, title: &str, label: &str, imported: bool,
 pub struct Picture {
     pub profile: String,
     pub rect: Rect,
+    /// Unrounded pixel need; the host snaps this to its thumbnail buckets.
+    pub need: usize,
     painter: egui::Painter,
     slot: egui::layers::ShapeIdx,
     shapes: Vec<egui::Shape>,
@@ -105,6 +107,49 @@ impl Picture {
         // transforming its colours a second time.
         self.painter.ctx().graphics_mut(|g| g.entry(self.painter.layer_id()).set(self.slot, self.painter.clip_rect(), egui::Shape::Vec(shapes)));
     }
+}
+
+/// What keeps a profile cell built while it is out of view (keyboard focus), from one pass to the
+/// next: a control that is not built loses its focus and accessibility node.
+#[derive(Clone, Default)]
+pub struct Held {
+    focus: Option<(String, String)>,
+    keep: Option<(String, String)>,
+}
+
+impl Held {
+    fn key() -> egui::Id {
+        egui::Id::unique("profile-browser-held")
+    }
+
+    /// Record keyboard focus on a cell so virtualization keeps it built.
+    pub fn hold_for_test(ctx: &egui::Context, tag: &str, id: &str) {
+        let mut h = Self::get(ctx);
+        h.focus = Some((tag.to_string(), id.to_string()));
+        h.put(ctx);
+    }
+
+    fn get(ctx: &egui::Context) -> Held {
+        ctx.data(|d| d.get_temp(Self::key())).unwrap_or_default()
+    }
+
+    fn put(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(Self::key(), self));
+    }
+}
+
+fn need_edge(cw: f32, th: f32, ppp: f32, w: f64, h: f64) -> usize {
+    let (w, h) = (w.max(1.0) as f32, h.max(1.0) as f32);
+    ((cw * ppp * (h / w).max(1.0)).max(th * ppp * (w / h).max(1.0)).ceil().max(16.0)) as usize
+}
+
+fn visible_rows(top: f32, row_h: f32, n: usize, visible: Rect) -> (usize, usize) {
+    if row_h <= 0.0 || n == 0 {
+        return (0, 0);
+    }
+    let first = (((visible.top() - top) / row_h).floor()).clamp(0.0, n as f32) as usize;
+    let end = (((visible.bottom() - top) / row_h).ceil()).clamp(0.0, n as f32) as usize;
+    (first, end.max(first))
 }
 #[derive(Default)]
 pub struct Shown {
@@ -146,30 +191,75 @@ fn groups_owned(ui: &mut egui::Ui, m: &ProfileBrowser, text: &Text, side: bool, 
             shown.requests.push(ProfileRequest { stamp: m.stamp, operation: ProfileOperation::Apply(id.clone()) });
         }
     }
+    let visible = ui.clip_rect().expand(48.0);
+    let ppp = ui.ctx().pixels_per_point();
+    let held = Held::get(ui.ctx());
+    let mut next_held = Held::default();
+    let gap = 8.0;
+    let ncols = COLUMNS as f32;
+    let margin = if side { 10.0 } else { 22.0 };
+    let cw = ((ui.available_width() - margin * 2.0 - gap * (ncols - 1.0)) / ncols).max(40.0);
+    let th = (cw * 0.75).round();
+    let row_h = th + 30.0;
+    let (pw, ph) = m.shown_size;
+    let need = need_edge(cw, th, ppp, pw, ph);
     for g in &m.groups {
         let title = text.groups.get(&(g.title.clone(), g.imported)).map_or(g.title.as_str(), String::as_str);
         if !group_header(ui, &g.title, title, g.imported, g.entries.len()) {
             continue;
         }
-        for row in g.entries.chunks(COLUMNS) {
-            let (cells, th) = crate::saved::profile_row(ui, side);
-            for (cell, p) in cells.into_iter().zip(row) {
-                cell_ui(ui, m, text, (g.tag, p), (cell, th), shown);
+        let nrows = g.entries.len().div_ceil(COLUMNS);
+        let top = ui.cursor().top();
+        let (first, end) = visible_rows(top, row_h, nrows, visible);
+        let mut built: BTreeSet<usize> = (first..end).collect();
+        for focus in [held.focus.as_ref(), held.keep.as_ref()].into_iter().flatten() {
+            if focus.0 == g.tag
+                && let Some(i) = g.entries.iter().position(|(pid, _, _)| pid == &focus.1)
+            {
+                let row_i = i / COLUMNS;
+                built.extend(row_i.saturating_sub(1)..=row_i.saturating_add(1).min(nrows.saturating_sub(1)));
             }
+        }
+        let mut after = 0usize;
+        for &row_i in &built {
+            if row_i >= nrows {
+                continue;
+            }
+            if row_i > after {
+                ui.allocate_space(vec2(ui.available_width(), (row_i - after) as f32 * row_h));
+            }
+            let start = row_i * COLUMNS;
+            let row = &g.entries[start..g.entries.len().min(start + COLUMNS)];
+            let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+            for (i, p) in row.iter().enumerate() {
+                let cell = Rect::from_min_size(pos2(rr.left() + margin + i as f32 * (cw + gap), rr.top()), vec2(cw, th + 24.0));
+                cell_ui(ui, m, text, CellInput { tag: g.tag, entry: p, cell, th, need }, shown, &mut next_held);
+            }
+            after = row_i + 1;
+        }
+        if after < nrows {
+            ui.allocate_space(vec2(ui.available_width(), (nrows - after) as f32 * row_h));
         }
         ui.add_space(6.);
     }
+    if next_held.focus.is_none() {
+        next_held.focus = held.focus.clone().or_else(|| held.keep.clone());
+    }
+    next_held.keep = held.focus.clone().or_else(|| held.keep.clone());
+    next_held.put(ui.ctx());
     ui.add_space(30.);
     shown.pointer_inside = ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|p| ui.max_rect().contains(p));
 }
-fn cell_ui(
-    ui: &mut egui::Ui,
-    m: &ProfileBrowser,
-    text: &Text,
-    (tag, p): (&str, &(String, String, String)),
-    (cell, th): (Rect, f32),
-    shown: &mut Shown,
-) {
+struct CellInput<'a> {
+    tag: &'a str,
+    entry: &'a (String, String, String),
+    cell: Rect,
+    th: f32,
+    need: usize,
+}
+
+fn cell_ui(ui: &mut egui::Ui, m: &ProfileBrowser, text: &Text, input: CellInput<'_>, shown: &mut Shown, held: &mut Held) {
+    let CellInput { tag, entry: p, cell, th, need } = input;
     let t = Tokens::get(ui.ctx());
     let thumb = Rect::from_min_size(cell.min, vec2(cell.width(), th));
     let star = Rect::from_center_size(pos2(thumb.right() - 13., thumb.top() + 13.), vec2(20., 20.));
@@ -177,6 +267,10 @@ fn cell_ui(
     let fav = m.favorites.contains(&p.0);
     let slot = ui.painter().add(egui::Shape::Noop);
     let controls = cell_controls(ui, tag, &p.0, text.name(&p.0, &p.1), (cell, star), (applied, fav), &text.labels);
+    let real = !form::measuring(ui);
+    if real && (controls.tile.has_focus() || controls.star.has_focus()) {
+        held.focus = Some((tag.to_string(), p.0.clone()));
+    }
     let painted = craft::ui::primitives::PaintSlot::reserve(ui.painter());
     let hovered = controls.tile.hovered() || controls.star.hovered();
     let over_star = controls.star.hovered();
@@ -203,7 +297,7 @@ fn cell_ui(
         paint(painter, star.shrink(4.), if fav { Icon::StarFilled } else { Icon::Star }, if fav || over_star { t.star } else { Color32::WHITE });
     }
     let shapes = painted.take_after(ui.ctx());
-    let picture = Picture { profile: p.0.clone(), rect: thumb, painter: painter.clone(), slot, shapes, image: image.0 - start.0 };
+    let picture = Picture { profile: p.0.clone(), rect: thumb, need, painter: painter.clone(), slot, shapes, image: image.0 - start.0 };
     picture.resolve(None);
     shown.pictures.push(picture);
     if let Some(tip) = text.tooltips.get(&p.0) {

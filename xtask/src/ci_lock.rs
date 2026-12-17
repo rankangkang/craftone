@@ -145,7 +145,15 @@ mod tests {
         assert_eq!(holders(&dir, 1), ["first"]);
         drop(first);
         assert!(holders(&dir, 1).is_empty());
-        assert!(try_acquire(&dir, 1, "third").unwrap().is_some());
+        // Another test's pre-exec child can briefly inherit the closed descriptor across fork.
+        let third = (0..100).find_map(|_| {
+            if let Some(held) = try_acquire(&dir, 1, "third").unwrap() {
+                return Some(held);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            None
+        });
+        assert!(third.is_some(), "dropping the held slot releases it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

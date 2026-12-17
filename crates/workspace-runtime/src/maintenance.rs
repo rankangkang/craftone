@@ -44,9 +44,9 @@ pub enum Report {
 }
 
 impl Check {
-    pub fn raw(s: &Session) -> Option<Work> {
+    pub fn raw(s: &mut Session) -> Option<Work> {
         let probe = recheck::file_probe(s)?;
-        let stale = recheck::stale(&s.catalog, false);
+        let stale = recheck::stale(s, false);
         (!stale.is_empty()).then_some(Work::Check(Self::Raw(probe, stale)))
     }
     pub fn lenses(s: &Session, key: LensKey, ids: Option<&[PhotoId]>, again: bool) -> Option<Work> {
