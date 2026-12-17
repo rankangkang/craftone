@@ -480,35 +480,8 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         }
         ui.add_space(8.0);
     });
-    section(app, ui, &d, "detail", "Detail", |app, ui, d| {
-        for &c in develop::SHARPEN {
-            control(app, ui, d, c, c == "detail.sharpenAmount" || d.detail.sharpen_amount > 0.0);
-        }
-        // AI Denoise is its own tool, apart from the manual noise reduction sliders below it
-        sub_title(ui, crate::i18n::tr("AI Denoise"));
-        // AI Denoise: how much of the photo's cleaned picture to mix in (raw files only), and what that picture is doing
-        let applicable = !matches!(app.session.denoise_photo_state(id), lightcraft_engine::denoise::PhotoState::NotApplicable);
-        let on = d.enhance.denoise_enabled();
-        super::denoise::detail_toggle(app, ui, id, on, applicable);
-        let method_available = applicable && super::denoise::detail_model(app, ui, id);
-        control(app, ui, d, "enhance.denoise", applicable && on);
-        if method_available {
-            super::denoise::detail_status(app, ui, id, if on { d.enhance.denoise } else { 0.0 });
-        }
-        sub_title(ui, crate::i18n::tr("Noise Reduction"));
-        for &c in develop::NOISE {
-            control(app, ui, d, c, true);
-        }
-        // single outlier photosites, replaced in the raw mosaic (#1345): raws only
-        if app.session.catalog.photo(id).is_some_and(|p| p.develops_raw()) {
-            egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 4, bottom: 0 }).show(ui, |ui| {
-                let mut on = d.detail.nr_outliers;
-                if crate::dialogs::settings::check(ui, "detail.nrOutliers", &mut on, "Remove Hot Pixels") {
-                    let _ = app.run("develop.merge", json!({"settings": {"detail": {"nr_outliers": on}}, "label": "Remove Hot Pixels"}));
-                }
-            });
-        }
-        ui.add_space(8.0);
+    section(app, ui, &d, "detail", "Detail", |app, ui, _d| {
+        super::denoise::detail_section(app, ui, id);
     });
     section(app, ui, &d, "optics", "Optics", |app, ui, d| {
         let has_lens = app.session.catalog.photo(id).is_some_and(|p| p.embedded_lens.is_some());

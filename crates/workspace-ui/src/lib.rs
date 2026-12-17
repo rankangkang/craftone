@@ -237,3 +237,6 @@ pub mod icon_button;
 pub mod sections;
 
 pub mod curve;
+pub mod denoise;
+pub mod motion;
+pub mod progress;

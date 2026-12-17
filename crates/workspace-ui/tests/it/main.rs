@@ -526,3 +526,5 @@ mod numbers;
 mod sections;
 
 mod curve;
+
+mod denoise;
