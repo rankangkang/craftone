@@ -1130,3 +1130,46 @@ P10 及性能收尾已按操作者授权拆成四个提交推送，基线为 `ce
 最终源码的 HEIF 调试构建完成，使用原固定 Apple Development 身份更新 `~/Applications/Craftone Preview.app`。严格签名与双向指定要求核验通过，bundle ID 仍为 `io.github.rankangkang.craftone.review.demo`，应用目录文件 ID 保持 `304858066`，未导出私钥。已以 `--memory --no-update-check` 打开给操作者验收，确认唯一实例、未隐藏并进入可见应用列表；P12 已按操作者授权整理提交并推送至 `codex/egui-workspace`。
 
 未验证：Windows/Linux 原生态、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号、高对比模式、真实 ONNX 模型下载与推理（缺少模型文件，条件性跳过保留）。素材与模型条件跳过未计入通过；全量单条 `cargo xtask ci --hardware` 因本机 fetch 网络断言未完整跑完，其余步骤已分别验证。下一批建议继续 Optics/镜头配置与镜头虚化整组，再做完整蒙版/修复复合面板；继续坚持逐视图切换、单一 Session 与撤销历史。
+
+## 21. 第十四批：Optics、镜头配置、AI Defringe 与 Lens Blur（P13）
+
+本批按第 20 节建议完成 Optics、镜头配置、AI Defringe 与 Lens Blur 的整组迁移。工作区改动保留在 `codex/egui-workspace` 工作树中，未提交、未推送，等待操作者验收；未修改 Phosdeck、私人照片、真实图库、上游版本或图库格式。审查后修复了模型移除误清候选、跨照片旧按压与测量 pass 注册副作用，保留既有界面、快捷键和交互习惯。
+
+### 已接入的模块
+
+- `workspace-api/optics`、`aidefringe`、`lens_blur` 仅提供稳定标识、只读展示模型、类型化请求与工具枚举：两个 Optics 开关（Remove Chromatic Aberration / Lens Corrections）、镜头读数和搜索候选、手动去边与横向色差参数、AI Defringe 状态/模型/安装条款、Lens Blur Apply、Amount、In Focus 形状与蒙版候选、Find Subject、Brush Refinement 与宿主工具切换。不传递 Session、Catalog、Op、DevelopSettings 或任意 JSON，也不向 UI 暴露引擎封装。
+- `workspace-runtime/optics`、`aidefringe`、`lens_blur` 及 `edit.rs` 承担有界缓存、图库/照片/设置/数据库世代失效、只读转换和注册命令映射。业务写入全部落到既有命令：`develop.merge`、`photo.chooseLensProfile`、`aiDefringe.toggle/retry/pump/models.*`、`lensBlur.brushReset/findSubject`；仅 UI 工具切换（Sample Fringe、In Focus 形状拖动、Focus/Blur 画笔）由宿主接收。镜头查找与数据库命名沿用引擎 `lens_profiles` / `lensfun_download`，不在 UI 复制规则。
+- `workspace-ui/optics`、`aidefringe`、`lens_blur` 接管完整 Optics 区（色差与镜头校正开关、镜头读数、可搜索镜头配置选择、Distortion/Vignetting/Midpoint、Defringe 折叠、AI Defringe 开关/Amount/进度/重试/Open Settings、Sample Fringe、手动紫绿去边与横向色差）、Settings ▸ AI Defringe 页面（模型列表与条款、安装/移除/取消、空状态与提示）以及完整 Lens Blur 区（Apply、Blur Amount/Boost/Transition、In Focus 主体或蒙版菜单、四种形状预设、Move & Resize、Find Subject 等待与提示、Focus/Blur/Reset 画笔、Auto Mask 及笔刷数值行）。
+- 宿主新增薄装配 `crates/ui-egui/src/panels/optics.rs`；`panels/aidefringe.rs`、`panels/edit/lens_blur.rs`、`panels/edit/lens_profile_picker.rs`、`lens_db.rs`、`dialogs/settings.rs` 改为委托（旧 `lens_profiles` 查询逻辑与 `lens_db::to_look_up` 迁移到运行时）；`panels/edit/basic.rs` 抽出共享 `words`/`scalar_row`；`panels/edit.rs` 删除旧 Optics/Lens Blur 绘制分支，不再保留第二套界面或缓存。
+
+### 结构迁移与行为修正
+
+- Settings 移除已装模型时，旧实现会把另一个已暂存待确认的候选一并清掉。运行时新增 `Cache::finish_remove`，只刷新模型状态与错误、不触碰 `picked`；`panels/aidefringe.rs` 的 `RemoveModel` 走该路径，其余安装动作仍走 `finish_install`。`workspace-runtime/tests/it/aidefringe.rs` 增加回归断言。
+- 跨照片旧按压隔离：Lens Blur 的 `lensBlurEditShape`、`lensBlurFindSubject`、`lensBlurFocus`、`lensBlurBlur`、`lensBlurBrushReset` 五个文本按钮使用按 `PhotoRef` 的 `text_button::show_owned` 身份；AI Defringe 的 `aidefringe:settings`、`aidefringe:retry` 小按钮按 `PhotoRef` 隔离 `push_id`。在一张照片按下、切到另一张照片后释放，不会触发新照片的同名操作；UI 集成测试覆盖该跨照片按压回归。
+- 测量/推测 pass 仅布局不产生业务副作用：Craft 控件统一走 `measure_in`，Settings 页的 `settings:page`/`settings:pageRoom` 仅在真实 pass 注册。修正了 `every_tab_keeps_its_controls_inside_the_window` 的测量泄漏。
+- 同步行为沿用引擎既有规则：`develop.sync` 默认不复制 Lens Blur（其焦点区域、画笔与焦点蒙版属于原照片）；显式包含 `lensBlur` 组时，Optics 与 Lens Blur 设置可跨选片同步并一步撤销/重做。未在 UI 层复制同步规则。
+- Lens Blur 的“移动/缩放到照片画布”和实时笔刷绘制、Sample Fringe 定点取色仍由宿主工具输入完成；UI 控件只发出类型化请求，最终仍经唯一编辑租约和注册命令记录到同一撤销历史。
+
+### 仍保留的耦合
+
+宿主继续负责 Session 生命周期、翻译目录与主题应用、原生文件选择服务（`pick_denoise_model`）、命令记录器和编辑租约、GPU/预览资源、Lensfun 数据库下载与查找 worker、`UiState` 中的共享 Lens Blur 画笔偏好（Amount/Size/Feather/Flow/Auto Mask）及照片画布上的 Lens Blur 形状拖动与实时画笔绘制（`crates/ui-egui/src/panels/detail/lens_blur.rs`）。Lens Profile 的旧兼容入口（`lens_profile_picker_keyed` 与 `lens_db.rs` 的读数包装）仍保留；设置对话框外框、搜索栏与侧边 Tab、完整蒙版/修复复合面板、AI 降噪及其余显影面板仍在旧宿主。三个原生/Web/截图宿主继续通过 `LightcraftApp` 过渡组装，尚未移交 Session 所有权。
+
+### 依赖边界与上游成本
+
+未增加 crate 依赖或修改锁定版本。`workspace-api` 仍只依赖标准库；`workspace-ui` 只依赖 `workspace-api` 与既有控件，不链接 Engine、Catalog、Develop、Pipeline、GPU、Preview、workspace-runtime 或旧 `ui-egui`；`workspace-runtime` 不依赖 UI；引擎不反向依赖工作区接口。`cargo xtask layers` 对 36 个 crate 通过，WASM 依赖树检查通过。
+
+相对 v0.23.0（`--no-renames` 并计入未跟踪源码），已有差异路径为 525，其中旧 UI 路径为 172，新增路径为 260。本批新增触达的上游已有路径为 `crates/ui-egui/src/panels/edit/lens_blur.rs` 与 `crates/ui-egui/src/panels/edit/lens_profile_picker.rs`，并同步补记了上批的 `denoise_per_photo_qualified_flow_tests.rs`；差异台账已更新。只读预检 `cargo xtask upstream --candidate 4f46a29a2 --json` 得到候选 `4f46a29a24f674e8370ddb1da30a29de0992f094`、51 条 incoming、31 条 overlap、零策略错误；未抓取、合并或升级上游。
+
+### 验证记录
+
+- 独立 crate 测试：`lightcraft-workspace-ui --test it` 57 项通过；`lightcraft-workspace-runtime --lib --test it` 5 项单元与 50 项集成测试通过，均使用最终源码与绝对 `CRAFT_FONTS_DIR`。新增测试覆盖 Optics 头部与读数/镜头选择、AI Defringe 空模型与条款/安装/移除流程、Lens Blur Apply/形状/Focus 菜单/画笔/跨照片按压及运行时缓存失效、注册命令映射、模型候选保留与后台节流。
+- `cargo xtask ci --hardware` 的 `test` 步仅 `lightcraft-fetch --lib http::tests_connect::addresses_share_one_connect_deadline` 失败（单独复跑 38 passed、1 failed；该网络断言在 P12 已验证为本机黑洞地址行为，与本批无关且未改动）。同次运行中 `lightcraft-ui-egui` 3682 项库测试、40 项宿主集成测试、独立 workspace-ui/runtime、engine/catalog/CLI 等其余目标全部通过；171 项原有条件性跳过保持（素材 151、模型 17、字体 2、GPU 条件 1）。因 `test` 步失败，该条 CI 未继续执行后续步骤；`cargo xtask ci --lint` 八步全部通过（fmt、全工作区严格 clippy、HEIF、parity、layers、assets、roots、WASM）。另以 `LIGHTCRAFT_GPU_BACKEND=metal cargo test --locked --no-fail-fast -p lightcraft-gpu --features denoise,sam --lib --bins --tests` 验证 Metal 后端，154 项通过、14 项原有忽略保持不变。
+- 截图与可访问性矩阵：4 组配置（英文深色 1440×900、中文浅色 1024×720、英文深色窄窗 890×900 折叠侧栏、中文浅色窄窗 890×720 折叠侧栏）共 24 张 PNG、48 份可访问性树、32 份控件表，所有脚本请求成功。逐项核对 Optics/Defringe、Settings ▸ AI Defringe（由 `aidefringe:settings` 真实按钮打开）与 Lens Blur 的控件角色、名称、值、开关状态、展开状态、焦点和视口边界；验证 Tab/Shift+Tab 焦点往返、对话框取消与无水平溢出。既有共享下拉控件（Color/Subject）的 ComboBox expanded 状态告警在改造前二进制同样出现，本批未引入也未改变。未与 P12 二进制做逐像素差分。
+- 合成图库实跑：3 张 160×120 合成 PNG 的导入、评级（4/3/5）、旗标（pick/reject/pick）、颜色标签（green/blue/red）、真实 UI 点击 Remove Chromatic Aberration、Optics/Lens Blur 合并参数（曝光 0.15、暗角 25/中点 35、紫/绿去边 20/10、红/蓝 CA 5/−4、镜头畸变/暗角 80/70、Lens Blur Apply/Amount 55/Boost 20/Transition 30/形状 Horizontal）、撤销/重做、显式 `groups:["light","optics","lensBlur"]` 的跨照片同步及撤销/重做均成功。关闭重开后三张照片的显影参数、评级、旗标、颜色标签保持；后台导出生成 3 份 PNG 并记录导出历史，删除一份输出后 `app.export {resume}` 得到 `written: 1 / verified: 2 / failed: 0`，三份输出 SHA-256 与首次一致。`engine.commands` 仍为 739 条，`ui.menu.list` 仍为 256 条，与 P12 相同。
+- 性能基准沿用 `SIZES=200,10000,85000 FRAMES=60 cargo run --locked -p lightcraft-ui-egui --example grid_bench` 及 `SELECT_ALL=1`，共 24 组场景；每帧绘制 44–80 个单元格，视图、布局、堆栈重建均为零，每帧分配次数 9,918–12,391。85,000 张时普通/全选的整帧中位 / P95（ms）：照片网格·全部 1.80/1.90、1.81/1.94；照片网格·本地 1.86/2.21、1.66/1.74；方形网格·全部 1.51/1.57、1.52/1.58；方形网格·本地 1.44/1.49、1.43/1.51。本批未改网格路径，量级与 P12 相同，不宣称提升。以上为单轮标准命令结果，未进行多轮交替配对。
+
+### 固定体验版与未验证项目
+
+已先退出运行中的 P12 体验版，使用 `packaging/macos/review.sh --debug` 完成最终源码的 HEIF 调试构建，并以 `--memory --no-update-check` 打开 `~/Applications/Craftone Preview.app`。严格签名核验通过，指定要求与更新前一致，沿用原 Apple Development 身份（`Apple Development: 8617685391008 (N7AM2LU77M)`，未导出私钥）；bundle ID 仍为 `io.github.rankangkang.craftone.review.demo`，应用目录文件 ID 保持 `304858066`。确认唯一进程、`Hidden=false`、图形会话已创建 1568×980 主窗口；启动时屏幕处于锁定状态（`CGSSessionScreenIsLocked=1`），解锁后会显示当前 P13 构建。
+
+未验证：Windows/Linux 原生态、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号、高对比模式、真实 ONNX 模型下载与推理（缺少模型文件，条件性跳过保留）、语料库 RAW 用例（素材条件跳过保留）。P13 工作树未提交、未推送，待操作者验收后按授权整理提交；下一批建议继续完整蒙版/修复复合面板，并收拢 Lens Blur 画布拖拽、实时画笔和共享画笔偏好这些剩余宿主耦合，继续坚持逐视图切换、单一 Session 与撤销历史。

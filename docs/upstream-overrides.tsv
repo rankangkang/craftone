@@ -326,11 +326,12 @@ M	panel	crates/ui-egui/src/motion.rs
 M	panel	crates/ui-egui/src/panels.rs
 M	panel	crates/ui-egui/src/panels/activity.rs
 M	test	crates/ui-egui/src/panels/activity_controls_port_tests.rs
-M	product	crates/ui-egui/src/panels/aidefringe.rs
+M	panel	crates/ui-egui/src/panels/aidefringe.rs
 M	panel	crates/ui-egui/src/panels/bottombar.rs
 M	panel	crates/ui-egui/src/panels/compare.rs
 M	panel	crates/ui-egui/src/panels/compare/survey.rs
 M	panel	crates/ui-egui/src/panels/denoise.rs
+M	test	crates/ui-egui/src/panels/denoise_per_photo_qualified_flow_tests.rs
 M	panel	crates/ui-egui/src/panels/detail.rs
 M	panel	crates/ui-egui/src/panels/detail/filmstrip.rs
 M	panel	crates/ui-egui/src/panels/detail/geometry.rs
@@ -344,6 +345,8 @@ M	test	crates/ui-egui/src/panels/edit/curve_reset_menu_tests.rs
 M	panel	crates/ui-egui/src/panels/edit/grading.rs
 M	panel	crates/ui-egui/src/panels/edit/hdr_flow.rs
 M	panel	crates/ui-egui/src/panels/edit/histogram.rs
+M	panel	crates/ui-egui/src/panels/edit/lens_blur.rs
+M	bridge	crates/ui-egui/src/panels/edit/lens_profile_picker.rs
 M	panel	crates/ui-egui/src/panels/edit/mixer.rs
 M	test	crates/ui-egui/src/panels/edit/point_color_controls_tests.rs
 M	panel	crates/ui-egui/src/panels/edit/sliders.rs
