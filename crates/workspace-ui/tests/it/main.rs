@@ -524,3 +524,5 @@ mod saved_views;
 mod numbers;
 
 mod sections;
+
+mod curve;

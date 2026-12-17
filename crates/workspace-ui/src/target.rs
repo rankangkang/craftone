@@ -94,7 +94,7 @@ impl Component for HostTarget {
         // egui's drag_stopped is only set while the press is still down, so the pass of the release is read from the
         // press itself (as mask_controls' HitOutput does)
         let drag_ended = matches!(cx.press().phase, PressPhase::Release { click: false, .. } | PressPhase::Cancel { .. });
-        HostOutput { response: cx.response.clone(), clicks, by_key, drag_ended }
+        HostOutput { response: cx.response.clone(), clicks, by_key, drag_ended, cancelled: matches!(cx.press().phase, PressPhase::Cancel { .. }) }
     }
 }
 
@@ -105,6 +105,7 @@ pub struct HostOutput {
     clicks: u32,
     by_key: bool,
     drag_ended: bool,
+    cancelled: bool,
 }
 
 impl HostOutput {
@@ -122,6 +123,10 @@ impl HostOutput {
     /// `drag_stopped`, which the framework's response does not report on the pass of the release.
     pub fn drag_ended(&self) -> bool {
         self.drag_ended
+    }
+    /// The SDK consumed cancellation (including Escape) before the painted surface reads egui input.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
     }
 }
 

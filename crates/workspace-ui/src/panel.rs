@@ -16,6 +16,29 @@ pub fn padded(ui: &mut Ui, instrument: bool, add: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE.inner_margin(margin).show(ui, add);
 }
 pub fn segmented(ui: &mut Ui, id: &str, items: &[(&str, &str)], active: Option<usize>, per_row: usize, instrument: bool) -> Option<usize> {
+    segmented_keyed(ui, id, items, active, per_row, instrument, None)
+}
+/// Scoped pointer ownership keeps the original rows and accessibility hierarchy.
+pub fn segmented_owned(
+    ui: &mut Ui,
+    id: &str,
+    items: &[(&str, &str)],
+    active: Option<usize>,
+    per_row: usize,
+    instrument: bool,
+    owner: egui::Id,
+) -> Option<usize> {
+    segmented_keyed(ui, id, items, active, per_row, instrument, Some(owner))
+}
+fn segmented_keyed(
+    ui: &mut Ui,
+    id: &str,
+    items: &[(&str, &str)],
+    active: Option<usize>,
+    per_row: usize,
+    instrument: bool,
+    owner: Option<egui::Id>,
+) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let per_row = per_row.max(1);
     let gap = if instrument { 0. } else { 4. };
@@ -25,12 +48,13 @@ pub fn segmented(ui: &mut Ui, id: &str, items: &[(&str, &str)], active: Option<u
     for (row_i, row) in items.chunks(per_row).enumerate() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for (j, (label, key)) in row.iter().enumerate() {
+            for (j, (label, entry_key)) in row.iter().enumerate() {
                 let label = *label;
                 let i = row_i * per_row + j;
                 let (_, r) = ui.allocate_space(vec2(seg_w, 24.0));
-                let resp = HitArea::new(label.to_string(), ui.scope_id().with(("segment", id, *key)))
-                    .widget(format!("button:{id}-{key}"))
+                let key = owner.map_or(ui.scope_id(), |owner| ui.scope_id().with(owner));
+                let resp = HitArea::new(label.to_string(), key.with(("segment", id, *entry_key)))
+                    .widget(format!("button:{id}-{entry_key}"))
                     .selected(active == Some(i))
                     .show_at(ui, r);
                 let fill = if active == Some(i) {

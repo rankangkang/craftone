@@ -147,11 +147,18 @@ impl Outcome for TextButtonOutput {
 }
 
 pub fn show(ui: &mut Ui, id: &str, label: &str, active: bool) -> TextButtonOutput {
+    show_keyed(ui, id, label, active, ("lightcraft-text-button", id))
+}
+/// Bind an action to its displayed object without adding a layout or accessibility container.
+pub fn show_owned(ui: &mut Ui, id: &str, label: &str, active: bool, owner: egui::Id) -> TextButtonOutput {
+    show_keyed(ui, id, label, active, ("lightcraft-text-button", id, owner))
+}
+fn show_keyed(ui: &mut Ui, id: &str, label: &str, active: bool, key: impl egui::AsIdSalt) -> TextButtonOutput {
     let button = DenseTextButton::new(ui, label, active);
     // Use the existing egui layout allocation, not SDK flow allocation, to retain horizontal_wrapped
     // rows and RTL placement. It reserves the room and senses nothing: only the SDK leaf owns clicks.
     let (_, rect) = ui.allocate_space(button.desired_size());
-    let response = button.id_salt(("lightcraft-text-button", id)).show_at(ui, rect);
+    let response = button.id_salt(key).show_at(ui, rect);
     // Framework Pages/layout can run this closure to measure before the real draw. Publishing
     // that invisible run would produce a duplicate automation registration with a stale rect.
     if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {

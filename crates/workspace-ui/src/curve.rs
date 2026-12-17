@@ -28,7 +28,7 @@ pub struct Header {
     pub reset: Option<Channel>,
     pub targeted: bool,
 }
-pub fn header(ui: &mut egui::Ui, _owner: lightcraft_workspace_api::edit::Target, current: Option<Channel>, targeted: bool, text: &Labels) -> Header {
+pub fn header(ui: &mut egui::Ui, owner: lightcraft_workspace_api::edit::Target, current: Option<Channel>, targeted: bool, text: &Labels) -> Header {
     let t = Tokens::get(ui.ctx());
     let mut changed = Header::default();
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 4 }).show(ui, |ui| {
@@ -47,7 +47,7 @@ pub fn header(ui: &mut egui::Ui, _owner: lightcraft_workspace_api::edit::Target,
                 let out = target::live(ui).then(|| {
                     target::target(
                         ui,
-                        ("curve-channel", key),
+                        ("curve-channel", owner, key),
                         r,
                         target::Target::new(format!("{} {key}", text.text("Curve channel")))
                             .tooltip(text.format("{name} — double-click to reset it", &[("name", name.into())]))
@@ -100,7 +100,7 @@ pub fn mask_channel(ui: &mut egui::Ui, owner: lightcraft_workspace_api::edit::Ta
     let key = ui.make_persistent_id(("mask-curve-channel", owner.photo, mid));
     let mut selected = ui.data(|data| data.get_temp::<usize>(key)).unwrap_or(0).min(3);
     let translated: Vec<_> = tabs.iter().map(|(label, key)| (text.text(label), *key)).collect();
-    if let Some(i) = crate::panel::segmented(ui, "maskCurveChannel", &translated, Some(selected), 4, instrument) {
+    if let Some(i) = crate::panel::segmented_owned(ui, "maskCurveChannel", &translated, Some(selected), 4, instrument, egui::Id::unique(owner)) {
         selected = i;
         ui.data_mut(|data| data.insert_temp(key, i));
     }
@@ -111,6 +111,7 @@ pub struct Surface {
     response: egui::Response,
     double_clicked: bool,
     ended: bool,
+    cancelled: bool,
     pub actions: Vec<Action>,
 }
 impl Surface {
@@ -153,7 +154,12 @@ pub fn surface(ui: &mut egui::Ui, graph: &Graph, hist: Option<&Histogram>, text:
     let (outer, _) = ui.allocate_exact_size(vec2(w, side + 12.), Sense::hover());
     let r = Rect::from_min_size(pos2(outer.left() + 24., outer.top() + 6.), vec2(side, side));
     let out = live.then(|| {
-        target::target(ui, ("curve", owner, ch), r, target::Target::new(text.text(if owner.is_some() { "Mask Curve" } else { "Tone Curve" })).drag())
+        target::target(
+            ui,
+            ("curve", graph.target, owner, ch),
+            r,
+            target::Target::new(text.text(if owner.is_some() { "Mask Curve" } else { "Tone Curve" })).drag(),
+        )
     });
     let response = out.as_ref().map_or_else(|| ui.response(), |out| out.response.clone());
     let double_clicked = out.as_ref().is_some_and(target::HostOutput::double_clicked);
@@ -176,7 +182,7 @@ pub fn surface(ui: &mut egui::Ui, graph: &Graph, hist: Option<&Histogram>, text:
         line,
         Stroke::new(2., if graph.channel == Channel::Parametric { Color32::from_gray(220) } else { color(graph.channel) }),
     ));
-    Surface { rect: r, response, double_clicked, ended, actions }
+    Surface { rect: r, response, double_clicked, ended, cancelled: out.as_ref().is_some_and(target::HostOutput::cancelled), actions }
 }
 fn draw_histogram(p: &egui::Painter, r: Rect, profile: &[f32; 256], channel: Channel) {
     let color =
@@ -202,7 +208,7 @@ fn drag_id(g: &Graph) -> egui::Id {
     egui::Id::unique(("curve-drag", g.target.photo.library, g.target.photo.id, owner, g.channel.key()))
 }
 fn released(ui: &egui::Ui, stopped: bool) -> bool {
-    stopped || ui.input(|i| i.pointer.any_released() || !i.pointer.primary_down())
+    stopped || ui.input(|i| i.pointer.any_released() || !i.pointer.primary_down() || i.key_pressed(egui::Key::Escape))
 }
 pub fn interact(ui: &mut egui::Ui, g: &Graph, surface: &mut Surface, probes: [Option<Probe>; 2], live_drag: bool) -> Option<usize> {
     if form::measuring(ui) {
@@ -281,7 +287,7 @@ pub fn interact(ui: &mut egui::Ui, g: &Graph, surface: &mut Surface, probes: [Op
         surface.actions.push(Action::Points(v));
     }
     if dragging.is_some() && released(ui, surface.ended) {
-        surface.actions.push(Action::End { cancel: ui.input(|i| i.key_pressed(egui::Key::Escape)) });
+        surface.actions.push(Action::End { cancel: surface.cancelled || ui.input(|i| i.key_pressed(egui::Key::Escape)) });
         dragging = None;
     }
     ui.data_mut(|dd| {
@@ -321,8 +327,8 @@ fn param_drag(ui: &mut egui::Ui, g: &Graph, surface: &mut Surface, probes: [Opti
         ui.data_mut(|d| d.insert_temp(cursor_id, cursor));
         surface.actions.push(Action::Parametric { region, x, from, delta: ((start_y - cursor.y) / r.height()) as f64 });
     }
-    if dragged.is_some() && released(ui, resp.drag_stopped()) {
-        surface.actions.push(Action::End { cancel: ui.input(|i| i.key_pressed(egui::Key::Escape)) });
+    if dragged.is_some() && released(ui, surface.ended) {
+        surface.actions.push(Action::End { cancel: surface.cancelled || ui.input(|i| i.key_pressed(egui::Key::Escape)) });
         dragged = None;
         ui.data_mut(|d| {
             d.remove::<Pos2>(cursor_id);
@@ -351,7 +357,7 @@ pub fn point_bar(ui: &mut egui::Ui, g: &Graph, text: &Labels, instrument: bool) 
     let mut rows = true;
     let items = [("Prev", "prev"), ("Next", "next"), ("Add", "add"), ("Delete", "delete")];
     let items: Vec<_> = items.iter().map(|(label, key)| (text.text(label), *key)).collect();
-    if let Some(action) = crate::panel::segmented(ui, "maskPoint", &items, None, 4, instrument) {
+    if let Some(action) = crate::panel::segmented_owned(ui, "maskPoint", &items, None, 4, instrument, egui::Id::unique((g.target, g.channel.key()))) {
         match action {
             0 => selected = (index + n - 1) % n,
             1 => selected = (index + 1) % n,
@@ -376,13 +382,29 @@ pub fn point_bar(ui: &mut egui::Ui, g: &Graph, text: &Labels, instrument: bool) 
     ui.data_mut(|d| d.insert_temp(key, selected));
     (actions, selected, rows)
 }
-pub fn mask_reset(ui: &mut egui::Ui, _graph: &Graph, text: &Labels) -> Vec<Action> {
+pub fn mask_reset(ui: &mut egui::Ui, graph: &Graph, text: &Labels) -> Vec<Action> {
     let mut out = Vec::new();
     ui.horizontal_wrapped(|ui| {
-        if crate::text_button::show(ui, "resetMaskChannel", text.text("Reset Channel"), false).clicked() {
+        if crate::text_button::show_owned(
+            ui,
+            "resetMaskChannel",
+            text.text("Reset Channel"),
+            false,
+            egui::Id::unique((graph.target, graph.channel.key())),
+        )
+        .clicked()
+        {
             out.push(Action::ResetChannel);
         }
-        if crate::text_button::show(ui, "resetMaskCurves", text.text("Reset Curves"), false).clicked() {
+        if crate::text_button::show_owned(
+            ui,
+            "resetMaskCurves",
+            text.text("Reset Curves"),
+            false,
+            egui::Id::unique((graph.target, graph.channel.key())),
+        )
+        .clicked()
+        {
             out.push(Action::ResetAll);
         }
     });
@@ -431,7 +453,7 @@ pub fn reset_menu(ui: &mut egui::Ui, ch: Channel, text: &Labels) -> Vec<Action> 
     }
     actions
 }
-pub fn footer(ui: &mut egui::Ui, _owner: lightcraft_workspace_api::PhotoRef, model: &Presets, text: &Labels) -> Vec<Action> {
+pub fn footer(ui: &mut egui::Ui, owner: lightcraft_workspace_api::PhotoRef, model: &Presets, text: &Labels) -> Vec<Action> {
     let mut actions = Vec::new();
     let t = Tokens::get(ui.ctx());
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
@@ -441,8 +463,10 @@ pub fn footer(ui: &mut egui::Ui, _owner: lightcraft_workspace_api::PhotoRef, mod
             let builtin = current.as_ref().is_none_or(|name| model.entries.iter().any(|p| p.builtin && &p.name == name));
             let label = if builtin { text.text(current.as_deref().unwrap_or("Custom")) } else { current.as_deref().unwrap_or("Custom") };
             use craft::ui::contract::Show as _;
-            let face =
-                craft::ui::buttons::Button::new(text.text("Point Curve preset").to_owned()).painted(label.to_owned()).id_salt("curvePreset").show(ui);
+            let face = craft::ui::buttons::Button::new(text.text("Point Curve preset").to_owned())
+                .painted(label.to_owned())
+                .id_salt(("curvePreset", owner))
+                .show(ui);
             let activated = face.clicked();
             let r = face.response;
             if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
@@ -467,7 +491,7 @@ pub fn footer(ui: &mut egui::Ui, _owner: lightcraft_workspace_api::PhotoRef, mod
                     open = !open;
                 }
                 Menu::new(text.text("Point Curve").to_owned())
-                    .id_salt("curve-preset-menu")
+                    .id_salt(("curve-preset-menu", owner))
                     .tab_exits()
                     .opened_by(&r, Trigger::Manual)
                     .open(craft::ui::contract::Bind::bound(&mut open))
@@ -529,7 +553,7 @@ pub fn footer(ui: &mut egui::Ui, _owner: lightcraft_workspace_api::PhotoRef, mod
                 });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = crate::text_button::show(ui, "curveReset", text.text("Reset"), false).on_hover_text(
+                let r = crate::text_button::show_owned(ui, "curveReset", text.text("Reset"), false, egui::Id::unique(owner)).on_hover_text(
                     text.text("Reset all curves: point curves (all channels) and parametric (double-click a channel to reset only that one)"),
                 );
                 if r.clicked() {

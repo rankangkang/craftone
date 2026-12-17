@@ -294,3 +294,7 @@ mod curve_reset_menu_tests;
 #[cfg(test)]
 #[path = "curve_preset_workflow_tests.rs"]
 mod curve_preset_workflow_tests;
+
+#[cfg(test)]
+#[path = "curve_gesture_tests.rs"]
+mod curve_gesture_tests;
