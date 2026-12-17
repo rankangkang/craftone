@@ -139,6 +139,7 @@ M	engine	crates/engine/src/cmd/query.rs
 M	product	crates/engine/src/cmd/recheck.rs
 M	engine	crates/engine/src/cmd/reload.rs
 M	product	crates/engine/src/cmd/slideshow.rs
+M	engine	crates/engine/src/config.rs
 M	product	crates/engine/src/demo.rs
 M	product	crates/engine/src/denoise/gpu.rs
 M	product	crates/engine/src/denoise/model.rs
@@ -321,6 +322,7 @@ M	test	crates/ui-egui/src/menus/menubar/tests.rs
 M	bridge	crates/ui-egui/src/menus/run.rs
 M	bridge	crates/ui-egui/src/menus/ui_commands.rs
 M	bridge	crates/ui-egui/src/missing_sweep.rs
+M	panel	crates/ui-egui/src/motion.rs
 M	panel	crates/ui-egui/src/panels.rs
 M	panel	crates/ui-egui/src/panels/activity.rs
 M	test	crates/ui-egui/src/panels/activity_controls_port_tests.rs
@@ -537,4 +539,5 @@ M	tools	xtask/src/layers.rs
 M	tools	xtask/src/main.rs
 M	tools	xtask/src/web.rs
 M	panel	crates/ui-egui/src/widgets/icon_button.rs
+M	panel	crates/ui-egui/src/widgets/progress.rs
 M	engine	crates/pipeline/src/curve_stage.rs

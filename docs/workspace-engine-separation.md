@@ -1093,3 +1093,40 @@ P10 及性能收尾已按操作者授权拆成四个提交推送，基线为 `ce
 原生 Metal 窗口在编辑前后实际呈现 P3，标准显示正常；HDR 请求明确以屏幕没有可用 HDR headroom 为由回退标准显示。使用原有 Apple Development 身份更新并以 `--memory --no-update-check` 打开固定体验版，严格签名及双向指定要求通过，bundle ID `io.github.rankangkang.craftone.review.demo` 与原目录文件 ID `304858066` 不变，未导出私钥。
 
 仍未验证物理 HDR、Windows/Linux 原生、浏览器 Worker 实机、VoiceOver 人工读屏、200% 系统字号和高对比模式。素材与模型的条件性跳过保留，未读取私人照片或真实图库。P11 已按操作者授权整理提交并推送至 `codex/egui-workspace`。
+
+## 20. 第十三批：Detail 与 AI 降噪（P12）
+
+本批按第 19 节的顺序完成 Detail 与 AI 降噪的整组迁移，覆盖照片 Detail 面板、Settings ▸ AI Denoise、模型条款与下载展示、后台 pump 及共享动效/进度控件。未修改 Phosdeck、私人照片、真实图库、上游版本或图库格式。审查后修复了 Settings 作用域旧按压、Remove Hot Pixels 跨照片旧按压与测量 pass 副作用，P12 已按操作者授权整理提交并推送至 `codex/egui-workspace`。
+
+### 已接入的模块
+
+- `workspace-api/denoise` 只提供只读展示类型、稳定标识与类型化请求：`PhotoRef`、`StoreScope`、`RunOn`、`Pace`、`PhotoState`、`Detail`、`Settings`、`Model`、`Download`、`Work`、`DetailAction`、`SettingsAction`、`SettingsRequest` 与 `ModelTerms`。不传递 Session、Catalog、Op、任意引擎对象或万能 JSON 接口。
+- `workspace-runtime/denoise` 负责有界缓存、设置/模型目录世代失效、展示数据转换和注册命令映射。Detail 缓存按图库世代、照片、设置身份及刷新时间复用 `Arc`；设置页缓存按 `StoreScope`、模型列表、下载和后台状态复用；模型安装、选择和清理只生成已有 `denoise.*` 注册命令。下载 watcher 与后台 pump 保持原有的节流、120 ms/100 ms 重绘和模型安装提示。
+- `workspace-ui/denoise` 接管完整 Detail 组（锐化、AI Denoise 开关、方法选择、Amount、进度/状态、Make/Retry、手动降噪与 Remove Hot Pixels），Settings ▸ AI Denoise 页面（模型列表、安装/下载/取消/移除、Speed、Auto、队列/停止、缓存上限与清理、设备/队列/进度状态）以及模型条款对话框。控件焦点、禁用、键盘和值格式通过独立 UI 测试核对。
+- `workspace-ui/motion` 与 `workspace-ui/progress` 承接原宿主的共享减少动效规则、进度条和 spinner；`ui-egui` 的 `motion.rs`、`widgets/progress.rs` 改为兼容性重导出。`panels/denoise.rs` 缩为薄适配器，原 `panels/edit.rs` 的 Detail 分支直接调用该适配器；旧宿主不再保留另一份降噪界面、模型列表渲染或状态缓存。
+
+### 仍保留的耦合
+
+宿主继续负责 Session 生命周期、翻译目录与主题应用、原生文件选择与 URL 打开服务、GPU/预览资源、命令记录和编辑租约。Detail 的普通数值行仍通过 `basic::scalar` 与统一编辑租约写入；运行时只解析参数并映射到注册命令，不持有 Session、Catalog 或 Op。模型条款对话框的宿主状态仍以现有 `Value` 形式暂存引擎检查结果，绘制前经 `workspace-runtime/denoise` 解析为 `ModelTerms`；导入候选、完整蒙版/修复、Optics/镜头选择及完整对话框外框仍在旧宿主。三个原生/Web/截图宿主继续通过 `LightcraftApp` 过渡组装，尚未移交 Session 所有权。
+
+### 依赖边界与上游成本
+
+未增加 crate 依赖或修改锁定版本。`workspace-api` 仍只依赖标准库；`workspace-ui` 只依赖 `workspace-api` 与既有控件依赖，不链接 Engine、Catalog、Develop、Pipeline、GPU、Preview、workspace-runtime 或旧 `ui-egui`；`workspace-runtime` 不依赖 UI；引擎不反向依赖工作区接口。`cargo xtask layers` 对 36 个 crate 通过，WASM 依赖树检查通过。
+
+相对 v0.23.0（`--no-renames` 并计入未跟踪源码），已有差异路径由 P11 的 519 增至 522，其中旧 UI 路径由 167 增至 169，新增路径由 237 增至 244。本批新增上游触点为三处：`crates/engine/src/config.rs` 的只读 `Session::denoise_models_dir()`，以及 `crates/ui-egui/src/motion.rs`、`crates/ui-egui/src/widgets/progress.rs` 的兼容重导出；原断言与界面行为保持不变。只读预检 `cargo xtask upstream --candidate 4f46a29a2 --json` 实际得到候选 `4f46a29a24f674e8370ddb1da30a29de0992f094`、51 条 incoming、31 条 overlap、零策略错误；没有抓取、合并或升级上游。
+
+### 验证记录
+
+- 独立 UI 集成测试 45 项通过（新增 denoise 11 项：真实焦点/单次动作、待处理状态与进度、不可用方法回退、设置页作用域请求、模型行下载/安装/取消、推测性测量无副作用、条款页面与确认、进度条宽度/标签/可访问值、跨作用域旧按压丢弃、跨照片热像素丢弃、推测性 detail 状态无副作用）；运行时 5 项单元与 42 项集成测试通过（含新增 4 项真实合成 Session 测试：缓存 Arc 复用与失效、旧图库/旧模型目录拒绝、模型检查/安装映射、节流与下载观察有界）。合计 92 项独立 crate 测试通过。
+- 审查修复回归：新增 1 项真实宿主物理输入回归，确认跨照片释放旧按压不会修改新照片的 Remove Hot Pixels；独立 UI 45 项、运行时降噪 4 项、宿主降噪 40 项、完整 `lightcraft-ui-egui` 库测试 3,682 项（7 项原有忽略）、受影响 crate 严格 clippy、`cargo xtask layers`、`cargo xtask wasm` 与 `cargo fmt --check` 均通过。
+- 全工作区 `cargo test --locked --workspace --lib --bins --tests --no-fail-fast` 补充运行通过，明确跳过受本机网络环境影响的 `lightcraft-fetch --lib http::tests_connect::addresses_share_one_connect_deadline`；`cargo test --locked --workspace --doc` 通过。真实宿主 `lightcraft-ui-egui` 3,682 项库测试与 40 项集成测试通过，`lightcraft-engine` 等其余工作区测试通过；原忽略项未删除或放宽。
+- 首次整条 `cargo xtask ci --hardware` 在 `test` 步失败于上述 fetch 网络断言（本机对黑洞地址 `10.255.255.1-5:81` 返回连接成功，与本分支无关），因此该次运行没有继续到 GPU/parity/layers/assets/roots/WASM。随后 `cargo xtask ci --lint` 八步全部通过：fmt、全工作区严格 clippy、HEIF、parity、layers、assets、roots、WASM；`LIGHTCRAFT_GPU_BACKEND=metal cargo test --locked --no-fail-fast -p lightcraft-gpu --features denoise,sam --lib --bins --tests` 通过 154 项（含降噪与 SAM 等价、回退用例），既有 14 项探针/基准忽略保持不变。未删除、放宽或新增忽略来获得通过结果。
+- 最终重建 CLI 与 P11 基线各以 `snapshot --demo` 采集：`engine.commands` 均为 739 条，`ui.menu.list` 均为 256 条，逐项比较完全一致。9 组 Detail/Settings 双主题、中英文、890 像素窄窗和启用降噪矩阵中，`ui.widgets` 全部逐项一致；7 帧 PNG 逐字节相同，2 帧分别只有 1 个和 3 个单通道 ±1 像素差；1,898 个可访问性节点按有序树比较的名称、角色、数值、状态、子序、几何与焦点映射全部一致。
+- 合成图库实跑通过：3 张合成 PNG 的导入、评级、旗标、颜色标签、曝光修改、撤销/重做、同步、撤销/重做同步、后台导出、关闭重开与导出续写均成功；重开后显影/选片状态保持，删除一份输出后 `resume` 得到 verified 2 / written 1，三份输出 SHA-256 与首次一致。跨图库按压复验中，在旧图库 AI Denoise 复选框按下并切换图库后释放，新图库同编号照片仍为 `denoise: 0.0`、无历史；不切换图库的阳性对照同坐标正确变为 `50.0` 并产生 `AI Denoise` 历史，证明旧按压不会污染新图库。
+- 沿用原命令 `SIZES=200,10000,85000 FRAMES=60 cargo run --locked -p lightcraft-ui-egui --example grid_bench`，并补跑 `SELECT_ALL=1`，共 24 组场景每帧 44–80 个单元格，视图、布局、堆栈重建均为零。85,000 张时普通/全选的整帧中位 / P95 分别为：照片网格全部 1.81/1.88、1.79/1.93 ms；照片网格本地 1.68/2.14、1.65/1.70 ms；方形网格全部 1.54/1.58、1.52/1.56 ms；方形网格本地 1.51/1.87、1.43/1.52 ms；每帧分配次数为 9,911–12,384。P12 未修改网格实现，结果与 P11 基线同一量级，不宣称网格性能提升。
+
+### 固定体验版与未验证项目
+
+最终源码的 HEIF 调试构建完成，使用原固定 Apple Development 身份更新 `~/Applications/Craftone Preview.app`。严格签名与双向指定要求核验通过，bundle ID 仍为 `io.github.rankangkang.craftone.review.demo`，应用目录文件 ID 保持 `304858066`，未导出私钥。已以 `--memory --no-update-check` 打开给操作者验收，确认唯一实例、未隐藏并进入可见应用列表；P12 已按操作者授权整理提交并推送至 `codex/egui-workspace`。
+
+未验证：Windows/Linux 原生态、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号、高对比模式、真实 ONNX 模型下载与推理（缺少模型文件，条件性跳过保留）。素材与模型条件跳过未计入通过；全量单条 `cargo xtask ci --hardware` 因本机 fetch 网络断言未完整跑完，其余步骤已分别验证。下一批建议继续 Optics/镜头配置与镜头虚化整组，再做完整蒙版/修复复合面板；继续坚持逐视图切换、单一 Session 与撤销历史。
