@@ -23,6 +23,7 @@ pub mod map;
 pub mod mask_effects;
 pub mod masking;
 pub mod notices;
+pub mod optics;
 pub mod people;
 pub mod person;
 pub mod pixel_values;

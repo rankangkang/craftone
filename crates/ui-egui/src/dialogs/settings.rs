@@ -271,7 +271,9 @@ fn settings_content(app: &mut LightcraftApp, ui: &mut egui::Ui, tab: &mut String
                 body(app, ui, shown.as_str());
             }
             // (what the page took: wider than the room for it would mean a control is cut off)
-            register(ui, "settings:page", ui.min_rect());
+            if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+                register(ui, "settings:page", ui.min_rect());
+            }
         }
     };
     if room < PAGE_MIN_HEIGHT {
@@ -290,7 +292,9 @@ fn settings_content(app: &mut LightcraftApp, ui: &mut egui::Ui, tab: &mut String
                 ui.add_space(2.0);
                 page(ui);
             });
-        register(ui, "settings:pageRoom", area.inner_rect);
+        if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+            register(ui, "settings:pageRoom", area.inner_rect);
+        }
     }
     // A section chosen from what was found: its tab opens (on the next frame, as a clicked tab
     // does), the filter is emptied, and the section's heading is scrolled to when it is drawn.

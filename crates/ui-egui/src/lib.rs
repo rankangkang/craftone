@@ -673,6 +673,8 @@ pub struct Caches {
     timeline: lightcraft_workspace_runtime::saved::Cache,
     profile_browser: lightcraft_workspace_runtime::saved::ProfileCache,
     basic: lightcraft_workspace_runtime::edit::BasicCache,
+    optics: lightcraft_workspace_runtime::optics::Cache,
+    lens_blur: lightcraft_workspace_runtime::lens_blur::Cache,
     curve: lightcraft_workspace_runtime::curve::Cache,
     export_rows: workspace::ExportRows,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,

@@ -7,7 +7,7 @@
 //! when its files were replaced, so are those whose profile came from the database and those that named no lens.
 
 use lightcraft_engine::cmd::lens_refresh;
-use lightcraft_engine::{lens_profiles, lensfun_download};
+use lightcraft_engine::lensfun_download;
 
 use crate::LightcraftApp;
 
@@ -97,14 +97,7 @@ pub fn offer(ui: &mut egui::Ui) {
 /// selection that now have corrections on and no profile. With Auto Sync off only `id` was changed, so the other
 /// selected photos are left alone unless their corrections were already on.
 pub fn to_look_up(session: &lightcraft_engine::Session, id: lightcraft_catalog::PhotoId) -> Vec<lightcraft_catalog::PhotoId> {
-    let mut out: Vec<lightcraft_catalog::PhotoId> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for t in std::iter::once(id).chain(session.selection.ids.iter().copied()) {
-        if seen.insert(t) && session.catalog.photo(t).is_some_and(|p| p.embedded_lens.is_none() && p.develop.optics.lens_profile) {
-            out.push(t);
-        }
-    }
-    out
+    lightcraft_workspace_runtime::optics::look_up_ids(session, id)
 }
 
 /// What a lookup's results belong to: the library, the lens database in use and how often its files were replaced.
@@ -150,59 +143,12 @@ pub(crate) fn finish(app: &mut LightcraftApp, ctx: &egui::Context, result: Optio
     }
 }
 
-/// The database's name for a lens, remembered per lens and database (the panel asks every frame; a search scores
-/// every lens in the database).
-fn database_name(camera: &str, lens: &str) -> Option<String> {
-    type Key = (String, String, u64);
-    thread_local! {
-        static LAST: std::cell::RefCell<Option<(Key, Option<String>)>> = const { std::cell::RefCell::new(None) };
-    }
-    let key = (camera.to_string(), lens.to_string(), lens_profiles::generation());
-    LAST.with(|last| {
-        if let Some((k, name)) = last.borrow().as_ref()
-            && *k == key
-        {
-            return name.clone();
-        }
-        let name = lens_profiles::database().and_then(|db| lens_profiles::profile_name(&db, camera, lens));
-        *last.borrow_mut() = Some((key, name.clone()));
-        name
-    })
-}
-
 /// What the Optics panel says about photo `p`'s lens profile: which one is loaded and from where, or why there is
 /// none.
 pub fn readout(app: &LightcraftApp, p: &lightcraft_catalog::Photo) -> String {
-    use lightcraft_develop::LensSource;
-    match p.embedded_lens.as_deref().map(|l| l.source) {
-        Some(LensSource::File) => crate::i18n::tr("Profile: from the file (the camera's own correction)").to_string(),
-        Some(LensSource::Chosen) => crate::i18n::tr_format!("Profile: {} (chosen)", p.meta.lens.trim()),
-        Some(LensSource::Database) => {
-            let name = database_name(&p.meta.camera, &p.meta.lens).unwrap_or_else(|| p.meta.lens.trim().to_string());
-            crate::i18n::tr_format!("Profile: {} (lens database)", name)
-        }
-        None => {
-            use lens_refresh::NoProfile;
-            let reason = lens_refresh::no_profile_reason(p);
-            match reason {
-                // (no download changes these: they come first, so the panel says the same in every state)
-                Some(NoProfile::RenderedImage) => {
-                    crate::i18n::tr("Lens profiles apply to raw files only. Any correction the camera made is already in this image.").to_string()
-                }
-                Some(NoProfile::PreviewOnly) => {
-                    crate::i18n::tr("Lens profiles apply to raws Craftone develops. This one is shown from its embedded preview.").to_string()
-                }
-                Some(NoProfile::Video) => crate::i18n::tr("Lens profiles apply to photos only.").to_string(),
-                _ if app.session.lensfun.running() => crate::i18n::tr("Downloading the lens database…").to_string(),
-                _ if matches!(app.session.lensfun.state(), lensfun_download::State::Failed(_)) && lens_profiles::database().is_none() => {
-                    crate::i18n::tr("The lens database could not be downloaded. Craftone tries again the next time it starts.").to_string()
-                }
-                Some(NoProfile::NoLens) => crate::i18n::tr("This file names no lens.").to_string(),
-                Some(NoProfile::NotFound(lens)) => crate::i18n::tr_format!("No lens profile found for {}.", lens),
-                None => String::new(),
-            }
-        }
-    }
+    let readout = lightcraft_workspace_runtime::optics::readout(&app.session, p);
+    let text = crate::panels::optics::labels();
+    lightcraft_workspace_ui::optics::readout_text(&readout, &text)
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ use crate::widgets::{BAND_COLORS, SliderOut, divider, flyout_row, hex, register,
 mod color_controls;
 pub(crate) use color_controls::frame_begin as color_frame_begin;
 mod basic;
+pub(crate) use basic::{scalar_row, words};
 mod curve;
 mod grading;
 mod hdr_flow;
@@ -56,7 +57,6 @@ pub(crate) use grading::wheel_pointer_frame_end;
 pub(crate) use grading::{WheelGrab, WheelLock, WheelMods, wheel_pick};
 pub(crate) use histogram::histogram;
 use histogram::soft_proofing;
-use lens_blur::lens_blur;
 use mixer::mixer;
 pub(crate) use mixer::{MIXER_ADJUST, MIXER_GROUPS, MIXER_TABS, drop_hidden_mixer_tool};
 pub use sliders::{apply_slider_out, sub_title};
@@ -92,28 +92,28 @@ fn camera_local_tone_checkbox(ui: &mut egui::Ui, owner: PhotoId, current: bool) 
     shown.events.committed().copied().filter(|on| ui.is_enabled() && *on != current)
 }
 
-/// One-shot SDK proposals: develop.merge remains the only owner of the photo value.
-fn optics_checkbox(ui: &mut egui::Ui, key: &str, label: &str, value: bool) -> Option<bool> {
-    let shown = Checkbox::new(Bind::given(value)).id_salt(key).label(crate::i18n::tr(label).to_owned()).show(ui);
-    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-        return None;
-    }
-    crate::widgets::register_response(key, shown.response.rect, &shown.response);
-    shown.events.committed().copied().filter(|on| ui.is_enabled() && *on != value)
-}
-
+#[cfg(test)]
 fn optics_checkboxes(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings) -> bool {
-    if let Some(ca) = optics_checkbox(ui, "check:optics.removeCA", "Remove Chromatic Aberration", d.optics.remove_ca) {
-        let _ = app.run("develop.merge", json!({"settings": {"optics": {"remove_ca": ca}}, "label": "Remove CA"}));
+    use lightcraft_workspace_api::optics::Action;
+    let photo = lightcraft_workspace_runtime::photos::key(&app.session, id);
+    let text = super::optics::labels();
+    let picked = lightcraft_workspace_ui::optics::checkboxes(ui, photo, d.optics.remove_ca, d.optics.lens_profile, &text);
+    if let Some(ca) = picked.remove_ca
+        && let Ok(Some((cmd, params))) = lightcraft_workspace_runtime::optics::command(&app.session, &Action::SetRemoveCa { photo, value: ca })
+    {
+        let _ = app.run(cmd, params);
     }
     let mut lp = d.optics.lens_profile;
-    if let Some(on) = optics_checkbox(ui, "check:optics.lensProfile", "Enable Lens Corrections", lp) {
+    if let Some(on) = picked.lens_profile {
         lp = on;
-        let ok = app.run("develop.merge", json!({"settings": {"optics": {"lens_profile": lp}}, "label": "Lens Corrections"})).is_ok();
+        let ok = lightcraft_workspace_runtime::optics::command(&app.session, &Action::SetLensProfile { photo, value: on })
+            .ok()
+            .flatten()
+            .is_some_and(|(cmd, params)| app.run(cmd, params).is_ok());
         // Only a successfully enabled target may enter the existing deferred lookup path.
-        if ok && lp {
-            let without = crate::lens_db::to_look_up(&app.session, id);
-            app.ui.lens_lookup_ids.extend(without);
+        if ok && on {
+            let ids = lightcraft_workspace_runtime::optics::look_up_ids(&app.session, id);
+            app.ui.lens_lookup_ids.extend(ids);
         }
     }
     lp
@@ -483,66 +483,11 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     section(app, ui, &d, "detail", "Detail", |app, ui, _d| {
         super::denoise::detail_section(app, ui, id);
     });
-    section(app, ui, &d, "optics", "Optics", |app, ui, d| {
-        let has_lens = app.session.catalog.photo(id).is_some_and(|p| p.embedded_lens.is_some());
-        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 4, bottom: 4 }).show(ui, |ui| {
-            let lp = optics_checkboxes(app, ui, id, d);
-            if lp && let Some(p) = app.session.catalog.photo(id).cloned() {
-                let text = crate::lens_db::readout(app, &p);
-                if !text.is_empty() {
-                    let r = ui.label(egui::RichText::new(text).size(11.0).color(Tokens::get(ui.ctx()).text_dim));
-                    crate::widgets::register(ui, "optics:lensProfile", r.rect);
-                }
-                lens_profile_choice(app, ui, id, &p);
-            }
-        });
-        if d.optics.lens_profile {
-            for &c in develop::LENS {
-                control(app, ui, d, c, has_lens);
-            }
-        }
-        sub_title(ui, crate::i18n::tr("Manual"));
-        for &c in develop::OPTICS {
-            control(app, ui, d, c, true);
-        }
-        control(app, ui, d, "optics.vignettingMidpoint", d.optics.vignetting != 0.0);
-        ui.add_space(6.0);
-        let open = app.ui.flyout_open("defringe");
-        if flyout_row(ui, "defringe", crate::i18n::tr("Defringe"), Icon::Picker, open).clicked() {
-            app.ui.toggle_flyout("defringe");
-            if open && app.ui.tool == "tat:defringe" {
-                app.ui.tool.clear();
-            }
-        }
-        if open {
-            crate::panels::aidefringe::section(app, ui, id, d);
-            sub_title(ui, crate::i18n::tr("Manual"));
-            let active = app.ui.tool == "tat:defringe";
-            let tip = crate::i18n::tr("Click a purple or green fringe on the photo. Drag up or down to change the amount. Esc to stop.");
-            if text_button(ui, "tat-defringe", "Sample Fringe", active).on_hover_text(tip).clicked() {
-                if active {
-                    app.ui.tool.clear();
-                } else {
-                    app.ui.tool = "tat:defringe".into();
-                    app.toast(ui.ctx(), tip.to_owned());
-                }
-            }
-            control(app, ui, d, "optics.defringePurple", true);
-            let on = d.optics.defringe_purple_amount > 0.0;
-            control(app, ui, d, "optics.defringePurpleHueLo", on);
-            control(app, ui, d, "optics.defringePurpleHueHi", on);
-            control(app, ui, d, "optics.defringeGreen", true);
-            let on = d.optics.defringe_green_amount > 0.0;
-            control(app, ui, d, "optics.defringeGreenHueLo", on);
-            control(app, ui, d, "optics.defringeGreenHueHi", on);
-            sub_title(ui, crate::i18n::tr("Lateral Chromatic Aberration"));
-            control(app, ui, d, "optics.caRed", true);
-            control(app, ui, d, "optics.caBlue", true);
-        }
-        ui.add_space(8.0);
+    section(app, ui, &d, "optics", "Optics", |app, ui, _d| {
+        super::optics::section(app, ui, id);
     });
-    section(app, ui, &d, "lensBlur", "Lens Blur", |app, ui, d| {
-        lens_blur(app, ui, d);
+    section(app, ui, &d, "lensBlur", "Lens Blur", |app, ui, _d| {
+        lens_blur::panel(app, ui, lightcraft_workspace_runtime::photos::key(&app.session, id));
         ui.add_space(8.0);
     });
     // A mixer Lightroom hasn't got, mainly for infrared: swap red and blue, or pull down a channel
@@ -711,44 +656,6 @@ fn zone_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, m
         if let Err(e) = result {
             app.toast_error(ui.ctx(), e);
         }
-    }
-}
-
-/// Optics ▸ Lens Profile: pick the photo's profile from the lens database by hand, for a lens its file doesn't name or
-/// the database doesn't recognise (issue #1049). The list is the camera's mount's lenses, narrowed by what is typed.
-fn lens_profile_choice(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, p: &lightcraft_catalog::Photo) {
-    if !p.develops_raw() || lightcraft_engine::lens_profiles::database().is_none() {
-        return;
-    }
-    let chosen = p.embedded_lens.as_ref().is_some_and(|l| l.source == lightcraft_develop::LensSource::Chosen).then(|| p.meta.lens.trim());
-    // the list changes with the photo, its camera and the lens database in use, and is asked for only then
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::hash::DefaultHasher::new();
-        (id.0, &p.meta.make, &p.meta.camera, lightcraft_engine::lens_profiles::generation()).hash(&mut h);
-        h.finish()
-    };
-    let picked = ui
-        .vertical(|ui| {
-            lens_profile_picker::show(ui, key, chosen, || {
-                app.run("lens.profiles", json!({"id": id.0}))
-                    .ok()
-                    .and_then(|v| v["profiles"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()))
-                    .unwrap_or_default()
-            })
-        })
-        .inner;
-    let Some(name) = picked else { return };
-    // the photo the panel shows, as the other Optics controls: never the rest of the selection
-    match app.run("photo.chooseLensProfile", json!({"ids": [id.0], "lens": name})) {
-        // the photo couldn't be given it: say why (its file isn't there, a zoom needs a focal length…; the engine's
-        // reason is in English)
-        Ok(r) => {
-            if let Some(why) = r["skipped"].as_array().and_then(|a| a.first()).and_then(|s| s["why"].as_str()) {
-                app.ui.status = crate::i18n::tr_format!("{name} wasn't applied: {why}", name = name, why = why);
-            }
-        }
-        Err(e) => app.ui.status = e,
     }
 }
 
