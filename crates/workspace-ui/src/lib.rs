@@ -236,7 +236,10 @@ pub mod icon_button;
 
 pub mod sections;
 
+pub mod aidefringe;
 pub mod curve;
 pub mod denoise;
+pub mod lens_blur;
 pub mod motion;
+pub mod optics;
 pub mod progress;

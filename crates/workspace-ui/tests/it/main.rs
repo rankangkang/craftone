@@ -528,3 +528,9 @@ mod sections;
 mod curve;
 
 mod denoise;
+
+mod optics;
+
+mod aidefringe;
+
+mod lens_blur;

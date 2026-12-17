@@ -152,12 +152,13 @@ pub struct Style<'a> {
 pub fn row(ui: &mut Ui, style: &Style<'_>, id: Id, spec: Parameter, labels: Labels<'_>) -> Row {
     let (area, label_rect, track_rect, value_rect) = layout(ui, style.palette, labels.caption, style.height);
     let sense = if spec.enabled { Sense::click_and_drag() } else { Sense::hover() };
+    let options = egui::InteractOptions { enabled: spec.enabled, ..Default::default() };
     let mut hit = track_rect.expand2(vec2(8., 2.));
     // In a two-line row the expanded track must never claim a readout press.
     if track_rect.top() >= value_rect.bottom() {
         hit.min.y = hit.min.y.max(value_rect.bottom() + 1.);
     }
-    let track = ui.interact(hit, id, sense);
+    let track = ui.interact_opt(hit, id, sense, options);
     track.widget_info(|| egui::WidgetInfo::slider(spec.enabled, spec.value, labels.spoken));
     ui.ctx().accesskit_node_builder(id, |node| {
         node.set_min_numeric_value(spec.min);
@@ -169,9 +170,9 @@ pub fn row(ui: &mut Ui, style: &Style<'_>, id: Id, spec: Parameter, labels: Labe
             node.add_action(egui::accesskit::Action::Decrement);
         }
     });
-    let label = ui.interact(label_rect, id.with("label"), if spec.enabled { Sense::click() } else { Sense::hover() });
+    let label = ui.interact_opt(label_rect, id.with("label"), if spec.enabled { Sense::click() } else { Sense::hover() }, options);
     let label = if spec.enabled { label.on_hover_text(labels.reset) } else { label };
-    let value = ui.interact(value_rect, id.with("value"), sense);
+    let value = ui.interact_opt(value_rect, id.with("value"), sense, options);
     let value_response = if spec.enabled { value.on_hover_text(labels.value_hint) } else { value };
     label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, label.enabled(), labels.reset_name));
     value_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, value_response.enabled(), labels.value_name));
