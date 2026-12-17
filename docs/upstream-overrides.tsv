@@ -337,6 +337,8 @@ M	panel	crates/ui-egui/src/panels/detail/info.rs
 M	panel	crates/ui-egui/src/panels/detail/masks.rs
 M	panel	crates/ui-egui/src/panels/edit.rs
 M	panel	crates/ui-egui/src/panels/edit/curve.rs
+M	test	crates/ui-egui/src/panels/edit/curve_preset_workflow_tests.rs
+M	test	crates/ui-egui/src/panels/edit/curve_reset_menu_tests.rs
 M	panel	crates/ui-egui/src/panels/edit/grading.rs
 M	panel	crates/ui-egui/src/panels/edit/hdr_flow.rs
 M	panel	crates/ui-egui/src/panels/edit/histogram.rs
@@ -535,3 +537,4 @@ M	tools	xtask/src/layers.rs
 M	tools	xtask/src/main.rs
 M	tools	xtask/src/web.rs
 M	panel	crates/ui-egui/src/widgets/icon_button.rs
+M	engine	crates/pipeline/src/curve_stage.rs
