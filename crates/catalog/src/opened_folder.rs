@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn a_folder_with_other_numbers_is_the_opened_one_only_while_it_holds_the_note_the_lock_wrote() {
         let dir = scratch("note");
-        let note = br#"{"pid":4242,"host":"here","program":"Craftone","version":"0.2.0","since":1}"#;
+        let note = br#"{"pid":4242,"host":"here","program":"LightCraft","version":"0.2.0","since":1}"#;
         let renumbered = OpenedFolder::recorded_under_other_numbers(&dir);
         let msg = renumbered.check().expect_err("other numbers, and no note vouched for").to_string();
         assert!(msg.contains("a different drive or share is there now"), "{msg}");

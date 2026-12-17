@@ -8,7 +8,7 @@ File → Open Library… given a Lightroom catalog folder (or an `.lrdata` / `.l
 doesn't make a LightCraft library there: it offers this import instead, with the catalog found
 (`crates/engine/src/lightroom_folder.rs`, issue #891), and then asks where the catalog goes as described next
 (unless the question is turned off, below).
-`craftone-cli --library` refuses those places too.
+`lightcraft-cli --library` refuses those places too.
 
 **Where the catalog goes.** Before the import starts, the desktop app asks where the catalog goes (issue #2672),
 unless Settings says to always merge (*Turning the question off*, below):
@@ -35,7 +35,7 @@ A session with no library on disk (in memory, e.g. after Continue Without Saving
 next to: the catalog merges into it without asking, as before.
 
 **Scripts and agents.** The app command `file.importLightroom {path?, into?, name?, location?}` (control channel,
-`craftone-cli mcp --connect`) chooses without the window: `into: "open"` merges, `into: "new"` creates the library
+`lightcraft-cli mcp --connect`) chooses without the window: `into: "open"` merges, `into: "new"` creates the library
 `name` (default: the catalog's name) in the folder `location` (default: the open library's parent folder; a full
 path), opens it and imports. Without `into` it shows the window (and returns `{asking: true, path, into}`, `into`
 being the choice the window opens with) or merges when the setting says so. A catalog path that doesn't exist is
@@ -48,11 +48,11 @@ A Lightroom Classic catalog backup is imported the same way, as the `.zip` Light
 Equivalent commands:
 
 ```text
-craftone-cli run --library "LightCraft Library" library.inspectLightroom path="Lightroom Catalog.lrcat"
-craftone-cli run --library "LightCraft Library" library.importLightroom path="Lightroom Catalog.lrcat"
+lightcraft-cli run --library "LightCraft Library" library.inspectLightroom path="Lightroom Catalog.lrcat"
+lightcraft-cli run --library "LightCraft Library" library.importLightroom path="Lightroom Catalog.lrcat"
 ```
 
-The import itself (`library.importLightroom`, `craftone-cli run`) adds records to the currently open LightCraft
+The import itself (`library.importLightroom`, `lightcraft-cli run`) adds records to the currently open LightCraft
 library; only the desktop window above can make a new library for it first. The desktop result stays open until dismissed and
 shows the destination library, the number of records added, missing originals and warnings.
 **Show in Library** opens All Photos, clears filters and selects an imported record (not one left in Recently

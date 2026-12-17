@@ -25,7 +25,7 @@ fn swapping_profile(name: &str) -> DcpProfile {
     let xyz_to_cam = m.mul(&Mat3([[3.2406, -1.5372, -0.4986], [-0.9689, 1.8758, 0.0415], [0.0557, -0.2040, 1.0570]]));
     DcpProfile {
         name: name.into(),
-        camera_model: "Craftone Test Camera".into(),
+        camera_model: "LightCraft Test Camera".into(),
         color: ColorData { illuminant: [21, 0], color_matrix: [Some(xyz_to_cam), None], ..Default::default() },
     }
 }
@@ -93,7 +93,7 @@ fn import_choose_cache_persist_and_delete() {
         assert_eq!(r["failed"].as_array().unwrap().len(), 1, "{r}");
         dcp_id = r["imported"][0]["id"].as_str().unwrap().to_string();
         assert!(dcp_id.starts_with("dcp:"));
-        assert_eq!(r["imported"][0]["cameraModel"], "Craftone Test Camera");
+        assert_eq!(r["imported"][0]["cameraModel"], "LightCraft Test Camera");
         // importing it again adds nothing
         let again = s.execute("profile.import", &json!({"paths": [files.join("profiles").join("Swap.dcp").to_string_lossy()]})).unwrap();
         assert_eq!(again["imported"][0]["existing"], true);
@@ -426,7 +426,7 @@ fn a_profile_that_cannot_be_copied_fails_on_its_own() {
     let mut s = Session::new().with_fs();
     s.open_library(&lib, false).unwrap();
     // a folder where B's copy goes: writing it fails
-    let blocked = lib.join("Profiles").join(format!("{}.dcp", crate::presets::slug("Craftone Test Camera-B")));
+    let blocked = lib.join("Profiles").join(format!("{}.dcp", crate::presets::slug("LightCraft Test Camera-B")));
     std::fs::create_dir_all(&blocked).unwrap();
     let r = s.execute("profile.import", &json!({"paths": [files.to_string_lossy()]})).unwrap();
     let imported: Vec<&str> = r["imported"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();

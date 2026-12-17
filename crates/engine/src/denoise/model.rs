@@ -391,7 +391,7 @@ pub(super) fn network(path: &Path, manifest: &DenoiserManifest, remote: Option<R
     })
 }
 
-/// A model ready to be served to other computers (`craftone-cli denoise-serve`).
+/// A model ready to be served to other computers (`lightcraft-cli denoise-serve`).
 #[cfg(feature = "denoise")]
 pub struct Serving {
     pub model: lightcraft_denoise::remote::ModelId,

@@ -1,6 +1,6 @@
 //! Generate a folder of procedural test photos (JPEG) for import/startup benchmarks.
 //!
-//! `cargo run --release -p craftone --example gen_photos -- OUT_DIR [COUNT=200] [LONG_EDGE=2000]`
+//! `cargo run --release -p lightcraft --example gen_photos -- OUT_DIR [COUNT=200] [LONG_EDGE=2000]`
 //!
 //! Each photo is a `lightcraft-scenes` demo scene rendered through the pipeline with a varied
 //! look (exposure, temperature, vibrance), so every file has distinct bytes. The output is our own

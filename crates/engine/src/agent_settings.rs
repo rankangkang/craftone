@@ -1,4 +1,4 @@
-//! The agent settings of Settings › AI Agents, shared by the app and `craftone-cli mcp`: the
+//! The agent settings of Settings › AI Agents, shared by the app and `lightcraft-cli mcp`: the
 //! control port agents connect on, the folders they should open from and save to, and what the CLI
 //! does while LightCraft is closed. They are kept in [`FILE`] in the settings folder, beside the
 //! connection file the app publishes for agents, so the CLI reads them without the app.
