@@ -1,7 +1,7 @@
 //! The left "My Photos" panel: library sources, albums tree, and date groups.
 
-use egui::{Align2, Rect, pos2, vec2};
-use lightcraft_catalog::{Album, AlbumId, FolderNode, KeywordNode};
+use egui::{Rect, vec2};
+use lightcraft_catalog::{AlbumId, KeywordNode};
 use lightcraft_engine::LibrarySource;
 use lightcraft_workspace_api::sidebar::SourceCounts;
 use lightcraft_workspace_runtime::sidebar as sidebar_runtime;
@@ -12,7 +12,7 @@ use crate::LightcraftApp;
 use crate::icons::Icon;
 use crate::sidebar::SidebarSection;
 use crate::theme::Tokens;
-use crate::widgets::{icon_button, register};
+use crate::widgets::icon_button;
 
 mod albums;
 mod dates;
@@ -32,8 +32,8 @@ pub(crate) use albums::{SIDEBAR_ALBUMS, albums_rows};
 pub use albums::{album_drag_feedback, auto_scroll_speed};
 pub(crate) use dates::browse_all_photos;
 use dates::date_rows;
+use folders::folder_rows;
 pub(crate) use folders::{created_text, folder_row_of, keep_selection_visible, move_photos, moved_text};
-use folders::{folder_rows, reveal_chosen};
 use keywords::keyword_rows;
 pub(crate) use local::{fs_cached, fs_cached_running, same_folder};
 use local::{local_now, local_rows};
@@ -167,10 +167,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                     }
                     SidebarSection::Folders => {
                         let tree = app.caches.folder_tree(&app.session.catalog);
-                        section(app, ui, s, tree.len(), |app, ui| {
-                            reveal_chosen(app, ui, &tree);
-                            folder_rows(app, ui, &tree);
-                        })
+                        section(app, ui, s, tree.len(), |app, ui| folder_rows(app, ui, &tree))
                     }
                     SidebarSection::Keywords => {
                         let tree = app.caches.keyword_tree(&app.session.catalog);

@@ -1,11 +1,14 @@
-use std::collections::HashMap;
-
-use super::folders::{library_node_for, move_folder_item, reveal_item, synchronize_item};
-use super::rows::{
-    MAX_DEPTH, MenuAt, Said, SideEvent, SideOut, SideRow, SideSpec, entry, host_menu, rule, set_tree_open, set_tree_open_with, side_list,
-    tree_inside, tree_open,
+use lightcraft_workspace_api::sidebar::{
+    LOCAL_RESTORE, LocalMenuAction, LocalSnapshot, SyncTarget, library_node_for, local_places_with_unlisted as api_local_places_with_unlisted,
 };
+use lightcraft_workspace_runtime::sidebar::{folders as folders_runtime, local as runtime};
+use lightcraft_workspace_ui::sidebar::local as view;
+
+use super::folders::{can_move_folder, move_folder_item, reveal_folder, synchronize_folder};
+use super::rows::{MenuAt, host_menu, words};
 use super::{LibrarySource, LightcraftApp, SidebarSection, json};
+
+pub(crate) use lightcraft_workspace_api::sidebar::{LocalPlaces, folder_label, same_folder};
 
 /// Local's folders as they stand this frame, and the folder being browsed among them.
 pub(super) struct LocalNow {
@@ -75,271 +78,110 @@ fn default_places(home: &str) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// Whether `path` is one of Local's built-in places (the home folder, Pictures, Desktop,
-/// Downloads, or a place the host listed itself). They are the computer's own folders, shown under
-/// a translated label, so Local offers no Rename or Move for them.
-pub(super) fn is_builtin_place(app: &LightcraftApp, path: &str) -> bool {
-    builtin_place_in(app.services.local_places.as_deref(), &home_folder(), path)
-}
-
-/// [`is_builtin_place`] for the places the host listed (`injected`, which replace the defaults) or,
-/// without them, the ones under `home`.
+/// Whether `path` is one of the places the host listed (`injected`, which replace the defaults)
+/// or, without them, the ones under `home`.
+#[cfg(test)]
 fn builtin_place_in(injected: Option<&[(String, String)]>, home: &str, path: &str) -> bool {
-    match injected {
-        Some(places) => places.iter().any(|(_, p)| same_folder(p, path)),
-        None => default_places(home).iter().any(|(_, p)| same_folder(p, path)),
-    }
-}
-
-/// What a Local row stands for, by the row's key.
-struct Meta {
-    path: String,
-    name: String,
-    depth: usize,
-    transient: bool,
-    /// The place the row's tree hangs from (the same folder can be listed in more than one tree).
-    place: String,
-}
-
-/// The key of the Browse Folder… row, and of the one that brings hidden places back.
-const BROWSE: &str = "local:browse";
-const RESTORE: &str = "local:restoreHidden";
-
-fn open_key(place: &str, path: &str) -> egui::Id {
-    egui::Id::unique(("folder-open", place.to_string(), path.to_string()))
-}
-
-/// A folder on disk with a disclosure triangle: click browses it, the triangle lists its
-/// subfolders. In the tree that holds the folder being browsed (`reveal`), the folders on the
-/// way down to it open whenever the browsed folder changes, so it shows highlighted in place.
-/// `transient`: a top-level row listed for this session only (it offers Keep in Local).
-/// `place`: the top-level folder this tree hangs from. A folder can be listed in more than one
-/// tree (Pictures on its own and inside Home): each row opens and closes by itself, and has a key
-/// of its own (#1093).
-#[allow(clippy::too_many_arguments)]
-fn flatten(
-    ui: &egui::Ui,
-    place: &str,
-    name: &str,
-    path: &str,
-    depth: usize,
-    current: Option<&str>,
-    reveal: bool,
-    transient: bool,
-    rows: &mut Vec<SideRow>,
-    meta: &mut HashMap<String, Meta>,
-    above: Option<Said>,
-) {
-    let open_id = open_key(place, path);
-    let sel = current.is_some_and(|c| same_folder(c, path));
-    let on_the_way = !sel && current.is_some_and(|c| lightcraft_catalog::query::folder_within(c, path));
-    let mut open = tree_open(ui, open_id, false, above);
-    // what an Alt-click on this folder's triangle said of the folders inside it
-    let inside = tree_inside(ui, open_id, above);
-    if reveal && on_the_way {
-        // opened once per browsed folder: collapsing it again afterwards sticks
-        let revealed_id = egui::Id::unique(("folder-revealed", place.to_string(), path.to_string()));
-        let target = current.map(str::to_string);
-        if ui.data(|d| d.get_temp::<Option<String>>(revealed_id)) != Some(target.clone()) {
-            open = true;
-            set_tree_open(ui, open_id, true);
-            ui.data_mut(|d| d.insert_temp(revealed_id, target));
-        }
-    }
-    let key = format!("local:{place}\u{1f}{path}");
-    let id = format!("local:{path}");
-    rows.push(SideRow::new(id, "folder", name).key(key.clone()).depth(depth).group(open, format!("folderToggle:{path}")).tip(path));
-    meta.insert(key, Meta { path: path.to_string(), name: name.to_string(), depth, transient, place: place.to_string() });
-    if open && depth < MAX_DEPTH.min(8) {
-        for (n, p) in subfolders(ui, path).iter() {
-            flatten(ui, place, n, p, depth + 1, current, reveal, false, rows, meta, inside);
-        }
-    }
+    lightcraft_workspace_api::sidebar::builtin_place_in(injected, home, path)
 }
 
 /// Local's rows: each place as a folder tree, Browse Folder…, and the way back for hidden places.
 pub(super) fn local_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, now: &LocalNow) {
-    let (local, current) = (&now.places, now.current.as_deref());
-    let mut rows = Vec::new();
-    let mut meta = HashMap::new();
-    for (i, (name, path)) in local.places.iter().enumerate() {
-        let transient = local.browse_root.as_deref() == Some(path.as_str());
-        let reveal = local.owner == Some(i);
-        flatten(ui, path, name, path, 0, current, reveal, transient, &mut rows, &mut meta, None);
-    }
-    let browse = app.services.pick_folder.is_some();
-    if browse {
-        rows.push(SideRow::new("local:browse", "plus", crate::i18n::tr("Browse Folder…")).key(BROWSE));
-    }
-    // the way back for hidden places: one comes back from the row itself; several are listed, so
-    // each comes back on its own, or all at once (issue #2114: the row used to bring every one back)
-    let hidden = now.hidden.len();
-    if hidden > 0 {
-        let label = crate::i18n::tr_format!("Show {hidden} hidden location{}", if hidden == 1 { "" } else { "s" }, hidden = hidden);
-        rows.push(
-            SideRow::new("local:restoreHidden", "folder", label)
-                .key(RESTORE)
-                .tip(crate::i18n::tr("Put the locations you removed from Local back (no files change)")),
-        );
-    }
-    let selected = meta.iter().find(|(_, m)| current.is_some_and(|c| same_folder(c, &m.path))).map(|(key, _)| key.clone());
-    let spec = SideSpec::new("local", crate::i18n::tr("Local"), app.ui.show_counts).selected(selected.as_deref());
-    let out = side_list(ui, spec, rows);
-    let request = apply_row_events(app, ui, &out, &meta, &now.hidden);
-    host_menu(ui, "local", crate::i18n::tr("Local"), out.response.as_ref(), request, |ui, key| {
-        if key == RESTORE {
-            hidden_menu(app, ui, &now.hidden);
-        } else if let Some(m) = meta.get(key) {
-            folder_menu(app, ui, m);
-        }
-    });
-}
-
-/// Apply the list's row events: open or close a folder's tree, Browse Folder…, bring the hidden
-/// places back, or ask for a folder's menu. Returns the menu a row asked for, if one did.
-fn apply_row_events(
-    app: &mut LightcraftApp,
-    ui: &mut egui::Ui,
-    out: &SideOut,
-    meta: &HashMap<String, Meta>,
-    hidden: &[(String, String)],
-) -> Option<(String, MenuAt)> {
-    let mut request = None;
+    let snapshot = runtime::snapshot(
+        &app.session,
+        &now.places,
+        now.current.as_deref(),
+        now.hidden.clone(),
+        app.services.pick_folder.is_some(),
+        app.services.local_places.as_deref(),
+        &home_folder(),
+    );
+    let labels = words(ui.ctx());
+    let list = subfolders as fn(&egui::Ui, &str) -> std::sync::Arc<Vec<(String, String)>>;
+    let out = view::local_tree(ui, &snapshot, app.ui.show_counts, &labels, &list);
+    let mut request: Option<(String, MenuAt)> = None;
     for event in &out.events {
         match event {
-            SideEvent::Open { key, open } => {
-                if let Some(m) = meta.get(key) {
-                    {
-                        // Alt-click opens or folds every folder inside this one; opening it alone stays its own click,
-                        // else every folder on the disk would be read at once
-                        let all = ui.input(|i| i.modifiers.alt) && !*open;
-                        set_tree_open_with(ui, open_key(&m.place, &m.path), *open, all);
-                    }
-                }
-            }
-            SideEvent::Activate(key) if key == BROWSE => {
+            view::LocalEvent::Browse => {
                 let picked = app.services.pick_folder.as_mut().and_then(|f| f());
                 if let Some(path) = picked {
-                    match app.run("library.browse", json!({"path": path})) {
-                        // the picked folder stays in Local (and comes back if it was hidden)
-                        Ok(r) => {
-                            let dir = r["path"].as_str().unwrap_or(&path).to_string();
-                            let _ = app.run("local.addRoot", json!({"path": dir}));
+                    match runtime::browse_command(&app.session, &snapshot, &path).and_then(|(command, params)| app.run(command, params)) {
+                        Ok(result) => {
+                            let dir = result["path"].as_str().unwrap_or(&path).to_string();
+                            if let Ok((command, params)) = runtime::add_root_command(&app.session, &snapshot, &dir) {
+                                let _ = app.run(command, params);
+                            }
                         }
                         Err(e) => app.toast(ui.ctx(), e),
                     }
                 }
             }
-            SideEvent::Activate(key) if key == RESTORE => {
-                if let [(_, only)] = hidden {
-                    let _ = app.run("local.restoreHidden", json!({"path": only}));
-                } else if let Some(rect) = out.rect_of(RESTORE) {
-                    request = Some((key.clone(), MenuAt::Rect(rect)));
-                }
+            view::LocalEvent::RestoreSingle { path } => {
+                apply_local_action(app, ui, &snapshot, LocalMenuAction::RestoreHidden { path: Some(path.clone()) });
             }
-            SideEvent::Activate(key) => {
-                if let Some(m) = meta.get(key)
-                    && let Err(e) = app.run("library.browse", json!({"path": m.path}))
-                {
+            view::LocalEvent::RestoreMenu { key, rect } => request = Some((key.clone(), MenuAt::Rect(*rect))),
+            view::LocalEvent::Activate { path } => {
+                if let Err(e) = runtime::browse_command(&app.session, &snapshot, path).and_then(|(command, params)| app.run(command, params)) {
                     app.toast(ui.ctx(), e);
                 }
             }
-            SideEvent::Menu { key, at } => {
-                if meta.contains_key(key) {
-                    request = Some((key.clone(), MenuAt::Point(egui::pos2(at[0], at[1]))));
+            view::LocalEvent::Menu { key, at, .. } => request = Some((key.clone(), MenuAt::Point(egui::pos2(at[0], at[1])))),
+        }
+    }
+    host_menu(ui, "local", labels.text("Local"), out.side.response.as_ref(), request, |ui, key| {
+        if key == LOCAL_RESTORE {
+            if let Some(action) = view::hidden_places_menu(ui, &snapshot.hidden, &labels) {
+                apply_local_action(app, ui, &snapshot, action);
+            }
+        } else if let Some(row) = out.row(key) {
+            let folder_snapshot = {
+                let tree = app.caches.folder_tree(&app.session.catalog);
+                folders_runtime::snapshot(&app.session, &tree)
+            };
+            let sync =
+                library_node_for(&folder_snapshot.nodes, &row.path).map(|(node, name)| SyncTarget { name, disk: node.volume || !node.selectable });
+            let reveal_label = app.services.reveal.is_some().then(|| crate::menus::reveal_label());
+            let input = view::LocalMenuInput {
+                pick_available: app.services.pick_folder.is_some() || app.services.picker.is_some(),
+                can_move_folder: can_move_folder(app).is_ok(),
+                reveal_label,
+                sync,
+            };
+            if let Some(action) = view::local_context_menu(ui, row, &input, &labels) {
+                apply_local_action(app, ui, &snapshot, action);
+            }
+        }
+    });
+}
+
+fn apply_local_action(app: &mut LightcraftApp, ui: &mut egui::Ui, snapshot: &LocalSnapshot, action: LocalMenuAction) {
+    match runtime::menu_plan(&app.session, snapshot, &action) {
+        Ok(runtime::LocalPlan::Commands(commands)) => {
+            for (command, params) in commands {
+                if let Err(e) = app.run(command, params) {
+                    app.toast(ui.ctx(), e);
                 }
             }
         }
-    }
-    request
-}
-
-/// The context menu of a Local folder row.
-fn folder_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Meta) {
-    let (path, name, top) = (m.path.as_str(), m.name.as_str(), m.depth == 0);
-    // the library actions of the Folders tree, when this folder (or one inside it) holds library photos
-    let library = app.caches.folder_tree(&app.session.catalog);
-    let held = library_node_for(&library, path);
-    if (m.transient || !top)
-        && entry("local", crate::i18n::tr(if m.transient { "Keep in Local" } else { "Add to Local" }))
-            .tip(crate::i18n::tr("List this folder in Local from now on"))
-            .show(ui)
-    {
-        let _ = app.run("local.addRoot", json!({"path": path}));
-    }
-    if top
-        && entry("local", crate::i18n::tr("Remove from Local"))
-            .tip(crate::i18n::tr("Hides this shortcut only; the folder and its photos stay as they are"))
-            .show(ui)
-    {
-        let _ = app.run("local.hide", json!({"path": path}));
-    }
-    // a built-in place is one of the computer's own folders under a translated label (Home is
-    // the user's whole home): Local offers no Rename or Move for it (the other items stay)
-    if !(top && is_builtin_place(app, path)) {
-        if entry("local", crate::i18n::tr("Rename Folder…")).show(ui) {
+        Ok(runtime::LocalPlan::Rename { path, name }) => {
             app.ui.dialog = Some(crate::state::Dialog::TextPrompt {
                 title: crate::i18n::tr_format!("Rename “{name}”", name = name),
                 hint: "Folder name (renamed on disk; its photos follow)".into(),
-                value: name.to_string(),
+                value: name,
                 command: "folder.rename".into(),
                 params: json!({"path": path}),
                 key: "name".into(),
                 scope: None,
             });
         }
-        move_folder_item(app, ui, path);
+        Ok(runtime::LocalPlan::MoveFolder { path }) => move_folder_item(app, ui, &path),
+        Ok(runtime::LocalPlan::Reveal { path }) => reveal_folder(app, &path),
+        Ok(runtime::LocalPlan::Synchronize { path, name, disk }) => synchronize_folder(app, ui.ctx(), &path, &name, disk),
+        Err(e) => app.toast(ui.ctx(), e),
     }
-    reveal_item(app, ui, path);
-    if let Some(held) = &held {
-        synchronize_item(app, ui, &held.0, &held.1);
-    }
-}
-
-/// The list behind "Show N hidden locations": each place by name (its path on hover), then
-/// Restore All.
-fn hidden_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, hidden: &[(String, String)]) {
-    for (name, path) in hidden {
-        if entry(path, name).tip(path).widget(format!("local:restoreHidden:{path}")).show(ui) {
-            let _ = app.run("local.restoreHidden", json!({"path": path}));
-        }
-    }
-    rule(ui);
-    if entry("all", crate::i18n::tr("Restore All")).widget("local:restoreHidden:all").show(ui) {
-        let _ = app.run("local.restoreHidden", json!({}));
-    }
-}
-
-/// Whether two paths name the same folder, however they are spelled (separators, trailing
-/// slash, `.`/`..`, drive-letter case; see `lightcraft_catalog::query::folder_key`).
-pub(crate) fn same_folder(a: &str, b: &str) -> bool {
-    a == b || lightcraft_catalog::query::folder_key(a) == lightcraft_catalog::query::folder_key(b)
 }
 
 /// Local's top-level folders and how the folder being browsed sits among them.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct LocalPlaces {
-    /// (label, path) of each top-level folder, in order.
-    pub places: Vec<(String, String)>,
-    /// The top-level folder the browsed folder lies in (the innermost one): its tree opens on
-    /// the way down to it. None when that way passes through a hidden folder.
-    pub owner: Option<usize>,
-    /// A folder listed only for this session because the browsed folder is in no saved
-    /// location (browsed from a breadcrumb, the CLI…); it stays while browsing below it.
-    pub browse_root: Option<String>,
-}
-
-fn folder_label(path: &str) -> String {
-    std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string())
-}
-
-/// Local's top-level folders, in order: the built-in places, the folders kept with Browse
-/// Folder… / Keep in Local (`saved`), then — only when the browsed folder lies in none of those —
-/// a session root for it: the previous one (`browse_root`) while browsing stays below it, else
-/// the browsed folder itself. A folder inside a listed one is shown inside that one's tree (the
-/// root stays; its siblings stay reachable), never as a root of its own. Each folder is listed
-/// once however its path is spelled (the first spelling wins), and hidden ones are left out —
-/// they stay reachable through breadcrumbs and Browse Folder….
 #[cfg(test)]
 fn local_places(
     builtin: Vec<(String, String)>,
@@ -348,7 +190,7 @@ fn local_places(
     browse_root: Option<&str>,
     hidden: &[String],
 ) -> LocalPlaces {
-    local_places_with_unlisted(builtin, saved, browsing, browse_root, hidden, &[])
+    lightcraft_workspace_api::sidebar::local_places(builtin, saved, browsing, browse_root, hidden)
 }
 
 fn local_places_with_unlisted(
@@ -359,45 +201,11 @@ fn local_places_with_unlisted(
     hidden: &[String],
     unlisted: &[String],
 ) -> LocalPlaces {
-    use lightcraft_catalog::query::{folder_key, folder_within};
-    let is_hidden = |p: &str| hidden.iter().any(|h| same_folder(h, p));
-    let listed_below = |current: &str, root: &str| {
-        folder_within(current, root) && !unlisted.iter().any(|h| !same_folder(h, root) && folder_within(current, h) && folder_within(h, root))
-    };
-    let mut places = builtin;
-    for path in saved {
-        if !places.iter().any(|(_, p)| same_folder(p, path)) {
-            places.push((folder_label(path), path.clone()));
-        }
-    }
-    places.retain(|(_, p)| !is_hidden(p));
-    let mut out = LocalPlaces::default();
-    if let Some(c) = browsing
-        && !places.iter().any(|(_, p)| listed_below(c, p))
-    {
-        let root = browse_root.filter(|r| listed_below(c, r)).unwrap_or(c);
-        if !is_hidden(root) {
-            places.push((folder_label(root), root.to_string()));
-            out.browse_root = Some(root.to_string());
-        }
-    }
-    if let Some(c) = browsing {
-        // A tree never opens on the way down through a hidden folder: hiding a kept folder
-        // beneath Home would otherwise reveal it again inside Home's (possibly huge) tree.
-        let through_hidden = |p: &str| hidden.iter().any(|h| folder_within(c, h) && folder_within(h, p));
-        out.owner = places
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, p))| listed_below(c, p) && !through_hidden(p))
-            .max_by_key(|(_, (_, p))| folder_key(p).len())
-            .map(|(i, _)| i);
-    }
-    out.places = places;
-    out
+    api_local_places_with_unlisted(builtin, saved, browsing, browse_root, hidden, unlisted)
 }
 
 fn unlisted_ancestors(path: &str) -> Vec<String> {
-    std::path::Path::new(path).ancestors().filter(|p| lightcraft_engine::walk::is_hidden_path(p)).map(|p| p.to_string_lossy().to_string()).collect()
+    runtime::unlisted_ancestors(path)
 }
 
 /// The subfolders of `path` (not hidden ones), sorted; listed on a worker thread at most every

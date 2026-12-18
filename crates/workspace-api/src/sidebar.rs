@@ -1,9 +1,30 @@
-//! Shared data for the left sidebar: rows, section placement, library sources, By Date and
-//! Keywords. Everything here is independent of the engine, catalog and UI toolkit.
+//! Shared data for the left sidebar: rows, section placement, library sources, Albums, Folders,
+//! Local, By Date and Keywords. Everything here is independent of the engine, catalog and UI
+//! toolkit.
 use std::borrow::Cow;
 use std::sync::Arc;
 
 pub use crate::keyword_list::KeywordNode;
+
+pub mod albums;
+pub mod folders;
+pub mod local;
+
+pub use albums::{
+    ALBUM_LEVEL, ALBUM_LISTS, AlbumDevice, AlbumDrop, AlbumEntry, AlbumImportKind, AlbumMenuAction, AlbumPhotoAction, AlbumPhotoDrag, AlbumSnapshot,
+    HOVER_OPEN_SECS, NewAlbumKind, SCROLL_EDGE, SCROLL_MAX_SPEED, SIDEBAR_ALBUMS, album_drop_at, album_photo_action, auto_scroll_speed,
+    can_drop_album, is_within, reveal_folders,
+};
+pub use folders::{
+    CreatedFolder, DragPhoto, FolderDropRefusal, FolderMenuAction, FolderNode, FolderPhotoDrag, FolderPhotoDrop, FolderSelection, FolderSnapshot,
+    LABELS, LIBFOLDER_REVEALED, MovedMessage, SPRING_OPEN_SECONDS, can_move_folder, created_folder, folder_file_name, folder_key,
+    folder_label as path_label, folder_photo_drop, folder_row_of, folder_selection, folder_within, key_within, label_param as label_id,
+    library_node_for, moved_message, reveal_folder_keys, same_folder, selected_folder_key,
+};
+pub use local::{
+    HiddenPlace, LOCAL_BROWSE, LOCAL_RESTORE, LocalFolder, LocalMenuAction, LocalPlace, LocalPlaces, LocalSnapshot, SyncTarget, builtin_place_in,
+    default_places, folder_label, local_places, local_places_with_unlisted, local_snapshot,
+};
 
 /// Keep the Library's pre-port 29 pt row rhythm.
 pub const ROW_HEIGHT: f32 = 29.0;

@@ -3,20 +3,20 @@ use std::sync::Arc;
 
 use lightcraft_workspace_ui::{
     labels::Labels,
-    sidebar::{dates, keywords, rows as view, sections, sources},
+    sidebar::{albums, dates, folders, keywords, local, rows as view, sections, sources},
 };
 
-pub(crate) use lightcraft_workspace_api::sidebar::{AlbumDrag, MAX_DEPTH, REVEAL_RECT, SCROLL_TO_ROW, Said, SideEvent, SideRow, SideSpec};
+pub(crate) use lightcraft_workspace_api::sidebar::{AlbumDrag, REVEAL_RECT, SCROLL_TO_ROW};
 #[cfg(test)]
-pub(crate) use lightcraft_workspace_api::sidebar::{INDENT_STEP, MIN_INDENT_STEP, ROW_HEIGHT, step_for};
-pub(crate) use lightcraft_workspace_ui::sidebar::rows::{SideOut, content_width, measuring, settle_layout, tree_inside, tree_open};
-pub(crate) use lightcraft_workspace_ui::sidebar::rows::{entry, rule, submenu};
+pub(crate) use lightcraft_workspace_api::sidebar::{INDENT_STEP, MIN_INDENT_STEP, ROW_HEIGHT, SideRow, SideSpec, step_for};
+pub(crate) use lightcraft_workspace_ui::sidebar::rows::set_tree_open;
 #[cfg(test)]
-pub(crate) use lightcraft_workspace_ui::sidebar::rows::{indent_step, tree_inside_at, tree_open_at};
-pub(crate) use lightcraft_workspace_ui::sidebar::rows::{set_tree_open, set_tree_open_with};
+pub(crate) use lightcraft_workspace_ui::sidebar::rows::set_tree_open_with;
+#[cfg(test)]
+pub(crate) use lightcraft_workspace_ui::sidebar::rows::{SideOut, indent_step, tree_inside_at, tree_open_at};
+pub(crate) use lightcraft_workspace_ui::sidebar::rows::{content_width, measuring, settle_layout};
 
-/// Removed, the Folders choice whose rows above were last opened opens again.
-pub(super) const LIBFOLDER_REVEALED: &str = "libfolder-revealed";
+pub(crate) use lightcraft_workspace_api::sidebar::LIBFOLDER_REVEALED;
 
 /// The row labels shared by every sidebar list on the host side.
 pub(crate) fn words(ctx: &egui::Context) -> Arc<Labels> {
@@ -26,7 +26,16 @@ pub(crate) fn words(ctx: &egui::Context) -> Arc<Labels> {
     if let Some((_, text)) = ctx.data(|data| data.get_temp::<Cached>(id)).filter(|(old, _)| *old == language) {
         return text;
     }
-    let keys = view::KEYS.iter().chain(dates::KEYS).chain(keywords::KEYS).chain(sections::KEYS).chain(sources::KEYS).copied();
+    let keys = view::KEYS
+        .iter()
+        .chain(albums::KEYS)
+        .chain(folders::KEYS)
+        .chain(local::KEYS)
+        .chain(dates::KEYS)
+        .chain(keywords::KEYS)
+        .chain(sections::KEYS)
+        .chain(sources::KEYS)
+        .copied();
     let text = Arc::new(Labels::new(keys.map(|key| (key, crate::i18n::tr(key).to_owned()))));
     ctx.data_mut(|data| data.insert_temp(id, (language, text.clone())));
     text
@@ -40,6 +49,7 @@ pub(crate) fn disclosure_name(open: bool, name: &str) -> String {
 }
 
 /// A sidebar list on the framework's collection.
+#[cfg(test)]
 pub(crate) fn side_list(ui: &mut egui::Ui, spec: SideSpec<'_>, rows: Vec<SideRow>) -> SideOut {
     view::side_list(ui, spec, rows, &words(ui.ctx()))
 }

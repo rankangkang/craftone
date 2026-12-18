@@ -16,11 +16,19 @@ use serde_json::{Value, json};
 
 pub type Command = (&'static str, Value);
 
-fn check_library(session: &Session, library: u64) -> Result<(), String> {
+pub mod albums;
+pub mod folders;
+pub mod local;
+
+pub(super) fn check_library_generation(session: &Session, library: u64) -> Result<(), String> {
     if session.library_generation() != library {
         return Err("The library changed before the sidebar action".into());
     }
     Ok(())
+}
+
+fn check_library(session: &Session, library: u64) -> Result<(), String> {
+    check_library_generation(session, library)
 }
 
 /// Count the fixed Library sources in one catalog pass.
