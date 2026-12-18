@@ -163,6 +163,9 @@ impl HitArea {
 
     /// Show it in `rect`. A measuring run publishes no automation name.
     pub fn show_at(self, ui: &mut Ui, rect: Rect) -> HitAreaOutput {
+        if crate::form::measuring(ui) {
+            return HitAreaOutput { response: ui.response(), ring: None };
+        }
         let t = Tokens::get(ui.ctx());
         let mut leaf = AreaLeaf { common: Common::new(), focus: t.focus, expanded: self.expanded, role: self.role }
             .id(self.id)

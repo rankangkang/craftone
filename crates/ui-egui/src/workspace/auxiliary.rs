@@ -95,7 +95,7 @@ pub(super) fn show(app: &mut LightcraftApp, ui: &mut Ui, id: PhotoId, key: &str)
         return;
     }
     egui::ScrollArea::vertical().id_salt(key).auto_shrink([false, false]).show(ui, |ui| {
-        crate::panels::edit::editor(app, ui, id, &d, key);
+        crate::panels::edit::editor(app, ui, id, key);
     });
 }
 

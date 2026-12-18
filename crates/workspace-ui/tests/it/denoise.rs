@@ -30,6 +30,8 @@ fn scalar(id: &'static str, value: f64) -> Scalar {
     Scalar {
         parameter: Parameter { id, value, default: 0., min: 0., max: 100., step: 1., position: value / 100., enabled: true },
         label: "Synthetic control",
+        id: None,
+        spoken: None,
         shown: format!("{value:.0}"),
         ramp: Ramp::Plain,
     }

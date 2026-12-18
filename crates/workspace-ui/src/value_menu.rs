@@ -18,7 +18,7 @@ pub fn dropdown_within(ui: &mut Ui, id: &str, text: &str, font: egui::FontId, co
         .widget(format!("dropdown:{id}"))
         .role(craft::ui::contract::Role::COMBO_BOX)
         .show_at(ui, r);
-    let c = if resp.hovered() { t.text } else { color };
+    let c = if !measuring(ui) && resp.hovered() { t.text } else { color };
     ui.painter().galley(pos2(r.left(), r.center().y - galley.size().y / 2.0), galley, c);
     crate::icons::paint(
         ui.painter(),
@@ -27,6 +27,9 @@ pub fn dropdown_within(ui: &mut Ui, id: &str, text: &str, font: egui::FontId, co
         c,
     );
     // the label and chevron fill the leaf's focus ring: they go under it, not over it
+    if measuring(ui) {
+        return resp;
+    }
     resp.face_under_ring();
     if elided { resp.on_hover_text(text) } else { resp }
 }

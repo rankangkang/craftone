@@ -259,6 +259,8 @@ pub fn point_rows(points: &[Point], index: usize) -> Vec<Scalar> {
             Some(Scalar {
                 parameter: crate::edit::parameter(&spec, v, true),
                 label: spec.label,
+                id: None,
+                spoken: None,
                 shown: crate::edit::shown_value(&spec, v),
                 ramp: crate::edit::ramp(&spec.track),
             })

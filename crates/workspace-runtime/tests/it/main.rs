@@ -252,13 +252,13 @@ fn an_interrupted_slider_cannot_land_in_a_new_interaction_with_the_same_label() 
     let mut s = Session::with_demo();
     let t = edit::target(&s, Object::Global).unwrap();
     s.execute("develop.beginInteraction", &json!({"label":"Exposure"})).unwrap();
-    let g = Gesture { target: t, control: "light.exposure", serial: s.interaction_serial().unwrap() };
-    let adjust = Adjustment::Global(g.control);
-    let (cmd, p) = edit::change(&s, g, adjust, 0, 0.6).unwrap();
+    let g = Gesture { target: t, control: "light.exposure".into(), serial: s.interaction_serial().unwrap() };
+    let adjust = Adjustment::Global("light.exposure");
+    let (cmd, p) = edit::change(&s, &g, adjust, 0, 0.6).unwrap();
     s.execute(cmd, &p).unwrap();
     s.execute("develop.beginInteraction", &json!({"label":"Exposure"})).unwrap();
-    assert!(!edit::owns(&s, g));
-    assert!(edit::change(&s, g, adjust, 0, 2.).is_err());
+    assert!(!edit::owns(&s, &g));
+    assert!(edit::change(&s, &g, adjust, 0, 2.).is_err());
     s.execute("develop.cancelInteraction", &json!({})).unwrap();
     assert_eq!(s.develop_of(s.active().unwrap()).unwrap().light.exposure, 0.6);
 }

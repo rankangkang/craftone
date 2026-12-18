@@ -8,10 +8,10 @@ use serde_json::json;
 
 fn finish(app: &mut LightcraftApp, cancel: bool) {
     let Some(g) = app.caches.parameter_drag.take() else { return };
-    if app.ui.dragging_control.as_deref() == Some(g.control) {
+    if app.ui.dragging_control.as_deref() == Some(g.control.as_str()) {
         app.ui.dragging_control = None;
     }
-    if edit::owns(&app.session, g) {
+    if edit::owns(&app.session, &g) {
         let command = if cancel { "develop.cancelInteraction" } else { "develop.endInteraction" };
         if let Err(e) = app.run(command, json!({})) {
             app.ui.status = e;
@@ -19,7 +19,7 @@ fn finish(app: &mut LightcraftApp, cancel: bool) {
     }
 }
 
-pub(crate) fn begin(app: &mut LightcraftApp, control: &'static str, label: &str, object: Object) -> bool {
+pub(crate) fn begin(app: &mut LightcraftApp, control: &str, label: &str, object: Object) -> bool {
     let Some(target) = edit::target(&app.session, object) else {
         return false;
     };
@@ -33,17 +33,18 @@ pub(crate) fn begin(app: &mut LightcraftApp, control: &'static str, label: &str,
     let Some(serial) = app.session.interaction_serial() else {
         return false;
     };
-    app.caches.parameter_drag = Some(Gesture { target, control, serial });
+    app.caches.parameter_drag = Some(Gesture { target, control: control.to_owned(), serial });
     app.ui.dragging_control = Some(control.to_owned());
     true
 }
 pub(crate) fn live(app: &LightcraftApp, control: &str) -> bool {
     app.caches
         .parameter_drag
+        .as_ref()
         .is_some_and(|g| g.control == control && edit::owns(&app.session, g) && edit::current(&app.session, g.target, app.ui.eye))
 }
 pub(crate) fn close(app: &mut LightcraftApp, control: &str, cancel: bool) {
-    if app.caches.parameter_drag.is_some_and(|g| g.control == control) {
+    if app.caches.parameter_drag.as_ref().is_some_and(|g| g.control == control) {
         finish(app, cancel || !live(app, control));
     }
 }
@@ -52,7 +53,7 @@ pub(crate) fn reconcile(app: &mut LightcraftApp, ctx: &egui::Context) {
     if app.drawing_offscreen {
         return;
     }
-    if let Some(g) = app.caches.parameter_drag {
+    if let Some(g) = app.caches.parameter_drag.as_ref() {
         if !edit::owns(&app.session, g) || !edit::current(&app.session, g.target, app.ui.eye) {
             finish(app, true);
         } else if ctx.input(|i| i.pointer.any_released()) {
@@ -66,16 +67,21 @@ pub(crate) fn apply(app: &mut LightcraftApp, spec: &ControlSpec, out: SliderOut,
     if !(out.drag_started || out.drag_stopped || out.cancelled || out.value.is_some()) {
         return;
     }
-    if out.drag_started && !out.cancelled && !begin(app, spec.id, spec.label, request.object()) {
+    // A Global adjustment carries the exact displayed control id (for example an indexed Point Color row).
+    let control = match request {
+        Adjustment::Global(id) => id,
+        _ => spec.id,
+    };
+    if out.drag_started && !out.cancelled && !begin(app, control, spec.label, request.object()) {
         return;
     }
-    let Some(g) = app.caches.parameter_drag.filter(|g| g.control == spec.id && g.target.object == request.object()) else { return };
-    if out.cancelled || !edit::owns(&app.session, g) || !edit::current(&app.session, g.target, app.ui.eye) {
+    let Some(g) = app.caches.parameter_drag.as_ref().filter(|g| g.control == control && g.target.object == request.object()).cloned() else { return };
+    if out.cancelled || !edit::owns(&app.session, &g) || !edit::current(&app.session, g.target, app.ui.eye) {
         finish(app, true);
         return;
     }
     if let Some(value) = out.value
-        && let Err(e) = edit::change(&app.session, g, request, app.ui.eye, value).and_then(|(cmd, p)| app.run(cmd, p))
+        && let Err(e) = edit::change(&app.session, &g, request, app.ui.eye, value).and_then(|(cmd, p)| app.run(cmd, p))
     {
         finish(app, true);
         app.ui.status = e;

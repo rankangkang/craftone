@@ -59,6 +59,17 @@ pub struct TextField<'a> {
     select_on_focus: bool,
     begin_edit: bool,
     rows: Option<usize>,
+    hit_owner: HitOwner,
+}
+
+/// Which real response a field publishes as its automation hit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HitOwner {
+    /// The text part where egui keeps keyboard focus: named by form, dialog and search fields.
+    #[default]
+    TextPart,
+    /// The framework focus stop: named by compact numeric editors (`sliderField:`).
+    Stop,
 }
 
 /// The egui id of the field registered as `widget`, to give it the focus (⌘F to search).
@@ -149,6 +160,17 @@ pub fn register_field(
     record: Option<&craft::ui::runtime::inspect::Recorded>,
     menu: [&str; 4],
 ) -> Rect {
+    register_field_as(ui, widget, response, record, menu, HitOwner::default())
+}
+
+fn register_field_as(
+    ui: &egui::Ui,
+    widget: &str,
+    response: &egui::Response,
+    record: Option<&craft::ui::runtime::inspect::Recorded>,
+    menu: [&str; 4],
+    owner: HitOwner,
+) -> Rect {
     if craft::ui::runtime::measure::active(ui.ctx()) || ui.is_sizing_pass() {
         return response.rect;
     }
@@ -180,9 +202,13 @@ pub fn register_field(
         }
     }
     // The keyboard focus sits on the field's text part: register that response, so a focused id names the widget.
-    let text_part = ui.ctx().read_response(text_id(response.id));
+    // Compact numeric editors instead name the framework stop that focused the field.
+    let named = match owner {
+        HitOwner::TextPart => ui.ctx().read_response(text_id(response.id)),
+        HitOwner::Stop => None,
+    };
     if response.interact_rect.is_positive() {
-        crate::registry::register_response(widget, rect, text_part.as_ref().unwrap_or(response));
+        crate::registry::register_response(widget, rect, named.as_ref().unwrap_or(response));
     } else {
         crate::registry::register_geometry(ui.ctx(), widget, rect);
     }
@@ -203,7 +229,18 @@ fn edit_menu_open(_ctx: &egui::Context, record: Option<&craft::ui::runtime::insp
 impl<'a> TextField<'a> {
     /// A one-line field (Return ends the edit) registered as `widget`.
     pub fn singleline(widget: &'a str, text: &'a mut String) -> Self {
-        TextField { widget, text, multiline: false, hint: None, label: None, width: None, select_on_focus: false, begin_edit: false, rows: None }
+        TextField {
+            widget,
+            text,
+            multiline: false,
+            hint: None,
+            label: None,
+            width: None,
+            select_on_focus: false,
+            begin_edit: false,
+            rows: None,
+            hit_owner: HitOwner::default(),
+        }
     }
 
     /// A multi-line field: Return starts a new line; leaving the field ends the edit.
@@ -245,6 +282,12 @@ impl<'a> TextField<'a> {
     /// Give a newly revealed value editor the focus before its first input is processed.
     pub fn begin_edit(mut self, on: bool) -> Self {
         self.begin_edit = on;
+        self
+    }
+
+    /// Name the framework focus stop rather than the text part in the automation registry.
+    pub fn hit_owner(mut self, owner: HitOwner) -> Self {
+        self.hit_owner = owner;
         self
     }
 
@@ -301,7 +344,7 @@ impl<'a> TextField<'a> {
                 None => field.show(ui),
             }
         });
-        register_field(ui, widget, &shown.response, record.as_deref(), options.menu);
+        register_field_as(ui, widget, &shown.response, record.as_deref(), options.menu, self.hit_owner);
         let left_by_tab = real && shown.left_by_tab.is_some();
         if real {
             field_edges(ui, &shown.response, options.edges);

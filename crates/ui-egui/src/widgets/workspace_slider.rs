@@ -4,6 +4,24 @@ use lightcraft_develop::KelvinScale;
 use lightcraft_workspace_runtime::edit;
 use lightcraft_workspace_ui::parameter::{self, Labels, Style};
 
+/// Takes a queued keyboard nudge into `input` on a real pass. A disabled row, or one with its own input this pass,
+/// still consumes its nudge so it cannot land later or on another pass.
+pub(crate) fn take_nudge(ui: &Ui, control: &str, enabled: bool, input: &mut lightcraft_workspace_api::edit::Input) {
+    if super::measuring(ui) {
+        return;
+    }
+    let Some(steps) = super::slider::take_value_nudge(ui.ctx(), control) else { return };
+    if !enabled || !ui.is_enabled() || *input != lightcraft_workspace_api::edit::Input::default() {
+        return;
+    }
+    *input = lightcraft_workspace_api::edit::Input {
+        begin: true,
+        motion: Some(lightcraft_workspace_api::edit::Motion::Nudge(f64::from(steps))),
+        end: true,
+        cancel: false,
+    };
+}
+
 pub(super) fn show(ui: &mut Ui, row: &super::slider::Row<'_>, spoken: Option<&str>, kelvin: KelvinScale) -> SliderOut {
     let spec = row.spec;
     let value = row.value;
@@ -43,12 +61,14 @@ pub(super) fn show(ui: &mut Ui, row: &super::slider::Row<'_>, spoken: Option<&st
     let text = lightcraft_workspace_ui::number::Text {
         value_name: &crate::i18n::tr_format!("{name} value", name = crate::i18n::tr(spec.label)),
         range_hint: &crate::i18n::tr_format!("Enter a number from {min} to {max}. Esc cancels.", min = spec.min, max = spec.max),
+        control_id: spec.id,
     };
     let e = lightcraft_workspace_ui::number::edit(ui, &r, &shown, &text, crate::widgets::text_field::options(&ctx));
     if e.focused {
         super::note_slider_focus(ui.ctx(), id);
     }
-    let input = e.input;
+    let mut input = e.input;
+    take_nudge(ui, spec.id, r.track.enabled(), &mut input);
     let mut out = SliderOut { drag_started: input.begin, drag_stopped: input.end, cancelled: input.cancel, value: None };
     if let Some(motion) = input.motion {
         let next = edit::resolve_on(spec, value, motion, kelvin);

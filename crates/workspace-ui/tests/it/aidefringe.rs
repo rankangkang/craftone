@@ -19,6 +19,8 @@ fn amount(value: f64, enabled: bool) -> Scalar {
     Scalar {
         parameter: Parameter { id: "optics.aiDefringe", value, default: 0., min: 0., max: 100., step: 1., position: value / 100., enabled },
         label: "Amount",
+        id: None,
+        spoken: None,
         shown: format!("{value:.0}"),
         ramp: Ramp::Plain,
     }

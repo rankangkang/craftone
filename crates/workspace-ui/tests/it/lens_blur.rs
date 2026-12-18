@@ -15,6 +15,8 @@ fn scalar(id: &'static str, value: f64, min: f64, max: f64, default: f64, enable
     Scalar {
         parameter: Parameter { id, value, default, min, max, step: 1., position: ((value - min) / (max - min)).clamp(0., 1.), enabled },
         label: "Synthetic control",
+        id: None,
+        spoken: None,
         shown: format!("{value:.0}"),
         ramp: Ramp::Plain,
     }

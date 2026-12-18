@@ -6,6 +6,7 @@ use lightcraft_workspace_api::edit::{Input, Motion, Parameter};
 pub struct Text<'a> {
     pub value_name: &'a str,
     pub range_hint: &'a str,
+    pub control_id: &'a str,
 }
 pub struct Editing {
     pub input: Input,
@@ -28,6 +29,7 @@ pub fn edit(ui: &mut Ui, r: &crate::parameter::Row, shown: &str, text: &Text<'_>
         value: spec.value,
         shown,
         text,
+        control_id: text.control_id,
         enabled: spec.enabled && ui.is_enabled(),
         id: r.id,
         track_rect: parts.track,
@@ -59,6 +61,7 @@ pub fn error(ui: &mut Ui, r: &crate::parameter::Row, shown: &str, text: &Text<'_
         value: r.spec.value,
         shown,
         text,
+        control_id: text.control_id,
         enabled: r.spec.enabled,
         id: r.id,
         track_rect: r.parts().track,
@@ -88,6 +91,7 @@ struct SliderLayout<'a> {
     spec: Parameter,
     shown: &'a str,
     text: &'a Text<'a>,
+    control_id: &'a str,
     value: f64,
     enabled: bool,
     id: egui::Id,
@@ -104,7 +108,7 @@ impl SliderLayout<'_> {
 
     /// The text field a value is typed in.
     fn field_id(&self) -> egui::Id {
-        crate::text_field::id(&format!("sliderField:{}", self.spec.id))
+        crate::text_field::id(&format!("sliderField:{}", self.control_id))
     }
 
     /// Whether `nv` is a different value from the one shown.
@@ -147,7 +151,7 @@ fn show_input_range(ui: &mut Ui, t: &Tokens, g: &SliderLayout) {
     ui.painter().galley(r.center() - galley.size() / 2., galley, t.text);
     let response = ui.interact(r, g.id.with("range-error"), egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &hint));
-    register_response(format!("sliderError:{}", g.spec.id), r, &response);
+    register_response(format!("sliderError:{}", g.control_id), r, &response);
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
     ui.ctx().accesskit_node_builder(g.field_id(), |node| node.set_description(hint.clone()));
     response.on_hover_text(hint);
@@ -168,11 +172,12 @@ fn edit_value(ui: &mut Ui, g: &SliderLayout, draft: Draft, out: &mut Input, opti
     // a child over the value, so the field never moves the rows around it
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(g.value_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
     // the old value is selected when the field takes the focus, so typing replaces it
-    let mut field = crate::text_field::TextField::singleline(&format!("sliderField:{}", g.spec.id), &mut text)
+    let mut field = crate::text_field::TextField::singleline(&format!("sliderField:{}", g.control_id), &mut text)
         .label(g.text.value_name)
         .width(g.value_rect.width())
         .select_on_focus(true)
         .begin_edit(frames == 0)
+        .hit_owner(crate::text_field::HitOwner::Stop)
         .show(&mut child, options);
     // After a rejected Return the draft is unchanged from the framework's
     // perspective. It leaves Escape to the owner of the numeric edit.

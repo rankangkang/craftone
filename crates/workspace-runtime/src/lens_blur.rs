@@ -113,6 +113,8 @@ fn ui_scalar(id: &'static str, label: &'static str, value: f64, min: f64, max: f
     Scalar {
         parameter: Parameter { id, value, default, min, max, step: 1.0, position: ((value - min) / span).clamp(0.0, 1.0), enabled },
         label,
+        id: None,
+        spoken: None,
         shown: format!("{value:.0}"),
         ramp: Ramp::Plain,
     }

@@ -1202,7 +1202,8 @@ fn camera_jpeg_shown(app: &LightcraftApp, photo: &lightcraft_catalog::Photo, sho
 /// The after image, its zoomed windows and the scopes must agree on what the eyes hide.
 pub(super) fn view_edits(app: &LightcraftApp, job: lightcraft_engine::media::RenderJob) -> lightcraft_engine::media::RenderJob {
     let id = job.photo;
-    let job = job.with_hidden_grading(app.ui.grading_hidden_for(id));
+    let photo = lightcraft_workspace_runtime::photos::key(&app.session, id);
+    let job = job.with_hidden_grading(app.ui.grading_hidden_for_ref(photo));
     if Some(id) == app.session.active() && app.mask_effects_hidden() { job.without_masks() } else { job }
 }
 

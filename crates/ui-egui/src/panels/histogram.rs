@@ -220,8 +220,8 @@ pub fn interact(app: &mut LightcraftApp, ui: &egui::Ui, resp: &Response, plot: R
 /// End the histogram drag: the interaction commits the whole drag as one undo step.
 fn finish(app: &mut LightcraftApp) {
     app.gesture = None;
-    if let Some(g) = app.caches.parameter_drag {
-        editing::close(app, g.control, false);
+    if let Some(control) = app.caches.parameter_drag.as_ref().map(|g| g.control.clone()) {
+        editing::close(app, &control, false);
     }
 }
 

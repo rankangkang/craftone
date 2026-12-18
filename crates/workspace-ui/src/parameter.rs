@@ -151,6 +151,11 @@ pub struct Style<'a> {
 
 pub fn row(ui: &mut Ui, style: &Style<'_>, id: Id, spec: Parameter, labels: Labels<'_>) -> Row {
     let (area, label_rect, track_rect, value_rect) = layout(ui, style.palette, labels.caption, style.height);
+    if crate::form::measuring(ui) {
+        // Speculative layout publishes geometry only: no live focus stop, AccessKit node or input owner.
+        let inert = ui.response();
+        return Row { spec, id, area, label: inert.clone(), track: inert.clone(), value_response: inert, value_rect, track_rect };
+    }
     let sense = if spec.enabled { Sense::click_and_drag() } else { Sense::hover() };
     let options = egui::InteractOptions { enabled: spec.enabled, ..Default::default() };
     let mut hit = track_rect.expand2(vec2(8., 2.));

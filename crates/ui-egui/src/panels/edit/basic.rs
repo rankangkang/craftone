@@ -1,5 +1,6 @@
 use crate::{LightcraftApp, widgets::SliderOut};
-use lightcraft_workspace_api::edit::{Adjustment, BasicSection};
+use lightcraft_develop::KelvinScale;
+use lightcraft_workspace_api::edit::{Adjustment, BasicSection, Object};
 use lightcraft_workspace_runtime::edit as runtime;
 use lightcraft_workspace_ui::{basic as view, labels::Labels};
 
@@ -25,6 +26,11 @@ pub(crate) fn words(ctx: &egui::Context, tag: &'static str, keys: impl IntoItera
             "Removing fringes… {pct}%" => crate::i18n::tr_format!("Removing fringes… {pct}%", pct = "{pct}"),
             "AI Defringe failed: {why}" => crate::i18n::tr_format!("AI Defringe failed: {why}", why = "{why}"),
             "Licence: {licence}" => crate::i18n::tr_format!("Licence: {licence}", licence = "{licence}"),
+            "Auto Sync: edits apply to {n} photos" => {
+                crate::i18n::tr_format!("Auto Sync: edits apply to {n} photos", n = "{n}")
+            }
+            "Quick Develop · {n} photos" => crate::i18n::tr_format!("Quick Develop · {n} photos", n = "{n}"),
+            "Decoder: {reason}" => crate::i18n::tr_format!("Decoder: {reason}", reason = "{reason}"),
             _ => crate::i18n::tr(key).to_owned(),
         };
         (key, value)
@@ -45,14 +51,57 @@ pub(crate) fn scalar_row(
 ) {
     let ctx = ui.ctx().clone();
     let placed = view::scalar(ui, s, index, scope, text, crate::widgets::text_field::options(&ctx));
-    let Some(spec) = lightcraft_develop::controls::find(s.parameter.id) else { return };
+    apply_placed(app, ui, photo, s, placed, text);
+}
+
+/// Which adjustment and Kelvin track a displayed row resolves against.
+#[derive(Clone, Copy)]
+pub(super) struct Route {
+    pub object: Object,
+    pub kelvin: KelvinScale,
+}
+
+impl Route {
+    fn global() -> Self {
+        Self { object: Object::Global, kelvin: KelvinScale::default() }
+    }
+}
+
+/// Commit one already laid-out workspace row: nudge, focus, paint and the single edit lease.
+pub(super) fn apply_placed(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    photo: lightcraft_workspace_api::PhotoRef,
+    s: &lightcraft_workspace_api::edit::Scalar,
+    placed: lightcraft_workspace_ui::basic::Placed,
+    text: &Labels,
+) {
+    apply_placed_with(app, ui, photo, s, placed, text, Route::global());
+}
+
+/// [`apply_placed`] with the object and Kelvin track the displayed row used.
+pub(super) fn apply_placed_with(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    photo: lightcraft_workspace_api::PhotoRef,
+    s: &lightcraft_workspace_api::edit::Scalar,
+    placed: lightcraft_workspace_ui::basic::Placed,
+    text: &Labels,
+    route: Route,
+) {
+    let Route { object, kelvin } = route;
+    let control_id = s.id.as_deref().unwrap_or(s.parameter.id);
+    // Indexed controls keep their template id in `parameter.id` and their exact engine id in `id`;
+    // mask rows do the opposite. Resolve the spec from whichever id names a registered control.
+    let Some(spec) = runtime::spec(control_id).or_else(|| runtime::spec(s.parameter.id)) else { return };
     if placed.entry.focused {
         crate::widgets::note_slider_focus(ui.ctx(), placed.row.id);
     }
-    let input = placed.entry.input;
+    let mut input = placed.entry.input;
+    crate::widgets::take_workspace_nudge(ui, control_id, placed.row.track.enabled(), &mut input);
     let mut out = SliderOut { drag_started: input.begin, drag_stopped: input.end, cancelled: input.cancel, value: None };
     if let Some(motion) = input.motion {
-        let value = runtime::resolve(spec, s.parameter.value, motion);
+        let value = runtime::resolve_on(spec, s.parameter.value, motion, kelvin);
         if (value - s.parameter.value).abs() > 1e-12 || matches!(motion, lightcraft_workspace_api::edit::Motion::Reset) {
             out.value = Some(value);
         } else if input.begin && input.end {
@@ -61,14 +110,22 @@ pub(crate) fn scalar_row(
     }
     let value = out.value.unwrap_or(s.parameter.value);
     let display = out.value.map(|v| runtime::shown_value(spec, v));
-    view::paint(ui, &placed, s, runtime::parameter(spec, value, s.parameter.enabled), display.as_deref().unwrap_or(&s.shown), text);
-    if !lightcraft_workspace_ui::form::measuring(ui)
-        && runtime::target(&app.session, lightcraft_workspace_api::edit::Object::Global).is_some_and(|target| target.photo == photo)
-    {
-        crate::workspace::editing::apply(app, spec, out, Adjustment::Global(spec.id));
+    view::paint(ui, &placed, s, runtime::parameter_on(spec, value, s.parameter.enabled, kelvin), display.as_deref().unwrap_or(&s.shown), text);
+    let adjustment = match object {
+        Object::Global => match s.parameter.id {
+            "wb.tempRel" => Adjustment::Temperature,
+            "wb.tintRel" => Adjustment::Tint,
+            _ => Adjustment::Global(control_id),
+        },
+        Object::Mask(mask) => Adjustment::Mask(mask, control_id),
+        _ => return,
+    };
+    if !lightcraft_workspace_ui::form::measuring(ui) && runtime::target(&app.session, object).is_some_and(|target| target.photo == photo) {
+        crate::workspace::editing::apply(app, spec, out, adjustment);
     }
 }
 
+/// One of the two remaining Basic-section groups, in panel order.
 pub(super) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: lightcraft_catalog::PhotoId, kind: BasicSection) {
     let Some(model) = app.caches.basic.read(&app.session, id) else { return };
     let rows = match kind {
@@ -114,25 +171,6 @@ pub(super) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: lightcraft_ca
             app.toast_error(ui.ctx(), e);
         }
         let Some(s) = rows.get(placed.index) else { continue };
-        let Some(spec) = lightcraft_develop::controls::find(s.parameter.id) else { continue };
-        if placed.entry.focused {
-            crate::widgets::note_slider_focus(ui.ctx(), placed.row.id);
-        }
-        let input = placed.entry.input;
-        let mut out = SliderOut { drag_started: input.begin, drag_stopped: input.end, cancelled: input.cancel, value: None };
-        if let Some(motion) = input.motion {
-            let v = runtime::resolve(spec, s.parameter.value, motion);
-            if (v - s.parameter.value).abs() > 1e-12 || matches!(motion, lightcraft_workspace_api::edit::Motion::Reset) {
-                out.value = Some(v);
-            } else if input.begin && input.end {
-                out = SliderOut::default();
-            }
-        }
-        let value = out.value.unwrap_or(s.parameter.value);
-        let display = out.value.map(|v| runtime::shown_value(spec, v));
-        view::paint(ui, &placed, s, runtime::parameter(spec, value, s.parameter.enabled), display.as_deref().unwrap_or(&s.shown), &words);
-        if real && runtime::target(&app.session, lightcraft_workspace_api::edit::Object::Global).is_some_and(|t| t.photo == model.photo) {
-            crate::workspace::editing::apply(app, spec, out, Adjustment::Global(spec.id));
-        }
+        apply_placed(app, ui, model.photo, s, placed, &words);
     }
 }

@@ -24,8 +24,12 @@ fn curve_input_histogram(app: &mut LightcraftApp, id: PhotoId, channel: &str) ->
         "parametric" => CurveInput::Parametric,
         _ => CurveInput::Master,
     };
-    let job =
-        app.session.thumb_job(id, EDGE)?.with_hidden_grading(app.ui.grading_hidden_for(id)).with_proof(app.ui.soft_proof.then_some(app.ui.proof));
+    let photo = lightcraft_workspace_runtime::photos::key(&app.session, id);
+    let job = app
+        .session
+        .thumb_job(id, EDGE)?
+        .with_hidden_grading(app.ui.grading_hidden_for_ref(photo))
+        .with_proof(app.ui.soft_proof.then_some(app.ui.proof));
     let job = app.renderer.curve_input_job(job, input);
     let job = app.renderer.job_for(Slot::CurveHistogram, job);
     let key = job.key;
@@ -220,7 +224,9 @@ fn show_rows(
         if placed.entry.focused {
             crate::widgets::note_slider_focus(ui.ctx(), placed.row.id);
         }
-        let input = placed.entry.input;
+        let control_id = s.id.as_deref().unwrap_or(s.parameter.id);
+        let mut input = placed.entry.input;
+        crate::widgets::take_workspace_nudge(ui, if point.is_some() { spec.id } else { control_id }, placed.row.track.enabled(), &mut input);
         let mut out = crate::widgets::SliderOut { drag_started: input.begin, drag_stopped: input.end, cancelled: input.cancel, value: None };
         if let Some(motion) = input.motion {
             let v = edit::resolve(&spec, s.parameter.value, motion);
@@ -243,7 +249,7 @@ fn show_rows(
         if !lightcraft_workspace_ui::form::measuring(ui) && runtime::validate(&app.session, model.target, model.channel).is_ok() {
             let adjustment = match point {
                 Some((mask, index)) => Adjustment::CurvePoint { mask, channel: model.channel.key(), point: index, axis: placed.index },
-                None => Adjustment::Global(spec.id),
+                None => Adjustment::Global(control_id),
             };
             editing::apply(app, &spec, out, adjustment);
         }

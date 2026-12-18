@@ -33,7 +33,8 @@ fn host() -> Harness<'static, State> {
                     value_hint: "Click to type a value, drag to change it",
                 },
             );
-            let words = number::Text { value_name: "Exposure value", range_hint: "Enter a number from -5 to 5. Esc cancels." };
+            let words =
+                number::Text { value_name: "Exposure value", range_hint: "Enter a number from -5 to 5. Esc cancels.", control_id: "light.exposure" };
             let e = number::edit(ui, &row, "0", &words, Default::default());
             s.typing = e.typing;
             s.invalid = e.invalid;

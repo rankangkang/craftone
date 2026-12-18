@@ -764,9 +764,11 @@ pub mod rating;
 mod slider;
 pub use hit_area::{HitArea, HitAreaOutput};
 pub use icon_button::IconButtonOutput;
+#[cfg(test)]
+pub(crate) use slider::slider_short;
 pub(crate) use slider::{
     Row as SliderRow, drop_value_nudge, field as slider_field, field_on as slider_field_on, queue_value_nudge, slider_on, slider_row, slider_salted,
-    slider_short, value_nudge_pending,
+    value_nudge_pending,
 };
 pub use slider::{SliderOut, slider, slider_named};
 mod text_button;
@@ -868,3 +870,4 @@ pub fn menu_button<'a, R>(ui: &mut Ui, atoms: impl egui::IntoAtoms<'a>, contents
 }
 
 mod workspace_slider;
+pub(crate) use workspace_slider::take_nudge as take_workspace_nudge;

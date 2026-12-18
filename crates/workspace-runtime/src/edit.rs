@@ -2,7 +2,7 @@
 //! Only the shell submits commands, including begin/end, through its recorder.
 use lightcraft_engine::{
     Session,
-    develop::{ControlSpec, DevelopSettings, KelvinScale, MaskShape, controls},
+    develop::{ControlSpec, DevelopSettings, KelvinScale, MaskShape, Section, Track, controls},
 };
 use lightcraft_workspace_api::edit::{Adjustment, Gesture, Motion, Object, Parameter, Settings, SpotField, Target, Transfer};
 use serde_json::{Value, json};
@@ -27,6 +27,41 @@ pub fn parameter_on(spec: &ControlSpec, value: f64, enabled: bool, kelvin: Kelvi
 pub fn global(settings: &DevelopSettings, id: &str, enabled: bool) -> Option<(&'static ControlSpec, Parameter)> {
     let spec = controls::find(id)?;
     Some((spec, parameter(spec, controls::get(settings, id).unwrap_or(spec.default), enabled)))
+}
+
+/// Relative temperature scale for rendered (non-raw) files: -100..100 maps through a mired shift.
+pub const REL_TEMP: ControlSpec = ControlSpec {
+    id: "wb.tempRel",
+    label: "Temp",
+    section: Section::Color,
+    min: -100.0,
+    max: 100.0,
+    default: 0.0,
+    step: 1.0,
+    decimals: 0,
+    track: Track::Temp,
+};
+
+/// Relative tint scale for rendered (non-raw) files.
+pub const REL_TINT: ControlSpec = ControlSpec {
+    id: "wb.tintRel",
+    label: "Tint",
+    section: Section::Color,
+    min: -100.0,
+    max: 100.0,
+    default: 0.0,
+    step: 1.0,
+    decimals: 0,
+    track: Track::Tint,
+};
+
+/// Resolve both registered develop controls and the two relative white-balance rows.
+pub fn spec(id: &str) -> Option<&'static ControlSpec> {
+    match id {
+        "wb.tempRel" => Some(&REL_TEMP),
+        "wb.tintRel" => Some(&REL_TINT),
+        _ => controls::find(id),
+    }
 }
 
 pub fn nudge_unit(spec: &ControlSpec) -> f64 {
@@ -79,7 +114,7 @@ pub fn target(s: &Session, object: Object) -> Option<Target> {
     Some(Target { photo, object })
 }
 
-pub fn owns(s: &Session, g: Gesture) -> bool {
+pub fn owns(s: &Session, g: &Gesture) -> bool {
     s.library_generation() == g.target.photo.library
         && s.interaction_serial() == Some(g.serial)
         && s.interaction.as_ref().is_some_and(|i| i.photo.0 == g.target.photo.id)
@@ -109,7 +144,7 @@ pub fn kelvin(r: f64) -> f64 {
 }
 
 pub type Command = (&'static str, Value);
-pub fn change(s: &Session, g: Gesture, adjustment: Adjustment<'_>, eye: usize, v: f64) -> Result<Command, String> {
+pub fn change(s: &Session, g: &Gesture, adjustment: Adjustment<'_>, eye: usize, v: f64) -> Result<Command, String> {
     if !v.is_finite() || !owns(s, g) || g.target.object != adjustment.object() || !current(s, g.target, eye) {
         return Err("The editing target has changed".into());
     }
@@ -280,7 +315,14 @@ pub fn shown_value(spec: &ControlSpec, v: f64) -> String {
 }
 pub fn scalar(d: &DevelopSettings, id: &str, enabled: bool) -> Option<lightcraft_workspace_api::edit::Scalar> {
     let (spec, p) = global(d, id, enabled)?;
-    Some(lightcraft_workspace_api::edit::Scalar { parameter: p, label: spec.label, shown: shown_value(spec, p.value), ramp: ramp(&spec.track) })
+    Some(lightcraft_workspace_api::edit::Scalar {
+        parameter: p,
+        label: spec.label,
+        id: None,
+        spoken: None,
+        shown: shown_value(spec, p.value),
+        ramp: ramp(&spec.track),
+    })
 }
 struct BasicSnapshot {
     stamp: lightcraft_workspace_api::saved::Stamp,

@@ -112,7 +112,9 @@ fn brush_row(ui: &mut egui::Ui, photo: PhotoRef, s: &Scalar, field: BrushField, 
     if placed.entry.focused {
         crate::widgets::note_slider_focus(ui.ctx(), placed.row.id);
     }
-    let input = placed.entry.input;
+    let control_id = s.id.as_deref().unwrap_or(s.parameter.id);
+    let mut input = placed.entry.input;
+    crate::widgets::take_workspace_nudge(ui, control_id, placed.row.track.enabled(), &mut input);
     let mut value = s.parameter.value;
     let mut changed = false;
     if let Some(motion) = input.motion {

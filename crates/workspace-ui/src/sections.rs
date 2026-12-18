@@ -5,6 +5,45 @@ use crate::{
     theme::Tokens,
 };
 use egui::{Align2, Rect, Sense, Stroke, Ui, pos2, vec2};
+
+/// A full-width flyout/disclosure row, preserving the host's workspace and standard faces.
+pub fn flyout_row(ui: &mut Ui, id: &str, title: &str, icon: Icon, open: bool, workspace: bool) -> HitAreaOutput {
+    let t = Tokens::get(ui.ctx());
+    let measuring = crate::form::measuring(ui);
+    let w = ui.available_width();
+    if workspace {
+        let (_, r) = ui.allocate_space(vec2(w, 29.));
+        let resp = HitArea::new(title.to_owned(), ui.scope_id().with(("flyout", id))).widget(format!("flyout:{id}")).expanded(open).show_at(ui, r);
+        let p = ui.painter();
+        if (!measuring && resp.hovered()) || open {
+            p.rect_filled(r, 0., t.inset);
+        }
+        let at = |x| Rect::from_center_size(pos2(x, r.center().y), vec2(16., 16.));
+        paint(p, at(r.left() + 21.), icon, t.text_dim);
+        p.text(pos2(r.left() + 36., r.center().y), Align2::LEFT_CENTER, title, t.font(12.), t.text_label);
+        paint(p, at(r.right() - 23.), if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
+        crate::material::key_edges(ui, &crate::theme::palette(ui, &t), &resp, false);
+        resp.face_under_ring();
+        return resp;
+    }
+    let (outer, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+    let r = Rect::from_min_max(pos2(outer.left() + 16.0, outer.top() + 4.0), pos2(outer.right() - 16.0, outer.bottom() - 4.0));
+    let resp = HitArea::new(title.to_owned(), ui.scope_id().with(("flyout", id))).widget(format!("flyout:{id}")).expanded(open).show_at(ui, r);
+    let p = ui.painter();
+    p.rect_filled(r, 4.0, if !measuring && resp.hovered() { t.hover.gamma_multiply(0.8) } else { t.inset });
+    let tile = Rect::from_min_size(pos2(r.left() + 4.0, r.top() + 4.0), vec2(r.height() - 8.0, r.height() - 8.0));
+    p.rect_filled(tile, 3.0, t.chrome.gamma_multiply(1.15));
+    paint(p, tile.shrink(3.0), icon, t.text_label);
+    p.text(pos2(tile.right() + 10.0, r.center().y), Align2::LEFT_CENTER, title, t.semibold(13.0), t.text_label);
+    paint(
+        p,
+        Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(16.0, 16.0)),
+        if open { Icon::ChevronDown } else { Icon::ChevronLeft },
+        t.text_label,
+    );
+    resp.face_under_ring();
+    resp
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Toggle { solo: bool },
@@ -30,6 +69,9 @@ pub fn section(ui: &mut Ui, state: State<'_>, text: Text<'_>) -> Vec<Action> {
     use craft::ui::contract::{Props as _, ShowContainer as _};
     use craft::ui::menu::Menu;
     let (resp, toggled) = header(ui, &state, &text);
+    if crate::form::measuring(ui) {
+        return Vec::new();
+    }
     let mut actions = Vec::new();
     if let Some(on) = toggled {
         actions.push(Action::Enabled(on));
@@ -59,9 +101,6 @@ pub fn section(ui: &mut Ui, state: State<'_>, text: Text<'_>) -> Vec<Action> {
             menu.request_close();
         }
     });
-    if crate::form::measuring(ui) {
-        actions.clear();
-    }
     actions
 }
 pub fn header(ui: &mut Ui, state: &State<'_>, text: &Text<'_>) -> (HitAreaOutput, Option<bool>) {
@@ -77,9 +116,9 @@ pub fn header(ui: &mut Ui, state: &State<'_>, text: &Text<'_>) -> (HitAreaOutput
     let resp = HitArea::new(title.to_string(), ui.scope_id().with(("section", id))).widget(format!("section:{id}")).expanded(open).show_at(ui, r);
     let p = ui.painter();
     if workspace {
-        p.rect_filled(r, 0., if resp.hovered() { t.hover } else { t.chrome });
+        p.rect_filled(r, 0., if !crate::form::measuring(ui) && resp.hovered() { t.hover } else { t.chrome });
         crate::material::key_edges(ui, &crate::theme::palette(ui, &t), &resp, false);
-    } else if ui.rect_contains_pointer(r) {
+    } else if !crate::form::measuring(ui) && ui.rect_contains_pointer(r) {
         p.rect_filled(r, 0.0, t.chrome.gamma_multiply(1.06));
     }
     let chev = Rect::from_center_size(pos2(r.left() + if workspace { 18. } else { 30. }, r.center().y), vec2(16.0, 16.0));
@@ -105,7 +144,7 @@ pub fn header(ui: &mut Ui, state: &State<'_>, text: &Text<'_>) -> (HitAreaOutput
             ui.painter().line_segment([eye.left_bottom(), eye.right_top()], Stroke::new(1.5, t.text_disabled));
         }
         er.face_under_ring();
-        if er.clicked() {
+        if !crate::form::measuring(ui) && er.clicked() {
             toggled = Some(!on);
         }
     }

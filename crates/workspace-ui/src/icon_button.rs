@@ -179,6 +179,9 @@ fn show_named(
     // allocate_space is allocate_exact_size's allocation, without its egui interaction. Pass
     // that same auto ID and full justified hit rectangle to the SDK: no second click owner.
     let (widget_id, hit) = ui.allocate_space(size);
+    if crate::form::measuring(ui) {
+        return IconButtonOutput { response: ui.response() };
+    }
     let face = ui.layout().align_size_within_rect(size, hit);
     let mut button =
         CompactIconButton { common: Common::new(), palette: Palette::from(&Tokens::get(ui.ctx())), active, glyph: AppGlyph(icon), face, size }
@@ -194,9 +197,7 @@ fn show_named(
     }
     let output = button.show_at(ui, hit);
     // Invisible SDK/egui measurement is not an automation target or a second registration.
-    if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-        crate::registry::register_response(format!("icon:{id}"), face, &output.response);
-    }
+    crate::registry::register_response(format!("icon:{id}"), face, &output.response);
     output
 }
 

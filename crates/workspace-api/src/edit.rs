@@ -46,10 +46,10 @@ pub struct Target {
     pub object: Object,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Gesture {
     pub target: Target,
-    pub control: &'static str,
+    pub control: String,
     pub serial: u64,
 }
 
@@ -139,6 +139,10 @@ pub enum Ramp {
 pub struct Scalar {
     pub parameter: Parameter,
     pub label: &'static str,
+    /// The exact displayed control id when it differs from the template parameter id.
+    pub id: Option<String>,
+    /// A fuller screen-reader name when the caption alone is ambiguous, such as `"Red (Hue)"`.
+    pub spoken: Option<&'static str>,
     pub shown: String,
     pub ramp: Ramp,
 }

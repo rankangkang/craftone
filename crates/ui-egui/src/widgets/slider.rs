@@ -80,6 +80,7 @@ pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, 
 
 /// [`slider_salted`] that paints `short` and is heard by its control's own label: the Channel Mixer draws "Red",
 /// "Green" and "Blue" under each output's sub-title, and a screen reader hears "Blue from Red" (issue #2158).
+#[cfg(test)]
 pub(crate) fn slider_short(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, short: &str, salt: egui::Id) -> SliderOut {
     let spoken = crate::i18n::tr(spec.label).to_owned();
     let row = Row { spec, value, enabled, label: Some(short), salt, record: None };
@@ -414,7 +415,7 @@ pub(crate) fn value_nudge_pending(ctx: &egui::Context) -> bool {
 }
 
 /// Takes the waiting nudge when it is for the control named `control`.
-fn take_value_nudge(ctx: &egui::Context, control: &str) -> Option<i32> {
+pub(crate) fn take_value_nudge(ctx: &egui::Context, control: &str) -> Option<i32> {
     ctx.data_mut(|data| {
         let key = value_nudge_key();
         let pending = data.get_temp::<ValueNudge>(key).filter(|pending| same_target(&pending.control, control))?;

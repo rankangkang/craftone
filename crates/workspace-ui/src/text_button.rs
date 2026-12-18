@@ -172,6 +172,10 @@ pub fn show(ui: &mut Ui, id: &str, label: &str, active: bool) -> TextButtonOutpu
 pub fn show_owned(ui: &mut Ui, id: &str, label: &str, active: bool, owner: egui::Id) -> TextButtonOutput {
     show_keyed(ui, id, label, active, Face::Filled, ("lightcraft-text-button", id, owner))
 }
+/// [`show_owned`] with an explicit fill treatment.
+pub fn show_owned_face(ui: &mut Ui, id: &str, label: &str, active: bool, face: Face, owner: egui::Id) -> TextButtonOutput {
+    show_keyed(ui, id, label, active, face, ("lightcraft-text-button", id, owner))
+}
 /// Draw the dense face with an explicit fill treatment.
 pub fn show_face(ui: &mut Ui, id: &str, label: &str, active: bool, face: Face) -> TextButtonOutput {
     show_keyed(ui, id, label, active, face, ("lightcraft-text-button", id))
@@ -181,12 +185,11 @@ fn show_keyed(ui: &mut Ui, id: &str, label: &str, active: bool, face: Face, key:
     // Use the existing egui layout allocation, not SDK flow allocation, to retain horizontal_wrapped
     // rows and RTL placement. It reserves the room and senses nothing: only the SDK leaf owns clicks.
     let (_, rect) = ui.allocate_space(button.desired_size());
-    let response = button.id_salt(key).show_at(ui, rect);
-    // Framework Pages/layout can run this closure to measure before the real draw. Publishing
-    // that invisible run would produce a duplicate automation registration with a stale rect.
-    if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-        crate::registry::register_response(format!("button:{id}"), rect, &response);
+    if crate::form::measuring(ui) {
+        return TextButtonOutput { response: ui.response() };
     }
+    let response = button.id_salt(key).show_at(ui, rect);
+    crate::registry::register_response(format!("button:{id}"), rect, &response);
     response
 }
 

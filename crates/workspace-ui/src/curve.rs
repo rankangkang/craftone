@@ -553,7 +553,15 @@ pub fn footer(ui: &mut egui::Ui, owner: lightcraft_workspace_api::PhotoRef, mode
                 });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = crate::text_button::show_owned(ui, "curveReset", text.text("Reset"), false, egui::Id::unique(owner)).on_hover_text(
+                let r = crate::text_button::show_owned_face(
+                    ui,
+                    "curveReset",
+                    text.text("Reset"),
+                    false,
+                    crate::text_button::Face::Quiet,
+                    egui::Id::unique(owner),
+                )
+                .on_hover_text(
                     text.text("Reset all curves: point curves (all channels) and parametric (double-click a channel to reset only that one)"),
                 );
                 if r.clicked() {

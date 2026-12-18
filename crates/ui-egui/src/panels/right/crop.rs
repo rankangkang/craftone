@@ -802,6 +802,7 @@ fn red_eye_previous_key() -> egui::Id {
 fn red_eye_owns(app: &LightcraftApp, gesture: &RedEyeGesture) -> bool {
     app.caches
         .parameter_drag
+        .as_ref()
         .is_some_and(|g| g.control == gesture.control && g.serial == gesture.serial && lightcraft_workspace_runtime::edit::owns(&app.session, g))
 }
 

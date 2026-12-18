@@ -58,19 +58,23 @@ pub fn scalar(ui: &mut egui::Ui, s: &Scalar, i: usize, scope: Scope, text: &Labe
     let palette = crate::theme::palette(ui, &t);
     let stops = number::track_stops(&s.ramp);
     let style = parameter::Style { palette: &palette, height: t.slider_row_h, plain: t.track, stops: stops.as_deref() };
+    let control_id = s.id.as_deref().unwrap_or(s.parameter.id);
     let caption = text.text(s.label);
-    let value_name = text.format("{name} value", &[("name", caption.into())]);
+    let spoken = s.spoken.map_or(caption, |name| text.text(name));
+    let value_name = text.format("{name} value", &[("name", spoken.into())]);
+    let reset = text.format("{name} — double-click to reset it", &[("name", spoken.into())]);
+    let reset_name = text.format("Reset {name}", &[("name", spoken.into())]);
     let r = parameter::row(
         ui,
         &style,
-        ui.scope_id().with((s.parameter.id, scope.epoch, scope.salt)),
+        ui.scope_id().with((control_id, scope.epoch, scope.salt)),
         s.parameter,
         parameter::Labels {
             caption,
-            spoken: caption,
+            spoken,
             shown: &s.shown,
-            reset: &text.format("{name} — double-click to reset it", &[("name", caption.into())]),
-            reset_name: &text.format("Reset {name}", &[("name", caption.into())]),
+            reset: &reset,
+            reset_name: &reset_name,
             value_name: &value_name,
             value_hint: text.text("Click to type a value, drag to change it"),
         },
@@ -78,12 +82,12 @@ pub fn scalar(ui: &mut egui::Ui, s: &Scalar, i: usize, scope: Scope, text: &Labe
     if !crate::form::measuring(ui) {
         let p = r.parts();
         for (prefix, rect, resp) in [("sliderLabel", p.label, &r.label), ("slider", p.track, &r.track), ("sliderValue", p.value, &r.value_response)] {
-            crate::registry::register_response(format!("{prefix}:{}", s.parameter.id), rect, resp);
+            crate::registry::register_response(format!("{prefix}:{control_id}"), rect, resp);
         }
     }
     let range_hint = text
         .format("Enter a number from {min} to {max}. Esc cancels.", &[("min", s.parameter.min.to_string()), ("max", s.parameter.max.to_string())]);
-    let words = number::Text { value_name: &value_name, range_hint: &range_hint };
+    let words = number::Text { value_name: &value_name, range_hint: &range_hint, control_id };
     let entry = number::edit(ui, &r, &s.shown, &words, options);
     if entry.invalid {
         number::error(ui, &r, &s.shown, &words);

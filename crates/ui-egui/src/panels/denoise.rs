@@ -224,7 +224,8 @@ fn scalar_row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoRef, s: &S
     if placed.entry.focused {
         crate::widgets::note_slider_focus(ui.ctx(), placed.row.id);
     }
-    let input = placed.entry.input;
+    let mut input = placed.entry.input;
+    crate::widgets::take_workspace_nudge(ui, spec.id, placed.row.track.enabled(), &mut input);
     let mut out = crate::widgets::SliderOut { drag_started: input.begin, drag_stopped: input.end, cancelled: input.cancel, value: None };
     if let Some(motion) = input.motion {
         let v = edit_runtime::resolve(spec, s.parameter.value, motion);

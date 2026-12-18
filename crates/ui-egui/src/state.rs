@@ -642,7 +642,7 @@ pub struct UiState {
     /// Colour grading wheels (shadows, midtones, highlights) hidden for viewing by their eye, and
     /// the photo that applies to: not an edit, and forgotten on moving to another photo or quitting.
     #[serde(skip)]
-    pub grading_hidden: Option<(lightcraft_catalog::PhotoId, [bool; 3])>,
+    pub grading_hidden: Option<(lightcraft_workspace_api::PhotoRef, [bool; 3])>,
     /// Active on-canvas tool: "", "brush", "linear", "radial", "wbPicker", "mixerPicker", "negBase", "negGray", "straighten", "remove",
     /// "lensBlurFocus" / "lensBlurBlur" (Lens Blur Brush Refinement, in the Edit panel).
     /// "draw:linear" / "draw:radial": picked, the next drag on the photo draws one ("draw:linear:subtract",
@@ -1174,6 +1174,14 @@ impl UiState {
     /// Which colour grading wheels (shadows, midtones, highlights) are hidden for viewing `photo`.
     pub fn grading_hidden_for(&self, photo: lightcraft_catalog::PhotoId) -> [bool; 3] {
         match self.grading_hidden {
+            Some((p, h)) if p.id == photo.0 => h,
+            _ => [false; 3],
+        }
+    }
+
+    /// Which grading wheels are hidden for viewing exactly this library photo.
+    pub fn grading_hidden_for_ref(&self, photo: lightcraft_workspace_api::PhotoRef) -> [bool; 3] {
+        match self.grading_hidden {
             Some((p, h)) if p == photo => h,
             _ => [false; 3],
         }
@@ -1181,7 +1189,13 @@ impl UiState {
 
     /// Show or hide colour grading wheel `i` (0 shadows, 1 midtones, 2 highlights) on `photo`.
     pub fn set_grading_hidden(&mut self, photo: lightcraft_catalog::PhotoId, i: usize, hidden: bool) {
-        let mut h = self.grading_hidden_for(photo);
+        let library = self.grading_hidden.map_or(0, |(p, _)| p.library);
+        self.set_grading_hidden_ref(lightcraft_workspace_api::PhotoRef { library, id: photo.0 }, i, hidden);
+    }
+
+    /// Show or hide colour grading wheel `i` on exactly this library photo.
+    pub fn set_grading_hidden_ref(&mut self, photo: lightcraft_workspace_api::PhotoRef, i: usize, hidden: bool) {
+        let mut h = self.grading_hidden_for_ref(photo);
         if let Some(slot) = h.get_mut(i) {
             *slot = hidden;
         }

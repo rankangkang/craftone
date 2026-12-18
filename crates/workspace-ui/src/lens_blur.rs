@@ -326,8 +326,15 @@ pub fn brush(ui: &mut Ui, model: &LensBlur, text: &Labels) -> Vec<Action> {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = crate::text_button::show_owned(ui, "lensBlurBrushReset", text.text("Reset"), false, button_owner(model.photo))
-                        .on_hover_text(text.text("Remove the strokes of both brushes"));
+                    let r = crate::text_button::show_owned_face(
+                        ui,
+                        "lensBlurBrushReset",
+                        text.text("Reset"),
+                        false,
+                        crate::text_button::Face::Quiet,
+                        button_owner(model.photo),
+                    )
+                    .on_hover_text(text.text("Remove the strokes of both brushes"));
                     if !measuring(ui) && ui.is_enabled() && r.clicked() && model.painted {
                         actions.push(Action::ResetBrush { photo: model.photo });
                     }
