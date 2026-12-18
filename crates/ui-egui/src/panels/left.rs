@@ -3,6 +3,9 @@
 use egui::{Align2, Rect, pos2, vec2};
 use lightcraft_catalog::{Album, AlbumId, FolderNode, KeywordNode};
 use lightcraft_engine::LibrarySource;
+use lightcraft_workspace_api::sidebar::SourceCounts;
+use lightcraft_workspace_runtime::sidebar as sidebar_runtime;
+use lightcraft_workspace_ui::sidebar::sources::{SourceView, sources as source_rows};
 use serde_json::json;
 
 use crate::LightcraftApp;
@@ -37,7 +40,7 @@ use local::{local_now, local_rows};
 pub(crate) use rows::disclosure_name;
 #[cfg(test)]
 pub(crate) use rows::{INDENT_STEP, MIN_INDENT_STEP, indent_step, step_for};
-use rows::{LIBFOLDER_REVEALED, SCROLL_TO_ROW, SideEvent, SideRow, SideSpec, content_width, set_tree_open, settle_layout, side_list};
+use rows::{LIBFOLDER_REVEALED, SCROLL_TO_ROW, content_width, set_tree_open, settle_layout};
 pub(crate) use sections::PlacedSection;
 pub(crate) use sections::adopt_drags;
 pub use sections::section_drag_feedback;
@@ -50,7 +53,7 @@ pub(crate) fn sidebar_visible_right(ctx: &egui::Context) -> f32 {
 }
 #[cfg(test)]
 pub(crate) use sections::section_drop_before;
-use sections::{SECTION_GAP, missing_count, pinned_header, section, section_drag, sidebar_title};
+use sections::{SECTION_GAP, SECTION_HEADER, missing_count, pinned_header, section, section_drag, sidebar_title};
 
 /// Draw the My Photos sidebar: title and open-library name, the scrollable sources, albums,
 /// folders and sections, with the section visibility menu on the title.
@@ -69,7 +72,6 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             sidebar_title(app, ui);
         }
         let counts = app.caches.counts(&app.session.catalog);
-        let (total, picks, deleted) = (counts.total, counts.picks, counts.deleted);
         egui::ScrollArea::both().id_salt("left-scroll").auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
             #[cfg(test)]
             ui.data_mut(|d| d.insert_temp(egui::Id::unique("left-scroll-test-clip"), ui.clip_rect()));
@@ -84,39 +86,30 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             ui.set_max_width(wide);
             // where the visible part of the content ends (screen x), for what stays at the edge
             ui.data_mut(|d| d.insert_temp(egui::Id::unique("left-visible-right"), ui.cursor().left() + viewport.max.x));
-            let src = app.session.source;
             // photos whose files can't be found (checked every few seconds, not every frame)
             let (missing, kde_mount) = missing_count(app, ui);
-            let mut sources = vec![
-                SideRow::new("all", "image", crate::i18n::tr("All Photos")).count(Some(total)),
-                SideRow::new("recentlyAdded", "clock", crate::i18n::tr("Recently Added")),
-                SideRow::new("picks", "flag", crate::i18n::tr("Picks")).count(Some(picks)),
-            ];
-            if missing > 0 || src == LibrarySource::Missing {
-                sources.push(SideRow::new("missing", "folder", crate::i18n::tr("Missing Photos")).count(Some(missing)));
-            }
-            sources.push(SideRow::new("recentlyDeleted", "trash", crate::i18n::tr("Recently Deleted")).count(Some(deleted)));
-            let chosen = match src {
-                LibrarySource::All => Some("all"),
-                LibrarySource::RecentlyAdded => Some("recentlyAdded"),
-                LibrarySource::Picks => Some("picks"),
-                LibrarySource::Missing => Some("missing"),
-                LibrarySource::RecentlyDeleted => Some("recentlyDeleted"),
-                _ => None,
-            };
-            let spec = SideSpec::new("sources", crate::i18n::tr("Library"), app.ui.show_counts).flat().selected(chosen);
-            for event in side_list(ui, spec, sources).events {
-                if let SideEvent::Activate(kind) = event {
-                    let _ = app.run("library.source", json!({"kind": kind}));
-                }
-            }
-            if src == LibrarySource::Missing && missing > 0 && kde_mount {
-                ui.scope(|ui| {
-                    ui.set_max_width(viewport.width());
-                    ui.add(egui::Label::new(crate::i18n::tr(
+            let snapshot = sidebar_runtime::sources(
+                &app.session,
+                SourceCounts { total: counts.total, picks: counts.picks, deleted: counts.deleted, missing },
+                kde_mount,
+            );
+            let labels = rows::words(ui.ctx());
+            let source_out = source_rows(
+                ui,
+                &snapshot,
+                SourceView {
+                    show_counts: app.ui.show_counts,
+                    viewport_width: viewport.width(),
+                    kde_note: crate::i18n::tr(
                         "Some missing originals were on a temporary KDE mount. Open File → Find Missing Photos… and select the matching folder on a permanent mount of the same share.",
-                    )).wrap());
-                });
+                    ),
+                },
+                &labels,
+            );
+            if let Some(kind) = source_out.activate
+                && let Ok((command, params)) = sidebar_runtime::source_command(&app.session, &snapshot, kind)
+            {
+                let _ = app.run(command, params);
             }
             // the album just made: the folders down to it open, once (also when the section is shut)
             let reveal = app.ui.reveal_album.take();
@@ -196,7 +189,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 // The caller owns a different clip than its themed list. Use the actual vertical
                 // viewport and center the target away from the sticky header and edge margins.
                 let bottom = view_top + viewport.height();
-                if row.top() < view_top + sections::SECTION_HEADER || row.bottom() > bottom {
+                if row.top() < view_top + SECTION_HEADER || row.bottom() > bottom {
                     let delta = (view_top + bottom) / 2.0 - row.center().y;
                     ui.scroll_with_delta_animation(vec2(0.0, delta), egui::style::ScrollAnimation::none());
                     ui.ctx().request_repaint();

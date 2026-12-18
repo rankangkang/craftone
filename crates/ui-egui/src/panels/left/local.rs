@@ -246,7 +246,7 @@ fn apply_row_events(
             }
             SideEvent::Menu { key, at } => {
                 if meta.contains_key(key) {
-                    request = Some((key.clone(), MenuAt::Point(*at)));
+                    request = Some((key.clone(), MenuAt::Point(egui::pos2(at[0], at[1]))));
                 }
             }
         }

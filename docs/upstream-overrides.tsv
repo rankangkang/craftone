@@ -338,8 +338,13 @@ D	panel	crates/ui-egui/src/panels/keyword_list/controls.rs
 M	panel	crates/ui-egui/src/panels/keywording.rs
 D	panel	crates/ui-egui/src/panels/keywording/add.rs
 M	panel	crates/ui-egui/src/panels/left.rs
+M	panel	crates/ui-egui/src/panels/left/albums.rs
+M	panel	crates/ui-egui/src/panels/left/dates.rs
 M	panel	crates/ui-egui/src/panels/left/folders.rs
+M	panel	crates/ui-egui/src/panels/left/keywords.rs
 M	panel	crates/ui-egui/src/panels/left/local.rs
+M	panel	crates/ui-egui/src/panels/left/rows.rs
+M	panel	crates/ui-egui/src/panels/left/sections.rs
 M	panel	crates/ui-egui/src/panels/library_problem.rs
 M	panel	crates/ui-egui/src/panels/map.rs
 M	panel	crates/ui-egui/src/panels/map/locations.rs

@@ -523,6 +523,8 @@ mod retouch;
 
 mod saved_views;
 
+mod sidebar;
+
 mod numbers;
 
 mod sections;

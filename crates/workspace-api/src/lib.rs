@@ -143,4 +143,5 @@ pub mod negative;
 pub mod presets;
 pub mod red_eye;
 pub mod remove;
+pub mod sidebar;
 pub mod tool_overlay;

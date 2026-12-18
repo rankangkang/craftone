@@ -250,6 +250,7 @@ pub mod basic;
 pub mod icon_button;
 
 pub mod sections;
+pub mod sidebar;
 
 pub mod aidefringe;
 pub mod channel_mixer;

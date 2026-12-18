@@ -47,7 +47,7 @@ fn flatten<'a>(
             .spoken(spoken)
             .count(Some(n.count))
             .depth(depth)
-            .mark(n.label.map(crate::theme::label_color))
+            .mark(n.label.map(|l| crate::theme::label_color(l).to_array()))
             .tip(tip);
         if !n.children.is_empty() {
             row = row.group(open, format!("libraryFolderToggle:{}", n.path));
@@ -96,7 +96,7 @@ pub(super) fn folder_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, nodes: &[F
             SideEvent::Menu { key, at } => {
                 // (the startup disk has no menu)
                 if meta.get(key).is_some_and(|m| !(m.node.volume && m.node.path == "/")) {
-                    request = Some((key.clone(), MenuAt::Point(*at)));
+                    request = Some((key.clone(), MenuAt::Point(egui::pos2(at[0], at[1]))));
                 }
             }
         }

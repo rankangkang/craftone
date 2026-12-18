@@ -2,6 +2,7 @@
 mod denoise;
 mod files;
 mod presets_keyword;
+mod sidebar;
 mod surfaces;
 use lightcraft_engine::Session;
 use lightcraft_workspace_api::{DisplayMode, DisplayPixels, PhotoRef, PrecisionRequest, Thumbnail};

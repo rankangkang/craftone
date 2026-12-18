@@ -94,6 +94,7 @@ pub mod render;
 pub mod review;
 pub mod saved;
 pub mod scan;
+pub mod sidebar;
 pub mod tools;
 pub mod worker;
 
