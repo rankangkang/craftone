@@ -138,4 +138,5 @@ pub mod channel_mixer;
 
 pub mod editor;
 
+pub mod mask_effects;
 pub mod masking;

@@ -325,6 +325,7 @@ mod curve;
 mod edit;
 mod grading;
 mod lens_blur;
+mod mask_effects;
 mod masking;
 mod mixer;
 mod optics;

@@ -248,6 +248,7 @@ pub mod editor;
 pub mod header;
 pub mod lens_blur;
 pub mod light;
+pub mod mask_effects;
 pub mod mixer;
 pub mod motion;
 pub mod optics;
