@@ -960,7 +960,7 @@ pub(crate) struct Ticks {
 
 impl Ticks {
     pub(crate) fn of(catalog: &Catalog, photos: &[PhotoId]) -> Ticks {
-        let photos = super::keywording::distinct(catalog, photos);
+        let photos = lightcraft_workspace_runtime::keywords::distinct(catalog, photos);
         let mut counts: std::collections::HashMap<String, usize> = Default::default();
         // (each keyword as it was first written, to name it by)
         let mut shown: std::collections::HashMap<String, String> = Default::default();

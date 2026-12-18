@@ -134,7 +134,11 @@ pub mod editor;
 pub mod mask_effects;
 pub mod masking;
 
+pub mod bursts;
 pub mod crop;
+pub mod info;
+pub mod keywords;
+pub mod negative;
 pub mod red_eye;
 pub mod remove;
 pub mod tool_overlay;

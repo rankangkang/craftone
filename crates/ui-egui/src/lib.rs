@@ -699,23 +699,21 @@ pub struct Caches {
     remove: lightcraft_workspace_runtime::remove::Cache,
     red_eye: lightcraft_workspace_runtime::red_eye::Cache,
     tool_overlay: lightcraft_workspace_runtime::tool_overlay::Cache,
+    negative: lightcraft_workspace_runtime::negative::Cache,
     export_rows: workspace::ExportRows,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,
-    /// The Bursts panel's bursts, by the view's generation.
-    bursts: Option<(u64, panels::bursts::Shown)>,
-    /// Every burst of the library (pick first), by the view's generation: what a drag in the
-    /// Bursts panel compares with, so a frame of the drag builds no index of its own.
-    burst_index: Option<(u64, panels::bursts::All)>,
+    /// The Bursts panel's shown bursts and whole-library index, by the view's generation.
+    bursts: lightcraft_workspace_runtime::bursts::Cache,
     /// The Keywording box's read-only names (with containing keywords, or Will Export), by library
     /// revision, selection and view.
-    keyword_names: Option<(u64, u64, std::sync::Arc<Vec<panels::keywording::Chip>>)>,
+    keyword_names: Option<(u64, u64, std::sync::Arc<Vec<lightcraft_workspace_api::keywords::Chip>>)>,
     /// The Keywording box's chips, by library revision and selection.
-    keyword_chips: Option<(u64, u64, std::sync::Arc<Vec<panels::keywording::Chip>>)>,
+    keyword_chips: Option<(u64, u64, std::sync::Arc<Vec<lightcraft_workspace_api::keywords::Chip>>)>,
     /// How many photos of the library the selection is, by library revision and selection.
     selected_photos: Option<(u64, u64, usize)>,
     /// The Keywording box's chips grouped by the keyword they are inside, by library revision and
     /// selection.
-    keyword_groups: Option<(u64, u64, std::sync::Arc<Vec<panels::keywording::Group>>)>,
+    keyword_groups: Option<(u64, u64, std::sync::Arc<Vec<lightcraft_workspace_api::keywords::Group>>)>,
     /// The Keyword List's tick boxes, by library revision and selection.
     keyword_ticks: Option<(u64, u64, std::sync::Arc<panels::keyword_list::Ticks>)>,
     /// The Keyword List's keywords in order, by the keyword tree they come from.
@@ -727,7 +725,7 @@ pub struct Caches {
     suggestions: Option<(u64, std::sync::Arc<Vec<String>>)>,
     /// What the Add keyword box offers for the text typed in it, by library revision, the
     /// selection's keywords and that text.
-    completions: Option<(u64, std::sync::Arc<panels::keywording::Offers>)>,
+    completions: Option<(u64, std::sync::Arc<lightcraft_workspace_api::keywords::Offers>)>,
     counts: Option<(u64, LibraryCounts)>,
     date_groups: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::DateGroup>>)>,
     filter_values: Option<(u64, std::sync::Arc<FilterValues>)>,

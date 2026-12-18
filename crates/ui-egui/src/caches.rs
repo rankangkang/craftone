@@ -1,4 +1,5 @@
 use super::{Caches, album_picker, i18n, panels};
+use lightcraft_workspace_api::keywords::{Chip, Group, Offers};
 
 /// The left panel's counts.
 #[derive(Clone, Copy, Debug, Default)]
@@ -137,15 +138,15 @@ impl Caches {
         cat: &lightcraft_catalog::Catalog,
         selection: &[lightcraft_catalog::PhotoId],
         export: bool,
-    ) -> std::sync::Arc<Vec<panels::keywording::Chip>> {
+    ) -> std::sync::Arc<Vec<Chip>> {
         let key = key_of((selection, export));
         match &self.keyword_names {
             Some((r, k, c)) if *r == cat.revision && *k == key => c.clone(),
             _ => {
                 let c = std::sync::Arc::new(if export {
-                    panels::keywording::will_export(cat, selection)
+                    lightcraft_workspace_runtime::keywords::will_export(cat, selection)
                 } else {
-                    panels::keywording::with_containing(cat, selection)
+                    lightcraft_workspace_runtime::keywords::with_containing(cat, selection)
                 });
                 self.keyword_names = Some((cat.revision, key, c.clone()));
                 c
@@ -157,12 +158,12 @@ impl Caches {
         &mut self,
         cat: &lightcraft_catalog::Catalog,
         selection: &[lightcraft_catalog::PhotoId],
-    ) -> std::sync::Arc<Vec<panels::keywording::Chip>> {
+    ) -> std::sync::Arc<Vec<Chip>> {
         let key = key_of(selection);
         match &self.keyword_chips {
             Some((r, k, c)) if *r == cat.revision && *k == key => c.clone(),
             _ => {
-                let c = std::sync::Arc::new(panels::keywording::chips(cat, selection));
+                let c = std::sync::Arc::new(lightcraft_workspace_runtime::keywords::chips(cat, selection));
                 self.keyword_chips = Some((cat.revision, key, c.clone()));
                 c
             }
@@ -175,7 +176,7 @@ impl Caches {
         match self.selected_photos {
             Some((r, k, n)) if r == cat.revision && k == key => n,
             _ => {
-                let n = panels::keywording::distinct(cat, selection).len();
+                let n = lightcraft_workspace_runtime::keywords::distinct(cat, selection).len();
                 self.selected_photos = Some((cat.revision, key, n));
                 n
             }
@@ -186,13 +187,13 @@ impl Caches {
         &mut self,
         cat: &lightcraft_catalog::Catalog,
         selection: &[lightcraft_catalog::PhotoId],
-    ) -> std::sync::Arc<Vec<panels::keywording::Group>> {
+    ) -> std::sync::Arc<Vec<Group>> {
         let key = key_of(selection);
         match &self.keyword_groups {
             Some((r, k, g)) if *r == cat.revision && *k == key => g.clone(),
             _ => {
                 let chips = self.keyword_chips(cat, selection);
-                let g = std::sync::Arc::new(panels::keywording::grouped(&chips));
+                let g = std::sync::Arc::new(lightcraft_workspace_api::keywords::grouped(&chips));
                 self.keyword_groups = Some((cat.revision, key, g.clone()));
                 g
             }
@@ -272,20 +273,15 @@ impl Caches {
             }
         }
     }
-    /// What the Add keyword box offers for `typed` (see [`panels::keywording::offers`]). Kept apart
+    /// What the Add keyword box offers for `typed` (see [`lightcraft_workspace_runtime::keywords::offers`]). Kept apart
     /// from [`Self::suggestions`]: both are asked for on every frame of typing, and each looks
     /// through the library's keywords.
-    pub(crate) fn completions(
-        &mut self,
-        cat: &lightcraft_catalog::Catalog,
-        current: &[String],
-        typed: &str,
-    ) -> std::sync::Arc<panels::keywording::Offers> {
+    pub(crate) fn completions(&mut self, cat: &lightcraft_catalog::Catalog, current: &[String], typed: &str) -> std::sync::Arc<Offers> {
         let k = key_of((cat.revision, current, typed));
         match &self.completions {
             Some((h, v)) if *h == k => v.clone(),
             _ => {
-                let v = std::sync::Arc::new(panels::keywording::offers(cat, current, typed));
+                let v = std::sync::Arc::new(lightcraft_workspace_runtime::keywords::offers(cat, current, typed));
                 self.completions = Some((k, v.clone()));
                 v
             }

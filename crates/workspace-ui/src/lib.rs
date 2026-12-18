@@ -157,8 +157,12 @@ pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: 
     job.wrap = egui::text::TextWrapping::truncate_at_width(max.max(1.0));
     painter.layout_job(job)
 }
+pub mod bursts;
 pub mod checkbox;
 pub mod crop;
+pub mod info;
+pub mod keywords;
+pub mod negative;
 pub mod parameter;
 pub mod red_eye;
 pub mod remove;

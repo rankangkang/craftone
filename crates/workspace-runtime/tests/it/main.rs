@@ -323,11 +323,15 @@ mod basic;
 mod retouch;
 
 mod aidefringe;
+mod bursts;
 mod curve;
 mod edit;
 mod grading;
+mod info;
+mod keywords;
 mod lens_blur;
 mod mask_effects;
 mod masking;
 mod mixer;
+mod negative;
 mod optics;

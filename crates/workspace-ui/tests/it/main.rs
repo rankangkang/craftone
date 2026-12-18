@@ -545,3 +545,5 @@ mod mixer;
 mod grading;
 
 mod edit;
+
+mod aux_panels;

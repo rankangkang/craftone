@@ -306,6 +306,7 @@ M	panel	crates/ui-egui/src/panels/activity.rs
 M	test	crates/ui-egui/src/panels/activity_controls_port_tests.rs
 M	panel	crates/ui-egui/src/panels/aidefringe.rs
 M	panel	crates/ui-egui/src/panels/bottombar.rs
+M	panel	crates/ui-egui/src/panels/bursts.rs
 M	panel	crates/ui-egui/src/panels/compare.rs
 M	panel	crates/ui-egui/src/panels/compare/survey.rs
 M	panel	crates/ui-egui/src/panels/denoise.rs
@@ -332,6 +333,9 @@ M	panel	crates/ui-egui/src/panels/edit/sliders.rs
 M	panel	crates/ui-egui/src/panels/filterbar.rs
 M	panel	crates/ui-egui/src/panels/grid.rs
 M	panel	crates/ui-egui/src/panels/histogram.rs
+M	panel	crates/ui-egui/src/panels/keyword_list.rs
+M	panel	crates/ui-egui/src/panels/keywording.rs
+D	panel	crates/ui-egui/src/panels/keywording/add.rs
 M	panel	crates/ui-egui/src/panels/left.rs
 M	panel	crates/ui-egui/src/panels/left/folders.rs
 M	panel	crates/ui-egui/src/panels/left/local.rs
@@ -346,6 +350,7 @@ M	panel	crates/ui-egui/src/panels/mask_effects.rs
 M	test	crates/ui-egui/src/panels/mask_local_consumer_flow_tests.rs
 M	test	crates/ui-egui/src/panels/mask_range_controls_flow_tests.rs
 M	panel	crates/ui-egui/src/panels/masking.rs
+M	panel	crates/ui-egui/src/panels/negative.rs
 M	panel	crates/ui-egui/src/panels/notices.rs
 M	panel	crates/ui-egui/src/panels/people.rs
 M	panel	crates/ui-egui/src/panels/person.rs

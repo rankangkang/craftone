@@ -22,7 +22,7 @@ pub(crate) use lightcraft_workspace_ui::form::picker as select;
 /// A framework dropdown whose list is a menu of rows the caller fills (choices with automation names of their own,
 /// actions after a divider): a field showing `face`, named `label`, registered as `name` with its real response;
 /// `rows` runs while the menu is open. `width` fixes the field's width.
-pub(crate) use lightcraft_workspace_ui::menus::{dropdown_menu, dropdown_menu_sized, menu_row};
+pub(crate) use lightcraft_workspace_ui::menus::{dropdown_menu, menu_row};
 
 /// A divider between groups of [`dropdown_menu`] rows.
 pub(crate) fn menu_divider(ui: &mut Ui) {
