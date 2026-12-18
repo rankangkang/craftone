@@ -140,6 +140,7 @@ mod switch_library;
 mod sync;
 mod tallies;
 mod temp_slider;
+mod temp_slider_craftone;
 mod text_prompt;
 mod thumb;
 mod titlebar;

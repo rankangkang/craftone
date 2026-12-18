@@ -1,9 +1,10 @@
 //! Bridge the independent compact row to Craft text entry, translations and automation.
 use super::{SliderOut, Tokens, Ui, register_response, shown_value, track_stops};
+use lightcraft_develop::KelvinScale;
 use lightcraft_workspace_runtime::edit;
 use lightcraft_workspace_ui::parameter::{self, Labels, Style};
 
-pub(super) fn show(ui: &mut Ui, row: &super::slider::Row<'_>, spoken: Option<&str>) -> SliderOut {
+pub(super) fn show(ui: &mut Ui, row: &super::slider::Row<'_>, spoken: Option<&str>, kelvin: KelvinScale) -> SliderOut {
     let spec = row.spec;
     let value = row.value;
     let t = Tokens::get(ui.ctx());
@@ -25,7 +26,7 @@ pub(super) fn show(ui: &mut Ui, row: &super::slider::Row<'_>, spoken: Option<&st
         value_hint: crate::i18n::tr(super::slider::VALUE_HINT),
     };
     let id = crate::workspace::parameter_id(ui, spec.id, row.salt);
-    let model = edit::parameter(spec, value, row.enabled);
+    let model = edit::parameter_on(spec, value, row.enabled, kelvin);
     let r = parameter::row(ui, &style, id, model, labels);
     if super::measuring(ui) {
         r.paint(ui, &style, label, &shown, model, parameter::Readout::Value);
@@ -50,7 +51,7 @@ pub(super) fn show(ui: &mut Ui, row: &super::slider::Row<'_>, spoken: Option<&st
     let input = e.input;
     let mut out = SliderOut { drag_started: input.begin, drag_stopped: input.end, cancelled: input.cancel, value: None };
     if let Some(motion) = input.motion {
-        let next = edit::resolve(spec, value, motion);
+        let next = edit::resolve_on(spec, value, motion, kelvin);
         if (next - value).abs() > 1e-12 || matches!(motion, lightcraft_workspace_api::edit::Motion::Reset) {
             out.value = Some(next);
         } else if input.begin && input.end {
@@ -63,7 +64,7 @@ pub(super) fn show(ui: &mut Ui, row: &super::slider::Row<'_>, spoken: Option<&st
         &style,
         label,
         next.as_deref().unwrap_or(&shown),
-        edit::parameter(spec, out.value.unwrap_or(value), row.enabled),
+        edit::parameter_on(spec, out.value.unwrap_or(value), row.enabled, kelvin),
         if e.invalid {
             parameter::Readout::Invalid
         } else if e.typing {

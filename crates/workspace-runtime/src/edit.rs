@@ -2,13 +2,26 @@
 //! Only the shell submits commands, including begin/end, through its recorder.
 use lightcraft_engine::{
     Session,
-    develop::{ControlSpec, DevelopSettings, MaskShape, controls},
+    develop::{ControlSpec, DevelopSettings, KelvinScale, MaskShape, controls},
 };
 use lightcraft_workspace_api::edit::{Adjustment, Gesture, Motion, Object, Parameter, Settings, SpotField, Target, Transfer};
 use serde_json::{Value, json};
 
 pub fn parameter(spec: &ControlSpec, value: f64, enabled: bool) -> Parameter {
-    Parameter { id: spec.id, value, default: spec.default, min: spec.min, max: spec.max, step: spec.step, position: spec.position(value), enabled }
+    parameter_on(spec, value, enabled, KelvinScale::Lightroom)
+}
+
+pub fn parameter_on(spec: &ControlSpec, value: f64, enabled: bool, kelvin: KelvinScale) -> Parameter {
+    Parameter {
+        id: spec.id,
+        value,
+        default: spec.default,
+        min: spec.min,
+        max: spec.max,
+        step: spec.step,
+        position: spec.position_on(value, kelvin),
+        enabled,
+    }
 }
 
 pub fn global(settings: &DevelopSettings, id: &str, enabled: bool) -> Option<(&'static ControlSpec, Parameter)> {
@@ -22,10 +35,14 @@ pub fn nudge_unit(spec: &ControlSpec) -> f64 {
 }
 
 pub fn resolve(spec: &ControlSpec, value: f64, motion: Motion) -> f64 {
+    resolve_on(spec, value, motion, KelvinScale::Lightroom)
+}
+
+pub fn resolve_on(spec: &ControlSpec, value: f64, motion: Motion, kelvin: KelvinScale) -> f64 {
     let step = spec.step.max(1e-9);
     let raw = match motion {
         Motion::Reset => return spec.default,
-        Motion::Position(p) => spec.value_at(p),
+        Motion::Position(p) => spec.value_at_on(p, kelvin),
         Motion::Nudge(n) => value + n * nudge_unit(spec),
         Motion::Typed(n) => n,
     };

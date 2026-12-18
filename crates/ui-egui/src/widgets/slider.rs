@@ -63,7 +63,12 @@ pub fn slider(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label_
 /// HSL's All view repeats each colour under three group headings.
 pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label: Option<&str>, spoken: Option<&str>) -> SliderOut {
     if crate::workspace::in_workspace(ui.ctx()) {
-        return super::workspace_slider::show(ui, &Row { spec, value, enabled, label, salt: egui::Id::NULL, record: None }, spoken);
+        return super::workspace_slider::show(
+            ui,
+            &Row { spec, value, enabled, label, salt: egui::Id::NULL, record: None },
+            spoken,
+            KelvinScale::default(),
+        );
     }
     let row = Row { spec, value, enabled, label, salt: egui::Id::NULL, record: None };
     let shown = field_named(ui, &row, spoken);
@@ -79,7 +84,7 @@ pub(crate) fn slider_short(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled:
     let spoken = crate::i18n::tr(spec.label).to_owned();
     let row = Row { spec, value, enabled, label: Some(short), salt, record: None };
     if crate::workspace::in_workspace(ui.ctx()) {
-        return super::workspace_slider::show(ui, &row, Some(&spoken));
+        return super::workspace_slider::show(ui, &row, Some(&spoken), KelvinScale::default());
     }
     let shown = field_named(ui, &row, Some(&spoken));
     if !real(ui) {
@@ -101,9 +106,7 @@ pub(crate) fn slider_on(
 ) -> SliderOut {
     let row = Row { spec, value, enabled, label, salt, record: None };
     if crate::workspace::in_workspace(ui.ctx()) {
-        // shortcut: the workspace slider paints Lightroom's Temp track; the Settings ▸ Temp slider scale choice
-        // is not ported yet, so it stays with the framework slider until workspace-ui/parameter supports it.
-        return super::workspace_slider::show(ui, &row, None);
+        return super::workspace_slider::show(ui, &row, None, kelvin);
     }
     let shown = field_on(ui, &row, None, kelvin);
     if !real(ui) {
@@ -120,7 +123,7 @@ pub(crate) fn slider_salted(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled
 /// [`slider`] for a full [`Row`].
 pub(crate) fn slider_row(ui: &mut Ui, row: &Row<'_>) -> SliderOut {
     if crate::workspace::in_workspace(ui.ctx()) {
-        return super::workspace_slider::show(ui, row, None);
+        return super::workspace_slider::show(ui, row, None, KelvinScale::default());
     }
     let shown = field(ui, row);
     if !real(ui) {
