@@ -137,3 +137,5 @@ pub mod color;
 pub mod channel_mixer;
 
 pub mod editor;
+
+pub mod masking;

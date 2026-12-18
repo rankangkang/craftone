@@ -341,6 +341,7 @@ M	panel	crates/ui-egui/src/panels/map/locations.rs
 M	panel	crates/ui-egui/src/panels/map/tiles.rs
 M	panel	crates/ui-egui/src/panels/map/tracks.rs
 M	test	crates/ui-egui/src/panels/mask_brush_settings_flow_tests.rs
+M	panel	crates/ui-egui/src/panels/mask_controls.rs
 M	panel	crates/ui-egui/src/panels/mask_effects.rs
 M	test	crates/ui-egui/src/panels/mask_local_consumer_flow_tests.rs
 M	test	crates/ui-egui/src/panels/mask_range_controls_flow_tests.rs

@@ -1,13 +1,12 @@
 //! The workspace mask stack. Choosing a component isolates its editing handles,
 //! while the photo overlay and the adjustments still belong to the whole mask.
 use super::{
-    ControlSpec, DevelopSettings, Icon, LightcraftApp, Mask, MaskShape, PhotoId, Rect, Sense, Stroke, TILES, Tokens, Track, component_menu, create,
-    delete_mask, describe_field, divider, focus, focused, icon_button, intersect_mark, json, kind_label, local_controls, mask_menu, menu_label,
-    one_line, overlay_options, paint, pos2, range_controls, register, spec, text_button, vec2, workspace_component_row_menu,
+    DevelopSettings, Icon, LightcraftApp, Mask, MaskShape, PhotoId, Rect, Sense, Stroke, TILES, Tokens, component_menu, create, describe_field,
+    divider, focus, focused, icon_button, intersect_mark, kind_label, mask_menu, menu_label, one_line, paint, pos2, range_controls, register,
+    text_button, vec2, workspace_component_row_menu,
 };
 use crate::i18n::tr;
 use crate::widgets::{announce_selected, instrument_key, register_response};
-use crate::workspace::editing::apply;
 use crate::workspace::material::{self, Join};
 use lightcraft_develop::MaskOp;
 use lightcraft_workspace_api::tools::Local;
@@ -24,13 +23,6 @@ fn local(app: &mut LightcraftApp, ui: &egui::Ui, action: Local<'_>) {
     }
 }
 use lightcraft_pipeline::geometry::Frame;
-use lightcraft_workspace_api::edit::Adjustment;
-
-fn run(app: &mut LightcraftApp, ui: &egui::Ui, cmd: &str, p: serde_json::Value) {
-    if let Err(e) = app.run(cmd, p) {
-        app.toast_error(ui.ctx(), e);
-    }
-}
 
 fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui, count: usize) {
     let t = Tokens::get(ui.ctx());
@@ -484,59 +476,18 @@ fn actions(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
     describe_field(app, ui, false);
 }
 
-pub(super) fn brush_modes(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    let width = (ui.available_width() / 2.).floor().min(88.);
-    ui.add_space((ui.available_width() - 2. * width).max(0.));
-    ui.spacing_mut().item_spacing.x = 0.;
-    for (i, (id, label)) in [("brushAdd", "Add"), ("brushErase", "Erase")].into_iter().enumerate() {
-        let (r, response) = ui.allocate_exact_size(vec2(width, 25.), Sense::click());
-        let active = app.ui.brush_erase == (i == 1);
-        announce_selected(&response, tr(label), active);
-        register_response(format!("button:{id}"), r, &response);
-        material::segment(ui, &t, &response, tr(label), active, Join::at(i, 2));
-        if response.clicked() {
-            app.ui.brush_erase = i == 1;
-        }
-    }
-}
-
-fn overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, active: Option<&Mask>) {
-    let t = Tokens::get(ui.ctx());
-    let options = |app: &mut LightcraftApp, r: &egui::Response| {
-        egui::Popup::from_toggle_button_response(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_width(290.);
-            ui.spacing_mut().item_spacing.y = 4.;
-            overlay_options(app, ui);
-        });
+fn overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, active: Option<&Mask>) {
+    let Some(model) = super::adapter::overlay(app, id) else { return };
+    let text = super::adapter::words(ui.ctx());
+    let actions = {
+        let mut pins_extra = |ui: &mut egui::Ui| crate::panels::right::tool_overlay_options(app, ui);
+        let shown = lightcraft_workspace_ui::masking::compact(ui, &model, active.is_some(), &text, &mut pins_extra);
+        super::adapter::note_focus(ui.ctx(), shown.focus);
+        shown.actions
     };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.;
-        let on = active.map_or(app.ui.mask_overlay, |m| crate::panels::detail::overlay_shown(app, m));
-        let mut checked = on;
-        let resp = ui.checkbox(&mut checked, tr("Overlay")).on_hover_text(tr("Show overlay (O)"));
-        register_response("icon:maskOverlay", resp.rect, &resp);
-        if resp.changed() {
-            run(app, ui, "view.maskOverlay", json!({"show":checked}));
-        }
-        let [r, g, b] = app.ui.mask_overlay_color;
-        let (rect, resp) = ui.allocate_exact_size(vec2(20., 20.), Sense::click());
-        ui.painter().rect_filled(rect.shrink(3.), 2., egui::Color32::from_rgb(r, g, b));
-        ui.painter().rect_stroke(rect.shrink(2.), 2., Stroke::new(1., t.text_dim), egui::StrokeKind::Inside);
-        crate::widgets::announce(&resp, tr("Overlay color"));
-        options(app, &resp.on_hover_text(tr("Overlay color")));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let settings = instrument_key(ui, "overlaySettings", Icon::Sliders, vec2(28., 23.), false, true, "Overlay");
-            options(app, &settings);
-            if icon_button(ui, "maskOverlayAll", Icon::Stack, vec2(26., 23.), app.ui.mask_overlay_all, true, "Show all overlays").clicked() {
-                run(app, ui, "view.maskOverlayAll", json!({}));
-            }
-            let mut pins = app.ui.mask_pins;
-            if ui.available_width() > 86. && ui.checkbox(&mut pins, tr("Show Pins")).changed() {
-                run(app, ui, "view.maskPins", json!({"show":pins}));
-            }
-        });
-    });
+    if !super::measuring(ui) {
+        super::adapter::apply_overlay(app, ui.ctx(), actions);
+    }
 }
 
 pub(super) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings, side: bool) {
@@ -547,7 +498,7 @@ pub(super) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d
         egui::Panel::bottom("mask-view")
             .exact_size(46.)
             .frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(9, 9)))
-            .show(ui, |ui| overlay(app, ui, active));
+            .show(ui, |ui| overlay(app, ui, id, active));
     }
     if side {
         egui::ScrollArea::vertical().id_salt(("mask-tools", id)).auto_shrink([false, false]).show(ui, |ui| {
@@ -588,43 +539,39 @@ fn browser_contents(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: 
             });
         }
     });
-    selection_controls(app, ui, d);
+    selection_controls(app, ui, id, d);
     if !side {
-        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| overlay(app, ui, active));
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| overlay(app, ui, id, active));
     }
 }
 
-pub(super) fn title(app: &mut LightcraftApp, ui: &mut egui::Ui, m: Option<&Mask>) {
-    let t = Tokens::get(ui.ctx());
-    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.;
-            ui.label(egui::RichText::new(tr("Mask Adjustment")).font(t.semibold(13.)).color(t.text));
-            if let Some(m) = m {
-                let room = (ui.available_width() - 68.).max(4.);
-                let label = mask_title(m);
-                ui.add_sized(vec2(room, 23.), egui::Label::new(egui::RichText::new(&label).font(t.font(12.)).color(t.text_label)).truncate())
-                    .on_hover_text(label);
-                ui.add_space(5.);
-                let invert = icon_button(ui, "maskInvert", Icon::Invert, vec2(27., 26.), m.invert, true, "Invert");
-                register_response("button:maskInvert", invert.rect, &invert);
-                if invert.clicked() {
-                    local(app, ui, Local::Invert(m.id));
-                }
-                if icon_button(ui, "maskDelete", Icon::Trash, vec2(27., 26.), false, true, "Delete mask").clicked() {
-                    delete_mask(app, None);
-                }
-            }
-        });
+pub(super) fn title(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, m: Option<&Mask>) {
+    let Some(model) = super::adapter::adjustments(app, id, m.map(|m| m.id)) else { return };
+    let text = super::adapter::words(ui.ctx());
+    let header = lightcraft_workspace_ui::masking::workbench_header(ui, &model.header, &text);
+    super::show_adjustments(app, ui, lightcraft_workspace_ui::masking::Emitted { actions: header.actions, focus: Vec::new() });
+    if !header.empty {
+        return;
+    }
+    let Some(empty) = super::adapter::adjustments(app, id, None) else { return };
+    ui.add_enabled_ui(false, |ui| {
+        let text = super::adapter::words(ui.ctx());
+        let ctx = ui.ctx().clone();
+        let options = crate::widgets::text_field::options(&ctx);
+        let workspace = app.ui.presentation().workspace_controls;
+        let mut nudge = |ui: &mut egui::Ui, control: &str, enabled: bool, input: &mut lightcraft_workspace_api::edit::Input| {
+            crate::widgets::take_workspace_nudge(ui, control, enabled, input);
+        };
+        let empty_mask = Mask::default();
+        let shown = {
+            let mut light = |ui: &mut egui::Ui| crate::panels::edit::mask_light(app, ui, &empty_mask);
+            lightcraft_workspace_ui::masking::workbench_sections(ui, &empty, &text, options, workspace, &mut nudge, &mut light)
+        };
+        super::show_adjustments(app, ui, shown);
     });
-    divider(ui);
-    if m.is_none() {
-        let empty = Mask::default();
-        ui.add_enabled_ui(false, |ui| adjustments(app, ui, &empty));
-    }
 }
 
-fn selection_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+fn selection_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &DevelopSettings) {
     let active = d.masks.iter().find(|m| Some(m.id) == app.session.active_mask);
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(9, 8)).show(ui, |ui| {
         if let Some(m) = active {
@@ -633,7 +580,7 @@ fn selection_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
             component_bar(app, ui, m);
             for (i, c) in m.components.iter().enumerate() {
                 if focused(app).map_or(m.components.len() == 1, |index| index == i) {
-                    ui.push_id(("range", m.id, i), |ui| range_controls(app, ui, i, &c.shape));
+                    ui.push_id(("range", m.id, i), |ui| range_controls(app, ui, id, m.id, i, &c.shape));
                 }
             }
         }
@@ -641,36 +588,16 @@ fn selection_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
     if let Some(m) = active {
         if app.ui.tool == "brush" {
             divider(ui);
-            super::brush_settings(app, ui);
+            super::brush_settings(app, ui, id);
         }
         let index = focused(app).or_else(|| (m.components.len() == 1).then_some(0));
         if let Some(i) = index
-            && let Some(MaskShape::Radial { feather, .. }) = m.components.get(i).map(|c| &c.shape)
+            && matches!(m.components.get(i).map(|c| &c.shape), Some(MaskShape::Radial { .. }))
+            && let Some(model) = super::adapter::adjustments(app, id, Some(m.id))
         {
-            let spec = ControlSpec { default: 50., ..spec("mask.feather", "Feather", 0., 100., 1., 0, Track::Plain) };
-            let out = crate::widgets::slider_salted(ui, &spec, *feather, true, None, egui::Id::unique((m.id, i)));
-            apply(app, &spec, out, Adjustment::Feather(m.id, i));
+            let text = super::adapter::words(ui.ctx());
+            let shown = lightcraft_workspace_ui::masking::radial_feather(ui, &model, i, &text);
+            super::show_adjustments(app, ui, shown);
         }
     }
-}
-
-pub(super) fn adjustments(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
-    for &(title, keys) in tools::MASK_SECTIONS {
-        let key = format!("mask-{title}");
-        let id = ui.make_persistent_id(&key);
-        let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
-        divider(ui);
-        if crate::widgets::section_header(ui, &key, title, open, None).0.clicked() {
-            open = !open;
-            ui.data_mut(|d| d.insert_temp(id, open));
-        }
-        if open {
-            local_controls(app, ui, m, |k| keys.contains(&k));
-            if title == "Light" {
-                crate::panels::edit::mask_light(app, ui, m);
-            }
-            ui.add_space(4.);
-        }
-    }
-    divider(ui);
 }

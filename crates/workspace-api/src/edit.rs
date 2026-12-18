@@ -124,7 +124,7 @@ pub struct LocalPreview {
 }
 
 /// Presentation hints for the original coloured tracks, independent of develop types.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ramp {
     Plain,
     Temp,

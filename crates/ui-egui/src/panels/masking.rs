@@ -1,10 +1,10 @@
 //! The Masking panel: create masks, list them, edit components and local adjustments.
 
-use crate::workspace::editing::apply;
 use egui::{Rect, Sense, Stroke, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{ControlSpec, LocalAdjustments, MaskShape, Section, Track};
-use lightcraft_workspace_api::edit::Adjustment;
+use lightcraft_workspace_api::masking::{AdjustmentAction, RangeUi};
+use lightcraft_workspace_ui::masking as view;
 use serde_json::json;
 
 use super::right::header;
@@ -131,6 +131,7 @@ fn tile_layout(width: f32, label: impl Fn(f32) -> f32) -> (usize, f32, f32) {
 
 mod highlights;
 pub(crate) use highlights::{reviewing_highlights, sampled};
+mod adapter;
 mod people;
 mod workbench;
 
@@ -438,7 +439,7 @@ pub(super) fn show_in_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Phot
         }
         if !d.masks.is_empty() {
             ui.add_space(6.0);
-            overlay_options(app, ui);
+            overlay_options(app, ui, id);
         }
     });
     let Some(mid) = app.session.active_mask else { return };
@@ -506,7 +507,7 @@ pub(super) fn show_in_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Phot
             if ui.rect_contains_pointer(row.response.rect) {
                 app.ui.mask_hover = app.session.active().map(|photo| (photo, m.id));
             }
-            range_controls(app, ui, i, &c.shape);
+            range_controls(app, ui, id, m.id, i, &c.shape);
         }
         ui.add_space(6.0);
         // wraps: the five actions are wider than a narrow panel
@@ -528,43 +529,20 @@ pub(super) fn show_in_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Phot
     });
     if app.ui.tool == "brush" {
         divider(ui);
-        brush_settings(app, ui);
+        brush_settings(app, ui, id);
     }
     divider(ui);
     super::mask_effects::effect_row(app, ui, &m);
-    // (Lens Blur has its own block below)
-    for s in LOCAL.iter().filter(|s| s.id != "lens_blur") {
-        let v = local_get(&m.adjust, s.id);
-        mask_local_scalar(app, ui, (id, m.id), s, v);
+    if let Some(model) = adapter::adjustments(app, id, Some(m.id)) {
+        let text = adapter::words(ui.ctx());
+        let open = !app.ui.section_folded("maskLensBlur");
+        let mut light = |ui: &mut egui::Ui| super::edit::mask_light(app, ui, &m);
+        let shown = view::classic_adjustments(ui, &model, open, false, &text, &mut light);
+        adapter::note_focus(ui.ctx(), shown.focus);
+        if !measuring(ui) {
+            adapter::apply_adjustments(app, ui.ctx(), shown.actions);
+        }
     }
-    let amt = ControlSpec {
-        id: "amount",
-        label: "Amount",
-        section: Section::Light,
-        min: 0.0,
-        max: 200.0,
-        default: 100.0,
-        step: 1.0,
-        decimals: 0,
-        track: Track::Plain,
-    };
-    mask_local_scalar(app, ui, (id, m.id), &amt, m.adjust.amount);
-    let refine = ControlSpec {
-        id: "refine",
-        label: "Refine Edges",
-        section: Section::Light,
-        min: 0.0,
-        max: 100.0,
-        default: 0.0,
-        step: 1.0,
-        decimals: 0,
-        track: Track::Plain,
-    };
-    mask_local_scalar(app, ui, (id, m.id), &refine, m.refine);
-    divider(ui);
-    lens_blur_block(app, ui, &m);
-    super::edit::mask_light(app, ui, &m);
-    ui.add_space(30.0);
 }
 
 pub(super) fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, secondary: bool) {
@@ -573,407 +551,34 @@ pub(super) fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, sec
         workbench::browser(app, ui, id, &d, false);
         divider(ui);
     }
-    workbench::title(app, ui, d.masks.iter().find(|m| Some(m.id) == app.session.active_mask));
+    workbench::title(app, ui, id, d.masks.iter().find(|m| Some(m.id) == app.session.active_mask));
     let Some(mid) = app.session.active_mask else { return };
     let Some(m) = d.masks.iter().find(|m| m.id == mid).cloned() else { return };
     divider(ui);
     super::mask_effects::effect_row(app, ui, &m);
-    let amt = ControlSpec {
-        id: "amount",
-        label: "Amount",
-        section: Section::Light,
-        min: 0.0,
-        max: 200.0,
-        default: 100.0,
-        step: 1.0,
-        decimals: 0,
-        track: Track::Plain,
+    let Some(model) = adapter::adjustments(app, id, Some(m.id)) else { return };
+    let text = adapter::words(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let options = crate::widgets::text_field::options(&ctx);
+    let workspace = app.ui.presentation().workspace_controls;
+    let mut nudge = |ui: &mut egui::Ui, control: &str, enabled: bool, input: &mut lightcraft_workspace_api::edit::Input| {
+        crate::widgets::take_workspace_nudge(ui, control, enabled, input);
     };
-    let out = slider(ui, &amt, m.adjust.amount, true, None);
-    apply(app, &amt, out, Adjustment::Mask(m.id, "amount"));
-    workbench::adjustments(app, ui, &m);
-    let refine = ControlSpec {
-        id: "refine",
-        label: "Refine Edges",
-        section: Section::Light,
-        min: 0.0,
-        max: 100.0,
-        default: 0.0,
-        step: 1.0,
-        decimals: 0,
-        track: Track::Plain,
+    let amount = view::workbench_amount(ui, &model, &text, options, &mut nudge);
+    show_adjustments(app, ui, amount);
+    let sections = {
+        let mut light = |ui: &mut egui::Ui| super::edit::mask_light(app, ui, &m);
+        view::workbench_sections(ui, &model, &text, options, workspace, &mut nudge, &mut light)
     };
-    mask_local_scalar(app, ui, (id, m.id), &refine, m.refine);
+    show_adjustments(app, ui, sections);
+    let refine = view::workbench_refine(ui, &model, &text);
+    show_adjustments(app, ui, refine);
     divider(ui);
-    lens_blur_block(app, ui, &m);
+    let open = !app.ui.section_folded("maskLensBlur");
+    let lens = view::lens_blur_block(ui, &model, open, workspace, &text);
+    show_adjustments(app, ui, lens);
     ui.add_space(30.0);
 }
-fn local_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, include: impl Fn(&str) -> bool) {
-    // (Lens Blur has its own block below)
-    for s in LOCAL.iter().filter(|s| s.id != "lens_blur" && include(s.id)) {
-        let v = local_get(&m.adjust, s.id);
-        let out = slider(ui, s, v, true, None);
-        apply(app, s, out, Adjustment::Mask(m.id, s.id));
-    }
-}
-
-/// LightCraft's shortcut gate lets a focused develop slider keep only its arrow keys; the framework may put
-/// the focus on an arena root rather than the slider's own id, so adopt the root the focus is on.
-fn note_focused_slider(ctx: &egui::Context, slider: egui::Id) {
-    if let Some(focused) = craft::ui::runtime::focus::focused_rec(ctx)
-        && focused.stop.id == slider
-        && !focused.stop.text
-    {
-        crate::widgets::note_slider_focus(ctx, focused.stop.root);
-    }
-}
-
-/// The inset of [`mask_local_scalar`]'s row: its measured width and its frame both come from these.
-const MASK_ROW_LEFT: i8 = 24;
-const MASK_ROW_RIGHT: i8 = 22;
-
-/// The part of [`mask_local_scalar`]'s field that sets its size (label, range, step, track, value text), built once
-/// for the real row and for its measurement, so the two cannot differ in height.
-fn mask_local_field(spec: &ControlSpec, current: f64, id: egui::Id) -> craft::ui::form::SliderField<'_> {
-    use craft::behavior::{NumberCodec, Reader};
-    use craft::ui::contract::{Bind, Props as _};
-    use craft::ui::form::SliderField;
-
-    let number_spec = *spec;
-    let mut field = SliderField::new(crate::i18n::tr(spec.label).to_owned(), Bind::given(current).reset(spec.default), spec.min..=spec.max)
-        .id(id)
-        .step(spec.step)
-        .fill(false)
-        .number_codec(
-            NumberCodec::new(Reader::new(), usize::from(spec.decimals)).parse_with(move |text| crate::widgets::typed_value(&number_spec, text)),
-        );
-    if let Some(face) = mask_local_track::face(spec.track) {
-        field = field.track_face(face);
-    }
-    field
-}
-
-/// The height of [`mask_local_scalar`]'s row at `ui`'s width: the same framework field, measured inside the row's
-/// inset, without allocating or registering anything. Kept per row while its label and width stay the same, so a
-/// sizing pass lays out each label once. With no usable width (zero, infinite) the theme's row height stands in.
-fn mask_local_row_height(ui: &egui::Ui, spec: &ControlSpec, current: f64) -> f32 {
-    use craft::behavior::Proposal;
-    use craft::ui::contract::Show as _;
-
-    let inset = f32::from(MASK_ROW_LEFT) + f32::from(MASK_ROW_RIGHT);
-    let width = ui.available_width() - inset;
-    let fallback = Tokens::get(ui.ctx()).slider_row_h;
-    if !width.is_finite() || width < 1.0 {
-        return fallback;
-    }
-    let label = crate::i18n::tr(spec.label);
-    let key = ui.scope_id().with(("mask-local-height", spec.id));
-    if let Some((cached_label, cached_width, height)) = ui.data(|data| data.get_temp::<(String, u32, f32)>(key))
-        && cached_label == label
-        && cached_width == width.to_bits()
-    {
-        return height;
-    }
-    let mut field = mask_local_field(spec, current, ui.scope_id().with(("mask-local-measure", spec.id)));
-    let height = field.measure_in(ui, Proposal::Width(width)).y;
-    let height = if height.is_finite() && height > 0.0 { height } else { fallback };
-    ui.data_mut(|data| data.insert_temp(key, (label.to_owned(), width.to_bits(), height)));
-    height
-}
-
-/// Only the selected mask's seventeen local adjustments, Amount and Refine use this binding.
-/// Scalar keys belong to the SDK's real composite row; no app key handler or hover proxy routes them.
-fn mask_local_scalar(app: &mut LightcraftApp, ui: &mut egui::Ui, target: (PhotoId, u32), spec: &ControlSpec, current: f64) {
-    use craft::behavior::EditEvent;
-    use craft::ui::contract::{Props as _, Show as _};
-    use craft::ui::runtime::env::{WheelScope, with_env};
-    use craft::ui::runtime::keys::{ScalarKeyPolicy, ScalarKeyTrigger};
-
-    #[derive(Clone, Copy)]
-    struct Visit {
-        owner: (u64, PhotoId, u32),
-        revision: u64,
-        epoch: u64,
-        pass: u64,
-        enabled: bool,
-        editing: bool,
-    }
-    fn set(app: &mut LightcraftApp, spec: &ControlSpec, value: f64) -> Result<serde_json::Value, String> {
-        if spec.id == "refine" { app.run("mask.refine", json!({"value":value})) } else { app.run("mask.adjust", json!({"values":{spec.id:value}})) }
-    }
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    // A structural action earlier in this parent may have retired its cloned mask. Never bind it to a replacement.
-    if !real || app.session.active() != Some(target.0) || app.session.active_mask != Some(target.1) {
-        // the room the real row takes: a measuring pass that saw the panel shorter held its scroll above the end (#5391)
-        let height = mask_local_row_height(ui, spec, current);
-        ui.allocate_space(vec2(ui.available_width(), height));
-        return;
-    }
-    let owner = (app.session.library_generation(), target.0, target.1);
-    let pass = ui.ctx().cumulative_pass_nr();
-    let enabled = ui.is_enabled();
-    let key = ui.scope_id().with(("mask-local-visit", spec.id));
-    let revision = app.session.catalog.revision;
-    let marker = format!("mask-local:{}", spec.id);
-    let mut visit = ui.data(|data| data.get_temp::<Visit>(key)).unwrap_or(Visit { owner, revision, epoch: 0, pass, enabled, editing: false });
-    let foreign = visit.owner != owner || visit.revision != revision;
-    let retired = visit.pass != pass && visit.pass.checked_add(1) != Some(pass);
-    if foreign || retired || visit.enabled != enabled {
-        if visit.editing && app.ui.dragging_control.as_deref() == Some(marker.as_str()) {
-            // Do not restore an old snapshot across another mask/photo/revision. End that owned interaction;
-            // a same-document disable can cancel safely. A missing pass also retires pending SDK proposals.
-            let command = if foreign { "develop.endInteraction" } else { "develop.cancelInteraction" };
-            let _ = app.run(command, json!({}));
-            app.ui.dragging_control = None;
-        }
-        visit = Visit { owner, revision: app.session.catalog.revision, epoch: visit.epoch.wrapping_add(1), pass, enabled, editing: false };
-    }
-    let id = ui.scope_id().with(("mask-local", owner, spec.id, visit.epoch));
-    let nudge = crate::widgets::nudge_unit(spec);
-    let policy = ScalarKeyPolicy::new(nudge).model_step(spec.step).shift_factor(5.0).trigger(ScalarKeyTrigger::HoveredOrFocused);
-    let control = mask_local_field(spec, current, id)
-        .wheel_step(nudge)
-        .key_policy(policy)
-        .pointer_model_step(spec.step)
-        .pointer_modifiers(craft::ui::value_drag::DragModifiers::new(Some(craft::ui::value_drag::DragModifier::Shift), None))
-        .enabled(enabled);
-    // (inset like the other rows of the panel, so the label and the value box lie inside it)
-    let (out, record) = craft::ui::runtime::inspect::record(ui, id.with("record"), |ui| {
-        egui::Frame::NONE
-            .inner_margin(egui::Margin { left: MASK_ROW_LEFT, right: MASK_ROW_RIGHT, top: 0, bottom: 0 })
-            .show(ui, |ui| with_env(ui, |env| env.wheel = Some(WheelScope::Directional), |ui| control.show(ui)))
-            .inner
-    });
-    // Name the row's real parts from what the framework recorded: the owners of the track, the value and the caption,
-    // also for an arena child with no egui response of its own and for a row scrolled out of the panel (which then
-    // keeps its place, with the response of the whole row as its hit).
-    if let Some(record) = record {
-        let focused = craft::ui::runtime::focus::focused_rec(ui.ctx());
-        for (index, element) in record.elements.iter().enumerate() {
-            let Some(facts) = &element.facts else { continue };
-            if element.component == "MenuItem" {
-                continue;
-            }
-            let prefixes: &[&str] = match facts.role.as_str() {
-                "Slider" => &["slider"],
-                "SpinButton" => &["sliderValue", "sliderField"],
-                _ => continue,
-            };
-            let rect = record.stop_rect(index).unwrap_or(element.rect);
-            let response = ui.ctx().read_response(element.id).unwrap_or_else(|| {
-                let mut response = out.response.clone();
-                response.id = element.id;
-                response.rect = rect;
-                response.interact_rect = rect.intersect(ui.clip_rect());
-                response
-            });
-            if prefixes[0] == "slider"
-                && let Some(focus) = focused.as_ref().filter(|focus| focus.stop.id == element.id && !focus.stop.text)
-            {
-                crate::widgets::note_slider_focus(ui.ctx(), focus.stop.root);
-            }
-            for prefix in prefixes {
-                crate::widgets::register_response(format!("{prefix}:{}", spec.id), rect, &response);
-                crate::widgets::register_response(format!("{prefix}:maskLocal:{}", spec.id), rect, &response);
-            }
-        }
-    }
-    crate::widgets::register_geometry(ui.ctx(), format!("sliderRow:maskLocal:{}", spec.id), out.response.rect);
-    // The composite's typing proposal is local until Commit. Pointer scrubs and wheel runs remain live.
-    let live = ui.input(|input| input.pointer.primary_down() || input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. })));
-    if enabled {
-        let mut pending: Option<f64> = None;
-        for event in &out.events {
-            match event {
-                EditEvent::Begin { .. } if live => {
-                    if app.run("develop.beginInteraction", json!({"label":spec.label})).is_ok() {
-                        app.ui.dragging_control = Some(marker.clone());
-                        visit.editing = true;
-                    }
-                }
-                EditEvent::Update { value, .. } if visit.editing && value.is_finite() => {
-                    let _ = set(app, spec, *value);
-                }
-                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } if after.is_finite() && !visit.editing => {
-                    // Typed commits and a step of the editor can arrive together (the pending text, then its
-                    // nudge): they are one edit of this row, so only the last value is set, as one Undo step.
-                    pending = Some(*after);
-                }
-                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } if after.is_finite() => {
-                    let actual = app.session.develop_of(target.0).and_then(|settings| {
-                        settings
-                            .masks
-                            .iter()
-                            .find(|mask| mask.id == target.1)
-                            .map(|mask| if spec.id == "refine" { mask.refine } else { local_get(&mask.adjust, spec.id) })
-                    });
-                    if actual.is_some_and(|value| (value - *after).abs() > 1e-12) {
-                        let _ = set(app, spec, *after);
-                    }
-                    let _ = app.run("develop.endInteraction", json!({}));
-                    app.ui.dragging_control = None;
-                    visit.editing = false;
-                }
-                EditEvent::Cancel { .. } if visit.editing => {
-                    let _ = app.run("develop.cancelInteraction", json!({}));
-                    app.ui.dragging_control = None;
-                    visit.editing = false;
-                }
-                _ => {}
-            }
-        }
-        if let Some(after) = pending {
-            let actual = app.session.develop_of(target.0).and_then(|settings| {
-                settings
-                    .masks
-                    .iter()
-                    .find(|mask| mask.id == target.1)
-                    .map(|mask| if spec.id == "refine" { mask.refine } else { local_get(&mask.adjust, spec.id) })
-            });
-            if actual.is_some_and(|value| (value - after).abs() > 1e-12) {
-                let _ = set(app, spec, after);
-            }
-        }
-    }
-    visit.revision = app.session.catalog.revision;
-    visit.pass = pass;
-    ui.data_mut(|data| data.insert_temp(key, visit));
-}
-
-/// A display-only SDK track face, using the app's existing WB/gradient palette and SDK contrast cues.
-mod mask_local_track {
-    use craft::behavior::{Input, Metrics, Sense};
-    use craft::theme::Contrast;
-    use craft::ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role, Styled as _};
-    use craft::ui::primitives::PaintShape;
-    use craft::ui::style::{ComponentStyle, DataColor, StyleCx, TrackLook};
-    use egui::{Color32, CornerRadius, Rect, Response, Vec2, pos2};
-    use lightcraft_develop::Track;
-    pub(super) fn face(track: Track) -> Option<craft::ui::value_drag::TrackFace<'static>> {
-        let stops = match track {
-            Track::Temp => vec!["#193961", "#47566a", "#60666d", "#70705b", "#737339", "#75742a"],
-            Track::Tint => vec!["#246123", "#2c552c", "#394739", "#4a3d4c", "#6b336b", "#872c87"],
-            Track::Rainbow => vec!["#aa0000", "#aaaa00", "#009900", "#00aaaa", "#0044cc", "#aa0077", "#aa0000"],
-            Track::Gradient { from, to } => vec![from, to],
-            _ => return None,
-        };
-        Some(craft::ui::value_drag::TrackFace::new(Face { common: Common::new(), stops: stops.into_iter().map(crate::widgets::hex).collect() }))
-    }
-    #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-    pub(super) struct FaceStyle {
-        #[style(metrics)]
-        metrics: Metrics,
-        track: TrackLook,
-        high_contrast: bool,
-    }
-    #[derive(Clone, Component)]
-    #[component(unregistered)]
-    struct Face {
-        #[common]
-        common: Common,
-        stops: Vec<Color32>,
-    }
-    impl Component for Face {
-        const ROLE: Role = Role::None;
-        const INPUT: Input = Input::Display;
-        const PARTS: bool = false;
-        const STOPS: bool = false;
-        const OVERLAYS: bool = false;
-        const SHOWS_LABEL: bool = false;
-        type Style = FaceStyle;
-        type Output = Response;
-        fn style(cx: &StyleCx<'_>, _: FaceStyleKey) -> FaceStyle {
-            FaceStyle { metrics: Metrics::new(), track: cx.track(), high_contrast: cx.contrast() == Contrast::High }
-        }
-        fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-            Vec2::splat(cx.style.track.thickness)
-        }
-        fn sense(&self) -> Sense {
-            Sense::empty()
-        }
-        fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-            let track = &cx.style.track;
-            let rect = track.groove(cx.rect);
-            let draw = ui.draw();
-            if cx.style.high_contrast || cx.state().is_disabled() {
-                draw.fill(&PaintShape::Rect(rect, CornerRadius::same((track.thickness / 2.0).round() as u8)), cx.resolve(&track.unfilled));
-                return;
-            }
-            let segments = self.stops.len().saturating_sub(1);
-            if segments == 0 {
-                return;
-            }
-            for i in 0..48 {
-                let a = i as f32 / 48.0;
-                let b = (i + 1) as f32 / 48.0;
-                let position = if cx.flow.is_rtl() { 1.0 - a } else { a };
-                let along = position * segments as f32;
-                let index = (along.floor() as usize).min(segments.saturating_sub(1));
-                if let (Some(from), Some(to)) = (self.stops.get(index), self.stops.get(index + 1)) {
-                    let color = crate::widgets::lerp(*from, *to, along - index as f32);
-                    let strip =
-                        Rect::from_min_max(pos2(rect.left() + rect.width() * a, rect.top()), pos2(rect.left() + rect.width() * b, rect.bottom()));
-                    draw.data_fill(&PaintShape::Rect(strip, CornerRadius::ZERO), DataColor::new(color));
-                }
-            }
-        }
-        fn finish(self, cx: Cx<'_, Self>) -> Response {
-            cx.response.clone()
-        }
-    }
-}
-
-/// The mask's Lens Blur block (`section:maskLensBlur`): a header that folds it and whose eye
-/// switches it off (the values kept), which side of the mask it blurs (`button:maskLensBlurSide-*`),
-/// then its Amount, Boost and Transition (`lens_blur*` local adjustments, `mask.adjust`).
-fn lens_blur_block(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_develop::Mask) {
-    let a = &m.adjust;
-    let open = !app.ui.section_folded("maskLensBlur");
-    let (resp, toggled) = crate::widgets::section_header(ui, "maskLensBlur", "Lens Blur", open, Some(!a.lens_blur_off));
-    if let Some(on) = toggled {
-        // switched on with nothing to blur: a visible amount, as the Edit section's Apply does
-        let mut v = json!({"lens_blur_off": !on});
-        if on && a.lens_blur <= 0.0 {
-            v["lens_blur"] = json!(50.0);
-        }
-        let _ = app.run("mask.adjust", json!({"values": v}));
-    } else if resp.clicked() {
-        app.ui.toggle_folded("maskLensBlur");
-    }
-    if !open {
-        return;
-    }
-    ui.add_enabled_ui(!a.lens_blur_off, |ui| {
-        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 6 }).show(ui, |ui| {
-            let t = Tokens::get(ui.ctx());
-            ui.label(egui::RichText::new(crate::i18n::tr("Blur")).color(t.text_dim).size(11.5));
-            let items = [("Selection", "inside"), ("Outside", "outside")];
-            let side = if a.lens_blur_outside { 1 } else { 0 };
-            if let Some(i) = crate::widgets::segmented(ui, "maskLensBlurSide", &items, Some(side), 2)
-                && i != side
-            {
-                let mut v = json!({"lens_blur_outside": i == 1});
-                if a.lens_blur <= 0.0 {
-                    v["lens_blur"] = json!(50.0);
-                }
-                let _ = app.run("mask.adjust", json!({"values": v}));
-            }
-        });
-        for s in LENS_BLUR {
-            let v = local_get(a, s.id);
-            // a draft or gesture belongs to the photo and mask it began on
-            let out = crate::widgets::slider_salted(ui, s, v, true, None, egui::Id::unique((app.session.active(), m.id)));
-            apply(app, s, out, Adjustment::Mask(m.id, s.id));
-        }
-    });
-}
-
-/// The sliders of a mask's Lens Blur block (key = `LocalAdjustments` field name).
-const LENS_BLUR: &[ControlSpec] = &[
-    spec("lens_blur", "Amount", 0.0, 100.0, 1.0, 0, Track::Plain),
-    spec("lens_blur_boost", "Boost", 0.0, 100.0, 1.0, 0, Track::Plain),
-    spec("lens_blur_transition", "Transition", 0.0, 100.0, 1.0, 0, Track::Plain),
-];
 
 /// Translate fixed action labels, but never mutate or translate user-entered mask names.
 fn menu_label(source: &str) -> &str {
@@ -1021,159 +626,25 @@ pub const OVERLAY_COLORS: [[u8; 3]; 5] = [[230, 30, 40], [40, 200, 70], [40, 110
 /// The names of [`OVERLAY_COLORS`], in the same order (View ▸ Mask Overlay lists them).
 pub const OVERLAY_COLOR_NAMES: [&str; 5] = ["Red", "Green", "Blue", "Yellow", "White"];
 
-/// How the selected mask is shown: overlay mode, colour, opacity, pins.
-fn overlay_options(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    use craft::ui::choice::{Checkbox, Swatch};
-    use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
-    use craft::ui::pickers::Select;
-    use craft::ui::text::NumberField;
-    use craft::ui::value_drag::Slider;
-    use lightcraft_pipeline::MaskView;
+fn show_adjustments(app: &mut LightcraftApp, ui: &egui::Ui, shown: view::Emitted<AdjustmentAction>) {
+    adapter::note_focus(ui.ctx(), shown.focus);
+    if !measuring(ui) {
+        adapter::apply_adjustments(app, ui.ctx(), shown.actions);
+    }
+}
 
-    let t = Tokens::get(ui.ctx());
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    let view = MaskView::parse(&app.ui.mask_overlay_mode).unwrap_or_default();
-    ui.horizontal(|ui| {
-        ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr("Overlay")).color(t.text_dim)).selectable(false));
-        // Reserve the original dropdown's size and automatic response ID. The SDK owns
-        // its list, real focus, proposals and cancellation; only a pick runs the command.
-        let g = one_line(ui.painter(), menu_label(view.label()), t.font(12.5), t.text_label, f32::INFINITY);
-        let (id, rect) = ui.allocate_space(vec2(g.size().x + 44.0, g.size().y.max(20.0)));
-        let entries: Vec<_> = MaskView::ALL.into_iter().map(|v| Entry::new(v.name().to_owned(), menu_label(v.label()))).collect();
-        let out = Select::new(crate::i18n::tr("Overlay"), Bind::given(view.name().to_owned()), &entries).id(id).enabled(real).show_at(ui, rect);
-        if real {
-            crate::widgets::register_response("dropdown:maskOverlayMode", out.response.rect, &out.response);
-            if ui.is_enabled()
-                && let Some(mode) = out.events.committed()
-            {
-                let _ = app.run("view.maskOverlayMode", json!({"mode": mode}));
-            }
-        }
-    });
-    let colored = matches!(view, MaskView::Color | MaskView::ColorOnBw);
-    if colored {
-        ui.horizontal(|ui| {
-            for c in OVERLAY_COLORS {
-                let name = format!("maskOverlayColor:{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-                let label = format!("{} #{:02x}{:02x}{:02x}", crate::i18n::tr("Overlay color"), c[0], c[1], c[2]);
-                let clicked = {
-                    let (id, rect) = ui.allocate_space(vec2(18.0, 18.0));
-                    // Palette bytes are encoded sRGB, not linear-light colour values.
-                    let color = craft::theme::Srgba::rgb(c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0);
-                    let out = Swatch::new(label, color).id(id).selected(app.ui.mask_overlay_color == c).enabled(real).show_at(ui, rect);
-                    if real {
-                        crate::widgets::register_response(name, out.response.rect, &out.response);
-                    }
-                    out.clicked
-                };
-                if real && ui.is_enabled() && clicked {
-                    let _ = app.run("view.maskOverlayColor", json!({"color": c}));
-                }
-            }
-        });
-    }
-    let spec = ControlSpec {
-        id: "ui.maskOverlayOpacity",
-        label: "Opacity",
-        section: Section::Light,
-        min: 0.0,
-        max: 100.0,
-        default: 50.0,
-        step: 1.0,
-        decimals: 0,
-        track: Track::Plain,
+/// How the selected mask is shown: overlay mode, colour, opacity and pins.
+fn overlay_options(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    let Some(model) = adapter::overlay(app, id) else { return };
+    let text = adapter::words(ui.ctx());
+    let actions = {
+        let mut pins_extra = |ui: &mut egui::Ui| super::right::tool_overlay_options(app, ui);
+        let shown = view::classic(ui, &model, &text, &mut pins_extra);
+        adapter::note_focus(ui.ctx(), shown.focus);
+        shown.actions
     };
-    let enabled = colored && app.ui.mask_overlay;
-    // Keep the original row geometry and each interactive response ID. Separate SDK
-    // slider/number controls retain the existing track and exact-entry locators.
-    let w = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(vec2(w, t.slider_row_h), Sense::hover());
-    let pins_id = ui.next_auto_id();
-    let label_rect = Rect::from_min_size(pos2(row.left() + 24.0, row.top() + 4.0), vec2(w - 46.0, 18.0));
-    let track_rect = Rect::from_min_max(pos2(row.left() + 24.0, row.top() + 22.0), pos2(row.right() - 22.0, row.top() + 40.0));
-    let value_rect = Rect::from_min_max(pos2(label_rect.right() - 64.0, label_rect.top()), label_rect.max);
-    // the reset hit area is the caption: the value field over the end of the row keeps its own presses
-    let label_hit = Rect::from_min_max(label_rect.min, pos2(value_rect.left(), label_rect.bottom()));
-    let id = ui.scope_id().with(spec.id);
-    let mut value = app.ui.mask_overlay_opacity as f64;
-    let label = Hit::new("maskOverlayOpacityLabel", crate::i18n::tr_format!("Reset {name}", name = crate::i18n::tr("Opacity")))
-        .id(id.with("label"))
-        .enabled(real && enabled)
-        .show_at(ui, label_hit);
-    let label = if enabled && real {
-        label.on_hover_text(crate::i18n::tr_format!("{name} — double-click to reset it", name = crate::i18n::tr("Opacity")))
-    } else {
-        label
-    };
-    ui.painter().text(
-        label_rect.left_center(),
-        egui::Align2::LEFT_CENTER,
-        crate::i18n::tr("Opacity"),
-        t.font(12.5),
-        if enabled { t.text_label } else { t.text_disabled },
-    );
-    let out = Slider::new(Bind::bound(&mut value).reset(spec.default), spec.min..=spec.max)
-        .id(id)
-        .label(crate::i18n::tr("Opacity"))
-        .step(spec.step)
-        .enabled(real && enabled)
-        .show_at(ui, track_rect);
-    note_focused_slider(ui.ctx(), out.response.id);
-    let field = NumberField::new(
-        crate::i18n::tr_format!("{name} value", name = crate::i18n::tr("Opacity")),
-        Bind::given(Some(value)).reset(Some(spec.default)),
-    )
-    .id(id.with("value"))
-    .range(spec.min..=spec.max)
-    .step(spec.step)
-    // A display suffix alone does not teach NumberField to parse percent text.
-    // Percent has factor 1 here: both bare 63 and 63% keep the host's 0..100 units.
-    .unit_kind(craft::ui::runtime::env::UnitKind::Percent)
-    .unit("%")
-    .snap_typed(true)
-    .fixed_decimals(0)
-    .commit_decimals(0)
-    .enabled(real && enabled)
-    .show_at(ui, value_rect);
-    if real {
-        crate::widgets::register_response("sliderLabel:ui.maskOverlayOpacity", label.rect, &label);
-        crate::widgets::register_response("slider:ui.maskOverlayOpacity", out.response.rect, &out.response);
-        crate::widgets::register_response("sliderValue:ui.maskOverlayOpacity", field.response.rect, &field.response);
-        crate::widgets::register_response("sliderField:ui.maskOverlayOpacity", field.response.rect, &field.response);
-        if enabled && ui.is_enabled() {
-            if label.double_clicked() {
-                value = spec.default;
-            } else if let Some(Some(next)) = field.events.committed() {
-                // The original exact-entry field applies only on Return/blur, unlike
-                // the live track. A proposal is not a committed per-view edit.
-                value = *next;
-            }
-            // Opacity has always been a per-view value, not a develop command or
-            // history entry. Local binding isolates speculative slider passes.
-            if value.is_finite() {
-                app.ui.mask_overlay_opacity = value as f32;
-            }
-        }
-    }
-    let mut pins = app.ui.mask_pins;
-    let changed = {
-        let out = Checkbox::new(Bind::given(pins)).id(pins_id).label(crate::i18n::tr("Show Pins")).enabled(real).show(ui);
-        if real {
-            crate::widgets::register_response("check:maskPins", out.response.rect, &out.response);
-        }
-        if let Some(next) = out.events.committed() {
-            pins = *next;
-            true
-        } else {
-            false
-        }
-    };
-    if real && ui.is_enabled() && changed {
-        let _ = app.run("view.maskPins", json!({"show": pins}));
-    }
-    if app.ui.mask_pins {
-        // The existing shared tool overlay preference remains owned by the crop/tool lane.
-        super::right::tool_overlay_options(app, ui);
+    if !measuring(ui) {
+        adapter::apply_overlay(app, ui.ctx(), actions);
     }
 }
 
@@ -1181,367 +652,33 @@ fn overlay_options(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 #[path = "mask_overlay_options_flow_tests.rs"]
 mod mask_overlay_options_flow_tests;
 
-/// Controls for a range component: the selected range (two handles over a dark → light bar),
-/// Smoothness, and Show Luminance Map; colour ranges get Refine.
-fn object_bounds_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, bounds: Option<[f64; 4]>) {
-    let key = ui.make_persistent_id(("box-input", app.session.active(), app.session.active_mask, comp, bounds.map(|b| b.map(f64::to_bits))));
-    ui.collapsing(crate::i18n::tr("Object rectangle"), |ui| {
-        let mut r = ui.data(|d| d.get_temp::<[f64; 4]>(key)).or(bounds).unwrap_or([0.25, 0.25, 0.75, 0.75]);
-        for (v, label) in r.iter_mut().zip(["Left", "Top", "Right", "Bottom"]) {
-            ui.add(egui::Slider::new(v, 0.0..=1.0).fixed_decimals(3).text(crate::i18n::tr(label)));
-        }
-        ui.data_mut(|d| d.insert_temp(key, r));
-        if ui.add_enabled(r[0] < r[2] && r[1] < r[3], egui::Button::new(crate::i18n::tr("Select object"))).clicked()
-            && let Err(e) = app.run_typed("mask.objectBox", json!({"bounds":r,"component":comp}))
-        {
-            app.ai_error(ui.ctx(), e, Some(("object", "new")));
-        }
-    });
-}
-
-fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape: &MaskShape) {
-    // Keep this adapter local: other panels and the custom two-handle input have their own owners.
-    fn scalar(
-        app: &mut LightcraftApp,
-        ui: &mut egui::Ui,
-        comp: usize,
-        spec: &ControlSpec,
-        value: f64,
-        mut set: impl FnMut(&mut LightcraftApp, f64) -> Result<serde_json::Value, String>,
-    ) {
-        use craft::behavior::{EditEvent, NumberCodec, Reader};
-        use craft::ui::contract::{Bind, Props as _, Show as _};
-        use craft::ui::{text::NumberField, value_drag::Slider};
-
-        #[derive(Clone, Copy)]
-        struct Visit {
-            owner: (u64, Option<PhotoId>, Option<u32>),
-            revision: u64,
-            epoch: u64,
-            editing: bool,
-        }
-        let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-        let owner = (app.session.library_generation(), app.session.active(), app.session.active_mask);
-        let key = ui.scope_id().with(("mask-range-visit", comp, spec.id));
-        let revision = app.session.catalog.revision;
-        let mut visit = ui.data(|d| d.get_temp::<Visit>(key)).unwrap_or(Visit { owner, revision, epoch: 0, editing: false });
-        if visit.owner != owner || visit.revision != revision {
-            // A foreign document/structural edit gives the slot a fresh SDK identity. Do not
-            // cancel an old engine snapshot over a later edit; finish it without replaying input.
-            if real && visit.editing && app.ui.dragging_control.as_deref() == Some(spec.id) {
-                let _ = app.run("develop.endInteraction", json!({}));
-                app.ui.dragging_control = None;
-            }
-            visit = Visit { owner, revision: app.session.catalog.revision, epoch: visit.epoch.wrapping_add(1), editing: false };
-        }
-        let t = Tokens::get(ui.ctx());
-        let width = ui.available_width();
-        let (row, _) = ui.allocate_exact_size(vec2(width, t.slider_row_h), Sense::hover());
-        let label_rect = Rect::from_min_size(pos2(row.left() + 24.0, row.top() + 4.0), vec2(width - 46.0, 18.0));
-        let track_rect = Rect::from_min_max(pos2(row.left() + 24.0, row.top() + 22.0), pos2(row.right() - 22.0, row.top() + 40.0));
-        let value_rect = Rect::from_min_max(pos2(label_rect.right() - 64.0, label_rect.top()), label_rect.max);
-        // the reset hit area is the caption: the value field over the end of the row keeps its own presses
-        let label_hit = Rect::from_min_max(label_rect.min, pos2(value_rect.left(), label_rect.bottom()));
-        let id = ui.scope_id().with(("mask-range", owner, comp, spec.id, visit.epoch));
-        let enabled = real && ui.is_enabled();
-        let caption = crate::i18n::tr(spec.label);
-        let label = Hit::new(&format!("maskRangeLabel:{comp}:{}", spec.id), crate::i18n::tr_format!("Reset {name}", name = caption))
-            .id(id.with("label"))
-            .enabled(enabled)
-            .show_at(ui, label_hit);
-        let label = label.on_hover_text(crate::i18n::tr_format!("{name} — double-click to reset it", name = caption));
-        ui.painter().text(
-            label_rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            caption,
-            t.font(12.5),
-            if enabled { t.text_label } else { t.text_disabled },
-        );
-        let track = Slider::new(Bind::given(value).reset(spec.default), spec.min..=spec.max)
-            .id(id)
-            .label(caption)
-            .step(spec.step)
-            .enabled(enabled)
-            .show_at(ui, track_rect);
-        note_focused_slider(ui.ctx(), track.response.id);
-        let number_spec = *spec;
-        let field = NumberField::new(crate::i18n::tr_format!("{name} value", name = caption), Bind::given(Some(value)).reset(Some(spec.default)))
-            .id(id.with("value"))
-            .range(spec.min..=spec.max)
-            .step(spec.step)
-            .codec(
-                NumberCodec::new(Reader::new(), usize::from(spec.decimals)).parse_with(move |text| crate::widgets::typed_value(&number_spec, text)),
-            )
-            .snap_typed(true)
-            .fixed_decimals(usize::from(spec.decimals))
-            .commit_decimals(usize::from(spec.decimals))
-            .enabled(enabled)
-            .show_at(ui, value_rect);
-        if !real {
-            return;
-        }
-        for (prefix, response) in
-            [("slider", &track.response), ("sliderValue", &field.response), ("sliderField", &field.response), ("sliderLabel", &label)]
-        {
-            // Keep legacy aliases and additionally disambiguate repeated component controls.
-            crate::widgets::register_response(format!("{prefix}:{}", spec.id), response.rect, response);
-            crate::widgets::register_response(format!("{prefix}:maskRange:{comp}:{}", spec.id), response.rect, response);
-        }
-        fn apply<T>(
-            app: &mut LightcraftApp,
-            spec: &ControlSpec,
-            event: &EditEvent<T>,
-            editing: &mut bool,
-            live_begin: bool,
-            number: impl Fn(&T) -> Option<f64>,
-            set: &mut impl FnMut(&mut LightcraftApp, f64) -> Result<serde_json::Value, String>,
-        ) {
-            match event {
-                EditEvent::Begin { .. } if live_begin => {
-                    let _ = app.run("develop.beginInteraction", json!({"label":spec.label}));
-                    app.ui.dragging_control = Some(spec.id.to_owned());
-                    *editing = true;
-                }
-                EditEvent::Update { value, .. } if *editing => {
-                    if let Some(value) = number(value).filter(|value| value.is_finite()) {
-                        let _ = set(app, value);
+/// Controls for a range component: luminance/depth bars, colour samples, object bounds or edge.
+fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, mid: u32, comp: usize, shape: &MaskShape) {
+    if let MaskShape::People { parts, seg: Some(_), .. } = shape
+        && parts.is_empty()
+    {
+        ui.menu_button(crate::i18n::tr("Intersect with part"), |ui| {
+            for &(key, label, _) in lightcraft_engine::cmd::PERSON_PARTS {
+                if ui.button(crate::i18n::tr(label)).clicked() {
+                    ui.close();
+                    if let Err(e) = app.run_typed("mask.addComponent", json!({"kind":"people","part":key,"op":"intersect"})) {
+                        app.ai_error(ui.ctx(), e, None);
                     }
                 }
-                EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                    let after = number(after).filter(|value| value.is_finite());
-                    if let Some(value) = after {
-                        let _ = set(app, value);
-                    }
-                    if *editing {
-                        // Clearing an optional field is not a numeric zero. A live edit
-                        // with no final value restores its snapshot; a draft does nothing.
-                        let end = if after.is_some() { "develop.endInteraction" } else { "develop.cancelInteraction" };
-                        let _ = app.run(end, json!({}));
-                        app.ui.dragging_control = None;
-                        *editing = false;
-                    }
-                }
-                EditEvent::Cancel { .. } if *editing => {
-                    let _ = app.run("develop.cancelInteraction", json!({}));
-                    app.ui.dragging_control = None;
-                    *editing = false;
-                }
-                _ => {}
             }
-        }
-        if enabled {
-            for event in &track.events {
-                apply(app, spec, event, &mut visit.editing, true, |value| Some(*value), &mut set);
-            }
-            // Typing drafts stay local until commit, as in the original native field.
-            // A pointer scrub or wheel run does begin a live engine interaction and keeps one Undo step.
-            let live_number = ui.input(|i| i.pointer.primary_down() || i.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. })));
-            for event in &field.events {
-                apply(app, spec, event, &mut visit.editing, live_number, |value| *value, &mut set);
-            }
-            if label.double_clicked() {
-                let _ = set(app, spec.default);
-                if visit.editing {
-                    let _ = app.run("develop.endInteraction", json!({}));
-                    visit.editing = false;
-                    app.ui.dragging_control = None;
-                }
-            }
-        } else if visit.editing {
-            let _ = app.run("develop.cancelInteraction", json!({}));
-            app.ui.dragging_control = None;
-            visit.editing = false;
-        }
-        visit.revision = app.session.catalog.revision;
-        ui.data_mut(|d| d.insert_temp(key, visit));
+        });
+        return;
     }
-    let t = Tokens::get(ui.ctx());
-    let update = |app: &mut LightcraftApp, shape: MaskShape| {
-        let _ = app.run("mask.update", json!({"component": comp, "shape": shape}));
+    let Some(model) = adapter::adjustments(app, id, Some(mid)) else { return };
+    let range = RangeUi {
+        color_picking: app.ui.tool == "colorRange",
+        luminance_map: app.ui.mask_overlay && app.ui.mask_overlay_mode == "colorOnBw",
+        depth_map: false,
+        workspace: app.ui.presentation().workspace_controls,
     };
-    match shape {
-        MaskShape::People { parts, seg: Some(_), .. } if parts.is_empty() => {
-            ui.menu_button(crate::i18n::tr("Intersect with part"), |ui| {
-                for &(key, label, _) in lightcraft_engine::cmd::PERSON_PARTS {
-                    if ui.button(crate::i18n::tr(label)).clicked() {
-                        ui.close();
-                        if let Err(e) = app.run_typed("mask.addComponent", json!({"kind":"people","part":key,"op":"intersect"})) {
-                            app.ai_error(ui.ctx(), e, None);
-                        }
-                    }
-                }
-            });
-        }
-        MaskShape::LuminanceRange { lo, hi, lo_feather, hi_feather } => {
-            ui.label(egui::RichText::new(crate::i18n::tr("Select Luminance Range")).color(t.text_dim).size(11.5));
-            let (lo, hi) = (*lo, *hi);
-            let w = ui.available_width().min(240.0);
-            let (_, rect) = ui.allocate_space(vec2(w, 18.0));
-            let resp = Hit::new(&format!("lumRange:{comp}"), crate::i18n::tr("Select Luminance Range")).drag(true).show_at(ui, rect);
-            let p = ui.painter();
-            // dark → light ramp, the selected span outlined
-            let n = 24;
-            for k in 0..n {
-                let a = k as f32 / n as f32;
-                let r = Rect::from_min_max(
-                    pos2(rect.left() + a * w, rect.top() + 4.0),
-                    pos2(rect.left() + (a + 1.0 / n as f32) * w + 0.5, rect.bottom() - 4.0),
-                );
-                let g = (a * 255.0) as u8;
-                p.rect_filled(r, 0.0, egui::Color32::from_gray(g));
-            }
-            let x = |v: f64| rect.left() + v.clamp(0.0, 1.0) as f32 * w;
-            p.rect_stroke(
-                Rect::from_min_max(pos2(x(lo), rect.top() + 2.0), pos2(x(hi), rect.bottom() - 2.0)),
-                2.0,
-                Stroke::new(1.5, t.accent),
-                egui::StrokeKind::Middle,
-            );
-            for v in [lo, hi] {
-                p.circle_filled(pos2(x(v), rect.center().y), 5.0, egui::Color32::WHITE);
-                p.circle_stroke(pos2(x(v), rect.center().y), 5.0, Stroke::new(1.0, egui::Color32::from_gray(40)));
-            }
-            // Choose at the press position, then keep that handle for the entire drag. Testing
-            // proximity on every frame can move the opposite endpoint after a fast/crossing drag.
-            let handle_id = resp.id.with("luminance-handle");
-            let nearer_low = |px: f32| (px - x(lo)).abs() <= (px - x(hi)).abs();
-            if resp.drag_started() {
-                if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
-                    ui.data_mut(|d| d.insert_temp(handle_id, nearer_low(origin.x)));
-                }
-                let _ = app.run("develop.beginInteraction", json!({"label": "Luminance Range"}));
-                ui.data_mut(|d| d.insert_temp(handle_id.with("begun"), true));
-            }
-            // (a drag's position is the framework's: egui drops its own drag when another button comes up)
-            if (resp.dragged() || resp.clicked())
-                && let Some(pos) = if resp.dragged() { resp.drag_pos() } else { resp.interact_pointer_pos() }
-            {
-                let v = (((pos.x - rect.left()) / w) as f64).clamp(0.0, 1.0);
-                let low =
-                    if resp.dragged() { ui.data(|d| d.get_temp::<bool>(handle_id)).unwrap_or_else(|| nearer_low(pos.x)) } else { nearer_low(pos.x) };
-                let (nlo, nhi) = if low { (v.min((hi - 0.01).max(0.0)), hi) } else { (lo, v.max((lo + 0.01).min(1.0))) };
-                update(app, MaskShape::LuminanceRange { lo: nlo, hi: nhi, lo_feather: *lo_feather, hi_feather: *hi_feather });
-            }
-            if resp.drag_ended() && ui.data(|d| d.get_temp::<bool>(handle_id.with("begun"))).is_some() {
-                ui.data_mut(|d| {
-                    d.remove::<bool>(handle_id);
-                    d.remove::<bool>(handle_id.with("begun"));
-                });
-                let _ = app.run("develop.endInteraction", json!({}));
-            }
-            // Smoothness: both falloffs at once
-            let smooth = ControlSpec {
-                id: "smoothness",
-                label: "Smoothness",
-                section: Section::Light,
-                min: 0.0,
-                max: 100.0,
-                default: 20.0,
-                step: 1.0,
-                decimals: 0,
-                track: Track::Plain,
-            };
-            let cur = ((lo_feather + hi_feather) / 2.0 / 0.5 * 100.0).clamp(0.0, 100.0);
-            scalar(app, ui, comp, &smooth, cur, |app, v| {
-                let f = v / 100.0 * 0.5;
-                app.run("mask.update", json!({"component": comp, "shape": MaskShape::LuminanceRange { lo, hi, lo_feather: f, hi_feather: f }}))
-            });
-            let mut map = app.ui.mask_overlay && app.ui.mask_overlay_mode == "colorOnBw";
-            let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-            let changed = {
-                use craft::ui::contract::{Bind, Props as _, Show as _};
-                let out = craft::ui::choice::Checkbox::new(Bind::given(map))
-                    .id_salt(("luminance-map", app.session.library_generation(), app.session.active(), app.session.active_mask, comp))
-                    .label(crate::i18n::tr("Show Luminance Map"))
-                    .enabled(real)
-                    .show(ui);
-                if real {
-                    crate::widgets::register_response(format!("check:lumMap{comp}"), out.response.rect, &out.response);
-                }
-                if let Some(next) = out.events.committed() {
-                    map = *next;
-                    true
-                } else {
-                    false
-                }
-            };
-            if real && ui.is_enabled() && changed {
-                // the luminance map: the photo in black & white with the selected range tinted
-                if map {
-                    app.ui.luminance_map_restore = Some((app.ui.mask_overlay, app.ui.mask_overlay_mode.clone()));
-                    app.ui.mask_overlay = true;
-                    app.ui.mask_overlay_mode = "colorOnBw".into();
-                } else {
-                    let (on, mode) = app.ui.luminance_map_restore.take().unwrap_or((false, "color".into()));
-                    app.ui.mask_overlay = on;
-                    app.ui.mask_overlay_mode = if mode == "colorOnBw" { "color".into() } else { mode };
-                }
-            }
-        }
-        MaskShape::Object { edge, .. } | MaskShape::Prompt { edge, .. } => {
-            if let MaskShape::Object { bounds, .. } = shape {
-                object_bounds_controls(app, ui, comp, *bounds);
-            }
-            // Edge: how crisp the selection's border is (−100 hard … 0 as computed … 100 soft)
-            let spec = ControlSpec {
-                id: "edge",
-                label: "Edge",
-                section: Section::Light,
-                min: -100.0,
-                max: 100.0,
-                default: 0.0,
-                step: 1.0,
-                decimals: 0,
-                track: Track::Centered,
-            };
-            let base = shape.clone();
-            scalar(app, ui, comp, &spec, *edge, |app, v| {
-                let mut s = base.clone();
-                if let MaskShape::Object { edge, .. } | MaskShape::Prompt { edge, .. } = &mut s {
-                    *edge = v.clamp(-100.0, 100.0);
-                }
-                app.run("mask.update", json!({"component": comp, "shape": s}))
-            });
-            ui.label(egui::RichText::new(crate::i18n::tr("− harder border · + softer border")).color(t.text_dim).size(11.0));
-        }
-        MaskShape::ColorRange { samples, refine } => {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(crate::i18n::tr_format!("{} sample{}", samples.len(), if samples.len() == 1 { "" } else { "s" }))
-                        .color(t.text_dim)
-                        .size(11.5),
-                );
-                let picking = app.ui.tool == "colorRange";
-                if text_button(ui, &format!("colorPick{comp}"), crate::i18n::tr("Pick"), picking)
-                    .on_hover_text(crate::i18n::tr("Click the photo to pick a colour; ⇧-click adds more (up to 5)"))
-                    .clicked()
-                {
-                    app.ui.tool = if picking { String::new() } else { "colorRange".into() };
-                    if app.ui.presentation().workspace_controls
-                        && let Some(mid) = app.session.active_mask
-                    {
-                        app.ui.mask_focus = app.session.active().map(|photo| (photo, mid, comp));
-                    }
-                }
-            });
-            let spec = ControlSpec {
-                id: "refine",
-                label: "Refine",
-                section: Section::Color,
-                min: 0.0,
-                max: 100.0,
-                default: 50.0,
-                step: 1.0,
-                decimals: 0,
-                track: Track::Plain,
-            };
-            let samples = samples.clone();
-            scalar(app, ui, comp, &spec, *refine, |app, v| {
-                app.run("mask.update", json!({"component": comp, "shape": MaskShape::ColorRange { samples: samples.clone(), refine: v }}))
-            });
-        }
-        _ => {}
-    }
+    let text = adapter::words(ui.ctx());
+    let shown = view::range_controls(ui, &model, comp, range, &text);
+    show_adjustments(app, ui, shown);
 }
 
 #[cfg(test)]
@@ -2039,191 +1176,13 @@ fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str, scope: i
 }
 
 /// The brush's Add / Erase, Auto Mask, Pen Pressure and its Size, Feather, Flow and Density sliders.
-fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-
-    fn check(ui: &mut egui::Ui, owner: (u64, Option<PhotoId>, Option<u32>), name: &str, label: &str, hint: &str, value: &mut bool) {
-        let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-        let next = {
-            let out = craft::ui::choice::Checkbox::new(Bind::given(*value))
-                .id_salt(("mask-brush", owner, name))
-                .label(crate::i18n::tr(label).to_owned())
-                .enabled(real)
-                .show(ui);
-            if real {
-                crate::widgets::register_response(format!("check:{name}"), out.response.rect, &out.response);
-            }
-            out.response.clone().on_hover_text(crate::i18n::tr(hint));
-            out.events.committed().copied()
-        };
-        if real
-            && ui.is_enabled()
-            && let Some(next) = next
-        {
-            *value = next;
-        }
-    }
-
-    // View preferences have no engine gesture or Undo. Keep exact typing commit-only,
-    // while actual slider/value scrubs update live and Cancel restores their prior value.
-    fn scalar(app: &LightcraftApp, ui: &mut egui::Ui, spec: &ControlSpec, current: f64) -> Option<f64> {
-        use craft::behavior::{EditEvent, NumberCodec, Reader};
-        use craft::ui::{text::NumberField, value_drag::Slider};
-
-        #[derive(Clone, Copy)]
-        struct Visit {
-            owner: (u64, Option<PhotoId>, Option<u32>),
-            revision: u64,
-            epoch: u64,
-            pass: u64,
-            enabled: bool,
-            number_start: Option<f64>,
-        }
-        let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-        let owner = (app.session.library_generation(), app.session.active(), app.session.active_mask);
-        let revision = app.session.catalog.revision;
-        let pass = ui.ctx().cumulative_pass_nr();
-        let enabled = real && ui.is_enabled();
-        let key = ui.scope_id().with(("mask-brush-visit", spec.id));
-        let mut visit = ui.data(|data| data.get_temp::<Visit>(key)).unwrap_or(Visit { owner, revision, epoch: 0, pass, enabled, number_start: None });
-        let adjacent = visit.pass == pass || visit.pass.checked_add(1) == Some(pass);
-        if visit.owner != owner || visit.revision != revision || visit.enabled != enabled || !adjacent {
-            // A different target, hidden visit or disabled scope must not revive a pending draft.
-            visit = Visit { owner, revision, epoch: visit.epoch.wrapping_add(1), pass, enabled, number_start: None };
-        }
-        visit.pass = pass;
-        let t = Tokens::get(ui.ctx());
-        let width = ui.available_width();
-        let (row, _) = ui.allocate_exact_size(vec2(width, t.slider_row_h), Sense::hover());
-        let label_rect = Rect::from_min_size(pos2(row.left() + 24.0, row.top() + 4.0), vec2(width - 46.0, 18.0));
-        let track_rect = Rect::from_min_max(pos2(row.left() + 24.0, row.top() + 22.0), pos2(row.right() - 22.0, row.top() + 40.0));
-        let value_rect = Rect::from_min_max(pos2(label_rect.right() - 64.0, label_rect.top()), label_rect.max);
-        // the reset hit area is the caption: the value field over the end of the row keeps its own presses
-        let label_hit = Rect::from_min_max(label_rect.min, pos2(value_rect.left(), label_rect.bottom()));
-        let id = ui.scope_id().with(("mask-brush", owner, spec.id, visit.epoch));
-        let caption = crate::i18n::tr(spec.label);
-        let label = Hit::new(&format!("maskBrushLabel:{}", spec.id), crate::i18n::tr_format!("Reset {name}", name = caption))
-            .id(id.with("label"))
-            .enabled(enabled)
-            .show_at(ui, label_hit);
-        let label = label.on_hover_text(crate::i18n::tr_format!("{name} — double-click to reset it", name = caption));
-        ui.painter().text(
-            label_rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            caption,
-            t.font(12.5),
-            if enabled { t.text_label } else { t.text_disabled },
-        );
-        let mut value = current;
-        let track = Slider::new(Bind::bound(&mut value).reset(spec.default), spec.min..=spec.max)
-            .id(id)
-            .label(caption)
-            .step(spec.step)
-            .enabled(enabled)
-            .show_at(ui, track_rect);
-        note_focused_slider(ui.ctx(), track.response.id);
-        let number_spec = *spec;
-        let field = NumberField::new(crate::i18n::tr_format!("{name} value", name = caption), Bind::given(Some(current)).reset(Some(spec.default)))
-            .id(id.with("value"))
-            .range(spec.min..=spec.max)
-            .step(spec.step)
-            .codec(
-                NumberCodec::new(Reader::new(), usize::from(spec.decimals)).parse_with(move |text| crate::widgets::typed_value(&number_spec, text)),
-            )
-            .snap_typed(true)
-            .fixed_decimals(usize::from(spec.decimals))
-            .commit_decimals(usize::from(spec.decimals))
-            .enabled(enabled)
-            .show_at(ui, value_rect);
-        if !real {
-            return None;
-        }
-        for (prefix, response) in
-            [("slider", &track.response), ("sliderValue", &field.response), ("sliderField", &field.response), ("sliderLabel", &label)]
-        {
-            crate::widgets::register_response(format!("{prefix}:{}", spec.id), response.rect, response);
-        }
-        if enabled {
-            let live_number =
-                ui.input(|input| input.pointer.primary_down() || input.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. })));
-            for event in &field.events {
-                match event {
-                    EditEvent::Begin { .. } => visit.number_start = live_number.then_some(current),
-                    EditEvent::Update { value: Some(next), .. } if visit.number_start.is_some() => value = *next,
-                    EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                        if let Some(next) = after {
-                            value = *next;
-                        } else if let Some(before) = visit.number_start {
-                            // An absent numeric value is not zero and does not clear a brush preference.
-                            value = before;
-                        }
-                        visit.number_start = None;
-                    }
-                    EditEvent::Cancel { .. } => {
-                        if let Some(before) = visit.number_start.take() {
-                            value = before;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if label.double_clicked() {
-                value = spec.default;
-                visit.number_start = None;
-            }
-        } else {
-            visit.number_start = None;
-        }
-        ui.data_mut(|data| data.insert_temp(key, visit));
-        (enabled && value.is_finite() && value != current).then_some(value.clamp(spec.min, spec.max))
-    }
-
-    let t = Tokens::get(ui.ctx());
-    let owner = (app.session.library_generation(), app.session.active(), app.session.active_mask);
-    let margin = if app.ui.presentation().workspace_controls {
-        egui::Margin::symmetric(9, 6)
-    } else {
-        egui::Margin { left: 24, right: 22, top: 6, bottom: 0 }
-    };
-    egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Brush")).font(t.semibold(13.0)));
-            if app.ui.presentation().workspace_controls {
-                workbench::brush_modes(app, ui);
-                return;
-            }
-            if text_button(ui, "brushAdd", crate::i18n::tr("Add"), !app.ui.brush_erase).clicked() {
-                app.ui.brush_erase = false;
-            }
-            if text_button(ui, "brushErase", crate::i18n::tr("Erase"), app.ui.brush_erase).clicked() {
-                app.ui.brush_erase = true;
-            }
-        });
-        if app.ui.presentation().workspace_controls {
-            ui.add_space(5.);
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.;
-            check(ui, owner, "brushAutoMask", "Auto Mask", "Paint only areas like the one under the brush", &mut app.ui.brush_auto_mask);
-            check(ui, owner, "brushPressure", "Pen Pressure", "A pen's pressure sets the size and flow of the brush", &mut app.ui.brush_pressure);
-        });
-    });
-    // (double-click resets a slider to `default`: Density to full, the others to their minimum)
-    for (id, label, min, max, default, get) in [
-        ("ui.brushSize", "Size", 1.0, 100.0, 1.0, (app.ui.brush_size * 400.0) as f64),
-        ("ui.brushFeather", "Feather", 0.0, 100.0, 0.0, app.ui.brush_feather as f64),
-        ("ui.brushFlow", "Flow", 1.0, 100.0, 1.0, app.ui.brush_flow as f64),
-        ("ui.brushDensity", "Density", 1.0, 100.0, 100.0, app.ui.brush_density as f64),
-    ] {
-        let s = ControlSpec { id, label, section: Section::Light, min, max, default, step: 1.0, decimals: 0, track: Track::Plain };
-        if let Some(v) = scalar(app, ui, &s, get) {
-            match id {
-                "ui.brushSize" => app.ui.brush_size = (v / 400.0) as f32,
-                "ui.brushFeather" => app.ui.brush_feather = v as f32,
-                "ui.brushDensity" => app.ui.brush_density = v as f32,
-                _ => app.ui.brush_flow = v as f32,
-            }
-        }
+fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    let Some(model) = adapter::brush(app, id) else { return };
+    let text = adapter::words(ui.ctx());
+    let shown = view::settings(ui, &model, &text);
+    adapter::note_focus(ui.ctx(), shown.focus);
+    if !measuring(ui) {
+        adapter::apply_brush(app, ui.ctx(), shown.actions);
     }
 }
 
@@ -2322,7 +1281,6 @@ mod mask_component_actions_flow_tests;
 #[path = "mask_local_consumer_flow_tests.rs"]
 mod mask_local_consumer_flow_tests;
 
-use crate::widgets::slider;
 fn workspace_component_row_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, mask: u32, k: usize, label: &str, count: usize) {
     let mut run = |ui: &mut egui::Ui, text: &str, p: serde_json::Value| {
         if ui.button(menu_label(text)).clicked() {

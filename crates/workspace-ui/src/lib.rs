@@ -110,6 +110,8 @@ pub mod film;
 pub mod grading;
 pub mod grid;
 pub mod layout;
+pub mod mask_hit;
+pub mod masking;
 pub mod material;
 pub mod preview;
 pub mod sheet;

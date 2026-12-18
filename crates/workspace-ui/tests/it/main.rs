@@ -535,6 +535,8 @@ mod aidefringe;
 
 mod lens_blur;
 
+mod masking;
+
 mod mixer;
 
 mod grading;
