@@ -671,6 +671,7 @@ pub fn split_presets(dropped: Vec<String>) -> (Vec<String>, Vec<String>) {
 #[derive(Default)]
 pub struct Caches {
     import_presets: lightcraft_workspace_runtime::saved::PresetCache,
+    presets: lightcraft_workspace_runtime::presets::Cache,
     print_templates: lightcraft_workspace_runtime::printing::TemplateCache,
     print_view: lightcraft_workspace_runtime::print_view::Cache,
     map_locations: lightcraft_workspace_runtime::locations::Cache,

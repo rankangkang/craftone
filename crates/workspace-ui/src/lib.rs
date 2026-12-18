@@ -161,6 +161,7 @@ pub mod bursts;
 pub mod checkbox;
 pub mod crop;
 pub mod info;
+pub mod keyword_list;
 pub mod keywords;
 pub mod negative;
 pub mod parameter;
@@ -186,6 +187,7 @@ pub mod input;
 pub mod lifecycle;
 pub mod people;
 pub mod places;
+pub mod presets;
 pub mod printing;
 pub mod slides;
 

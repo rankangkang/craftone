@@ -1,64 +1,20 @@
-//! The Presets column (opens to the left of the Edit panel): grouped presets with hover preview
-//! (the loupe shows the photo with the preset while the pointer rests on it; nothing is
-//! committed), optional live thumbnails, amount slider, create/favourite, import/export of preset
-//! files.
-
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::Divider;
-use craft::ui::menu::{Menu, MenuItem};
-
-mod sdk;
-
-#[cfg(test)]
-#[path = "presets/preset_options_external_20261119.rs"]
-mod preset_options_external_20261119;
-use std::collections::BTreeMap;
+//! Host adapter for the Presets panel. Layout, search/folds, rows, menus and picker rows live in
+//! `lightcraft-workspace-ui`; cached models and command validation live in `lightcraft-workspace-runtime`.
 use std::sync::Arc;
 
-use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
-use lightcraft_develop::{ControlSpec, Preset, Section, Track};
+use egui::{Rect, pos2, vec2};
+#[cfg(test)]
+use lightcraft_develop::Preset;
 use lightcraft_engine::presets::PresetList;
-use serde_json::json;
+use lightcraft_workspace_api::presets::{Action, Applied, Operation, PresetEntry, PresetPanel, Request};
+use lightcraft_workspace_runtime::presets::{self as presets_runtime, AppliedPreset};
+use lightcraft_workspace_ui::{labels::Labels, presets as presets_view};
+use serde_json::{Value, json};
 
-use crate::icons::{Icon, paint};
-use crate::theme::Tokens;
-use crate::widgets::{divider, icon_button, register, slider};
-use crate::workspace::material::{self, Join};
 use crate::{HoverPreview, LightcraftApp};
 
 /// Long edge of preset thumbnails (px).
 const THUMB_EDGE: usize = 128;
-
-/// The preset amount slider may replace only the undo step it created.
-#[derive(Clone)]
-struct AppliedPreset {
-    id: String,
-    amount: f64,
-    selected: Vec<lightcraft_catalog::PhotoId>,
-    active: Option<lightcraft_catalog::PhotoId>,
-    commits: u64,
-}
-
-impl AppliedPreset {
-    fn new(session: &lightcraft_engine::Session, id: String, amount: f64) -> Self {
-        Self { id, amount, selected: session.selection.ids.clone(), active: session.active(), commits: session.commits() }
-    }
-
-    fn is_current(&self, session: &lightcraft_engine::Session) -> bool {
-        self.selected == session.selection.ids && self.active == session.active() && !self.is_stale(session)
-    }
-
-    /// A later edit, undo or redo (on any photo) owns the undo step: the slider may never replace it.
-    fn is_stale(&self, session: &lightcraft_engine::Session) -> bool {
-        !(self.commits == session.commits()
-            && session.interaction.is_none()
-            && session.redo.is_empty()
-            && session
-                .undo
-                .last()
-                .is_some_and(|entry| session.presets.iter().any(|preset| preset.id == self.id && entry.label == format!("Preset: {}", preset.name))))
-    }
-}
 
 /// The preset each photo was given, with its settings right after: the panel marks it while the
 /// photo still has exactly those settings, so it is still marked on coming back to the photo
@@ -69,8 +25,6 @@ struct AppliedByPhoto(std::collections::HashMap<lightcraft_catalog::PhotoId, (St
 impl AppliedByPhoto {
     const ID: &'static str = "preset-applied-by-photo";
 
-    /// Remember `preset` on the photos `preset.apply` just changed (the selection, else the active
-    /// photo; an active photo outside the selection wasn't changed and isn't marked).
     fn remember(ctx: &egui::Context, session: &lightcraft_engine::Session, preset: &str) {
         let id = egui::Id::unique(Self::ID);
         let mut map: Self = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
@@ -82,7 +36,6 @@ impl AppliedByPhoto {
         ctx.data_mut(|d| d.insert_temp(id, map));
     }
 
-    /// The preset to mark for `photo`: the one it was given, while its settings are unchanged since.
     fn of(ctx: &egui::Context, session: &lightcraft_engine::Session, photo: Option<lightcraft_catalog::PhotoId>) -> Option<String> {
         let photo = photo?;
         let map: Self = ctx.data(|d| d.get_temp(egui::Id::unique(Self::ID)))?;
@@ -92,960 +45,234 @@ impl AppliedByPhoto {
     }
 }
 
-/// The row and its star use disjoint hit targets so the star never previews or applies a look.
-fn preset_row(ui: &mut egui::Ui, row: Rect, pr: &Preset, favorites: bool, compact: bool, is_last: bool, t: &Tokens) -> (Rect, egui::Response) {
-    let pid = &pr.id;
-    let name = crate::i18n::builtin_label(&pr.name, pr.builtin);
-    let mut r = row;
-    if compact {
-        r.max.x -= 32.;
+fn words(ctx: &egui::Context) -> Arc<Labels> {
+    type Cached = (crate::i18n::Locale, Arc<Labels>);
+    let language = crate::i18n::language();
+    let id = egui::Id::unique("workspace-presets-words");
+    if let Some((_, text)) = ctx.data(|data| data.get_temp::<Cached>(id)).filter(|(old, _)| *old == language) {
+        return text;
     }
-    let resp = ui.interact(r, ui.make_persistent_id(("apply-preset", favorites, pid)), Sense::click());
-    crate::widgets::announce(&resp, name.to_owned());
-    // a starred preset is listed twice: in Favorites and in its group
-    register(ui, if favorites { format!("presetFavorite:{pid}") } else { format!("preset:{pid}") }, r);
-
-    if compact {
-        material::bank_key(ui, t, &resp, Join::at(0, 2), is_last);
-        if is_last {
-            register(ui, "presetApplied", r);
+    let keys = presets_view::KEYS.iter().chain(lightcraft_workspace_ui::slider::KEYS.iter()).copied();
+    let mut labels = Labels::new(keys.map(|key| (key, crate::i18n::tr(key).to_owned())));
+    for preset in lightcraft_engine::presets::builtin() {
+        for name in [preset.name, preset.group] {
+            let value = crate::i18n::builtin_label(&name, true).to_owned();
+            labels.set(name, value);
         }
-        let icon = if is_last { Icon::Check } else { Icon::Presets };
-        paint(
-            ui.painter(),
-            Rect::from_center_size(r.left_center() + vec2(18., 0.), vec2(16., 16.)),
-            icon,
-            if is_last { t.accent } else { t.text_dim },
-        );
-    } else if is_last {
-        register(ui, "presetApplied", r);
-        ui.painter().rect_filled(r, 0.0, t.tool_active);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(r, 0.0, t.hover.gamma_multiply(0.7));
     }
-
-    (r, resp)
+    let text = Arc::new(labels);
+    ctx.data_mut(|data| data.insert_temp(id, (language, text.clone())));
+    text
 }
 
-fn favorite_button(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect, row: Rect, pr: &Preset, favorites: bool) {
-    let t = Tokens::get(ui.ctx());
-    let pid = &pr.id;
-    let fav = pr.favorite;
-    let name = crate::i18n::builtin_label(&pr.name, pr.builtin);
-    let star = Rect::from_min_max(r.right_top(), row.max);
-    let button = ui.interact(star, ui.make_persistent_id(("star-preset", favorites, pid)), Sense::click());
-    let action = crate::i18n::tr(if fav { "Remove from Favorites" } else { "Add to Favorites" });
-    crate::widgets::announce_selected(&button, format!("{action} · {name}"), fav);
-    crate::widgets::register_response(format!("presetStar:{favorites}:{pid}"), star, &button);
-    let center = material::bank_key(ui, &t, &button, Join::at(1, 2), fav);
-    crate::rating::paint_star(ui.painter(), Rect::from_center_size(center, vec2(17., 17.)), fav, if fav { t.accent } else { t.text_label });
-    if button.on_hover_text(action).clicked()
-        && let Err(e) = app.run("preset.favorite", json!({"id":pid}))
-    {
-        app.toast_error(ui.ctx(), e);
+fn request(model: &PresetPanel, session: &lightcraft_engine::Session, operation: Operation) -> Request {
+    Request::new(model.library, model.generation, presets_runtime::scope(session), operation)
+}
+
+fn run_operation(app: &mut LightcraftApp, model: &PresetPanel, operation: Operation) -> Result<Value, String> {
+    let (id, params) = presets_runtime::command(&app.session, &request(model, &app.session, operation))?;
+    app.run(id, params)
+}
+
+struct HostAdapter<'a> {
+    app: &'a mut LightcraftApp,
+}
+
+impl presets_view::Host for HostAdapter<'_> {
+    fn thumbnails(&self) -> bool {
+        self.app.ui.preset_thumbs
+    }
+
+    fn set_thumbnails(&mut self, on: bool) {
+        self.app.ui.preset_thumbs = on;
+    }
+
+    fn thumbnail(&mut self, id: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+        let active = self.app.session.active()?;
+        let preset = self.app.session.presets.iter().find(|p| p.id == id)?.clone();
+        let settings = self.app.session.preset_applied(active, &preset, 1.0)?;
+        let job = self.app.session.variant_job(active, &settings, THUMB_EDGE)?;
+        let texture = self.app.renderer.variant(job)?;
+        Some((texture.id(), vec2(texture.size[0] as f32, texture.size[1] as f32)))
+    }
+
+    fn hover(&mut self, _ctx: &egui::Context, id: &str, label: &str) {
+        let Some(active) = self.app.session.active() else { return };
+        let Some(preset) = self.app.session.presets.iter().find(|p| p.id == id).cloned() else { return };
+        if let Some(settings) = self.app.session.preset_applied(active, &preset, 1.0) {
+            self.app.hover_preview = Some(HoverPreview { label: label.to_owned(), settings });
+        }
+    }
+
+    fn hover_active(&self) -> bool {
+        self.app.hover_preview.is_some()
+    }
+}
+
+fn apply_action(app: &mut LightcraftApp, ctx: &egui::Context, model: &PresetPanel, action: Action) {
+    let amt_id = egui::Id::unique("preset-amount");
+    match action {
+        Action::Apply { id, name } => {
+            let operation = Operation::Apply { id: id.clone(), amount: 100.0 };
+            if run_operation(app, model, operation).is_ok() {
+                AppliedByPhoto::remember(ctx, &app.session, &id);
+                ctx.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(&app.session, id, 100.0)));
+                app.toast(ctx, crate::i18n::tr_format!("Preset: {name}", name = name));
+            }
+        }
+        Action::SetAmount { id, amount } => {
+            let req = request(model, &app.session, Operation::Amount { id: id.clone(), amount });
+            match presets_runtime::amount_commands(&app.session, &req) {
+                Ok(mut commands) if commands.len() == 2 => {
+                    let undo = commands.remove(0);
+                    let apply = commands.remove(0);
+                    if app.run(undo.0, undo.1).is_ok() {
+                        if app.run(apply.0, apply.1).is_ok() {
+                            AppliedByPhoto::remember(ctx, &app.session, &id);
+                            ctx.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(&app.session, id, amount)));
+                        } else {
+                            let _ = app.run("edit.redo", json!({}));
+                            ctx.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
+                        }
+                    }
+                }
+                _ => {
+                    ctx.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
+                }
+            }
+        }
+        Action::Favorite { id, favorite } => {
+            let _ = run_operation(app, model, Operation::Favorite { id, favorite });
+        }
+        Action::Update { id, name } => match run_operation(app, model, Operation::Update { id }) {
+            Ok(_) => app.toast(ctx, crate::i18n::tr_format!("Updated “{name}”", name = name)),
+            Err(e) => app.toast(ctx, e),
+        },
+        Action::PromptRename { id, name } => {
+            crate::panels::dialogs::prompt(app, "Rename Preset", "Preset name", &name, "preset.rename", json!({"id": id}), "name");
+        }
+        Action::Move { id, group } => {
+            let _ = run_operation(app, model, Operation::Move { id, group });
+        }
+        Action::PromptMoveNewGroup { id } => {
+            crate::panels::dialogs::prompt(app, "Move Preset to New Group", "Group name", "", "preset.move", json!({"id": id}), "group");
+        }
+        Action::PromptNewGroup => {
+            crate::panels::dialogs::prompt(app, "New Preset Group", "Group name", "", "preset.createGroup", json!({}), "name");
+        }
+        Action::Delete { id } => {
+            let _ = run_operation(app, model, Operation::Delete { id });
+        }
+        Action::FavoriteGroup { group, favorite } => {
+            let _ = run_operation(app, model, Operation::FavoriteGroup { name: group, favorite });
+        }
+        Action::PromptRenameGroup { group } => {
+            crate::panels::dialogs::prompt(
+                app,
+                "Rename Preset Group",
+                "Group name",
+                &group,
+                "preset.renameGroup",
+                json!({"name": group, "library": app.session.library_generation()}),
+                "to",
+            );
+        }
+        Action::DeleteGroup { group, ids, library } => {
+            if ids.is_empty() {
+                if let Err(e) = run_operation(app, model, Operation::DeleteGroup { name: group, expect: None }) {
+                    app.toast(ctx, e);
+                }
+            } else {
+                app.ui.dialog = Some(crate::state::Dialog::DeletePresetGroup { name: group, ids, library });
+            }
+        }
+        Action::ExportGroup { group } => {
+            let _ = run_operation(app, model, Operation::ExportGroup { group });
+        }
+        Action::ToggleThumbnails => app.ui.preset_thumbs = !app.ui.preset_thumbs,
+        Action::Import => {
+            let _ = run_operation(app, model, Operation::Import);
+        }
+        Action::ExportUsers => {
+            let _ = run_operation(app, model, Operation::ExportUsers);
+        }
+        Action::OpenCreate => app.ui.dialog = Some(crate::state::Dialog::create_preset()),
+        Action::TogglePanel => {
+            let _ = app.run("panel.presets", json!({}));
+        }
     }
 }
 
 /// The Presets panel: the Favorites section of starred presets on top (issue #1999), then the
 /// groups of built-in and user presets, each row applying its preset on click.
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    let model = app.caches.presets.read(&app.session);
     let measuring = craft::ui::runtime::measure::active(ui.ctx());
-    if app.ui.workflow.is_some() {
-        return show_workspace(app, ui, measuring);
+    let amt_id = egui::Id::unique("preset-amount");
+    let stored: Option<AppliedPreset> = ui.data(|d| d.get_temp(amt_id));
+    let applied = stored.as_ref().filter(|last| last.is_current(&app.session)).map(|last| Applied { id: last.id.clone(), amount: last.amount });
+    if !measuring && stored.as_ref().is_some_and(|last| last.is_stale(&app.session)) {
+        ui.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
     }
-    let t = Tokens::get(ui.ctx());
-    egui::Frame::NONE.fill(t.chrome).stroke(egui::Stroke::new(1.0, t.divider)).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-        ui.painter().text(pos2(hr.left() + 24.0, hr.center().y + 2.0), Align2::LEFT_CENTER, crate::i18n::tr("Presets"), t.semibold(15.0), t.text);
-        let mut hdr = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(pos2(hr.right() - 80.0, hr.top()), hr.right_bottom()))
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        );
-        if icon_button(
-            &mut hdr,
-            "presetCreate",
-            Icon::Plus,
-            vec2(28.0, 28.0),
-            false,
-            app.session.active().is_some(),
-            crate::i18n::tr("Create Preset…"),
-        )
-        .clicked()
-            && !measuring
-        {
-            app.ui.dialog = Some(crate::state::Dialog::create_preset());
-        }
-        let more = icon_button(&mut hdr, "presetMore", Icon::More, vec2(28.0, 28.0), false, true, crate::i18n::tr("More preset options"));
-        if !measuring && !ui.is_sizing_pass() {
-            let pass = ui.ctx().cumulative_pass_nr();
-            let open_id = more.response.id.with("preset-options-open");
-            let mut open = ui
-                .data(|data| data.get_temp::<(u64, bool)>(open_id))
-                .filter(|(last, _)| *last == pass || last.saturating_add(1) == pass)
-                .is_some_and(|(_, open)| open);
-            // Use the compact SDK button's activation, including keyboard and long release.
-            // Manual avoids a second toggle from the popup's external pointer-press trigger.
-            if more.clicked() {
-                open = !open;
-            }
-            // Escape closes it from the button or a row even when the menu leaves it untaken (`opener_menu_escape`).
-            let more_id = more.response.id;
-            let layer_id = open_id.with("layer");
-            let menu_layer = ui.data(|d| d.get_temp::<egui::LayerId>(layer_id));
-            Menu::new(crate::i18n::tr("More preset options").to_owned())
-                .id_salt("preset-options-menu")
-                .opened_by(&more.response, craft::ui::contract::Trigger::Manual)
-                .open(Bind::bound(&mut open))
-                .show(ui, |ui, _| {
-                    // The SDK measures popup bodies separately; the outer panel guard is not enough.
-                    let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
-                    // the rows' layer, so a later Escape on a row is known to be this menu's
-                    if !measuring {
-                        ui.data_mut(|d| d.insert_temp(layer_id, ui.layer_id()));
-                    }
-                    let thumbs = MenuItem::new(crate::i18n::tr("Show Thumbnails"))
-                        .id_salt("preset-options-thumbnails")
-                        .check(app.ui.preset_thumbs)
-                        .keep_open(true)
-                        .show(ui);
-                    if !measuring {
-                        if crate::widgets::on_live_layer(&thumbs.response) {
-                            crate::widgets::register_response("presetMenu:thumbnails", thumbs.response.rect, &thumbs.response);
-                        }
-                        if thumbs.ran {
-                            app.ui.preset_thumbs = !app.ui.preset_thumbs;
-                        }
-                    }
-                    Divider::horizontal().show(ui);
-                    let import = MenuItem::new(crate::i18n::tr("Import Presets…")).id_salt("preset-options-import").show(ui);
-                    if !measuring {
-                        if crate::widgets::on_live_layer(&import.response) {
-                            crate::widgets::register_response("presetMenu:import", import.response.rect, &import.response);
-                        }
-                        if import.ran {
-                            let _ = app.run("file.importPresets", json!({}));
-                        }
-                    }
-                    let any_user = app.session.presets.iter().any(|p| !p.builtin);
-                    let export = MenuItem::new(crate::i18n::tr("Export User Presets…")).id_salt("preset-options-export").enabled(any_user).show(ui);
-                    if !measuring {
-                        if crate::widgets::on_live_layer(&export.response) {
-                            crate::widgets::register_response("presetMenu:export", export.response.rect, &export.response);
-                        }
-                        if export.ran {
-                            let _ = app.run("file.exportPresets", json!({}));
-                        }
-                    }
-                    Divider::horizontal().show(ui);
-                    let new_group = MenuItem::new(crate::i18n::tr("New Group…")).id_salt("preset-options-new-group").show(ui);
-                    if !measuring {
-                        if crate::widgets::on_live_layer(&new_group.response) {
-                            crate::widgets::register_response("presetMenu:newGroup", new_group.response.rect, &new_group.response);
-                        }
-                        if new_group.ran {
-                            crate::panels::dialogs::prompt(app, "New Preset Group", "Group name", "", "preset.createGroup", json!({}), "name");
-                        }
-                    }
-                });
-            // after the menu, which takes the Escape it handles itself: one left untaken closes it (next pass)
-            if open && crate::shortcuts::opener_menu_escape(ui.ctx(), more_id, menu_layer) {
-                open = false;
-            }
-            ui.data_mut(|data| {
-                if open {
-                    data.insert_temp(open_id, (pass, true));
-                } else {
-                    data.remove::<(u64, bool)>(open_id);
-                }
-            });
-        }
-        divider(ui);
-        // amount slider (applies to the last applied preset)
-        let amt_id = egui::Id::unique("preset-amount");
-        let last: Option<AppliedPreset> = ui.data(|d| d.get_temp(amt_id));
-        if let Some(last) = last.clone().filter(|last| last.is_current(&app.session)) {
-            let spec = ControlSpec {
-                id: "presetAmount",
-                label: "Amount",
-                section: Section::Profile,
-                min: 0.0,
-                max: 200.0,
-                default: 100.0,
-                step: 1.0,
-                decimals: 0,
-                track: Track::Plain,
-            };
-            let out = slider(ui, &spec, last.amount, true, None);
-            if let Some(v) = out.value
-                && !measuring
-                && app.run("edit.undo", json!({})).is_ok()
-            {
-                // Only replace the most recent preset; never undo intervening edits.
-                if app.run("preset.apply", json!({"id": &last.id, "amount": v})).is_ok() {
-                    AppliedByPhoto::remember(ui.ctx(), &app.session, &last.id);
-                    ui.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(&app.session, last.id, v)));
-                } else {
-                    let _ = app.run("edit.redo", json!({}));
-                    ui.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
-                }
-            }
-            divider(ui);
-        } else if !measuring && last.is_some_and(|last| last.is_stale(&app.session)) {
-            // kept across a switch to another photo and back (the slider returns with it); gone once
-            // a later edit, undo or redo owns the step
-            ui.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
-        }
-        let active = app.session.active();
-        let marked = AppliedByPhoto::of(ui.ctx(), &app.session, active);
-        let thumbs = app.ui.preset_thumbs && active.is_some();
-        let row_h = if thumbs { 54.0 } else { 26.0 };
-        let groups = grouped(ui.ctx(), &app.session.presets);
-        let scroll = egui::ScrollArea::vertical().id_salt("presets-scroll").auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            // Only the rows in view are laid out, drawn and given thumbnails: a Lightroom collection
-            // imported whole is 10 000+ presets, and building every row each frame took seconds.
-            let visible = ui.clip_rect().expand(row_h);
-            for grp in groups.iter() {
-                let (g, builtin, favorites) = (grp.name.clone(), grp.builtin, grp.favorites);
-                // the Favorites section opens and closes apart from a user group named "Favorites"
-                let open_id = egui::Id::unique(("preset-group", favorites, &g));
-                let open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(true);
-                let (_, r) = ui.allocate_space(vec2(ui.available_width(), 32.0));
-                let shown = sdk::group_row(ui, r, favorites, &g, crate::i18n::builtin_label(&g, builtin), open, grp.pinned);
-                let resp = shown.response;
-                // outside the `presetGroup:` ids, which a user group of any name can take
-                if !measuring {
-                    crate::widgets::register_response(if favorites { "presetFavorites".to_string() } else { format!("presetGroup:{g}") }, r, &resp);
-                }
-                if !measuring {
-                    if let Some(change) = shown.open {
-                        ui.data_mut(|d| d.insert_temp(open_id, change.open));
-                    } else if craft::ui::contract::clicked(&resp) {
-                        ui.data_mut(|d| d.insert_temp(open_id, !open));
-                    }
-                }
-                if !favorites && !measuring {
-                    sdk::context_menu(ui, &resp, &g, |ui| group_menu(app, ui, grp, measuring));
-                }
-                if !open {
-                    continue;
-                }
-                if grp.items.is_empty() {
-                    let (r, note) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-                    let text = crate::i18n::tr("No presets in this group");
-                    if !measuring {
-                        note.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-                    }
-                    ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, text, t.font(13.0), t.text_dim);
-                    continue;
-                }
-                let (first, end) = crate::widgets::visible_rows(ui.cursor().top(), row_h, grp.items.len(), visible);
-                if first > 0 {
-                    ui.allocate_space(vec2(ui.available_width(), first as f32 * row_h));
-                }
-                for &i in grp.items.get(first..end).unwrap_or_default() {
-                    let Some(pr) = app.session.presets.get(i).cloned() else { continue };
-                    let (pid, name, fav) = (pr.id.clone(), crate::i18n::builtin_label(&pr.name, pr.builtin).to_string(), pr.favorite);
-                    let (_, r) = ui.allocate_space(vec2(ui.available_width(), row_h));
-                    let is_last = marked.as_deref() == Some(pid.as_str());
-                    // The thumbnail and hover use the engine composition, never a UI-only approximation.
-                    let mut look = if thumbs && !measuring { active.and_then(|id| app.session.preset_applied(id, &pr, 1.0)) } else { None };
-                    let texture = if thumbs && !measuring {
-                        active.zip(look.as_ref()).and_then(|(id, settings)| {
-                            let job = app.session.variant_job(id, settings, THUMB_EDGE)?;
-                            app.renderer.variant(job).map(|texture| (texture.id(), texture.size))
-                        })
-                    } else {
-                        None
-                    };
-                    let resp =
-                        sdk::PresetRow { favorites, preset: &pid, label: &name, selected: is_last, favorite: fav, thumbnails: thumbs, texture }
-                            .show_at(ui, r);
-                    // Keep the actual SDK hit owner and egui's exact clipped interaction rect.
-                    if !measuring {
-                        crate::widgets::register_response(
-                            if favorites { format!("presetFavorite:{pid}") } else { format!("preset:{pid}") },
-                            r,
-                            &resp,
-                        );
-                        if is_last {
-                            crate::widgets::register_response("presetApplied", r, &resp);
-                        }
-                    }
-                    if resp.hovered() && !measuring && look.is_none() {
-                        look = active.and_then(|id| app.session.preset_applied(id, &pr, 1.0));
-                    }
-                    // resting on a preset previews it in the loupe (no history entry)
-                    if !measuring
-                        && resp.hovered()
-                        && let Some(s) = look
-                    {
-                        let label = crate::i18n::tr_format!("Preset: {name}", name = name);
-                        app.hover_preview = Some(HoverPreview { label: label.clone(), settings: s });
-                        if let Some(id) = active {
-                            ui.data_mut(|d| d.insert_temp(egui::Id::unique("last-preset-hover"), (id, pr.clone(), label)));
-                        }
-                    }
-                    // the release that ends carrying a keyword or photos is their drop, not a pick of the preset under it
-                    let carrying = app.ui.dragging_keyword.is_some() || app.ui.dragging_photos.is_some() || crate::widgets::carrying(ui.ctx());
-                    if !measuring
-                        && !carrying
-                        && craft::ui::contract::clicked(&resp)
-                        && app.run("preset.apply", json!({"id": pid, "amount": 100})).is_ok()
-                    {
-                        AppliedByPhoto::remember(ui.ctx(), &app.session, &pid);
-                        ui.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(&app.session, pid.clone(), 100.0)));
-                        ui.data_mut(|d| d.remove::<(lightcraft_catalog::PhotoId, Preset, String)>(egui::Id::unique("last-preset-hover")));
-                        app.toast(ui.ctx(), crate::i18n::tr_format!("Preset: {name}", name = name));
-                    }
-                    let (builtin, group) = (pr.builtin, pr.group.clone());
-                    if !measuring {
-                        sdk::context_menu(ui, &resp, &name, |ui| {
-                            if MenuItem::new(crate::i18n::tr(if fav { "Remove from Favorites" } else { "Add to Favorites" })).show(ui).ran {
-                                let _ = app.run("preset.favorite", json!({"id": pid}));
-                            }
-                            if builtin {
-                                return;
-                            }
-                            Divider::horizontal().show(ui);
-                            if MenuItem::new(crate::i18n::tr("Update with Current Settings")).enabled(app.session.active().is_some()).show(ui).ran {
-                                match app.run("preset.update", json!({"id": pid})) {
-                                    Ok(_) => app.toast(ui.ctx(), crate::i18n::tr_format!("Updated “{name}”", name = name)),
-                                    Err(e) => app.toast(ui.ctx(), e),
-                                }
-                            }
-                            if MenuItem::new(crate::i18n::tr("Rename…")).show(ui).ran {
-                                crate::panels::dialogs::prompt(
-                                    app,
-                                    "Rename Preset",
-                                    "Preset name",
-                                    &name,
-                                    "preset.rename",
-                                    json!({"id": pid}),
-                                    "name",
-                                );
-                            }
-                            Menu::submenu_row(ui, crate::i18n::tr("Move to Group"), |ui, _| {
-                                for g in groups.iter().filter(|x| x.user && x.name != group).map(|x| &x.name) {
-                                    if MenuItem::new(g.clone()).show(ui).ran {
-                                        let _ = app.run("preset.move", json!({"id": pid, "group": g}));
-                                    }
-                                }
-                                if MenuItem::new(crate::i18n::tr("New Group…")).show(ui).ran {
-                                    crate::panels::dialogs::prompt(
-                                        app,
-                                        "Move Preset to New Group",
-                                        "Group name",
-                                        "",
-                                        "preset.move",
-                                        json!({"id": pid}),
-                                        "group",
-                                    );
-                                }
-                            });
-                            Divider::horizontal().show(ui);
-                            if MenuItem::new(crate::i18n::tr("Delete Preset")).show(ui).ran {
-                                let _ = app.run("preset.delete", json!({"id": pid}));
-                            }
-                        });
-                    }
-                }
-                if end < grp.items.len() {
-                    ui.allocate_space(vec2(ui.available_width(), (grp.items.len() - end) as f32 * row_h));
-                }
-            }
-            ui.add_space(30.0);
-        });
-        let last_hover_id = egui::Id::unique("last-preset-hover");
-        let pointer_in_scroll = ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|pos| scroll.inner_rect.contains(pos));
-        if !measuring && pointer_in_scroll {
-            if app.hover_preview.is_none()
-                && let Some(id) = active
-                && let Some((saved_id, saved_preset, saved_label)) =
-                    ui.data(|d| d.get_temp::<(lightcraft_catalog::PhotoId, Preset, String)>(last_hover_id))
-                && saved_id == id
-                // a preset deleted meanwhile (with its group, say) isn't previewed any more
-                && app.session.presets.iter().any(|p| p.id == saved_preset.id)
-                && let Some(s) = app.session.preset_applied(id, &saved_preset, 1.0)
-            {
-                app.hover_preview = Some(HoverPreview { label: saved_label, settings: s });
-            }
-        } else if !measuring {
-            ui.data_mut(|d| d.remove::<(lightcraft_catalog::PhotoId, Preset, String)>(last_hover_id));
-        }
-    });
-}
-
-fn show_workspace(app: &mut LightcraftApp, ui: &mut egui::Ui, measuring: bool) {
-    let t = Tokens::get(ui.ctx());
-    egui::Frame::NONE.fill(t.chrome).stroke(egui::Stroke::new(1.0, t.divider)).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let compact = app.ui.workflow.is_some();
-        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), if compact { 32. } else { 46. }), Sense::hover());
-        let inline = compact && crate::workspace::inline_presets(app);
-        if inline {
-            let mut button = hr;
-            button.max.x -= 78.;
-            let fold = ui.interact(button, ui.make_persistent_id("presets-fold"), Sense::click());
-            crate::widgets::announce_disclosure(&fold, true, true, crate::i18n::tr("Presets"));
-            crate::widgets::register_response("section:shelf-presets", button, &fold);
-            material::key_edges(ui, &t, &fold, false);
-            paint(ui.painter(), Rect::from_center_size(button.left_center() + vec2(18., 0.), vec2(16., 16.)), Icon::ChevronDown, t.text_dim);
-            if fold.clicked() {
-                let _ = app.run("panel.presets", json!({}));
-            }
-        }
-        let title = ui.painter().text(
-            pos2(hr.left() + if inline { 31. } else { 24. }, hr.center().y + if compact { 0. } else { 2. }),
-            Align2::LEFT_CENTER,
-            crate::i18n::tr("Presets"),
-            t.semibold(if compact { 12.5 } else { 15. }),
-            if compact { t.text_dim } else { t.text },
-        );
-        if compact {
-            material::rule(ui, &t, title.right() + 7., hr.right() - 73., hr.center().y);
-        }
-        let mut hdr = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(pos2(hr.right() - 80.0, hr.top()), hr.right_bottom()))
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        );
-        if icon_button(
-            &mut hdr,
-            "presetCreate",
-            Icon::Plus,
-            vec2(28.0, 28.0),
-            false,
-            app.session.active().is_some(),
-            crate::i18n::tr("Create Preset…"),
-        )
-        .clicked()
-        {
-            app.ui.dialog = Some(crate::state::Dialog::create_preset());
-        }
-        let more = icon_button(&mut hdr, "presetMore", Icon::More, vec2(28.0, 28.0), false, true, crate::i18n::tr("More preset options"));
-        egui::Popup::menu(&more).show(|ui| {
-            let r = ui.checkbox(&mut app.ui.preset_thumbs, crate::i18n::tr("Show Thumbnails"));
-            register(ui, "presetMenu:thumbnails", r.rect);
-            ui.separator();
-            if ui.button(crate::i18n::tr("Import Presets…")).clicked() {
-                let _ = app.run("file.importPresets", json!({}));
-            }
-            let any_user = app.session.presets.iter().any(|p| !p.builtin);
-            if ui.add_enabled(any_user, egui::Button::new(crate::i18n::tr("Export User Presets…"))).clicked() {
-                let _ = app.run("file.exportPresets", json!({}));
-            }
-            ui.separator();
-            if ui.button(crate::i18n::tr("New Group…")).clicked() && !measuring {
-                crate::panels::dialogs::prompt(app, "New Preset Group", "Group name", "", "preset.createGroup", json!({}), "name");
-            }
-        });
-        divider(ui);
-        // amount slider (applies to the last applied preset)
-        let amt_id = egui::Id::unique("preset-amount");
-        let last: Option<AppliedPreset> = ui.data(|d| d.get_temp(amt_id));
-        if let Some(last) = last.clone().filter(|last| last.is_current(&app.session)) {
-            let spec = ControlSpec {
-                id: "presetAmount",
-                label: "Amount",
-                section: Section::Profile,
-                min: 0.0,
-                max: 200.0,
-                default: 100.0,
-                step: 1.0,
-                decimals: 0,
-                track: Track::Plain,
-            };
-            let out = slider(ui, &spec, last.amount, true, None);
-            if let Some(v) = out.value
-                && app.run("edit.undo", json!({})).is_ok()
-            {
-                // Only replace the most recent preset; never undo intervening edits.
-                if app.run("preset.apply", json!({"id": &last.id, "amount": v})).is_ok() {
-                    AppliedByPhoto::remember(ui.ctx(), &app.session, &last.id);
-                    ui.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(&app.session, last.id, v)));
-                } else {
-                    let _ = app.run("edit.redo", json!({}));
-                    ui.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
-                }
-            }
-            divider(ui);
-        } else if last.is_some_and(|last| last.is_stale(&app.session)) {
-            // kept across a switch to another photo and back (the slider returns with it); gone once
-            // a later edit, undo or redo owns the step
-            ui.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
-        }
-        let active = app.session.active();
-        let marked = AppliedByPhoto::of(ui.ctx(), &app.session, active);
-        let thumbs = app.ui.preset_thumbs && active.is_some();
-        let row_h = if thumbs {
-            54.0
-        } else if compact {
-            32.
-        } else {
-            26.0
-        };
-        let mut groups = grouped(ui.ctx(), &app.session.presets);
-        let mut filtered = (false, false);
-        if compact {
-            let key = egui::Id::unique("shelf-preset-query");
-            let mut query = ui.data(|data| data.get_temp::<String>(key)).unwrap_or_default();
-            let filter = egui::Id::unique("shelf-starred-only");
-            let mut starred = ui.data(|d| d.get_temp::<bool>(filter)).unwrap_or(false);
-            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(9, 6)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.;
-                    let width = (ui.available_width() - 35.).max(32.);
-                    crate::text_field::TextField::singleline("field:filterPresets", &mut query)
-                        .hint(crate::i18n::tr("Search presets"))
-                        .width(width)
-                        .show(ui);
-                    let (r, resp) = ui.allocate_exact_size(vec2(30., 25.), Sense::click());
-                    crate::widgets::announce_selected(&resp, crate::i18n::tr("Favorites"), starred);
-                    crate::widgets::register_response("presets:starred", r, &resp);
-                    let center = material::bank_key(ui, &t, &resp, Join::at(0, 1), starred);
-                    crate::rating::paint_star(
-                        ui.painter(),
-                        Rect::from_center_size(center, vec2(16., 16.)),
-                        starred,
-                        if starred { t.accent } else { t.text_label },
-                    );
-                    if resp.on_hover_text(crate::i18n::tr("Favorites")).clicked() {
-                        starred = !starred;
-                        ui.data_mut(|d| d.insert_temp(filter, starred));
-                    }
-                });
-            });
-            let needle = query.trim().to_lowercase();
-            filtered = (starred, !needle.is_empty());
-            if starred || !needle.is_empty() {
-                groups = search_groups(ui.ctx(), &app.session.presets, &needle, starred);
-                let total: usize = groups.iter().map(|g| g.items.len()).sum();
-                let summary = if total == 0 {
-                    crate::i18n::tr("No results").to_owned()
-                } else {
-                    crate::i18n::tr_format!("Matching presets · {count}", count = total)
-                };
-                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(9, 3)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let w = (ui.available_width() - crate::widgets::text_button_size(ui, crate::i18n::tr("Show All")) - 10.).max(1.);
-                        let line = ui
-                            .add_sized(vec2(w, 24.), egui::Label::new(egui::RichText::new(&summary).font(t.font(11.5)).color(t.text_dim)).truncate());
-                        ui.ctx().accesskit_node_builder(line.id, |n| n.set_live(egui::accesskit::Live::Polite));
-                        if crate::widgets::text_button(ui, "presetShowAll", "Show All", false).clicked() {
-                            query.clear();
-                            ui.data_mut(|d| d.insert_temp(filter, false));
-                            ui.memory_mut(|m| m.request_focus(crate::text_field::id("field:filterPresets")));
-                        }
-                    });
-                });
-                if starred && needle.is_empty() && total == 0 {
-                    ui.label(egui::RichText::new(crate::i18n::tr("Click a star to save a preset here")).color(t.text_dim));
-                }
-            }
-            ui.data_mut(|data| data.insert_temp(key, query));
-        }
-        let scroll = egui::ScrollArea::vertical().id_salt(("presets-scroll", filtered)).auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            // Only the rows in view are laid out, drawn and given thumbnails: a Lightroom collection
-            // imported whole is 10 000+ presets, and building every row each frame took seconds.
-            let visible = ui.clip_rect().expand(row_h);
-            for grp in groups.iter() {
-                let (g, builtin, favorites) = (grp.name.clone(), grp.builtin, grp.favorites);
-                // the Favorites section opens and closes apart from a user group named "Favorites"
-                let open_id = egui::Id::unique(("preset-group", filtered, favorites, &g));
-                let open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(true);
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                crate::widgets::announce_disclosure(&resp, true, open, crate::i18n::builtin_label(&g, builtin));
-                // outside the `presetGroup:` ids, which a user group of any name can take
-                register(ui, if favorites { "presetFavorites".to_string() } else { format!("presetGroup:{g}") }, r);
-                paint(
-                    ui.painter(),
-                    Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(16.0, 16.0)),
-                    if open { Icon::ChevronDown } else { Icon::ChevronRight },
-                    t.text_label,
-                );
-                let title = crate::i18n::builtin_label(&g, builtin);
-                if grp.pinned {
-                    crate::rating::paint_star(
-                        ui.painter(),
-                        Rect::from_center_size(pos2(r.right() - 18., r.center().y), vec2(16., 16.)),
-                        true,
-                        t.star,
-                    );
-                }
-                let title_w = r.width() - if grp.pinned { 64. } else { 46. };
-                let galley = crate::widgets::one_line(ui.painter(), title, t.semibold(13.), t.text_label, title_w.max(1.));
-                if galley.elided {
-                    resp.clone().on_hover_text(title);
-                }
-                ui.painter().galley(pos2(r.left() + 36., r.center().y - galley.size().y / 2.), galley, t.text_label);
-                if resp.clicked() {
-                    ui.data_mut(|d| d.insert_temp(open_id, !open));
-                }
-                if !favorites {
-                    sdk::context_menu(ui, &resp, &g, |ui| group_menu(app, ui, grp, measuring));
-                }
-                if !open {
-                    continue;
-                }
-                let (first, end) = rows_in_view(ui.cursor().top(), row_h, grp.items.len(), visible);
-                if first > 0 {
-                    ui.allocate_space(vec2(ui.available_width(), first as f32 * row_h));
-                }
-                for &i in grp.items.get(first..end).unwrap_or_default() {
-                    let Some(pr) = app.session.presets.get(i).cloned() else { continue };
-                    let (pid, name, fav) = (pr.id.clone(), crate::i18n::builtin_label(&pr.name, pr.builtin).to_string(), pr.favorite);
-                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
-                    let (r, resp) = preset_row(ui, row, &pr, favorites, compact, marked.as_deref() == Some(pid.as_str()), &t);
-                    // the preview is what a click commits: the same composition as `preset.apply` (`Session::preset_applied`)
-                    let look = if thumbs || resp.hovered() { active.and_then(|id| app.session.preset_applied(id, &pr, 1.0)) } else { None };
-                    let mut text_x = r.left() + if compact { 34. } else { 40. };
-                    if thumbs && let (Some(id), Some(s)) = (active, look.as_ref()) {
-                        let tr = Rect::from_min_size(pos2(r.left() + 36.0, r.top() + 5.0), vec2(66.0, row_h - 10.0));
-                        ui.painter().rect_filled(tr, 2.0, t.canvas);
-                        if let Some(job) = app.session.variant_job(id, s, THUMB_EDGE)
-                            && let Some(tex) = app.renderer.variant(job)
-                        {
-                            ui.painter().image(tex.id(), tr, cover_uv(tr, tex.size), Color32::WHITE);
-                        }
-                        text_x = tr.right() + 10.0;
-                    }
-                    let g = crate::widgets::one_line(
-                        ui.painter(),
-                        &name,
-                        t.font(13.),
-                        t.text_label,
-                        (r.right() - text_x - if compact { 7. } else { 32. }).max(1.),
-                    );
-                    if g.elided {
-                        resp.clone().on_hover_text(&name);
-                    }
-                    ui.painter().galley(pos2(text_x, r.center().y - g.size().y / 2.), g, t.text_label);
-                    if compact {
-                        favorite_button(app, ui, r, row, &pr, favorites);
-                    } else if fav {
-                        crate::rating::paint_star(
-                            ui.painter(),
-                            Rect::from_center_size(pos2(r.right() - 20., r.center().y), vec2(16., 16.)),
-                            true,
-                            t.star,
-                        );
-                    }
-                    // resting on a preset previews it in the loupe (no history entry)
-                    if resp.hovered()
-                        && let Some(s) = look
-                    {
-                        let label = crate::i18n::tr_format!("Preset: {name}", name = name);
-                        app.hover_preview = Some(HoverPreview { label: label.clone(), settings: s });
-                        if let Some(id) = active {
-                            ui.data_mut(|d| d.insert_temp(egui::Id::unique("last-preset-hover"), (id, pr.clone(), label)));
-                        }
-                    }
-                    if resp.clicked() && app.run("preset.apply", json!({"id": pid, "amount": 100})).is_ok() {
-                        AppliedByPhoto::remember(ui.ctx(), &app.session, &pid);
-                        ui.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(&app.session, pid.clone(), 100.0)));
-                        ui.data_mut(|d| d.remove::<(lightcraft_catalog::PhotoId, Preset, String)>(egui::Id::unique("last-preset-hover")));
-                        app.toast(ui.ctx(), crate::i18n::tr_format!("Preset: {name}", name = name));
-                    }
-                    let (builtin, group) = (pr.builtin, pr.group.clone());
-                    crate::widgets::context_menu(&resp, |ui| {
-                        if ui.button(crate::i18n::tr(if fav { "Remove from Favorites" } else { "Add to Favorites" })).clicked() {
-                            let _ = app.run("preset.favorite", json!({"id": pid}));
-                        }
-                        if builtin {
-                            return;
-                        }
-                        ui.separator();
-                        if ui
-                            .add_enabled(app.session.active().is_some(), egui::Button::new(crate::i18n::tr("Update with Current Settings")))
-                            .clicked()
-                        {
-                            match app.run("preset.update", json!({"id": pid})) {
-                                Ok(_) => app.toast(ui.ctx(), crate::i18n::tr_format!("Updated “{name}”", name = name)),
-                                Err(e) => app.toast(ui.ctx(), e),
-                            }
-                        }
-                        if ui.button(crate::i18n::tr("Rename…")).clicked() {
-                            crate::panels::dialogs::prompt(app, "Rename Preset", "Preset name", &name, "preset.rename", json!({"id": pid}), "name");
-                        }
-                        crate::widgets::menu_button(ui, crate::i18n::tr("Move to Group"), |ui| {
-                            for g in groups.iter().filter(|x| x.user && x.name != group).map(|x| &x.name) {
-                                if ui.button(g).clicked() {
-                                    let _ = app.run("preset.move", json!({"id": pid, "group": g}));
-                                }
-                            }
-                            if ui.button(crate::i18n::tr("New Group…")).clicked() {
-                                crate::panels::dialogs::prompt(
-                                    app,
-                                    "Move Preset to New Group",
-                                    "Group name",
-                                    "",
-                                    "preset.move",
-                                    json!({"id": pid}),
-                                    "group",
-                                );
-                            }
-                        });
-                        ui.separator();
-                        if ui.button(crate::i18n::tr("Delete Preset")).clicked() {
-                            let _ = app.run("preset.delete", json!({"id": pid}));
-                        }
-                    });
-                }
-                if end < grp.items.len() {
-                    ui.allocate_space(vec2(ui.available_width(), (grp.items.len() - end) as f32 * row_h));
-                }
-            }
-            ui.add_space(30.0);
-        });
-        let last_hover_id = egui::Id::unique("last-preset-hover");
-        let pointer_in_scroll = ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|pos| scroll.inner_rect.contains(pos));
-        if pointer_in_scroll {
-            if app.hover_preview.is_none()
-                && let Some(id) = active
-                && let Some((saved_id, saved_preset, saved_label)) =
-                    ui.data(|d| d.get_temp::<(lightcraft_catalog::PhotoId, Preset, String)>(last_hover_id))
-                && saved_id == id
-                && let Some(s) = app.session.preset_applied(id, &saved_preset, 1.0)
-            {
-                app.hover_preview = Some(HoverPreview { label: saved_label, settings: s });
-            }
-        } else {
-            ui.data_mut(|d| d.remove::<(lightcraft_catalog::PhotoId, Preset, String)>(last_hover_id));
-        }
-    });
-}
-
-/// A group header's menu.
-fn group_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, group: &Group, measuring: bool) {
-    // the rows the control channel and tests click, once laid out on the live menu
-    let item = |ui: &mut egui::Ui, id: &str, label: &'static str, enabled: bool| {
-        let row = MenuItem::new(label).id_salt(("preset-group-menu", id)).enabled(enabled).show(ui);
-        if !measuring && crate::widgets::on_live_layer(&row.response) {
-            crate::widgets::register_response(format!("presetGroupMenu:{id}"), row.response.rect, &row.response);
-        }
-        !measuring && row.ran
+    let active = app.session.active();
+    let options = presets_view::Options {
+        workspace: app.ui.workflow.is_some(),
+        inline: app.ui.workflow.is_some() && crate::workspace::inline_presets(app),
+        active: active.map(|id| id.0),
+        marked: AppliedByPhoto::of(ui.ctx(), &app.session, active),
+        applied,
     };
-    let empty = group.items.is_empty();
-    if item(ui, "export", crate::i18n::tr("Export Group…"), !empty) {
-        let _ = app.run("file.exportPresets", json!({"group": group.name}));
-    }
-    if item(ui, "favorite", crate::i18n::tr(if group.pinned { "Remove from Favorites" } else { "Add to Favorites" }), true) {
-        let _ = app.run("preset.favoriteGroup", json!({"name": group.name, "favorite": !group.pinned}));
-    }
-    if group.builtin {
-        return;
-    }
-    Divider::horizontal().show(ui);
-    if item(ui, "rename", crate::i18n::tr("Rename…"), true) {
-        crate::panels::dialogs::prompt(
-            app,
-            "Rename Preset Group",
-            "Group name",
-            &group.name,
-            "preset.renameGroup",
-            json!({"name": group.name, "library": app.session.library_generation()}),
-            "to",
-        );
-    }
-    if item(ui, "delete", crate::i18n::tr("Delete Group…"), true) {
-        if empty {
-            if let Err(e) = app.run("preset.deleteGroup", json!({"name": group.name})) {
-                app.toast(ui.ctx(), e);
-            }
-        } else {
-            app.ui.dialog = Some(crate::state::Dialog::DeletePresetGroup {
-                name: group.name.clone(),
-                ids: group.items.iter().filter_map(|&i| app.session.presets.get(i).map(|p| p.id.clone())).collect(),
-                library: app.session.library_generation(),
-            });
-        }
-    }
-}
-
-/// A preset group as the panel lists it: indices into the session's presets.
-#[derive(Clone)]
-struct Group {
-    name: String,
-    /// Holds a stock preset: a stock group (shown in the UI language), even when user presets
-    /// share its name; a group of user presets keeps its name.
-    builtin: bool,
-    /// Holds a user preset or was made by name (a Move to Group target).
-    user: bool,
-    /// The Favorites section on top (issue #1999): the starred presets, each also in its own group.
-    favorites: bool,
-    /// Starred as a group: listed right after that section, before the other groups.
-    pinned: bool,
-    items: Vec<usize>,
-}
-
-/// The presets by group (groups sorted by name, presets in list order), rebuilt only when the
-/// list changed (its generation).
-fn grouped(ctx: &egui::Context, presets: &PresetList) -> Arc<Vec<Group>> {
-    let id = egui::Id::unique("presets-grouped");
-    if let Some((generation, groups)) = ctx.data(|d| d.get_temp::<(u64, Arc<Vec<Group>>)>(id))
-        && generation == presets.generation()
-    {
-        return groups;
-    }
-    let mut by_name: BTreeMap<&str, Group> = BTreeMap::new();
-    for (i, p) in presets.iter().enumerate() {
-        let g = by_name.entry(&p.group).or_insert_with(|| Group {
-            name: p.group.clone(),
-            builtin: false,
-            user: false,
-            favorites: false,
-            pinned: presets.favorite_groups().contains(&p.group),
-            items: Vec::new(),
-        });
-        g.builtin |= p.builtin;
-        g.user |= !p.builtin;
-        g.items.push(i);
-    }
-    // the groups made by name are listed even with no preset naming them
-    for name in presets.created_groups() {
-        let g = by_name.entry(name).or_insert_with(|| Group {
-            name: name.clone(),
-            builtin: false,
-            user: true,
-            favorites: false,
-            pinned: presets.favorite_groups().contains(name),
-            items: Vec::new(),
-        });
-        g.user = true;
-    }
-    // starred presets first, in their own section, as Profiles does
-    let starred: Vec<usize> = presets.iter().enumerate().filter(|(_, p)| p.favorite).map(|(i, _)| i).collect();
-    let favorites =
-        (!starred.is_empty()).then(|| Group { name: "Favorites".into(), builtin: true, user: false, favorites: true, pinned: false, items: starred });
-    let (pinned, others): (Vec<Group>, Vec<Group>) = by_name.into_values().partition(|g| g.pinned);
-    let groups = Arc::new(favorites.into_iter().chain(pinned).chain(others).collect::<Vec<_>>());
-    ctx.data_mut(|d| d.insert_temp(id, (presets.generation(), groups.clone())));
-    groups
-}
-
-/// Keep just the most recent query. Favorite rows also exist under their own
-/// group, so search the original groups once unless the star filter is on.
-fn search_groups(ctx: &egui::Context, presets: &PresetList, needle: &str, starred: bool) -> Arc<Vec<Group>> {
-    let cache = egui::Id::unique("preset-search-results");
-    let key = egui::Id::unique((presets.generation(), crate::i18n::language().code(), needle, starred));
-    if let Some((_, results)) = ctx.data(|d| d.get_temp::<(egui::Id, Arc<Vec<Group>>)>(cache)).filter(|(k, _)| *k == key) {
-        return results;
-    }
-    let matches = |label: &str, builtin: bool| {
-        label.to_lowercase().contains(needle) || (builtin && crate::i18n::builtin_label(label, true).to_lowercase().contains(needle))
+    let text = words(ui.ctx());
+    let output = {
+        let mut host = HostAdapter { app };
+        presets_view::show(ui, &model, &options, &mut host, &text)
     };
-    let mut results = Vec::new();
-    for group in grouped(ctx, presets).iter().filter(|g| g.favorites == starred) {
-        let mut found = group.clone();
-        if !matches(&group.name, group.builtin) {
-            found.items.retain(|&i| presets.get(i).is_some_and(|p| matches(&p.name, p.builtin) || (starred && matches(&p.group, p.builtin))));
-        }
-        if !found.items.is_empty() {
-            results.push(found);
-        }
+    let ctx = ui.ctx().clone();
+    for action in output.actions {
+        apply_action(app, &ctx, &model, action);
     }
-    let results = Arc::new(results);
-    ctx.data_mut(|d| d.insert_temp(cache, (key, results.clone())));
-    results
 }
 
 /// The presets as the rows of a picker (a combo box's list), in list order with a header row
 /// wherever the group changes. Only the rows in view are built (10 000+ presets made an open
 /// picker take seconds a frame). Returns the id of the preset clicked.
 pub fn picker_rows(ui: &mut egui::Ui, salt: &str, presets: &PresetList, selected: Option<&str>) -> Option<String> {
-    let id = egui::Id::unique("preset-picker-rows");
-    let rows = match ui.ctx().data(|d| d.get_temp::<(u64, Arc<Vec<PickRow>>)>(id)) {
-        Some((generation, rows)) if generation == presets.generation() => rows,
+    let id = egui::Id::unique("preset-picker-entries");
+    let entries = match ui.ctx().data(|d| d.get_temp::<(u64, Arc<Vec<PresetEntry>>)>(id)) {
+        Some((generation, entries)) if generation == presets.generation() => entries,
         _ => {
-            let mut rows = Vec::with_capacity(presets.len() + 16);
-            let mut group: Option<&str> = None;
-            for (i, p) in presets.iter().enumerate() {
-                if group != Some(p.group.as_str()) {
-                    group = Some(&p.group);
-                    rows.push(PickRow::Header(crate::i18n::builtin_label(&p.group, p.builtin).to_string()));
-                }
-                rows.push(PickRow::Preset(i));
-            }
-            let rows = Arc::new(rows);
-            ui.ctx().data_mut(|d| d.insert_temp(id, (presets.generation(), rows.clone())));
-            rows
+            let entries = Arc::new(
+                presets
+                    .iter()
+                    .map(|p| PresetEntry { id: p.id.clone(), name: p.name.clone(), group: p.group.clone(), builtin: p.builtin, favorite: p.favorite })
+                    .collect::<Vec<_>>(),
+            );
+            ui.ctx().data_mut(|d| d.insert_temp(id, (presets.generation(), entries.clone())));
+            entries
         }
     };
-    let row_h = ui.spacing().interact_size.y;
-    let mut out = None;
-    egui::ScrollArea::vertical().id_salt(("preset-picker", salt)).max_height(300.0).auto_shrink([false, true]).show_rows(
-        ui,
-        row_h,
-        rows.len(),
-        |ui, range| {
-            for row in rows.get(range).unwrap_or_default() {
-                let size = vec2(ui.available_width(), row_h);
-                match row {
-                    PickRow::Header(g) => {
-                        ui.add_sized(size, egui::Label::new(egui::RichText::new(g).size(10.5).weak()));
-                    }
-                    PickRow::Preset(i) => {
-                        let Some(p) = presets.get(*i) else { continue };
-                        let label = crate::i18n::builtin_label(&p.name, p.builtin);
-                        if ui.add_sized(size, egui::Button::selectable(selected == Some(p.id.as_str()), label)).clicked() {
-                            out = Some(p.id.clone());
-                        }
-                    }
-                }
-            }
-        },
-    );
-    out
-}
-
-#[derive(Clone)]
-enum PickRow {
-    /// A group's name (in the UI language for stock groups).
-    Header(String),
-    /// An index into the session's presets.
-    Preset(usize),
-}
-
-/// The rows `first..end` of a block of `n` rows `row_h` high starting at `top` that meet
-/// `visible`.
-fn rows_in_view(top: f32, row_h: f32, n: usize, visible: Rect) -> (usize, usize) {
-    if row_h <= 0.0 || !top.is_finite() {
-        return (0, n);
-    }
-    // `as usize` saturates (negative and NaN give 0)
-    let first = (((visible.top() - top) / row_h).floor() as usize).min(n);
-    let end = (((visible.bottom() - top) / row_h).ceil() as usize).clamp(first, n);
-    (first, end)
+    let text = words(ui.ctx());
+    presets_view::picker_rows(ui, salt, presets.generation(), &entries, selected, &text)
 }
 
 /// The part of a `size` image that covers `r` (centre crop), as texture coordinates.
 pub fn cover_uv(r: Rect, size: [usize; 2]) -> Rect {
-    let a = size[0] as f32 / size[1].max(1) as f32;
-    let ra = r.width() / r.height().max(1.0);
-    if a > ra {
-        let f = ra / a;
-        Rect::from_min_max(pos2((1.0 - f) / 2.0, 0.0), pos2((1.0 + f) / 2.0, 1.0))
-    } else {
-        let f = a / ra;
-        Rect::from_min_max(pos2(0.0, (1.0 - f) / 2.0), pos2(1.0, (1.0 + f) / 2.0))
-    }
+    let uv = lightcraft_workspace_api::presets::cover_uv([r.width(), r.height()], [size[0] as f32, size[1] as f32]);
+    Rect::from_min_max(pos2(uv[0], uv[1]), pos2(uv[2], uv[3]))
 }
+
+#[cfg(test)]
+#[path = "presets/preset_options_external_20261119.rs"]
+mod preset_options_external_20261119;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use egui_kittest::{Harness, kittest::Queryable};
 
     fn panel_harness(height: f32) -> Harness<'static, LightcraftApp> {
         let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), crate::Services { png: None, ..Default::default() });
         app.ui.preset_thumbs = false;
-        // The production host installs the app's semibold/font families before its first pass.
-        // Installing the SDK alone is not a replacement for LightCraft's font setup.
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         crate::theme::apply(&ctx);
@@ -1237,7 +464,6 @@ mod tests {
         let hit = h.state().widget_hits.iter().find(|(id, _)| id == &row).unwrap().1;
         let preset = h.state().session.presets.iter().find(|p| row == format!("preset:{}", p.id)).unwrap();
         let name = crate::i18n::builtin_label(&preset.name, preset.builtin).to_string();
-        // Preset rows sit under their group's row, so they are tree items.
         assert!(h.query_by_role_and_label(egui::accesskit::Role::TreeItem, &name).is_some());
         for _ in 0..100 {
             if h.ctx.memory(|memory| memory.focused()) == Some(hit.id) {
@@ -1274,7 +500,6 @@ mod tests {
         h.state_mut().run("edit.undo", json!({})).unwrap();
         h.run_steps(3);
         assert_eq!(h.state().session.develop_of(photo).unwrap(), before);
-        // An unrelated edit invalidates the slider instead of granting it that edit's undo step.
         pointer(&mut h, &row, egui::PointerButton::Primary);
         h.state_mut().run("develop.set", json!({"values": {"light.exposure": 0.75}})).unwrap();
         h.run_steps(3);
@@ -1321,7 +546,6 @@ mod tests {
         session.execute("preset.apply", &json!({"id": pid})).unwrap();
         let state = AppliedPreset::new(&session, pid.into(), 100.0);
         assert!(state.is_current(&session));
-
         session.execute("develop.set", &json!({"values": {"light.exposure": 0.75}})).unwrap();
         assert!(!state.is_current(&session), "a newer edit owns the undo step");
     }

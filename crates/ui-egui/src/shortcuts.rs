@@ -351,19 +351,6 @@ pub(crate) fn take_focused_cancel(ctx: &egui::Context, owns: impl FnOnce(&craft:
     took
 }
 
-/// Whether this pass's Escape closes a menu `opener` opened and holds open itself (`Trigger::Manual` with a bound open
-/// state), drawn on `menu_layer` last pass: the runtime routed it to the opener (the keyboard stayed on the button) or
-/// to a row of the menu, and nothing took it; or no framework stop holds the keyboard and the Escape is still in egui's
-/// input. Call it after showing the menu, which takes the Escape it handles itself.
-pub(crate) fn opener_menu_escape(ctx: &egui::Context, opener: egui::Id, menu_layer: Option<egui::LayerId>) -> bool {
-    if craft::ui::runtime::measure::active(ctx) {
-        return false;
-    }
-    let in_menu = |id: egui::Id| menu_layer.is_some_and(|layer| ctx.read_response(id).is_some_and(|response| response.layer_id == layer));
-    take_focused_cancel(ctx, |rec| rec.stop.id == opener || rec.stop.root == opener || in_menu(rec.stop.id))
-        || (craft::ui::runtime::focus::focused_rec(ctx).is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
-}
-
 fn panel_tab_id() -> egui::Id {
     egui::Id::unique("lightcraft-shortcuts-panel-tab")
 }

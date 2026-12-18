@@ -82,6 +82,7 @@ pub mod folders;
 pub mod host;
 pub mod intake;
 pub mod jobs;
+pub mod keyword_list;
 pub mod maintenance;
 pub mod menu;
 pub mod merge;
@@ -99,6 +100,7 @@ pub mod worker;
 pub mod lifecycle;
 pub mod people;
 pub mod places;
+pub mod presets;
 pub mod printing;
 pub mod slides;
 

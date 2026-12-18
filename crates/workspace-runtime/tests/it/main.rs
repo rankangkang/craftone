@@ -1,6 +1,7 @@
 //! Real engine jobs with procedural inputs and temporary libraries only.
 mod denoise;
 mod files;
+mod presets_keyword;
 mod surfaces;
 use lightcraft_engine::Session;
 use lightcraft_workspace_api::{DisplayMode, DisplayPixels, PhotoRef, PrecisionRequest, Thumbnail};

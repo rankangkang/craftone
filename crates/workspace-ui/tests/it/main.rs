@@ -540,6 +540,8 @@ mod lens_blur;
 mod mask_effects;
 mod masking;
 
+mod presets_keyword;
+
 mod mixer;
 
 mod grading;
