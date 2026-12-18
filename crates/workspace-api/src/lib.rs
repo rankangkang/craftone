@@ -133,3 +133,8 @@ pub mod editor;
 
 pub mod mask_effects;
 pub mod masking;
+
+pub mod crop;
+pub mod red_eye;
+pub mod remove;
+pub mod tool_overlay;

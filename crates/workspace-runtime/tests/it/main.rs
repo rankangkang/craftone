@@ -320,6 +320,8 @@ mod map_view;
 
 mod basic;
 
+mod retouch;
+
 mod aidefringe;
 mod curve;
 mod edit;

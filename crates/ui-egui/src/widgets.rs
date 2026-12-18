@@ -767,8 +767,7 @@ pub use icon_button::IconButtonOutput;
 #[cfg(test)]
 pub(crate) use slider::slider_short;
 pub(crate) use slider::{
-    Row as SliderRow, drop_value_nudge, field as slider_field, field_on as slider_field_on, queue_value_nudge, slider_on, slider_row, slider_salted,
-    value_nudge_pending,
+    Row as SliderRow, drop_value_nudge, field as slider_field, field_on as slider_field_on, queue_value_nudge, slider_on, value_nudge_pending,
 };
 pub use slider::{SliderOut, slider, slider_named};
 mod text_button;

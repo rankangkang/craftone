@@ -8,8 +8,15 @@ pub fn divider(ui: &mut Ui) {
 }
 pub fn header(ui: &mut Ui, title: &str) {
     let t = Tokens::get(ui.ctx());
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
     ui.painter().text(pos2(r.left() + 24., r.center().y + 2.), Align2::LEFT_CENTER, title, t.semibold(15.), t.text);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Heading);
+        node.set_level(2);
+        node.clear_value();
+        node.set_label(title);
+    });
 }
 pub fn padded(ui: &mut Ui, instrument: bool, add: impl FnOnce(&mut Ui)) {
     let margin = if instrument { egui::Margin::symmetric(13, 8) } else { egui::Margin { left: 24, right: 22, top: 6, bottom: 6 } };

@@ -157,8 +157,14 @@ pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: 
     job.wrap = egui::text::TextWrapping::truncate_at_width(max.max(1.0));
     painter.layout_job(job)
 }
+pub mod checkbox;
+pub mod crop;
 pub mod parameter;
+pub mod red_eye;
+pub mod remove;
 pub mod saved;
+pub mod slider;
+pub mod tool_overlay;
 pub mod tools;
 
 /// Delay brief tasks to avoid flashing the menu. A waiting task alone does

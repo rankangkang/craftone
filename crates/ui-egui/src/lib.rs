@@ -695,6 +695,10 @@ pub struct Caches {
     channel_mixer: lightcraft_workspace_runtime::channel_mixer::Cache,
     masking: lightcraft_workspace_runtime::masking::Cache,
     mask_effects: lightcraft_workspace_runtime::mask_effects::Cache,
+    crop: lightcraft_workspace_runtime::crop::Cache,
+    remove: lightcraft_workspace_runtime::remove::Cache,
+    red_eye: lightcraft_workspace_runtime::red_eye::Cache,
+    tool_overlay: lightcraft_workspace_runtime::tool_overlay::Cache,
     export_rows: workspace::ExportRows,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,
     /// The Bursts panel's bursts, by the view's generation.

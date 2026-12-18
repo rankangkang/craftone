@@ -138,5 +138,9 @@ pub mod channel_mixer;
 
 pub mod editor;
 
+pub mod crop;
 pub mod mask_effects;
 pub mod masking;
+pub mod red_eye;
+pub mod remove;
+pub mod tool_overlay;

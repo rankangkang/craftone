@@ -313,6 +313,24 @@ pub fn shown_value(spec: &ControlSpec, v: f64) -> String {
     let text = if spec.id == "wb.temp" { format!("{v:.0}") } else { spec.format(v).replace("+0.00", "0").replace("-0.00", "0") };
     if text == "+0" || text == "-0" { "0".to_string() } else { text }
 }
+
+/// Convert a live engine control spec into the standalone slider presentation.
+pub fn slider(spec: &ControlSpec, value: f64, enabled: bool) -> lightcraft_workspace_api::edit::Slider {
+    let shape = lightcraft_workspace_api::edit::SliderSpec {
+        id: spec.id,
+        label: spec.label,
+        min: spec.min,
+        max: spec.max,
+        default: spec.default,
+        step: spec.step,
+        decimals: spec.decimals,
+    };
+    let mut out = shape.slider(value, enabled);
+    out.shown = shown_value(spec, value);
+    out.ramp = ramp(&spec.track);
+    out
+}
+
 pub fn scalar(d: &DevelopSettings, id: &str, enabled: bool) -> Option<lightcraft_workspace_api::edit::Scalar> {
     let (spec, p) = global(d, id, enabled)?;
     Some(lightcraft_workspace_api::edit::Scalar {

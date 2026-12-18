@@ -519,6 +519,8 @@ mod print_map;
 
 mod map_view;
 
+mod retouch;
+
 mod saved_views;
 
 mod numbers;
