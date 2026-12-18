@@ -18,6 +18,16 @@ fn commit(root: &Path, name: &str) -> Result<String> {
     git(root, &["rev-parse", "--verify", "--end-of-options", &format!("{name}^{{commit}}")]).map(|s| s.trim().to_owned())
 }
 
+fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+    let run =
+        Command::new("git").args(["merge-base", "--is-ancestor", ancestor, descendant]).current_dir(root).output().map_err(|e| e.to_string())?;
+    match run.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!("git merge-base --is-ancestor failed: {}", String::from_utf8_lossy(&run.stderr).trim())),
+    }
+}
+
 fn diff(root: &Path, base: &str, end: Option<&str>) -> Result<Changes> {
     let mut args = vec!["diff", "--no-ext-diff", "--no-renames", "--name-status", "-z", base];
     args.extend(end);
@@ -40,9 +50,81 @@ fn diff(root: &Path, base: &str, end: Option<&str>) -> Result<Changes> {
     Ok(result)
 }
 
-struct Review<'a> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Reference<'a> {
     tag: &'a str,
+    prefix: Option<&'a str>,
     base: &'a str,
+}
+
+impl<'a> Reference<'a> {
+    fn parse(fields: &[&'a str]) -> Result<Self> {
+        let ["base", name, base] = fields else { return Err("expected base, upstream tag and full commit".into()) };
+        let (name, base) = (*name, *base);
+        let (tag, prefix) = match name.split_once('+') {
+            None => (name, None),
+            Some((tag, prefix)) => {
+                if prefix.len() < 7 || !prefix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                    return Err(format!("pinned upstream prefix `{prefix}` must be at least 7 lowercase hex characters"));
+                }
+                (tag, Some(prefix))
+            }
+        };
+        if tag.is_empty() || base.is_empty() {
+            return Err("expected base, upstream tag and full commit".into());
+        }
+        Ok(Self { tag, prefix, base })
+    }
+
+    fn label(&self) -> String {
+        match self.prefix {
+            Some(prefix) => format!("{}+{}", self.tag, prefix),
+            None => self.tag.to_owned(),
+        }
+    }
+
+    fn validate_commits(&self, tag_commit: &str, base_commit: &str) -> Result<()> {
+        match self.prefix {
+            None if base_commit == tag_commit => Ok(()),
+            None => Err(format!("{} tag changed: expected {}, got {tag_commit}", self.tag, self.base)),
+            Some(prefix) if base_commit.starts_with(prefix) => Ok(()),
+            Some(prefix) => Err(format!("{} base {base_commit} does not start with pinned prefix {prefix}", self.label())),
+        }
+    }
+}
+
+fn resolve_base(root: &Path, reference: &Reference<'_>) -> Result<String> {
+    let tag_ref = format!("refs/tags/{}", reference.tag);
+    let tag_commit = commit(root, &tag_ref)?;
+    let base = match reference.prefix {
+        None => reference.base.to_owned(),
+        Some(_) => commit(root, reference.base)?,
+    };
+    reference.validate_commits(&tag_commit, &base)?;
+    if reference.prefix.is_some() {
+        // Upstream's v0.23.0 release tag is a side merge whose mainline parent carries the same
+        // tree; accept that parent as the release ancestor as well as the tag commit itself.
+        let tree = git(root, &["rev-parse", "--verify", &format!("{tag_ref}^{{tree}}")])?;
+        let parents = git(root, &["rev-list", "--parents", "-n", "1", &tag_ref])?;
+        let mut reaches = is_ancestor(root, &tag_ref, &base)?;
+        if !reaches {
+            for parent in parents.split_whitespace().skip(1) {
+                let parent_tree = git(root, &["rev-parse", "--verify", &format!("{parent}^{{tree}}")])?;
+                if parent_tree.trim() == tree.trim() && parent != base.as_str() && is_ancestor(root, parent, &base)? {
+                    reaches = true;
+                    break;
+                }
+            }
+        }
+        if !reaches {
+            return Err(format!("{} is not an ancestor of pinned upstream commit {base}", reference.label()));
+        }
+    }
+    Ok(base)
+}
+
+struct Review<'a> {
+    reference: Reference<'a>,
     policies: BTreeMap<&'a str, [&'a str; 3]>,
     paths: BTreeMap<&'a str, (&'a str, &'a str)>,
 }
@@ -50,8 +132,8 @@ impl<'a> Review<'a> {
     fn parse(text: &'a str) -> Result<Self> {
         let mut lines = text.lines();
         let header: Vec<_> = lines.next().unwrap_or_default().split('\t').collect();
-        let ["base", tag, base] = header.as_slice() else { return Err("expected base, upstream tag and full commit".into()) };
-        let mut review = Review { tag, base, policies: BTreeMap::new(), paths: BTreeMap::new() };
+        let reference = Reference::parse(&header)?;
+        let mut review = Review { reference, policies: BTreeMap::new(), paths: BTreeMap::new() };
         for line in lines.filter(|l| !l.starts_with('#') && !l.is_empty()) {
             let row: Vec<_> = line.split('\t').collect();
             if row.iter().any(|v| v.trim().is_empty()) {
@@ -124,12 +206,9 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
     }
     let manifest = fs::read_to_string(root.join(MANIFEST)).map_err(|e| e.to_string())?;
     let review = Review::parse(&manifest)?;
-    let base = commit(root, &format!("refs/tags/{}", review.tag))?;
-    if base != review.base {
-        return Err(format!("{} tag changed: expected {}, got {base}", review.tag, review.base));
-    }
+    let base = resolve_base(root, &review.reference)?;
     let engine = fs::read_to_string(root.join("crates/engine/src/lib.rs")).map_err(|e| e.to_string())?;
-    if !engine.contains(&format!("pub const UPSTREAM_VERSION: &str = {:?};", review.tag.trim_start_matches('v'))) {
+    if !engine.contains(&format!("pub const UPSTREAM_VERSION: &str = {:?};", review.reference.tag.trim_start_matches('v'))) {
         return Err("engine upstream version and reviewed tag disagree".into());
     }
     let head = commit(root, "HEAD")?;
@@ -172,14 +251,15 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
     };
     let both = overlap(&review, &local, &incoming);
     let version_overlap = overlap(&review, &local, &version_delta);
+    let reference = review.reference.label();
     if machine {
         println!(
             "{}",
-            json!({"tag":review.tag,"base":base,"head":head,"existing":existing,"existingUi":ui,"added":additions,
+            json!({"tag":reference,"base":base,"head":head,"existing":existing,"existingUi":ui,"added":additions,
         "policies":counts,"workingTree":local,"candidate":candidate,"common":common,"releaseOnly":release_only,"versionDelta":version_delta,"versionOverlap":version_overlap,"incoming":incoming,"overlap":both,"errors":issues})
         );
     } else {
-        println!("{} {base} → {head} + working tree\n{existing} upstream paths ({ui} UI), {additions} additions", review.tag);
+        println!("{} {base} → {head} + working tree\n{existing} upstream paths ({ui} UI), {additions} additions", reference);
         for (key, n) in counts {
             println!("{n:4} {key}")
         }
@@ -236,5 +316,35 @@ mod tests {
     fn a_second_entry_cannot_hide_an_earlier_policy() {
         assert!(Review::parse(&format!("{ROWS}\nD\tui\tview.rs")).is_err());
         assert!(Review::parse(&format!("{ROWS}\nM\tunknown\tadded.rs")).is_err());
+    }
+    #[test]
+    fn pinned_reference_accepts_a_lowercase_commit_prefix() {
+        let header = ["base", "v0.23.0+4ff94e188", "4ff94e1884bc58288aa55a6f6aae5cd2388d4c61"];
+        let reference = Reference::parse(&header).unwrap();
+        assert_eq!(reference.tag, "v0.23.0");
+        assert_eq!(reference.prefix, Some("4ff94e188"));
+        assert_eq!(reference.label(), "v0.23.0+4ff94e188");
+        assert!(reference.validate_commits("4ddea79fae78d10b3d2b86ac108a26fa9ed01581", "4ff94e1884bc58288aa55a6f6aae5cd2388d4c61").is_ok());
+    }
+    #[test]
+    fn pinned_reference_rejects_short_or_non_lowercase_hex_prefixes() {
+        for name in ["v0.23.0+4ff94e", "v0.23.0+4FF94e188", "v0.23.0+4ff94e18g", "v0.23.0+"] {
+            let header = ["base", name, "4ff94e1884bc58288aa55a6f6aae5cd2388d4c61"];
+            assert!(Reference::parse(&header).is_err(), "{name}");
+        }
+    }
+    #[test]
+    fn pinned_reference_rejects_a_mismatched_commit_prefix() {
+        let header = ["base", "v0.23.0+4ff94e188", "4ff94e1884bc58288aa55a6f6aae5cd2388d4c61"];
+        let reference = Reference::parse(&header).unwrap();
+        let commit = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+        assert!(reference.validate_commits("4ddea79fae78d10b3d2b86ac108a26fa9ed01581", commit).is_err());
+    }
+    #[test]
+    fn a_release_tag_reference_still_requires_the_exact_tag_commit() {
+        let header = ["base", "v0.23.0", "4ddea79fae78d10b3d2b86ac108a26fa9ed01581"];
+        let reference = Reference::parse(&header).unwrap();
+        assert!(reference.validate_commits("4ddea79fae78d10b3d2b86ac108a26fa9ed01581", reference.base).is_ok());
+        assert!(reference.validate_commits("4ff94e1884bc58288aa55a6f6aae5cd2388d4c61", reference.base).is_err());
     }
 }

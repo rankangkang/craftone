@@ -118,7 +118,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Recheck Preview-Only Raws",
         [],
         None,
-        "{all?: bool} — probe again preview-only raws and ORFs whose support another Craftone version checked (the app does this in the background when a library opens; `all` rechecks every preview-only raw and ORF in the library), and refresh their source facts; not an undo step, virtual-copy metadata (except a legacy shutter text, which is repaired), develop settings, and history are kept; files that can't be read are left for next time → {checked, updated: [ids], cleared: [ids] (develop from their raw data now)}",
+        "{all?: bool} — probe again preview-only raws and ORFs whose support another app version checked (the app does this in the background when a library opens; `all` rechecks every preview-only raw and ORF in the library), and refresh their source facts; not an undo step, virtual-copy metadata (except a legacy shutter text, which is repaired), develop settings, and history are kept; files that can't be read are left for next time → {checked, updated: [ids], cleared: [ids] (develop from their raw data now)}",
         always,
         recheck
     )]

@@ -1,4 +1,4 @@
-base	v0.23.0	4ddea79fae78d10b3d2b86ac108a26fa9ed01581
+base	v0.23.0+4ff94e188	4ff94e1884bc58288aa55a6f6aae5cd2388d4c61
 # policy	id	保留原因	复核方法	移除条件
 policy	product	保留应用名称、命令行名称和已有显示提示	对照命令标签、双语截图和格式测试	上游提供相同的产品文案注入机制时移除替换
 policy	build	工作区成员、版本、平台能力和可选截图依赖	cargo xtask layers、wasm、无 UI CLI 构建	依赖图和功能组合均由上游覆盖时恢复原清单
@@ -122,9 +122,9 @@ M	product	crates/engine/src/cmd/map.rs
 M	engine	crates/engine/src/cmd/mask_effects.rs
 M	engine	crates/engine/src/cmd/masks.rs
 M	files	crates/engine/src/cmd/merge.rs
+M	engine	crates/engine/src/cmd/negative.rs
 M	engine	crates/engine/src/cmd/organize.rs
 M	engine	crates/engine/src/cmd/query.rs
-M	product	crates/engine/src/cmd/recheck.rs
 M	engine	crates/engine/src/cmd/reload.rs
 M	product	crates/engine/src/cmd/slideshow.rs
 M	engine	crates/engine/src/config.rs
@@ -138,9 +138,9 @@ M	files	crates/engine/src/export/prepare.rs
 M	files	crates/engine/src/files.rs
 M	files	crates/engine/src/files/fs.rs
 M	files	crates/engine/src/files/probe.rs
+M	test	crates/engine/src/import.rs
 M	files	crates/engine/src/import/commit.rs
 M	files	crates/engine/src/import/job.rs
-M	test	crates/engine/src/import.rs
 M	product	crates/engine/src/import/reads.rs
 M	files	crates/engine/src/import/scan.rs
 M	files	crates/engine/src/import/types.rs
@@ -172,6 +172,7 @@ M	test	crates/engine/src/slide_template/tests.rs
 M	engine	crates/engine/src/slideshow.rs
 M	engine	crates/engine/src/sync_same.rs
 M	test	crates/engine/src/tests.rs
+M	test	crates/engine/src/tests/autosync_wb.rs
 M	test	crates/engine/src/tests/history_cursor.rs
 M	test	crates/engine/src/tests/import_move.rs
 M	test	crates/engine/src/tests/library.rs
@@ -216,6 +217,7 @@ M	product	crates/meta/src/xmp.rs
 M	test	crates/meta/src/xmp/tests.rs
 M	pixels	crates/pipeline/src/auto.rs
 M	pixels	crates/pipeline/src/bridge.rs
+M	engine	crates/pipeline/src/curve_stage.rs
 M	pixels	crates/pipeline/src/finish.rs
 M	pixels	crates/pipeline/src/lens_blur.rs
 M	pixels	crates/pipeline/src/lib.rs
@@ -298,6 +300,7 @@ M	bridge	crates/ui-egui/src/menus/run.rs
 M	bridge	crates/ui-egui/src/menus/ui_commands.rs
 M	bridge	crates/ui-egui/src/missing_sweep.rs
 M	panel	crates/ui-egui/src/motion.rs
+M	bridge	crates/ui-egui/src/negative_task.rs
 M	panel	crates/ui-egui/src/panels.rs
 M	panel	crates/ui-egui/src/panels/activity.rs
 M	test	crates/ui-egui/src/panels/activity_controls_port_tests.rs
@@ -387,6 +390,8 @@ M	test	crates/ui-egui/src/tests/launch_library.rs
 M	test	crates/ui-egui/src/tests/library_problem.rs
 M	test	crates/ui-egui/src/tests/masking.rs
 M	test	crates/ui-egui/src/tests/merge_preview.rs
+M	test	crates/ui-egui/src/tests/negative.rs
+M	test	crates/ui-egui/src/tests/preset_groups.rs
 M	test	crates/ui-egui/src/tests/progress.rs
 M	test	crates/ui-egui/src/tests/switch_library.rs
 M	test	crates/ui-egui/src/tests/text_prompt.rs
@@ -398,8 +403,10 @@ M	panel	crates/ui-egui/src/widgets/album_picker.rs
 M	panel	crates/ui-egui/src/widgets/button.rs
 M	test	crates/ui-egui/src/widgets/date_picker/interaction_tests.rs
 M	panel	crates/ui-egui/src/widgets/hit_area.rs
+M	panel	crates/ui-egui/src/widgets/icon_button.rs
 M	test	crates/ui-egui/src/widgets/icon_button_tests.rs
 M	panel	crates/ui-egui/src/widgets/menu_field.rs
+M	panel	crates/ui-egui/src/widgets/progress.rs
 M	panel	crates/ui-egui/src/widgets/rating.rs
 M	panel	crates/ui-egui/src/widgets/slider.rs
 M	test	crates/ui-egui/src/widgets/tests_text_button.rs
@@ -504,10 +511,8 @@ M	tools	tools/cull-bench.py
 M	tools	tools/install-sam3.ps1
 M	tools	tools/install-sam3.sh
 M	tools	tools/sony_distortion_check.py
+M	tools	xtask/src/ci_lock.rs
 M	tools	xtask/src/ci_quick.rs
 M	tools	xtask/src/layers.rs
 M	tools	xtask/src/main.rs
 M	tools	xtask/src/web.rs
-M	panel	crates/ui-egui/src/widgets/icon_button.rs
-M	panel	crates/ui-egui/src/widgets/progress.rs
-M	engine	crates/pipeline/src/curve_stage.rs
