@@ -321,6 +321,7 @@ M	panel	crates/ui-egui/src/panels/edit/curve.rs
 M	test	crates/ui-egui/src/panels/edit/curve_preset_workflow_tests.rs
 M	test	crates/ui-egui/src/panels/edit/curve_reset_menu_tests.rs
 M	panel	crates/ui-egui/src/panels/edit/grading.rs
+M	test	crates/ui-egui/src/panels/edit/grading_wheel_eye_port_tests.rs
 M	panel	crates/ui-egui/src/panels/edit/hdr_flow.rs
 M	panel	crates/ui-egui/src/panels/edit/histogram.rs
 M	panel	crates/ui-egui/src/panels/edit/lens_blur.rs

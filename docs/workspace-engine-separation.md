@@ -1,6 +1,6 @@
 # Craftone 工作区与引擎分离方案
 
-**第十批已接入独立地图整页、配置浏览器主体、版本与历史，并修正跨照片版本重命名草稿。三个默认宿主仍使用过渡外壳。** [第十批实施记录](#17-第十批地图整页与显影辅助视图) · [第九批实施记录](#16-第九批打印页面地图菜单与轨迹) · [第八批实施记录](#15-第八批导入选项与打印模板浏览器) · [第七批实施记录](#14-第七批共享控件与模板查询) · [第六批实施记录](#13-第六批辅助视图与会话边界) · [第五批实施记录](#12-第五批上游差异与同步预检) · [第四批实施记录](#11-第四批文件任务渲染调度与宿主) · [第三批实施记录](#10-第三批显影与控件) · [第二批实施记录](#9-第二批选片与布局)。 [实施范围与验证入口](#8-首批交付和仍待迁移的边界)。Craftone 0.1.0 基于 LightCraft v0.23.0（`4ddea79fa`）。`codex/egui-workspace` 上的 `bdc27cc12` 是改名前的重构基线，`64cf1d9b7` 是整合前的 Craftone 基线。两个项目分别管理产品版本。
+**第十五批（P14）已完成 Edit 主面板剩余核心可编辑组的独立化：P14a 接入 Color Mixer / Point Color 与 Color Grading，P14b 接入 Edit 头部与顶层条、White Balance、Light/HDR/SDR、Exposure Zones、Color 顶层、辅助编辑器入口与 Channel Mixer；P13 Optics/Lens Blur、上游 `4ff94e188` 同步（`52e6c5456`）、Kelvin 温度刻度（`29f55992d`）与覆盖台账对齐（`c6b0e1bcd`）保留；Histogram/Scopes/Pixel Values、传统 `light_controls`/`color_controls` 与完整 Masking 工作台留待后续批次，三个默认宿主仍使用过渡外壳。** [P14 实施记录](#23-第十五批p14edit-主面板收尾) · [P13 实施记录](#21-第十四批optics镜头配置ai-defringe-与-lens-blurp13) · [P12 实施记录](#20-第十三批detail-与-ai-降噪p12) · [P11 实施记录](#19-第十二批完整曲线组p11) · [第 0 步复核记录](#22-上游-4ff94e188-同步后的基线整理与-p14-交接第-0-步) · [第十批实施记录](#17-第十批地图整页与显影辅助视图) · [第九批实施记录](#16-第九批打印页面地图菜单与轨迹) · [第八批实施记录](#15-第八批导入选项与打印模板浏览器) · [第七批实施记录](#14-第七批共享控件与模板查询) · [第六批实施记录](#13-第六批辅助视图与会话边界) · [第五批实施记录](#12-第五批上游差异与同步预检) · [第四批实施记录](#11-第四批文件任务渲染调度与宿主) · [第三批实施记录](#10-第三批显影与控件) · [第二批实施记录](#9-第二批选片与布局)。 [实施范围与验证入口](#8-首批交付和仍待迁移的边界)。Craftone 0.1.0 基于 LightCraft v0.23.0（`4ddea79fa`）。`codex/egui-workspace` 上的 `bdc27cc12` 是改名前的重构基线，`64cf1d9b7` 是整合前的 Craftone 基线。两个项目分别管理产品版本。
 
 ## 1. 怎样判定已经分离
 
@@ -1133,7 +1133,7 @@ P10 及性能收尾已按操作者授权拆成四个提交推送，基线为 `ce
 
 ## 21. 第十四批：Optics、镜头配置、AI Defringe 与 Lens Blur（P13）
 
-本批按第 20 节建议完成 Optics、镜头配置、AI Defringe 与 Lens Blur 的整组迁移。工作区改动保留在 `codex/egui-workspace` 工作树中，未提交、未推送，等待操作者验收；未修改 Phosdeck、私人照片、真实图库、上游版本或图库格式。审查后修复了模型移除误清候选、跨照片旧按压与测量 pass 注册副作用，保留既有界面、快捷键和交互习惯。
+本批按第 20 节建议完成 Optics、镜头配置、AI Defringe 与 Lens Blur 的整组迁移。P13 已按操作者授权提交并推送至 `codex/egui-workspace`，最终提交为 `acd0cf216`；当时未修改 Phosdeck、私人照片、真实图库或图库格式。审查后修复了模型移除误清候选、跨照片旧按压与测量 pass 注册副作用，保留既有界面、快捷键和交互习惯。此后合入上游 `4ff94e188`、接入 Kelvin 温度刻度和整理覆盖台账的基线见第 22 节。
 
 ### 已接入的模块
 
@@ -1172,4 +1172,77 @@ P10 及性能收尾已按操作者授权拆成四个提交推送，基线为 `ce
 
 已先退出运行中的 P12 体验版，使用 `packaging/macos/review.sh --debug` 完成最终源码的 HEIF 调试构建，并以 `--memory --no-update-check` 打开 `~/Applications/Craftone Preview.app`。严格签名核验通过，指定要求与更新前一致，沿用原 Apple Development 身份（`Apple Development: 8617685391008 (N7AM2LU77M)`，未导出私钥）；bundle ID 仍为 `io.github.rankangkang.craftone.review.demo`，应用目录文件 ID 保持 `304858066`。确认唯一进程、`Hidden=false`、图形会话已创建 1568×980 主窗口；启动时屏幕处于锁定状态（`CGSSessionScreenIsLocked=1`），解锁后会显示当前 P13 构建。
 
-未验证：Windows/Linux 原生态、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号、高对比模式、真实 ONNX 模型下载与推理（缺少模型文件，条件性跳过保留）、语料库 RAW 用例（素材条件跳过保留）。P13 工作树未提交、未推送，待操作者验收后按授权整理提交；下一批建议继续完整蒙版/修复复合面板，并收拢 Lens Blur 画布拖拽、实时画笔和共享画笔偏好这些剩余宿主耦合，继续坚持逐视图切换、单一 Session 与撤销历史。
+未验证：Windows/Linux 原生态、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号、高对比模式、真实 ONNX 模型下载与推理（缺少模型文件，条件性跳过保留）、语料库 RAW 用例（素材条件跳过保留）。P13 已提交于 `acd0cf216`；后续上游同步与第 0 步基线整理见第 22 节。
+
+## 22. 上游 4ff94e188 同步后的基线整理与 P14 交接（第 0 步）
+
+P13 提交 `acd0cf216` 后，`codex/egui-workspace` 已合入上游 `4ff94e188`（同步提交 `52e6c5456`）、接入 Kelvin 色温刻度（`29f55992d`），并在 `c6b0e1bcd` 对齐 `docs/upstream-overrides.tsv` 与 `xtask upstream`。本轮在该基线之上进行第 0 步复核，代码与文档改动保留在工作树中，未提交、未推送；未修改 Phosdeck、图库格式或上游版本。下一批为 P14（Edit 主面板收尾）。
+
+### 滑杆导航与步进复核
+
+- 上游 `4ff94e188` 的实际命令是 `develop.focusNextControl`、`develop.focusPreviousControl`、`develop.nudgeFocused`（默认 +1，可传 `{delta}`）、`develop.decreaseFocused`、`develop.increaseFocusedLarge` 与 `develop.decreaseFocusedLarge`；不存在 `develop.increaseFocused`。焦点路径仍由 `panels/edit/value_keys.rs` 按 `app.widget_hits` 的面板顺序筛选 `slider:*`，只取 `hit.enabled` 且属于已注册 Develop 控件的条目，折叠区段未绘制因此不在列表内。
+- 已迁出的行统一经 `workspace-ui/parameter::row` 的 `ui.interact_opt` 建立真实 egui focus stop，并由 `register_response` 发布真实 ID、图层、交互矩形和 `enabled`；`workspace_slider`、Basic/Calibration、Curve、Detail/Denoise、Optics/AI Defringe、Lens Blur 与 Craftone 模式下的 Light/Color 均走该路径。焦点命令在 Craftone workspace 下可跳过折叠区与禁用项、循环遍历、把目标滚入视口，并把焦点留在真实控件上。
+- 修复缺口：Craftone workspace 的紧凑滑杆之前只把 `number::edit` 的输入交给宿主，没有消费 `queue_value_nudge` 排队的键盘步进。`workspace_slider` 新增共享 `take_nudge`（供所有直接调用 `basic::scalar` 的适配器复用），在真实 pass 消费队列，把步数转换为 `begin + Motion::Nudge + end`，使 Basic、Curve、Denoise、Optics/AI Defringe、Lens Blur 以及 `workspace_slider` 的焦点/悬停步进都走原有引擎命令并形成一次可撤销编辑；禁用行、本 pass 已有输入的行和取消中的行会消费后丢弃，测量/sizing pass 不消费；照片切换后由既有 `value_keys` guard 丢弃尚未落地的步进。
+- 保持与上游相同的命令范围：Lens Blur 画笔偏好（`ui.lensBlurBrushAmount`、`ui.brushSize`、`ui.brushFeather`、`ui.brushFlow`）与蒙版曲线点行列（`maskCurveInput`、`maskCurveOutput`）不是 `lightcraft_develop::controls` 注册控件，不列入 `focusNextControl`/`focusPreviousControl` 与悬停值步进；它们仍保留行内方向键、拖动和数值输入。
+
+### 对 4ff94e188 增量的复核
+
+- 已覆盖：Histogram 的 `t.field` 下沉表面在独立工作区 `workspace-ui/develop.rs::histogram_surface` 中已使用分层 `t.field` 绘制；滑杆真实 focus/enabled 注册与 `value_keys` 的键盘/焦点命令来自上游；Basic、Curve、Denoise、Optics/AI Defringe、Lens Blur 的迁移实现已接到这些机制，本轮补上 workspace nudge 消费。
+- 本轮同步：Curve 的 `curveReset` 与 Lens Blur 的 `lensBlurBrushReset` 改为 `Face::Quiet`，并通过 `text_button::show_owned_face` 保留按 `PhotoRef` 隔离的按钮身份；与上游的 quiet Reset 视觉一致。
+- 有意保持 Craftone 设计：`workspace-ui` 使用独立的 Craftone 调色板和紧凑行布局，不照搬上游 legacy panel 的 `panel_row`/`gap.*` 间距重构（涉及 Curve、AI Defringe、Denoise、Lens Blur、Histogram 的 row gap 与 frame margin）；Craftone Edit 头部保持独立的 Color/B&W 分段与 Auto/HDR 结构，不含 legacy header 的 Reset；上游 `quick_develop` 的 `t.focus`/间距和 `reload_preview_only` 错误上报已在同步提交中保留。AI Defringe/Denoise 的 2px 紧凑间距继续沿用，避免改变 P13 已验收的 Craftone 布局。这些差异没有功能缺口，后续若做视觉改版再统一评估。
+
+### 验证与 P14 交接
+
+- 本轮实际运行并通过：`cargo fmt --all -- --check`；`cargo xtask layers`（36 个 crate 无越层）；`cargo xtask upstream`（base `v0.23.0+4ff94e188`，0 error）；`cargo clippy --locked -p lightcraft-workspace-ui -p lightcraft-workspace-runtime -p lightcraft-ui-egui --all-targets -- -D warnings`；`lightcraft-workspace-ui` 58 项集成测试；`lightcraft-workspace-runtime` 5 项单元与 52 项集成测试；`lightcraft-ui-egui` 的 67 项 Craftone workspace 测试（含新增 3 项）及 17 项滑杆/焦点定向测试（7 项 `slider_value`、3 项 focused slider、1 项 previous reveal、6 项 temp slider）全部通过。
+- 未验证：Windows/Linux 原生态、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号、高对比模式、真实 ONNX 模型和语料库 RAW 用例；既有条件性跳过保持不变。
+- P14 交接：下一批按「Edit 主面板收尾」继续逐项核对 Light/Color、头部、Quick Develop、Histogram/Soft Proofing 与其余 Edit 子面板，仍以单一 Session、单一撤销历史、Craftone workspace 视觉回归与上游覆盖台账为准；先复核本轮保留的 legacy 间距/头部设计是否需要在 P14 统一，再决定是否扩展命令范围。不要回退上游 `4ff94e188` 同步、Kelvin 刻度或覆盖台账。
+
+## 23. 第十五批（P14）：Edit 主面板收尾
+
+本批在 `codex/egui-workspace` 工作树中分两段完成 Edit 主面板剩余核心可编辑组的独立化：P14a 接入 Color Mixer / Point Color 与 Color Grading；P14b 收尾 Edit 头部与顶层条、Camera Local Tone / Profile Amount、White Balance、Light 与 HDR/SDR Rendition、Exposure Zones、Color 顶层、辅助编辑器入口与 Channel Mixer。第 0 步与 P11–P14a 的未提交改动全部保留；本批未提交、未推送，未修改 Phosdeck、私人照片、真实图库、图库格式、Cargo 依赖或 `Cargo.lock`，未新增 `#[allow]`，未删除、弱化或忽略既有测试。Histogram / Scopes / Pixel Values 的迁移留给后续专门批次，完整 Masking 工作台留给 P15。
+
+### 已接入的模块
+
+- **P14a · Mixer、Point Color、Grading**：`workspace-api/mixer`、`grading` 只依赖 `PhotoRef`、`edit::Scalar` 与标准库，提供不可变展示模型和按操作携带 `PhotoRef` 的类型化 `Action`；Mixer 携带 `bw`、`tab`/`adjust`/`group`/`band`/`point_color_index`、工具、8 色显示色、Point Color 展示色、`max_point_colors`、`visualize_range` 与 Scalar 列表，Grading 携带模式、三轮 `(hue, sat, hidden)` 与按模式生成的 Scalar 列表。`edit::Scalar` 增加精确控件 `id`（如 `pointColor.0.hueShift`）与独立读屏 `spoken` 名称（如 `Red (Hue)`）；`Gesture.control` 改为 `String` 承载索引控件。`workspace-runtime/mixer`、`grading` 提供有界单快照缓存（`PhotoRef`、`Arc::ptr_eq(&DevelopSettings)`、UI 视图状态），`is_bw`/`tool_visible` 承载 B&W / Point Color / HSL / Color 隐藏工具规则，`command` 校验活动 `PhotoRef` 后映射 `develop.autoBwMix`、`pointColor.delete` 与 `edit::grading`（`develop.set`）。`workspace-ui/mixer`、`grading` 保留 `mixerTab-*`/`mixerAdjust-*`/`mixerGroup-*`/`mixerBand:*`/`tatMixer-*`/`bwAuto`、`pointColor:*`/`pointColorVisualize`/`pointColorDelete`、`grading-*`、三色轮与单轮大色轮、纯数学 HSV→sRGB 色轮网格、`wheelEye:*` 与 `WheelCapture` 指针锁定/安全释放；SDK 控件和色轮 HostTarget 在 sizing/measure pass 不注册命中、不改状态、不启动拖动，按压身份按 `PhotoRef` 绑定。`ui-egui` 中 `panels/edit/mixer.rs`、`grading.rs` 改为薄适配，`UiState::grading_hidden` 改存 `(PhotoRef, [bool; 3])`。
+- **P14b · API**：新增 `header`、`white_balance`、`light`、`zones`、`color`、`editor`、`channel_mixer` 模块，仅暴露 `PhotoRef`、只读展示模型、`Scalar`、`WbMode`/`TemperatureScale`/`QuickView`/`Editor`/`Output` 等稳定枚举与类型化 `Action`，不传递 `Session`/`Catalog`/`DevelopSettings`/`Value`。Header（`workspace_controls`、B&W、HDR、camera、preview-only、Auto Sync、Quick Develop `QUICK_ROWS` 9 行、Profile Amount、Camera Local Tone）；White Balance（`TemperatureScale { Lightroom, Logarithmic, Mired }`、`WbMode` 9 种含 `Custom`，`SELECTABLE` 为除 `Custom` 外 8 种、模式/吸管动作）；Light（`HDR_MAX_ROW=0`、`LIGHT_FIRST_ROW=1`、6 个 Light、`SDR_FIRST_ROW=7`、6 个 SDR 行及访问器、Visualize HDR/SDR 展开动作）；Zones（`mask: Option<u32>` 通用全局/蒙版、warning、Toggle/Reset）；Color（Vibrance/Saturation）；Editor（Curve/Mixer/Grading 行及 Toggle/ToggleDock）；Channel Mixer（`Output` 三输出、picker、9 个 Scalar 与 TogglePicker/SwapRedBlue）。
+- **P14b · runtime 缓存与命令**：`header`、`white_balance`、`light`、`zones`、`color`、`channel_mixer` 各持有单快照有界缓存，以 `PhotoRef`、`Arc::ptr_eq(&DevelopSettings)` 与必要 UI 视图态（如 WB `scale`/picker、Light `hdr_visualize`/`sdr_open`、Zones `mask`/`open`、Channel Mixer picker）复用 `Arc`；解码得到的 `local_tone`、raw/relative/effective WB、camera line 模式、profile、treatment、HDR、Auto Sync、多选数量与 grid owner 也参与失效。`header::command` 校验目标后映射 `develop.treatment`、`develop.auto`（Craftone Auto 带 `colorPolicy: "preserve"`）、`develop.hdr`、`develop.reset`、`develop.autoSync`、`develop.quickAdjust`（校验多选、活动照片在选中集、grid view、完整 `quick_owner`、已知行与精确步长）、`develop.merge`（Camera Local Tone，仅 `source_info.local_tone.is_some()`）与 `photo.reload`。`quick_owner` 哈希 `(library_generation, view discriminant, active, selection.ids)`，与旧宿主身份一致。WB `command` 映射 `develop.wb`（拒绝 `Custom`）与 `tool.wbPicker`；Channel Mixer 映射 `tool.mixerPicker` 与 `develop.mixerSwapRB`；Zones 由 runtime 计算 tonal-order 警告（全局与可见非空组件蒙版按 Amount 缩放，阈值 1.875 EV）并生成一次 `develop.set` 或 `mask.adjust` 全部归零的 Reset Zones；所有命令校验 `PhotoRef` 为当前活动/有效目标，拒绝跨库和跨照片旧请求。
+- **P14b · White Balance / Light**：runtime 对 raw（`develops_raw() && !relative_wb()`）使用 `wb.temp`/`wb.tint`，As Shot 与预设通过 `pipeline::local::effective_wb` 取生效值，并以 `parameter_on(..., KelvinScale)` 计算 Lightroom / Logarithmic / Mired 三种刻度下的位置；非 raw 文件使用 `wb.tempRel`/`wb.tintRel`（mired shift，Tint 限幅 ±100）并分别走 `Adjustment::Temperature` / `Adjustment::Tint`。`WhiteBalanceCache` 把 `scale` 纳入失效键；`edit::resolve_on`/`nudge_unit` 对显示位置、拖动、输入和步进统一按刻度换算。Light 快照按 `hdr.maxEv`、6 个 `light.*`、可选 6 个 `hdr.sdr*`（仅 HDR 开启且 SDR 展开时）排序，SDR 行在 HDR 关闭时隐藏且 `ToggleSdr` 请求被拒绝。
+- **P14b · workspace-ui**：`header` 提供 Craftone 头部（Treatment Color/B&W 分段、Auto 保留颜色、HDR）与标准头部（Auto/B&W/HDR 按测量宽度贪心换行、Quiet Reset 右对齐），保留 `button:treatment-*`/`button:auto`/`button:bw`/`button:hdr`/`button:reset`/`edit:camera` 等 ID；Camera Line 仅标准模式；Preview-Only 提示条与 `Reload from Disk`（`notice:previewOnly:edit`、`button:reloadPreviewOnly:edit`）、Auto Sync 提示条与 `Turn Off`、Quick Develop 9 行×4 个 `QuickArrow` 自定义组件（`button:quick-*`，ID 含 owner）、Profile Amount 与 Camera Local Tone 复选框（`check:profile.cameraLocalTone`）。`white_balance` 提供 `dropdown:wbMode`（8 个可选模式 + `wbMode:*` 行，Custom 仅展示）、`icon:wbPicker` 与标量行。`light` 复刻 `hdr_flow::drawer` 的 0.45s cubic-in-out 展开/收起、clip 与高度缓存，包含 `check:hdrVisualize`、`slider:hdr.maxEv`、Light 6 行、SDR Rendition 折叠与 6 行，并记录 `hdr_clip` 供宿主延迟绘制。`zones` 为全局与蒙版共用的通用组件（`flyout:lightZones`/`flyout:maskZones`、5 个 Zone 滑杆、警告与 `button:resetLightZones`/`button:resetMaskZones`）。`color`、`editor`、`channel_mixer` 提供 Vibrance/Saturation、Curve/Mixer/Grading 入口行（`flyout:*`、`icon:dock-*`、滚动揭示、B&W Mixer 标题）以及 `icon:mixerPicker`/`button:mixerSwapRB`、R/G/B Output 小标题与 9 个短标签（Red/Green/Blue）滑杆（读屏名保留完整 `Red from Green` 等）。
+- **P14b · ui-egui 薄适配**：`panels/edit.rs` 按 `workspace_controls` 分流：Craftone 分支委托 `header`、`white_balance`、`light`、`zones`、`color`、`editors`、`channel_mixer` 适配器，legacy 分支继续走 `light_controls`、`color_controls`、`hdr_row` 与 `zone_panel`。`panels/edit/sliders.rs` 收薄为共享滑杆提交、`section`、legacy `hdr_row`、`reset_tip` 与 `reload_preview_only`（改经 `runtime::header::command`）。`panels/edit/basic.rs` 的 `words` 补齐 `Auto Sync: edits apply to {n} photos`、`Quick Develop · {n} photos`、`Decoder: {reason}` 的 `tr_format!`；`apply_placed`/`apply_placed_with(Route { object, kelvin })` 统一处理焦点、`take_workspace_nudge`、`resolve_on`、按 KelvinScale 绘制、相对白平衡 `Adjustment::Temperature`/`Tint`、精确控件 ID 的 `Global` 与未来 `Object::Mask`，并只在活动目标匹配时应用编辑。`Caches` 增加 `mixer`、`grading`、`header`、`white_balance`、`light`、`zones`、`color`、`channel_mixer` 8 个缓存；`workspace/editing.rs` 接受 `String` 控件 ID；`widgets/workspace_slider.rs` 新增真实 pass 消费的 `take_nudge`。
+
+### 关键边界修正
+
+- **头部多语言与原 ID**：`standard_buttons` 按实际测量宽度把 Auto/B&W/HDR 移到下一行，Reset（Quiet face）留在最后一行或另起一行右对齐；保留 `button:auto`/`button:bw`/`button:hdr`/`button:reset`、真实焦点与可访问名称。宿主 `edit_header_buttons_do_not_overlap_in_any_language` 与 workspace-ui 换行测试覆盖德语、芬兰语、日语、中文、俄语、超长英文与英文在 200/222/260/400 pt 下不重叠、不越界且 Reset 贴右。
+- **跨照片/跨上下文旧按压隔离**：头部、WB、Profile/Camera Local Tone、Light、Zones、Channel Mixer、Editor/Dock 等控件的 `push_id`/`id_salt`/owner 均按 `PhotoRef`（或含 `PhotoRef` 的 scope）绑定；`QuickArrow` ID 含 `quick_owner`，宿主以 `discriminant(&ViewMode)` 生成与旧代码一致的 owner 哈希，runtime 再校验 view、owner、选中集和精确步长，旧按压释放不会命中新照片或新上下文。
+- **测量/推测 pass 无副作用**：新面板在 egui `sizing_pass` 与 `craft::ui::runtime::measure::active` 下只分配几何、不挂载活控件、不注册命中、不改变 UI 状态、不发出动作；Craft `Checkbox` 等在 sizing child 中测量后再 allocate，`sections::section` 在测量 pass 提前返回避免 `Menu::context`，`value_menu` 跳过 hover/tooltip/face ring 与菜单构建，`QuickArrow` 在 measuring 时直接返回。对应测试覆盖 Sizing/Measure 两模式及旧坐标按放重放。
+- **Kelvin 刻度全链路**：WB 标量的 `Parameter.position` 由 `ControlSpec::position_on(value, KelvinScale)` 计算；拖动/位置与输入/步进在宿主经 `runtime::resolve_on` 按同一刻度换算，重绘用 `parameter_on`。`WhiteBalanceCache` 在三种刻度间切换时重建；runtime 与宿主测试（含 `temp_slider_craftone`）覆盖 Lightroom / Logarithmic / Mired 的显示位置、拖动与步进。
+- **Non-RAW 相对白平衡**：非 raw 使用 `wb.tempRel`/`wb.tintRel`，编辑经 `Adjustment::Temperature` / `Adjustment::Tint` 映射到引擎的 `wb.temp`（mired shift 反算 Kelvin）/ `wb.tint`；raw 与 relative 行互斥，缓存区分 raw/relative、effective WB 与 scale。
+- **Camera Local Tone / Profile Amount**：runtime 仅在源码携带 `local_tone` 时展示并接受 Camera Local Tone，映射为既有 `develop.merge`（label `Camera Local Tone Mapping`）；Profile Amount 仅非 `lc.color` 配置出现。二者按 `PhotoRef` 隔离，sizing/measure 不产生动作。
+- **Exposure Zones**：warning 计算忽略不可见与空组件蒙版，并把可见蒙版的 fall 按 `amount / 100` 叠加到全局 fall，超过 1.875 EV 时报警；Reset 以单条命令原子清零全部 5 项（全局 `develop.set` 或蒙版 `mask.adjust`）。组件接口以 `mask: Option<u32>` 通用化，供 P15 蒙版 Zones 直接复用。
+- **HDR drawer**：`workspace-ui/light` 的 drawer 与 `hdr_flow::drawer` 保持相同缓动（0.45s cubic-in-out）、翻译后高度缓存与 clip；宿主通过 `shown.hdr_clip` 在动画期间延迟绘制 `hdr.maxEv` 行，避免内容跳动或命中溢出。
+- **索引控件 spec 解析**：Point Color 的 `Scalar.parameter.id` 为模板 ID（`pointColor.hueShift`）而精确 ID 在 `Scalar.id`（`pointColor.0.hueShift`），蒙版 Zones 则相反（`parameter.id` 为全局 spec、`id` 为蒙版字段）。`apply_placed_with` 先解析精确 `control_id`，再回退 `s.parameter.id`；修复了 Point Color 在拖动/输入/焦点步进中提前返回的回归，并保留蒙版字段扩展能力。
+- **数值编辑器命中归属**：`workspace-ui/text_field` 默认将自动化命中登记在 egui 实际持有键盘焦点的文本 part 上（弹窗、设置与相册选择器按该 ID 识别焦点；`dialog_field` 另以 `add_hit` 保留组件 stop 别名）；紧凑数值编辑器通过 `TextField::hit_owner(HitOwner::Stop)` 将单独的 `sliderField:` 命中登记到框架 focus stop，使 Mixer / Point Color / Profile Amount 等迁移滑杆与既有宿主的焦点与命中一致性测试保持一致，且不产生第二个同名命中。
+- **翻译与可访问性**：新增格式键使用 `tr_format!`（基础英文 key），所有新控件保留 automation widget id、AccessKit role/name/state、真实 focus id、键盘与 tooltip；Channel Mixer 显示短标签 Red/Green/Blue，读屏使用完整 `Red from Green` 等名称。
+
+### 仍保留的耦合
+
+- **Histogram / Scopes / Pixel Values**：`crates/ui-egui/src/panels/edit/histogram.rs`、`panels/scopes.rs`、`panels/pixel_values.rs` 未迁移、未改动；`panels/histogram.rs` 仅因 P14a 把 `Gesture.control` 改为 `String` 做了 2 行调用点适配，不属于迁移。
+- **传统 LightCraft 模式**：`panels/edit/light_controls.rs` 与 `color_controls.rs` 与全部既有测试保留；`panels/edit.rs` 在 `workspace_controls == false` 时仍走 legacy 的 `hdr_row`、`light_controls`、`color_controls`、`zone_panel`、`wbMode` 行等路径。
+- **完整 Masking 工作台（P15）**：蒙版浏览器、蒙版/组件操作、完整局部调整行与画笔工作流仍未迁移；本批只将 Exposure Zones 组件泛化为通用蒙版接口。
+- 宿主继续负责 Session 生命周期、翻译目录与主题、命令记录器、编辑租约、GPU/预览资源、`UiState` 的面板/工具选择（`mixer_tab`/`mixer_adjust`/`mixer_group`/`mixer_mode`/`point_color`/`visualize_range`/`grading_mode`/`grading_hidden`/`hdr_visualize`/flyout 展开态）、profile picker、点选恢复与错误 toast；所有实际参数写入仍走注册命令和同一撤销历史。三个默认宿主继续经 `LightcraftApp` 过渡组装。
+
+### 依赖边界与上游成本
+
+未增加 crate 依赖或修改锁定版本；`workspace-api` 仅依赖标准库/序列化，`workspace-ui` 仅依赖 API 与既有 Craft/egui，`workspace-runtime` 仅依赖 `engine`、`geom`、`workspace-api`（经既有 `lightcraft_engine::color` 读取色彩），均不反向依赖 UI 或 `ui-egui`。所有新增集成测试位于各自 crate 的 `tests/it`。`docs/upstream-overrides.tsv` 仅新增 `crates/ui-egui/src/panels/edit/grading_wheel_eye_port_tests.rs` 的 `test` 条目；本批触达的其余上游路径均已在台账内。`cargo xtask upstream` 0 error。
+
+### 验证记录
+
+- `cargo fmt --all -- --check` 通过；`cargo xtask layers`（36 个 crate，0 违规）；`cargo xtask upstream`（base `v0.23.0+4ff94e188`，498 个上游路径，0 error）；`cargo xtask wasm` 通过（含 `workspace-api`/`workspace-runtime`/`workspace-ui` 与 `ui-egui` 的 wasm 目标检查）；`cargo clippy --locked -p lightcraft-workspace-api -p lightcraft-workspace-ui -p lightcraft-workspace-runtime -p lightcraft-ui-egui --all-targets -- -D warnings` 通过；`git diff --check` 通过。
+- `cargo test --locked -p lightcraft-workspace-ui -p lightcraft-workspace-runtime`：runtime 5 项单元测试、79 项集成测试（P14a 9 项 + P14b 18 项），workspace-ui 79 项集成测试（P14a 11 项 + P14b 10 项），全部通过。覆盖 Workspace/Standard 头部、多语言窄宽换行与 Quiet Reset、Camera Line 边界、Preview-Only/Auto Sync/Quick Develop（36 箭头、owner/view 上下文、跨照片按压、measurement 无副作用）、Camera Local Tone/Profile Amount、WB（Mode/Picker、RAW 与相对标量、三种 Kelvin 刻度、缓存失效）、Light/HDR/SDR（drawer 顺序、展开、测量安全）、Exposure Zones（全局与蒙版、警告、Reset、未知蒙版拒绝）、Color 顶层与 Editor/Dock 行、Channel Mixer（Picker/Swap/9 行短标签与读屏名），以及真实合成 Session 上的 `Arc` 缓存复用/失效、全部注册命令映射与跨库/跨照片拒绝。
+- `cargo test --locked -p lightcraft-ui-egui --lib -- edit::`：180 项运行，179 passed / 0 failed / 1 ignored（既有 opt-in GPU 截图捕获测试）；`quick_develop` 47 项、`hdr_visualize` 6 项、`camera_local_tone` 9 项、`section_solo` 6 项、`vignette_style` 10 项分别独立运行全部通过；`temp_slider_craftone` 1 项通过；`workspace::tests::` 68 项通过。额外定向运行 `mixer_picker`（8 项）、`wb_selector`（4 项）、`tests::color_mixer`（15 项）、`tests::edit_layout`（2 项）均通过。
+- 命中归属回归：恢复通用 `TextField` 默认登记 egui 文本 part，并为紧凑数值编辑器提供 `HitOwner::Stop` 后，`cargo test --locked -p lightcraft-ui-egui --lib -- tests::` 全量通过（3,890 passed / 0 failed / 7 ignored / 22 filtered）；此前失败的 `dialog_settings_keyboard_contract`、`dialog_settings_keyboard_guards`、`dialog_tab`、`album_picker::sdk_tests` 与 `widgets::text_field` 均已恢复，`mixer_band_flow_tests` 9 项独立复跑通过。
+- 未验证：Windows/Linux 原生态、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号、高对比模式和真实 ONNX 模型、语料库 RAW/私人图库流程；既有条件性跳过保持不变。P14 改动保留在工作树，未提交、未推送。
+
+### P15 交接
+
+下一批为 P15（完整 Masking 工作台）：在 P14 已建立的 `workspace-api/runtime/ui` 分组结构与通用 `zones` 蒙版组件之上，迁移蒙版浏览器、蒙版列表/组件操作、局部调整行、蒙版曲线与修复/移除等宿主工具边界；继续以 `PhotoRef` 与图库代次防止跨照片/跨库误操作，所有业务判定留在 runtime 并映射注册命令，控制必须保持真实焦点、自动化 ID、AccessKit 语义与 sizing/measure pass 无副作用。不要回退 P0/P14 的工作树改动、传统 `light_controls`/`color_controls` 兼容路径或覆盖台账。
