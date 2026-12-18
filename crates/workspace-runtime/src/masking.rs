@@ -4,16 +4,19 @@ use std::sync::Arc;
 use lightcraft_engine::{
     Session,
     catalog::PhotoId,
-    cmd::mask_effects,
+    cmd::{PERSON_PARTS, mask_effects},
     color::{REC2020, SRGB, perceptual::oklab_to_2020, transfer::linear_to_srgb},
     develop::{DevelopSettings, LocalAdjustments, Mask, MaskShape},
+    segment::Segmenter,
 };
 use lightcraft_workspace_api::{
     PhotoRef,
     masking::{
-        AdjustmentAction, AdjustmentEdit, AdjustmentField, AdjustmentScalar, Adjustments, Brush, BrushAction, BrushField, BrushOwner, BrushState,
-        Component, ComponentField, ComponentScalar, ComponentShape, EditEvent, EditTarget, Header, LensBlurBlock, LensBlurField, LocalField,
-        MaskTitle, Overlay, OverlayAction, OverlayMode, OverlayState, RangeEdit, RangeEvent,
+        AdjustmentAction, AdjustmentEdit, AdjustmentField, AdjustmentScalar, Adjustments, AiStatus, Brush, BrushAction, BrushField, BrushOwner,
+        BrushState, Combine, Component, ComponentAction, ComponentField, ComponentRow, ComponentScalar, ComponentShape, ComponentTarget,
+        CreateAction, CreateKind, CreationModel, DownloadStatus, EditEvent, EditTarget, GradientKind, GradientPlacement, Header, HighlightTarget,
+        LensBlurBlock, LensBlurField, LocalField, MaskKind, MaskLayer, MaskOp, MaskStack, MaskTitle, Overlay, OverlayAction, OverlayMode,
+        OverlayState, PeoplePicker, PersonPart, RangeEdit, RangeEvent, StackAction,
     },
 };
 use serde_json::{Value, json};
@@ -55,13 +58,34 @@ struct BrushSnapshot {
     view: Arc<Brush>,
 }
 
-/// Bounded single-snapshot caches for the active mask's controls, overlay strip and brush preferences.
+struct StackSnapshot {
+    photo: PhotoRef,
+    active: Option<PhotoId>,
+    active_mask: Option<u32>,
+    revision: u64,
+    settings: Arc<DevelopSettings>,
+    view: Arc<MaskStack>,
+}
+
+struct PeopleSnapshot {
+    photo: PhotoRef,
+    batch: String,
+    pending: bool,
+    busy: bool,
+    candidates: usize,
+    view: Arc<PeoplePicker>,
+}
+
+/// Bounded single-snapshot caches for the active mask's controls, mask stack, overlay strip, brush
+/// preferences and people candidate list.
 #[derive(Default)]
 pub struct Cache {
     mask: Option<MaskSnapshot>,
     empty: Option<EmptySnapshot>,
     overlay: Option<OverlaySnapshot>,
     brush: Option<BrushSnapshot>,
+    stack: Option<StackSnapshot>,
+    people: Option<PeopleSnapshot>,
 }
 
 impl Cache {
@@ -180,6 +204,54 @@ impl Cache {
         self.brush = Some(BrushSnapshot { owner, revision, active, active_mask, settings, state, view: view.clone() });
         Some(view)
     }
+
+    /// The photo's ordered mask and component rows, reused while its settings and selection hold.
+    pub fn read_stack(&mut self, s: &Session, photo: PhotoRef) -> Option<Arc<MaskStack>> {
+        let id = crate::photos::resolve(s, photo).ok()?;
+        let settings = s.develop_of(id)?;
+        let active = s.active();
+        let active_mask = active.filter(|active| *active == id).and(s.active_mask);
+        let revision = s.catalog.revision;
+        if let Some(old) = &self.stack
+            && old.photo == photo
+            && old.active == active
+            && old.active_mask == active_mask
+            && old.revision == revision
+            && Arc::ptr_eq(&old.settings, &settings)
+        {
+            return Some(old.view.clone());
+        }
+        let view = Arc::new(build_stack(photo, active_mask, revision, &settings));
+        self.stack = Some(StackSnapshot { photo, active, active_mask, revision, settings, view: view.clone() });
+        Some(view)
+    }
+
+    /// The active photo's people candidates, reused until the batch, photo or library changes.
+    pub fn read_people(&mut self, s: &Session) -> Option<Arc<PeoplePicker>> {
+        let id = s.active()?;
+        let list = s.people_candidates()?;
+        let photo = crate::photos::key(s, id);
+        let busy = s.segmenter.busy();
+        if let Some(old) = &self.people
+            && old.photo == photo
+            && old.batch == list.batch
+            && old.pending == list.pending
+            && old.busy == busy
+            && old.candidates == list.candidates.len()
+        {
+            return Some(old.view.clone());
+        }
+        let view = Arc::new(build_people(photo, list, busy));
+        self.people = Some(PeopleSnapshot {
+            photo,
+            batch: list.batch.clone(),
+            pending: list.pending,
+            busy,
+            candidates: list.candidates.len(),
+            view: view.clone(),
+        });
+        Some(view)
+    }
 }
 
 /// Uncached readers for adapters and tests that already hold live session settings.
@@ -240,6 +312,135 @@ pub fn read_brush(s: &Session, owner: BrushOwner, state: BrushState) -> Option<B
         erase: state.erase,
         workspace: state.workspace,
     })
+}
+
+pub fn read_stack(s: &Session, photo: PhotoRef) -> Option<MaskStack> {
+    let id = crate::photos::resolve(s, photo).ok()?;
+    let settings = s.develop_of(id)?;
+    let active_mask = (s.active() == Some(id)).then_some(s.active_mask).flatten();
+    Some(build_stack(photo, active_mask, s.catalog.revision, &settings))
+}
+
+pub fn read_creation(s: &Session, photo: PhotoRef, detail_due: bool, dialog_open: bool, workspace: bool) -> Option<CreationModel> {
+    crate::photos::resolve(s, photo).ok()?;
+    let seg = &s.segmenter;
+    let status = if seg.analyzing() {
+        AiStatus::Analyzing
+    } else if seg.busy() {
+        AiStatus::Selecting
+    } else if seg.detail_busy() || detail_due {
+        AiStatus::Refining
+    } else {
+        AiStatus::Idle
+    };
+    let download = seg.download_status();
+    let download = (download.running && !dialog_open).then_some(DownloadStatus { done: download.done, total: download.total });
+    Some(CreationModel { photo, segmenter_available: Segmenter::AVAILABLE, workspace, status, download })
+}
+
+pub fn read_people(s: &Session) -> Option<PeoplePicker> {
+    let id = s.active()?;
+    let list = s.people_candidates()?;
+    Some(build_people(crate::photos::key(s, id), list, s.segmenter.busy()))
+}
+
+/// The person-part choices every people mask and component menu offers.
+pub fn person_parts() -> Vec<PersonPart> {
+    PERSON_PARTS.iter().map(|&(key, label, _)| PersonPart { key, label }).collect()
+}
+
+/// Whether a prepared highlight preview still targets the active photo and mask.
+pub fn highlight_target_current(s: &Session, photo: PhotoRef, target: Option<HighlightTarget>) -> bool {
+    let Ok(id) = crate::photos::resolve(s, photo) else { return false };
+    if s.active() != Some(id) {
+        return false;
+    }
+    let Some(target) = target else { return true };
+    if s.active_mask != Some(target.mask) {
+        return false;
+    }
+    s.develop_of(id).is_some_and(|settings| settings.masks.iter().any(|mask| mask.id == target.mask))
+}
+
+fn build_stack(photo: PhotoRef, active_mask: Option<u32>, revision: u64, settings: &DevelopSettings) -> MaskStack {
+    let masks = settings
+        .masks
+        .iter()
+        .map(|mask| {
+            let components: Vec<ComponentRow> = mask
+                .components
+                .iter()
+                .enumerate()
+                .map(|(index, component)| {
+                    let (kind, kind_label) = stack_kind(&component.shape);
+                    let prompt = match &component.shape {
+                        MaskShape::Prompt { text, .. } => Some(text.clone()),
+                        _ => None,
+                    };
+                    let op = match component.op {
+                        lightcraft_engine::develop::MaskOp::Add => MaskOp::Add,
+                        lightcraft_engine::develop::MaskOp::Subtract => MaskOp::Subtract,
+                        lightcraft_engine::develop::MaskOp::Intersect => MaskOp::Intersect,
+                    };
+                    ComponentRow { mask: mask.id, index, name: component.name.clone(), kind, kind_label, prompt, op, invert: component.invert }
+                })
+                .collect();
+            let first = components.first();
+            let kind = first.map_or(MaskKind::Mask, |row| row.kind);
+            let kind_label = first.map_or("Mask", |row| row.kind_label);
+            let compact_label = first.map_or("Mask", |row| match row.kind {
+                MaskKind::Linear => "Linear",
+                MaskKind::Radial => "Radial",
+                MaskKind::ColorRange => "Color",
+                MaskKind::LuminanceRange => "Luminance",
+                _ => row.kind_label,
+            });
+            MaskLayer {
+                id: mask.id,
+                name: mask.name.clone(),
+                visible: mask.visible,
+                inverted: mask.invert,
+                selected: active_mask == Some(mask.id),
+                kind,
+                kind_label,
+                compact_label,
+                components,
+            }
+        })
+        .collect();
+    MaskStack { photo, revision, active_mask, masks }
+}
+
+fn stack_kind(shape: &MaskShape) -> (MaskKind, &'static str) {
+    match shape {
+        MaskShape::Brush { .. } => (MaskKind::Brush, "Brush"),
+        MaskShape::Linear { .. } => (MaskKind::Linear, "Linear Gradient"),
+        MaskShape::Radial { .. } => (MaskKind::Radial, "Radial Gradient"),
+        MaskShape::ColorRange { .. } => (MaskKind::ColorRange, "Color Range"),
+        MaskShape::LuminanceRange { .. } => (MaskKind::LuminanceRange, "Luminance Range"),
+        MaskShape::DepthRange { .. } => (MaskKind::DepthRange, "Depth Range"),
+        MaskShape::Subject => (MaskKind::Subject, "Subject"),
+        MaskShape::Sky => (MaskKind::Sky, "Sky"),
+        MaskShape::Background => (MaskKind::Background, "Background"),
+        MaskShape::Object { .. } => (MaskKind::Object, "Object"),
+        MaskShape::Prompt { .. } => (MaskKind::Prompt, "Describe"),
+        MaskShape::People { parts, .. } => {
+            let label = PERSON_PARTS.iter().find(|(key, _, _)| parts.first().is_some_and(|part| part == key)).map_or("People", |(_, name, _)| *name);
+            (MaskKind::People, label)
+        }
+        MaskShape::Landscape { .. } => (MaskKind::Landscape, "Landscape"),
+    }
+}
+
+fn build_people(photo: PhotoRef, list: &lightcraft_engine::segment::People, busy: bool) -> PeoplePicker {
+    PeoplePicker {
+        photo,
+        batch: list.batch.clone(),
+        pending: list.pending,
+        busy,
+        candidates: list.candidates.len(),
+        parts: PERSON_PARTS.iter().map(|&(key, label, _)| PersonPart { key, label }).collect(),
+    }
 }
 
 /// Header for a photo with no active mask.
@@ -303,6 +504,7 @@ fn component_shape(shape: &MaskShape) -> ComponentShape {
         },
         MaskShape::Object { bounds, edge, .. } => ComponentShape::Object { bounds: *bounds, edge: *edge },
         MaskShape::Prompt { edge, .. } => ComponentShape::Prompt { edge: *edge },
+        MaskShape::People { parts, seg, .. } => ComponentShape::People { parts: parts.clone(), has_seg: seg.is_some() },
         MaskShape::Radial { feather, .. } => ComponentShape::Radial { feather: *feather },
         _ => ComponentShape::Other,
     }
@@ -722,4 +924,247 @@ pub fn overlay_mode(name: &str) -> OverlayMode {
 
 pub fn overlay_mode_name(mode: OverlayMode) -> &'static str {
     mode.name()
+}
+
+fn photo_mask(s: &Session, photo: PhotoRef, mask: u32) -> Result<(PhotoId, Arc<DevelopSettings>, Mask), String> {
+    let id = active_photo(s, photo)?;
+    let settings = s.develop_of(id).ok_or("The editing target has changed")?;
+    let found = settings.masks.iter().find(|candidate| candidate.id == mask).cloned().ok_or("The editing target has changed")?;
+    Ok((id, settings, found))
+}
+
+fn live_component(s: &Session, target: ComponentTarget) -> Result<(PhotoId, Mask), String> {
+    let id = active_photo(s, PhotoRef { library: target.library, id: target.photo })?;
+    if s.library_generation() != target.library || s.catalog.revision != target.revision || s.active_mask != Some(target.mask) {
+        return Err("The editing target has changed".into());
+    }
+    let settings = s.develop_of(id).ok_or("The editing target has changed")?;
+    let mask = settings.masks.iter().find(|candidate| candidate.id == target.mask).cloned().ok_or("The editing target has changed")?;
+    component_exists(&mask, target.component)?;
+    Ok((id, mask))
+}
+
+fn active_mask_state(s: &Session, photo: PhotoRef) -> Result<(PhotoId, Mask), String> {
+    let id = active_photo(s, photo)?;
+    let mask = s.active_mask.ok_or("The editing target has changed")?;
+    let settings = s.develop_of(id).ok_or("The editing target has changed")?;
+    let found = settings.masks.iter().find(|candidate| candidate.id == mask).cloned().ok_or("The editing target has changed")?;
+    Ok((id, found))
+}
+
+/// Map one mask-stack or component action to a registered command. Host-only state actions return
+/// `Ok(None)` after checking that their photo, mask or component is still live.
+pub fn stack_command(s: &Session, action: &StackAction) -> Result<Option<Command>, String> {
+    match action {
+        StackAction::Select { photo, mask } => {
+            photo_mask(s, *photo, *mask)?;
+            Ok(Some(("mask.select", json!({"id": mask}))))
+        }
+        StackAction::ToggleVisible { photo, mask } => {
+            photo_mask(s, *photo, *mask)?;
+            Ok(Some(("mask.visible", json!({"id": mask}))))
+        }
+        StackAction::Rename { photo, mask, name } => {
+            photo_mask(s, *photo, *mask)?;
+            Ok(Some(("mask.rename", json!({"id": mask, "name": name}))))
+        }
+        StackAction::Duplicate { photo, mask, invert } => {
+            photo_mask(s, *photo, *mask)?;
+            let params = if *invert { json!({"id": mask, "invert": true}) } else { json!({"id": mask}) };
+            Ok(Some(("mask.duplicate", params)))
+        }
+        StackAction::Invert { photo, mask } => {
+            photo_mask(s, *photo, *mask)?;
+            Ok(Some(("mask.invert", json!({"id": mask}))))
+        }
+        StackAction::Move { photo, mask, delta } => {
+            photo_mask(s, *photo, *mask)?;
+            Ok(Some(("mask.move", json!({"id": mask, "delta": delta}))))
+        }
+        StackAction::Delete { photo, mask } => {
+            photo_mask(s, *photo, *mask)?;
+            Ok(Some(("mask.delete", json!({"id": mask}))))
+        }
+        StackAction::DeleteAll { photo } => {
+            active_photo(s, *photo)?;
+            Ok(Some(("mask.deleteAll", json!({}))))
+        }
+        StackAction::BeginRename { photo, mask, .. } => {
+            photo_mask(s, *photo, *mask)?;
+            Ok(None)
+        }
+        StackAction::FocusComponent { photo, mask, component, .. } => {
+            let (_, _, current) = active_mask(s, *photo, *mask)?;
+            component_exists(&current, *component)?;
+            Ok(None)
+        }
+        StackAction::ClearFocus { photo } => {
+            active_photo(s, *photo)?;
+            Ok(None)
+        }
+        StackAction::Component { target, action } => {
+            live_component(s, *target)?;
+            let params = match action {
+                ComponentAction::Invert => json!({"id": target.mask, "component": target.component, "action": "invert"}),
+                ComponentAction::Duplicate => json!({"id": target.mask, "component": target.component, "action": "duplicate"}),
+                ComponentAction::Delete => json!({"id": target.mask, "component": target.component, "action": "delete"}),
+                ComponentAction::Mode(op) => {
+                    json!({"id": target.mask, "component": target.component, "action": "op", "op": op.key()})
+                }
+            };
+            Ok(Some(("mask.component", params)))
+        }
+        StackAction::RenameComponent { target, name } => {
+            live_component(s, *target)?;
+            Ok(Some(("mask.component", json!({"id": target.mask, "component": target.component, "action": "rename", "name": name}))))
+        }
+        StackAction::BeginComponentRename { target, .. } => {
+            live_component(s, *target)?;
+            Ok(None)
+        }
+        StackAction::ToggleMaskEffects { photo } => {
+            active_photo(s, *photo)?;
+            Ok(Some(("view.maskEffects", json!({}))))
+        }
+        StackAction::ToggleOverlay { photo } => {
+            active_photo(s, *photo)?;
+            Ok(Some(("view.maskOverlay", json!({}))))
+        }
+        StackAction::ToggleOverlayAll { photo } => {
+            active_photo(s, *photo)?;
+            Ok(Some(("view.maskOverlayAll", json!({}))))
+        }
+    }
+}
+
+fn mask_kind_param(kind: CreateKind) -> Result<&'static str, String> {
+    if matches!(kind, CreateKind::FindPeople | CreateKind::Highlights) {
+        Err("The selected choice is not a mask kind".into())
+    } else {
+        Ok(kind.key())
+    }
+}
+
+/// Map one creation, Describe, People or Highlight action to its registered command. Host-owned
+/// steps (opening, picking, downloading) validate their owner and return `Ok(None)`.
+pub fn create_command(s: &Session, action: &CreateAction) -> Result<Option<Command>, String> {
+    match action {
+        CreateAction::ClearPickedGradient { photo } => {
+            active_photo(s, *photo)?;
+            Ok(None)
+        }
+        CreateAction::AddMask { photo, kind, .. } => {
+            active_photo(s, *photo)?;
+            Ok(Some(("mask.add", json!({"kind": mask_kind_param(*kind)?}))))
+        }
+        CreateAction::AddComponent { photo, op, kind, part, .. } => {
+            active_mask_state(s, *photo)?;
+            let mut params = json!({"op": op.key(), "kind": mask_kind_param(*kind)?});
+            if let Some(part) = part {
+                params["part"] = json!(part);
+            }
+            Ok(Some(("mask.addComponent", params)))
+        }
+        CreateAction::StartGradient { photo, kind, op, placement } => {
+            active_photo(s, *photo)?;
+            if *placement == GradientPlacement::Place && op.is_some() {
+                return Err("A gradient component needs to be drawn".into());
+            }
+            if op.is_some() {
+                active_mask_state(s, *photo)?;
+            }
+            let mut params = serde_json::Map::new();
+            if *placement == GradientPlacement::Draw {
+                params.insert("draw".into(), json!(true));
+            }
+            if let Some(op) = op {
+                params.insert("op".into(), json!(op.key()));
+            }
+            let command = match kind {
+                GradientKind::Linear => "tool.linear",
+                GradientKind::Radial => "tool.radial",
+            };
+            Ok(Some((command, Value::Object(params))))
+        }
+        CreateAction::StartBrush { photo, new_mask, op, .. } => {
+            active_photo(s, *photo)?;
+            let params = if *new_mask {
+                json!({"new": true})
+            } else {
+                active_mask_state(s, *photo)?;
+                json!({"op": op.unwrap_or(MaskOp::Add).key()})
+            };
+            Ok(Some(("tool.brush", params)))
+        }
+        CreateAction::BeginObject { photo, op } => {
+            active_photo(s, *photo)?;
+            if *op == Combine::New {
+                Ok(Some(("mask.add", json!({"kind": "object"}))))
+            } else {
+                active_mask_state(s, *photo)?;
+                Ok(Some(("mask.addComponent", json!({"op": op.key(), "kind": "object"}))))
+            }
+        }
+        CreateAction::BeginDescribe { photo, op } => {
+            active_photo(s, *photo)?;
+            if *op != Combine::New {
+                active_mask_state(s, *photo)?;
+            }
+            Ok(None)
+        }
+        CreateAction::SubmitDescribe { photo, op, text } => {
+            active_photo(s, *photo)?;
+            if *op == Combine::New {
+                Ok(Some(("mask.add", json!({"kind": "prompt", "text": text}))))
+            } else {
+                active_mask_state(s, *photo)?;
+                Ok(Some(("mask.addComponent", json!({"op": op.key(), "kind": "prompt", "text": text}))))
+            }
+        }
+        CreateAction::FindPeople { photo } => {
+            active_photo(s, *photo)?;
+            Ok(Some(("mask.findPeople", json!({}))))
+        }
+        CreateAction::CreatePeople { photo, batch, people, separate, part } => {
+            active_photo(s, *photo)?;
+            if batch.is_empty() || people.is_empty() {
+                return Err("Choose one or more detected people".into());
+            }
+            Ok(Some(("mask.createPeople", json!({"batch": batch, "people": people, "separate": separate, "part": part}))))
+        }
+        CreateAction::DismissPeople { photo } => {
+            active_photo(s, *photo)?;
+            Ok(Some(("mask.dismissPeople", json!({}))))
+        }
+        CreateAction::OpenSamDownload { photo } => {
+            active_photo(s, *photo)?;
+            Ok(None)
+        }
+        CreateAction::BeginHighlights { photo, op } => {
+            active_photo(s, *photo)?;
+            if *op != Combine::New {
+                active_mask_state(s, *photo)?;
+            }
+            Ok(None)
+        }
+        CreateAction::ApplyHighlights { photo, target, lo, feather } => {
+            active_photo(s, *photo)?;
+            if !lo.is_finite() || !feather.is_finite() || !(0.0..=1.0).contains(lo) || !(0.0..=1.0).contains(feather) {
+                return Err("Choose a highlight range inside the photo".into());
+            }
+            let mut params = json!({"kind": "luminanceRange", "lo": lo, "hi": 1.0, "loFeather": feather, "hiFeather": 0.0});
+            if let Some(target) = target {
+                active_mask(s, *photo, target.mask)?;
+                params["id"] = json!(target.mask);
+                params["op"] = json!(target.op.key());
+                Ok(Some(("mask.addComponent", params)))
+            } else {
+                Ok(Some(("mask.add", params)))
+            }
+        }
+        CreateAction::CancelHighlights { photo } => {
+            active_photo(s, *photo)?;
+            Ok(None)
+        }
+    }
 }

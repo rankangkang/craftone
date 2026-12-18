@@ -34,12 +34,22 @@ use crate::{
 };
 
 mod brush;
+mod components;
+mod creation;
+mod highlights;
 mod overlay;
+mod people;
 mod range;
+mod stack;
 
 pub use brush::*;
+pub use components::*;
+pub use creation::*;
+pub use highlights::*;
 pub use overlay::*;
+pub use people::*;
 pub use range::*;
+pub use stack::*;
 
 /// User-facing strings owned by the Masking control views.
 pub const KEYS: &[&str] = &[
@@ -138,12 +148,156 @@ pub const KEYS: &[&str] = &[
     "{name} — double-click to reset it",
     "Reset {name}",
     "Enter a number from {min} to {max}. Esc cancels.",
+    "Create New Mask",
+    "Select Highlights",
+    "Select",
+    "Details",
+    "e.g. sky · the red car · car, road",
+    "Describe what to leave out",
+    "Describe what to keep",
+    "Describe what to select",
+    "Analyzing the photo for AI masks…",
+    "Selecting…",
+    "Refining the mask's detail…",
+    "Object",
+    "Describe",
+    "Describe…",
+    "Subject",
+    "Sky",
+    "Background",
+    "Linear",
+    "Radial",
+    "Luminance",
+    "Linear Gradient",
+    "Radial Gradient",
+    "Color Range",
+    "All people",
+    "Find People",
+    "People",
+    "Landscape",
+    "Component options",
+    "Mask options",
+    "Mode",
+    "Subtract",
+    "Intersect",
+    "Intersect with",
+    "Intersect with part",
+    "Rename…",
+    "All",
+    " (inverted)",
+    "Duplicate \"{label}\"",
+    "Delete \"{label}\"",
+    "Delete \"{label}\" (and the mask)",
+    "{n} components",
+    "Hide mask",
+    "Show mask",
+    "Add to this mask",
+    "Subtract from this mask",
+    "No masks yet. Choose a mask type above.",
+    "Show mask adjustments",
+    "Duplicate Mask",
+    "Duplicate and Invert Mask",
+    "Invert Mask",
+    "Hide Mask",
+    "Show Mask",
+    "Move Up",
+    "Move Down",
+    "Delete Mask",
+    "Delete All Masks",
+    "Choose people",
+    "Person",
+    "Part",
+    "Whole person",
+    "Separate masks",
+    "Create",
+    "Cancel",
+    "Skin",
+    "Face",
+    "Face skin",
+    "Body skin",
+    "Hair",
+    "Clothing",
+    "Eyes",
+    "Eyebrows",
+    "Nose",
+    "Lips",
+    "Teeth",
+    "Glasses",
+    "Preview Highlights",
+    "Lower limit",
+    "Highlight coverage in this crop",
+    "Estimated coverage {percent}%",
+    "Apply",
 ];
 
 /// Actions emitted by a view during one pass, plus slider focus roots the host adopts.
 pub struct Emitted<A> {
     pub actions: Vec<A>,
     pub focus: Vec<egui::Id>,
+}
+
+fn overlay_escape_available(ctx: &egui::Context) -> bool {
+    if crate::registry::escape_taken(ctx)
+        || egui::Popup::is_any_open(ctx)
+        || craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys)
+    {
+        return false;
+    }
+    true
+}
+
+fn has_overlay_cancel(ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::keys::{Intent, intents_of};
+    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        return true;
+    }
+    if craft::ui::runtime::measure::active(ctx) {
+        return false;
+    }
+    if let Some(rec) = craft::ui::runtime::focus::focused_rec(ctx) {
+        let mut intents = intents_of(ctx, Some(rec.stop.id), false);
+        if intents.take(Intent::Cancel) {
+            return true;
+        }
+    }
+    let mut window = intents_of(ctx, None, false);
+    window.take(Intent::Cancel)
+}
+
+/// Whether this pass's Escape belongs to an open Masking overlay, so the app shortcuts must
+/// let the view take it before `view.back` closes the panel.
+pub fn overlay_escape_pending(ctx: &egui::Context) -> bool {
+    overlay_escape_available(ctx) && has_overlay_cancel(ctx)
+}
+
+/// Take Escape from raw egui input or the focused/window framework `Cancel` intent.
+pub fn take_overlay_escape(ctx: &egui::Context) -> bool {
+    if !overlay_escape_available(ctx) {
+        return false;
+    }
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        crate::registry::take_escape(ctx);
+        return true;
+    }
+    if craft::ui::runtime::measure::active(ctx) {
+        return false;
+    }
+    use craft::ui::runtime::keys::{Intent, intents_of, settle};
+    if let Some(rec) = craft::ui::runtime::focus::focused_rec(ctx) {
+        let mut intents = intents_of(ctx, Some(rec.stop.id), false);
+        if intents.take(Intent::Cancel) {
+            settle(ctx, Some(rec.stop.id), &intents);
+            crate::registry::take_escape(ctx);
+            return true;
+        }
+    }
+    let mut window = intents_of(ctx, None, false);
+    if window.take(Intent::Cancel) {
+        settle(ctx, None, &window);
+        crate::registry::take_escape(ctx);
+        return true;
+    }
+    false
 }
 
 impl<A> Default for Emitted<A> {

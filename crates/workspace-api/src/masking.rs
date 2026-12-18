@@ -410,6 +410,10 @@ pub enum ComponentShape {
     Prompt {
         edge: f64,
     },
+    People {
+        parts: Vec<String>,
+        has_seg: bool,
+    },
     Radial {
         feather: f64,
     },
@@ -691,4 +695,605 @@ impl BrushAction {
             Self::SetField { owner, .. } | Self::SetAutoMask { owner, .. } | Self::SetPressure { owner, .. } | Self::SetMode { owner, .. } => *owner,
         }
     }
+}
+
+/// The shape category a stack row or creation choice represents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MaskKind {
+    Mask,
+    Brush,
+    Linear,
+    Radial,
+    ColorRange,
+    LuminanceRange,
+    DepthRange,
+    Subject,
+    Sky,
+    Background,
+    Object,
+    Prompt,
+    People,
+    Landscape,
+}
+
+impl MaskKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mask => "Mask",
+            Self::Brush => "Brush",
+            Self::Linear => "Linear Gradient",
+            Self::Radial => "Radial Gradient",
+            Self::ColorRange => "Color Range",
+            Self::LuminanceRange => "Luminance Range",
+            Self::DepthRange => "Depth Range",
+            Self::Subject => "Subject",
+            Self::Sky => "Sky",
+            Self::Background => "Background",
+            Self::Object => "Object",
+            Self::Prompt => "Describe",
+            Self::People => "People",
+            Self::Landscape => "Landscape",
+        }
+    }
+
+    pub const fn compact_label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::Radial => "Radial",
+            Self::ColorRange => "Color",
+            Self::LuminanceRange => "Luminance",
+            _ => self.label(),
+        }
+    }
+
+    pub const fn is_gradient(self) -> bool {
+        matches!(self, Self::Linear | Self::Radial)
+    }
+}
+
+/// The mask operation a component applies to the mask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MaskOp {
+    #[default]
+    Add,
+    Subtract,
+    Intersect,
+}
+
+impl MaskOp {
+    pub const ALL: [Self; 3] = [Self::Add, Self::Subtract, Self::Intersect];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Subtract => "subtract",
+            Self::Intersect => "intersect",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Add => "Add",
+            Self::Subtract => "Subtract",
+            Self::Intersect => "Intersect",
+        }
+    }
+
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|op| op.key() == key)
+    }
+}
+
+/// Whether a creation request starts a new mask or combines with the selected one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Combine {
+    #[default]
+    New,
+    Add,
+    Subtract,
+    Intersect,
+}
+
+impl Combine {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Add => "add",
+            Self::Subtract => "subtract",
+            Self::Intersect => "intersect",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::New => "New",
+            Self::Add => "Add",
+            Self::Subtract => "Subtract",
+            Self::Intersect => "Intersect",
+        }
+    }
+
+    pub const fn mask_op(self) -> Option<MaskOp> {
+        match self {
+            Self::New => None,
+            Self::Add => Some(MaskOp::Add),
+            Self::Subtract => Some(MaskOp::Subtract),
+            Self::Intersect => Some(MaskOp::Intersect),
+        }
+    }
+
+    pub fn parse(key: &str) -> Option<Self> {
+        match key {
+            "new" => Some(Self::New),
+            "add" => Some(Self::Add),
+            "subtract" => Some(Self::Subtract),
+            "intersect" => Some(Self::Intersect),
+            _ => None,
+        }
+    }
+}
+
+impl From<MaskOp> for Combine {
+    fn from(op: MaskOp) -> Self {
+        match op {
+            MaskOp::Add => Self::Add,
+            MaskOp::Subtract => Self::Subtract,
+            MaskOp::Intersect => Self::Intersect,
+        }
+    }
+}
+
+/// One component in a mask stack snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComponentRow {
+    pub mask: u32,
+    pub index: usize,
+    pub name: Option<String>,
+    pub kind: MaskKind,
+    pub kind_label: &'static str,
+    pub prompt: Option<String>,
+    pub op: MaskOp,
+    pub invert: bool,
+}
+
+/// One mask in a stack or browser snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaskLayer {
+    pub id: u32,
+    pub name: String,
+    pub visible: bool,
+    pub inverted: bool,
+    pub selected: bool,
+    pub kind: MaskKind,
+    pub kind_label: &'static str,
+    pub compact_label: &'static str,
+    pub components: Vec<ComponentRow>,
+}
+
+/// The ordered masks of one photo, independent of engine settings types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaskStack {
+    pub photo: PhotoRef,
+    pub revision: u64,
+    pub active_mask: Option<u32>,
+    pub masks: Vec<MaskLayer>,
+}
+
+impl MaskStack {
+    pub fn mask(&self, id: u32) -> Option<&MaskLayer> {
+        self.masks.iter().find(|mask| mask.id == id)
+    }
+
+    pub fn selected(&self) -> Option<&MaskLayer> {
+        self.active_mask.and_then(|id| self.mask(id))
+    }
+
+    /// The live menu target for a component, or `None` once that row is no longer current.
+    pub fn component_target(&self, mask: u32, component: usize) -> Option<ComponentTarget> {
+        (self.active_mask == Some(mask) && self.mask(mask).and_then(|layer| layer.components.get(component)).is_some()).then_some(ComponentTarget {
+            library: self.photo.library,
+            photo: self.photo.id,
+            revision: self.revision,
+            mask,
+            component,
+        })
+    }
+}
+
+/// The identity a component menu captures while open. A newer photo, library generation,
+/// revision, mask or component makes the captured row stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ComponentTarget {
+    pub library: u64,
+    pub photo: u64,
+    pub revision: u64,
+    pub mask: u32,
+    pub component: usize,
+}
+
+impl ComponentTarget {
+    pub const fn key(self) -> (u64, u64, u64, u32, usize) {
+        (self.library, self.photo, self.revision, self.mask, self.component)
+    }
+}
+
+/// One direct component command. Rename is separate because it carries a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ComponentAction {
+    Invert,
+    Duplicate,
+    Delete,
+    Mode(MaskOp),
+}
+
+/// Actions from the Classic mask list and Craftone mask stack/browser.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StackAction {
+    Select {
+        photo: PhotoRef,
+        mask: u32,
+    },
+    ToggleVisible {
+        photo: PhotoRef,
+        mask: u32,
+    },
+    Rename {
+        photo: PhotoRef,
+        mask: u32,
+        name: String,
+    },
+    Duplicate {
+        photo: PhotoRef,
+        mask: u32,
+        invert: bool,
+    },
+    Invert {
+        photo: PhotoRef,
+        mask: u32,
+    },
+    Move {
+        photo: PhotoRef,
+        mask: u32,
+        delta: i32,
+    },
+    Delete {
+        photo: PhotoRef,
+        mask: u32,
+    },
+    DeleteAll {
+        photo: PhotoRef,
+    },
+    /// Host UI state: open the inline mask rename field.
+    BeginRename {
+        photo: PhotoRef,
+        mask: u32,
+        name: String,
+    },
+    /// Host UI state: focus one workbench component and arm its matching tool.
+    FocusComponent {
+        photo: PhotoRef,
+        mask: u32,
+        component: usize,
+        kind: MaskKind,
+    },
+    /// Host UI state: leave one-component focus and put down its tool.
+    ClearFocus {
+        photo: PhotoRef,
+    },
+    Component {
+        target: ComponentTarget,
+        action: ComponentAction,
+    },
+    RenameComponent {
+        target: ComponentTarget,
+        name: String,
+    },
+    /// Host UI state: open the inline component rename field.
+    BeginComponentRename {
+        target: ComponentTarget,
+        label: String,
+    },
+    ToggleMaskEffects {
+        photo: PhotoRef,
+    },
+    ToggleOverlay {
+        photo: PhotoRef,
+    },
+    ToggleOverlayAll {
+        photo: PhotoRef,
+    },
+}
+
+/// What a creation tile, menu row or workbench choice represents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CreateKind {
+    Object,
+    Prompt,
+    Subject,
+    Sky,
+    Background,
+    Brush,
+    Linear,
+    Radial,
+    LuminanceRange,
+    ColorRange,
+    Highlights,
+    People,
+    FindPeople,
+}
+
+impl CreateKind {
+    /// Classic creation tiles, with Object and Describe first (hidden in builds without a segmenter).
+    pub const CLASSIC_TILES: [Self; 10] = [
+        Self::Object,
+        Self::Prompt,
+        Self::Subject,
+        Self::Sky,
+        Self::Background,
+        Self::Brush,
+        Self::Linear,
+        Self::Radial,
+        Self::LuminanceRange,
+        Self::ColorRange,
+    ];
+    /// The compact bank under a collapsed Craftone mask list.
+    pub const SHORTCUTS: [Self; 6] = [Self::Brush, Self::Linear, Self::Radial, Self::LuminanceRange, Self::ColorRange, Self::FindPeople];
+    /// Shape rows in the Classic component menu.
+    pub const COMPONENT_MENU: [Self; 10] = [
+        Self::Object,
+        Self::Prompt,
+        Self::Brush,
+        Self::Linear,
+        Self::Radial,
+        Self::Sky,
+        Self::Subject,
+        Self::LuminanceRange,
+        Self::People,
+        Self::Highlights,
+    ];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Object => "object",
+            Self::Prompt => "prompt",
+            Self::Subject => "subject",
+            Self::Sky => "sky",
+            Self::Background => "background",
+            Self::Brush => "brush",
+            Self::Linear => "linear",
+            Self::Radial => "radial",
+            Self::LuminanceRange => "luminanceRange",
+            Self::ColorRange => "colorRange",
+            Self::Highlights => "highlights",
+            Self::People => "people",
+            Self::FindPeople => "findPeople",
+        }
+    }
+
+    /// The short label on the Classic tile grid and two-column Craftone choices.
+    pub const fn tile_label(self) -> &'static str {
+        match self {
+            Self::Object => "Object",
+            Self::Prompt => "Describe",
+            Self::Subject => "Subject",
+            Self::Sky => "Sky",
+            Self::Background => "Background",
+            Self::Brush => "Brush",
+            Self::Linear => "Linear",
+            Self::Radial => "Radial",
+            Self::LuminanceRange => "Luminance",
+            Self::ColorRange => "Color",
+            Self::Highlights => "Select Highlights",
+            Self::People => "All people",
+            Self::FindPeople => "Find People",
+        }
+    }
+
+    /// A one-column choice has room for the full tool name.
+    pub const fn long_label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear Gradient",
+            Self::Radial => "Radial Gradient",
+            Self::LuminanceRange => "Luminance Range",
+            Self::ColorRange => "Color Range",
+            _ => self.tile_label(),
+        }
+    }
+
+    pub const fn menu_label(self) -> &'static str {
+        match self {
+            Self::Object => "Object",
+            Self::Prompt => "Describe…",
+            Self::Brush => "Brush",
+            Self::Linear => "Linear Gradient",
+            Self::Radial => "Radial Gradient",
+            Self::Sky => "Sky",
+            Self::Subject => "Subject",
+            Self::Background => "Background",
+            Self::LuminanceRange => "Luminance Range",
+            Self::ColorRange => "Color Range",
+            Self::Highlights => "Select Highlights",
+            Self::People => "People",
+            Self::FindPeople => "Find People",
+        }
+    }
+
+    pub const fn mask_kind(self) -> Option<MaskKind> {
+        match self {
+            Self::Object => Some(MaskKind::Object),
+            Self::Prompt => Some(MaskKind::Prompt),
+            Self::Subject => Some(MaskKind::Subject),
+            Self::Sky => Some(MaskKind::Sky),
+            Self::Background => Some(MaskKind::Background),
+            Self::Brush => Some(MaskKind::Brush),
+            Self::Linear => Some(MaskKind::Linear),
+            Self::Radial => Some(MaskKind::Radial),
+            Self::LuminanceRange | Self::Highlights => Some(MaskKind::LuminanceRange),
+            Self::ColorRange => Some(MaskKind::ColorRange),
+            Self::People => Some(MaskKind::People),
+            Self::FindPeople => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GradientKind {
+    Linear,
+    Radial,
+}
+
+impl GradientKind {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Radial => "radial",
+        }
+    }
+
+    pub const fn from_kind(kind: CreateKind) -> Option<Self> {
+        match kind {
+            CreateKind::Linear => Some(Self::Linear),
+            CreateKind::Radial => Some(Self::Radial),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GradientPlacement {
+    Draw,
+    Place,
+}
+
+/// Which panel presentation emitted a request. Classic picks gradients by drawing, while the
+/// workspace adds a gradient with its default placement first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Surface {
+    Classic,
+    Workspace,
+}
+
+/// Actions from the Classic creation grid, Describe field, people picker and highlight review.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CreateAction {
+    ClearPickedGradient { photo: PhotoRef },
+    AddMask { photo: PhotoRef, kind: CreateKind, surface: Surface },
+    AddComponent { photo: PhotoRef, op: MaskOp, kind: CreateKind, part: Option<String>, surface: Surface },
+    StartGradient { photo: PhotoRef, kind: GradientKind, op: Option<MaskOp>, placement: GradientPlacement },
+    StartBrush { photo: PhotoRef, new_mask: bool, op: Option<MaskOp>, surface: Surface },
+    BeginObject { photo: PhotoRef, op: Combine },
+    BeginDescribe { photo: PhotoRef, op: Combine },
+    SubmitDescribe { photo: PhotoRef, op: Combine, text: String },
+    FindPeople { photo: PhotoRef },
+    CreatePeople { photo: PhotoRef, batch: String, people: Vec<u32>, separate: bool, part: Option<String> },
+    DismissPeople { photo: PhotoRef },
+    OpenSamDownload { photo: PhotoRef },
+    BeginHighlights { photo: PhotoRef, op: Combine },
+    ApplyHighlights { photo: PhotoRef, target: Option<HighlightTarget>, lo: f64, feather: f64 },
+    CancelHighlights { photo: PhotoRef },
+}
+
+impl CreateAction {
+    pub fn photo(&self) -> PhotoRef {
+        match self {
+            Self::ClearPickedGradient { photo }
+            | Self::AddMask { photo, .. }
+            | Self::AddComponent { photo, .. }
+            | Self::StartGradient { photo, .. }
+            | Self::StartBrush { photo, .. }
+            | Self::BeginObject { photo, .. }
+            | Self::BeginDescribe { photo, .. }
+            | Self::SubmitDescribe { photo, .. }
+            | Self::FindPeople { photo }
+            | Self::CreatePeople { photo, .. }
+            | Self::DismissPeople { photo }
+            | Self::OpenSamDownload { photo }
+            | Self::BeginHighlights { photo, .. }
+            | Self::ApplyHighlights { photo, .. }
+            | Self::CancelHighlights { photo } => *photo,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DescribeDraft {
+    pub op: Combine,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DownloadStatus {
+    pub done: u64,
+    pub total: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AiStatus {
+    #[default]
+    Idle,
+    Analyzing,
+    Selecting,
+    Refining,
+}
+
+impl AiStatus {
+    pub const fn message(self) -> Option<&'static str> {
+        match self {
+            Self::Idle => None,
+            Self::Analyzing => Some("Analyzing the photo for AI masks…"),
+            Self::Selecting => Some("Selecting…"),
+            Self::Refining => Some("Refining the mask's detail…"),
+        }
+    }
+
+    pub const fn working(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
+/// Segmenter availability, current AI status and an active model download.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreationModel {
+    pub photo: PhotoRef,
+    pub segmenter_available: bool,
+    pub workspace: bool,
+    pub status: AiStatus,
+    pub download: Option<DownloadStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersonPart {
+    pub key: &'static str,
+    pub label: &'static str,
+}
+
+/// The candidate batch presented by the People picker. Candidate textures and selection state stay
+/// with the host and view respectively.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeoplePicker {
+    pub photo: PhotoRef,
+    pub batch: String,
+    pub pending: bool,
+    pub busy: bool,
+    pub candidates: usize,
+    pub parts: Vec<PersonPart>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HighlightTarget {
+    pub mask: u32,
+    pub op: MaskOp,
+}
+
+/// A prepared highlight preview. Slider values and coverage are view-owned; the host resolves the
+/// coverage texture for the values the view reports.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HighlightReview {
+    pub token: u64,
+    pub photo: PhotoRef,
+    pub target: Option<HighlightTarget>,
+    pub initial_lo: f64,
+    pub initial_feather: f64,
+    pub workspace: bool,
+    pub workflow_open: bool,
 }

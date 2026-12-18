@@ -6,8 +6,8 @@ use lightcraft_workspace_api::{
     PhotoRef,
     edit::{Gesture, Object, Target},
     masking::{
-        AdjustmentAction, AdjustmentEdit, Adjustments, Brush, BrushAction, BrushOwner, BrushState, EditEvent, EditTarget, Overlay, OverlayAction,
-        OverlayState, RangeEdit, RangeEvent,
+        AdjustmentAction, AdjustmentEdit, Adjustments, Brush, BrushAction, BrushOwner, BrushState, CreateAction, CreateKind, CreationModel,
+        EditEvent, EditTarget, MaskKind, MaskStack, Overlay, OverlayAction, OverlayState, PeoplePicker, RangeEdit, RangeEvent, StackAction, Surface,
     },
 };
 use lightcraft_workspace_runtime::{edit as edit_runtime, masking as runtime, photos};
@@ -34,6 +34,15 @@ pub(super) fn words(ctx: &egui::Context) -> Arc<Labels> {
             "Reset {name}" => crate::i18n::tr_format!("Reset {name}", name = "{name}"),
             "Enter a number from {min} to {max}. Esc cancels." => {
                 crate::i18n::tr_format!("Enter a number from {min} to {max}. Esc cancels.", min = "{min}", max = "{max}")
+            }
+            "Duplicate \"{label}\"" => crate::i18n::tr_format!("Duplicate \"{label}\"", label = "{label}"),
+            "Delete \"{label}\"" => crate::i18n::tr_format!("Delete \"{label}\"", label = "{label}"),
+            "Delete \"{label}\" (and the mask)" => {
+                crate::i18n::tr_format!("Delete \"{label}\" (and the mask)", label = "{label}")
+            }
+            "{n} components" => crate::i18n::tr_format!("{n} components", n = "{n}"),
+            "Estimated coverage {percent}%" => {
+                crate::i18n::tr_format!("Estimated coverage {percent}%", percent = "{percent}")
             }
             "{} sample{}" => crate::i18n::tr_format!("{} sample{}", "{}", "{}"),
             _ => crate::i18n::tr(key).to_owned(),
@@ -363,6 +372,227 @@ pub(super) fn apply_brush(app: &mut LightcraftApp, _ctx: &egui::Context, actions
             BrushAction::SetAutoMask { on, .. } => app.ui.brush_auto_mask = on,
             BrushAction::SetPressure { on, .. } => app.ui.brush_pressure = on,
             BrushAction::SetMode { erase, .. } => app.ui.brush_erase = erase,
+        }
+    }
+}
+
+pub(super) fn stack(app: &mut LightcraftApp, id: PhotoId) -> Option<Arc<MaskStack>> {
+    let photo = key(app, id);
+    app.caches.masking.read_stack(&app.session, photo)
+}
+
+pub(super) fn creation(app: &mut LightcraftApp, id: PhotoId, workspace: bool) -> Option<Arc<CreationModel>> {
+    let photo = key(app, id);
+    runtime::read_creation(&app.session, photo, app.ui.detail_due.is_some(), app.ui.dialog.is_some(), workspace).map(Arc::new)
+}
+
+pub(super) fn people(app: &mut LightcraftApp) -> Option<Arc<PeoplePicker>> {
+    app.caches.masking.read_people(&app.session)
+}
+
+fn focus_kind(app: &mut LightcraftApp, mask: u32, component: usize, kind: MaskKind) {
+    app.ui.mask_focus = app.session.active().map(|photo| (photo, mask, component));
+    app.ui.tool = match kind {
+        MaskKind::Brush => "brush",
+        MaskKind::ColorRange => "colorRange",
+        _ => "",
+    }
+    .into();
+}
+
+fn stale(error: &str) -> bool {
+    matches!(error, "The editing target has changed" | "Photo no longer available")
+}
+
+/// Run the typed stack/component actions from the Classic list or Craftone browser.
+pub(super) fn apply_stack(app: &mut LightcraftApp, ctx: &egui::Context, actions: Vec<StackAction>) {
+    for action in actions {
+        let command = match runtime::stack_command(&app.session, &action) {
+            Ok(command) => command,
+            Err(error) => {
+                if !stale(&error) {
+                    app.toast_error(ctx, error);
+                }
+                continue;
+            }
+        };
+        let Some((id, params)) = command else {
+            match action {
+                StackAction::BeginRename { mask, name, .. } => app.ui.renaming_mask = Some((mask, name)),
+                StackAction::BeginComponentRename { target, label } => {
+                    app.ui.renaming_component = Some((target.mask, target.component, label));
+                }
+                StackAction::FocusComponent { mask, component, kind, .. } => focus_kind(app, mask, component, kind),
+                StackAction::ClearFocus { .. } => {
+                    app.ui.mask_focus = None;
+                    app.ui.tool.clear();
+                }
+                _ => {}
+            }
+            continue;
+        };
+        let deleted = if let StackAction::Delete { photo, mask } = &action { Some((*photo, *mask)) } else { None };
+        match app.run(id, params) {
+            Ok(_) => {
+                if let Some((photo, mask)) = deleted
+                    && app.session.active() == Some(PhotoId(photo.id))
+                    && app.session.library_generation() == photo.library
+                {
+                    app.ui.mask_overlay_hidden.retain(|entry| *entry != (PhotoId(photo.id), mask));
+                }
+            }
+            Err(error) if !stale(&error) => app.toast_error(ctx, error),
+            Err(_) => {}
+        }
+    }
+}
+
+fn ai_then(kind: CreateKind, op: &str) -> Option<(&'static str, &str)> {
+    match kind {
+        CreateKind::Object => Some(("object", op)),
+        CreateKind::Prompt => Some(("prompt", op)),
+        CreateKind::People => Some(("people", op)),
+        _ => None,
+    }
+}
+
+fn toast_color_range(app: &mut LightcraftApp, ctx: &egui::Context) {
+    app.toast(ctx, crate::i18n::tr("Click the photo to pick a colour · ⇧-click adds more"));
+}
+
+/// Run the typed creation, describe, people and highlight actions from the Masking views.
+pub(super) fn apply_create(app: &mut LightcraftApp, ctx: &egui::Context, actions: Vec<CreateAction>) {
+    for action in actions {
+        let command = match runtime::create_command(&app.session, &action) {
+            Ok(command) => command,
+            Err(error) => {
+                if !stale(&error) {
+                    app.toast_error(ctx, error);
+                }
+                continue;
+            }
+        };
+        match action {
+            CreateAction::ClearPickedGradient { .. } => app.ui.tool.clear(),
+            CreateAction::AddMask { kind, surface, .. } => {
+                if kind == CreateKind::Highlights {
+                    super::highlights::start(app, ctx, "new");
+                    continue;
+                }
+                let Some((id, params)) = command else { continue };
+                let ai = matches!(kind, CreateKind::Object | CreateKind::Prompt | CreateKind::People);
+                let result = if ai { app.run_typed(id, params) } else { app.run(id, params).map_err(crate::CommandError::from) };
+                match result {
+                    Ok(_) => {
+                        if kind == CreateKind::ColorRange
+                            || (surface == Surface::Workspace && matches!(kind, CreateKind::Linear | CreateKind::Radial))
+                        {
+                            app.ui.tool = kind.key().into();
+                        }
+                        if kind == CreateKind::ColorRange {
+                            toast_color_range(app, ctx);
+                        }
+                    }
+                    Err(error) => {
+                        if ai {
+                            app.ai_error(ctx, error, ai_then(kind, "new"));
+                        } else {
+                            app.toast_error(ctx, error.to_string());
+                        }
+                    }
+                }
+            }
+            CreateAction::AddComponent { kind, op, surface, .. } => {
+                let Some((id, params)) = command else { continue };
+                if surface == Surface::Classic && crate::panels::detail::gradient_tool(&app.ui.tool).is_some() {
+                    // Any component choice that is not a gradient puts a picked gradient down.
+                    app.ui.tool.clear();
+                }
+                let ai = matches!(kind, CreateKind::Object | CreateKind::Prompt | CreateKind::People);
+                let result = if ai { app.run_typed(id, params) } else { app.run(id, params).map_err(crate::CommandError::from) };
+                match result {
+                    Ok(_) => {
+                        if app.ui.presentation().workspace_controls
+                            && let Some(active) = app.session.active()
+                            && let Some(develop) = app.session.develop_of(active)
+                            && let Some(mask) = develop.masks.iter().find(|mask| Some(mask.id) == app.session.active_mask)
+                            && let Some((index, component)) = mask.components.iter().enumerate().next_back()
+                        {
+                            super::focus_shape(app, mask.id, index, &component.shape);
+                            if matches!(kind, CreateKind::Linear | CreateKind::Radial) {
+                                app.ui.tool = kind.key().into();
+                            }
+                            if kind == CreateKind::ColorRange {
+                                toast_color_range(app, ctx);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        if ai {
+                            app.ai_error(ctx, error, ai_then(kind, op.key()));
+                        } else {
+                            app.toast_error(ctx, error.to_string());
+                        }
+                    }
+                }
+            }
+            CreateAction::StartGradient { .. } => {
+                if let Some((id, params)) = command {
+                    let _ = app.run(id, params);
+                }
+            }
+            CreateAction::StartBrush { surface, .. } => {
+                let Some((id, params)) = command else { continue };
+                if surface == Surface::Workspace {
+                    if let Err(error) = app.run(id, params) {
+                        app.toast_error(ctx, error);
+                    }
+                } else {
+                    let _ = app.run(id, params);
+                }
+            }
+            CreateAction::BeginObject { op, .. } => {
+                super::start_object(app, ctx, op.key());
+            }
+            CreateAction::BeginDescribe { op, .. } => {
+                super::start_describe(app, op.key());
+            }
+            CreateAction::SubmitDescribe { op, .. } => {
+                let Some((id, params)) = command else { continue };
+                match app.run_typed(id, params) {
+                    Ok(_) => app.ui.describe = None,
+                    Err(error) => app.ai_error(ctx, error, Some(("prompt", op.key()))),
+                }
+            }
+            CreateAction::FindPeople { .. } => {
+                let Some((id, params)) = command else { continue };
+                if let Err(error) = app.run_typed(id, params) {
+                    app.ai_error(ctx, error, Some(("findPeople", "new")));
+                }
+            }
+            CreateAction::CreatePeople { .. } => {
+                let Some((id, params)) = command else { continue };
+                if let Err(error) = app.run(id, params) {
+                    app.toast_error(ctx, error);
+                }
+            }
+            CreateAction::DismissPeople { .. } => {
+                if let Some((id, params)) = command {
+                    let _ = app.run(id, params);
+                }
+            }
+            CreateAction::OpenSamDownload { .. } => app.offer_sam_download(None),
+            CreateAction::BeginHighlights { op, .. } => super::highlights::start(app, ctx, op.key()),
+            CreateAction::ApplyHighlights { .. } => {
+                let Some((id, params)) = command else { continue };
+                match app.run(id, params) {
+                    Ok(_) => super::highlights::clear(ctx),
+                    Err(error) => app.toast_error(ctx, error),
+                }
+            }
+            CreateAction::CancelHighlights { .. } => {
+                super::highlights::clear(ctx);
+            }
         }
     }
 }

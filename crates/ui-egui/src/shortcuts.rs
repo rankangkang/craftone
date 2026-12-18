@@ -673,6 +673,11 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
     if keyboard_owned(app, ctx) || app.recording_shortcut.is_some() || app.ui.name_edit.is_some() {
         return;
     }
+    // Escape belongs to a pending Masking creation, people or highlight overlay before it closes
+    // the panel, including when a framework control owns the key as a Cancel intent.
+    if app.ui.right == crate::state::RightPanel::Masking && !app.ui.fullscreen && crate::panels::masking::pending_overlay_escape(app, ctx) {
+        return;
+    }
     if app.ui.presentation().workspace_controls && !egui::Popup::is_any_open(ctx) && !app.ui.fullscreen {
         // Escape belongs to a pending coverage preview before it closes Masking.
         if app.ui.right == crate::state::RightPanel::Masking
