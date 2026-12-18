@@ -685,6 +685,8 @@ pub struct Caches {
     optics: lightcraft_workspace_runtime::optics::Cache,
     lens_blur: lightcraft_workspace_runtime::lens_blur::Cache,
     curve: lightcraft_workspace_runtime::curve::Cache,
+    mixer: lightcraft_workspace_runtime::mixer::Cache,
+    grading: lightcraft_workspace_runtime::grading::Cache,
     export_rows: workspace::ExportRows,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,
     /// The Bursts panel's bursts, by the view's generation.

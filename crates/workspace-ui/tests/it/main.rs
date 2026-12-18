@@ -534,3 +534,7 @@ mod optics;
 mod aidefringe;
 
 mod lens_blur;
+
+mod mixer;
+
+mod grading;

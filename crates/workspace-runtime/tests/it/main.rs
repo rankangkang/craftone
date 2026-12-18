@@ -322,5 +322,7 @@ mod basic;
 
 mod aidefringe;
 mod curve;
+mod grading;
 mod lens_blur;
+mod mixer;
 mod optics;

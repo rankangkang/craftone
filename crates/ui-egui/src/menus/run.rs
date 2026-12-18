@@ -137,7 +137,7 @@ fn color_mixer_layout(app: &mut LightcraftApp, p: &Value) -> Result<Value, Strin
         app.ui.toggle_flyout("mixer");
     }
     // (a B&W photo shows its B&W mix, never the Point Color tab; the choice is kept for colour photos)
-    let bw = app.session.active().and_then(|id| app.session.develop_of(id)).is_some_and(|d| crate::is_bw(&d));
+    let bw = app.session.active().and_then(|id| app.session.develop_of(id)).is_some_and(|d| lightcraft_workspace_runtime::mixer::is_bw(&d));
     let tab = if bw { "mixer" } else { app.ui.mixer_tab.as_str() };
     // (the band the panel shows: a value from before the bands, such as "hue", shows the first)
     let band = lightcraft_develop::MIXER_BANDS.iter().copied().find(|b| *b == app.ui.mixer_mode).unwrap_or("red");

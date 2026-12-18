@@ -1610,3 +1610,316 @@ fn leaving_an_effect_number_for_a_style_commits_in_visual_order() {
     h.app.run("edit.undo", Value::Null).unwrap();
     assert_eq!(*h.app.session.develop_of(id).unwrap(), *before);
 }
+
+fn slider_hit(h: &Headless, control: &str) -> crate::widgets::WidgetHit {
+    h.app
+        .widget_hits
+        .iter()
+        .find(|(name, _)| name == &format!("slider:{control}"))
+        .map(|(_, hit)| *hit)
+        .unwrap_or_else(|| panic!("no slider hit for {control}"))
+}
+
+/// Focus the next workspace slider until `control` is reached.
+fn focus_workspace_control(h: &mut Headless, control: &str) {
+    for _ in 0..64 {
+        let r = h.app.run("develop.focusNextControl", json!({})).unwrap_or_else(|e| panic!("focusNextControl: {e}"));
+        let focused = r["control"].as_str().unwrap_or_else(|| panic!("focusNextControl result: {r}"));
+        h.step();
+        if focused == control {
+            h.step();
+            return;
+        }
+    }
+    panic!("{control} was not reached by focusNextControl");
+}
+
+fn control_value(h: &Headless, photo: lightcraft_catalog::PhotoId, control: &str) -> f64 {
+    let d = h.app.session.develop_of(photo).expect("the active photo has settings");
+    lightcraft_develop::controls::get(&d, control).unwrap_or_else(|| panic!("no value for {control}"))
+}
+
+/// The keyboard slider commands walk the real focus stops of Craftone's independent rows in panel order:
+/// closed sections are absent, disabled rows are skipped, focus is adopted by the shortcut gate, and a row below
+/// the visible panel is scrolled into view.
+#[test]
+fn focus_commands_walk_enabled_workspace_sliders_and_skip_closed_and_disabled_rows() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_cloned();
+    app.run("library.select", json!({"ids": [ids[0]]})).unwrap();
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.ui.open_sections = vec!["light".into(), "effects".into()];
+    let mut h = Headless::new(app, [1280.0, 420.0], 1.0);
+    assert!(h.settle(Duration::from_secs(15)));
+
+    assert!(slider_hit(&h, "light.exposure").enabled);
+    assert!(slider_hit(&h, "grain.amount").enabled);
+    assert!(!slider_hit(&h, "grain.size").enabled, "a dependent workspace slider publishes its disabled state");
+    assert!(!h.app.widget_hits.iter().any(|(name, _)| name == "slider:detail.sharpenAmount"), "a closed section publishes no slider");
+    assert!(!slider_hit(&h, "grain.amount").interact_rect.is_positive(), "grain.amount starts below the visible panel");
+
+    let r = h.app.run("develop.focusPreviousControl", json!({})).unwrap();
+    assert_eq!(r["control"], "grain.amount", "previous from nothing skips disabled and closed rows");
+    assert!(
+        h.step_until(Duration::from_secs(15), |h| {
+            h.app.widget_hits.iter().find(|(name, _)| name == "slider:grain.amount").is_some_and(|(_, hit)| hit.interact_rect.is_positive())
+        }),
+        "the focused workspace slider scrolls into view"
+    );
+    let grain = slider_hit(&h, "grain.amount");
+    let rec = craft::ui::runtime::focus::focused_rec(&h.view.ctx).expect("a real focus stop");
+    assert_eq!(rec.stop.id, grain.id);
+    assert!(crate::widgets::slider_has_focus(&h.view.ctx), "the workspace row's focus is adopted by the shortcut gate");
+
+    let expected = [
+        "light.exposure",
+        "light.contrast",
+        "light.highlights",
+        "light.shadows",
+        "light.whites",
+        "light.blacks",
+        "effects.texture",
+        "effects.clarity",
+        "effects.dehaze",
+        "vignette.amount",
+        "grain.amount",
+        "light.exposure",
+    ];
+    for control in expected {
+        let r = h.app.run("develop.focusNextControl", json!({})).unwrap();
+        assert_eq!(r["control"], control);
+        h.step();
+        let rec = craft::ui::runtime::focus::focused_rec(&h.view.ctx).expect("a real focus stop");
+        assert_eq!(rec.stop.id, slider_hit(&h, control).id, "{control}: the command focuses the row's real widget id");
+        assert!(crate::widgets::slider_has_focus(&h.view.ctx), "{control}: the workspace row keeps slider focus");
+    }
+    let r = h.app.run("develop.focusPreviousControl", json!({})).unwrap();
+    assert_eq!(r["control"], "grain.amount", "previous wraps across the enabled workspace rows");
+}
+
+/// Focused nudges reach each migrated command-capable workspace adapter (`workspace_slider`, Basic, Curve, Detail,
+/// Optics/Defringe and Lens Blur), change the right control once, and undo as one step.
+#[test]
+fn focused_workspace_nudges_reach_each_migrated_adapter_and_undo_once() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_cloned();
+    app.run("library.select", json!({"ids": [ids[0]]})).unwrap();
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.run("develop.merge", json!({"settings": {"lens_blur": {"enabled": true, "amount": 50.0}}, "label": "Lens Blur"})).unwrap();
+    app.ui.open_sections = vec!["light".into(), "effects".into(), "detail".into(), "optics".into(), "lensBlur".into()];
+    app.ui.toggle_flyout("curve");
+    let mut h = Headless::new(app, [1280.0, 900.0], 1.0);
+    assert!(h.settle(Duration::from_secs(15)));
+    let photo = ids[0];
+
+    for control in ["light.exposure", "effects.texture", "curve.highlights", "detail.sharpenAmount", "optics.distortion", "lensBlur.amount"] {
+        focus_workspace_control(&mut h, control);
+        let rec = craft::ui::runtime::focus::focused_rec(&h.view.ctx).expect("a real focus stop");
+        assert_eq!(rec.stop.id, slider_hit(&h, control).id, "{control}");
+        assert!(crate::widgets::slider_has_focus(&h.view.ctx), "{control}");
+
+        let spec = lightcraft_develop::controls::find(control).unwrap();
+        let before_value = control_value(&h, photo, control);
+        let before = h.app.session.develop_of(photo).unwrap();
+        let undo = h.app.session.undo.len();
+        let r = h.app.run("develop.nudgeFocused", json!({})).unwrap_or_else(|e| panic!("{control}: nudgeFocused: {e}"));
+        assert_eq!(r["control"], control);
+        assert_eq!(r["queued"], 1);
+        h.step();
+        let after = crate::widgets::nudged(spec, before_value, 1.0);
+        assert_eq!(control_value(&h, photo, control), after, "{control}: one step up");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{control}: one undo step");
+        h.step();
+        assert_eq!(control_value(&h, photo, control), after, "{control}: the queued step lands once");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{control}: no second undo entry");
+        h.app.run("edit.undo", Value::Null).unwrap();
+        h.step();
+        assert_eq!(*h.app.session.develop_of(photo).unwrap(), *before, "{control}: undo restores the photo");
+    }
+
+    focus_workspace_control(&mut h, "light.exposure");
+    let exposure = lightcraft_develop::controls::find("light.exposure").unwrap();
+    for (command, steps) in [("develop.increaseFocusedLarge", 5), ("develop.decreaseFocused", -1), ("develop.decreaseFocusedLarge", -5)] {
+        let before_value = control_value(&h, photo, "light.exposure");
+        let before = h.app.session.develop_of(photo).unwrap();
+        let undo = h.app.session.undo.len();
+        let r = h.app.run(command, json!({})).unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert_eq!(r["control"], "light.exposure");
+        assert_eq!(r["queued"], steps);
+        h.step();
+        assert_eq!(control_value(&h, photo, "light.exposure"), crate::widgets::nudged(exposure, before_value, f64::from(steps)), "{command}");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{command}: one undo step");
+        h.app.run("edit.undo", Value::Null).unwrap();
+        h.step();
+        assert_eq!(*h.app.session.develop_of(photo).unwrap(), *before, "{command}: undo restores the photo");
+    }
+}
+
+/// Focused nudges reach the migrated Mixer, point-color and grading rows, including the exact
+/// indexed point-color id, and undo restores the photo without touching a sibling sample.
+#[test]
+fn focused_workspace_nudges_reach_mixer_point_color_and_grading_and_undo_once() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_cloned();
+    app.run("library.select", json!({"ids": [ids[0]]})).unwrap();
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.run(
+        "develop.merge",
+        json!({
+            "settings": {
+                "point_colors": [
+                    {"lum": 0.72, "chroma": 0.14, "hue": 40.0, "hue_shift": 12.0, "range": 55.0},
+                    {"lum": 0.45, "chroma": 0.10, "hue": 250.0, "hue_shift": -8.0, "range": 42.0}
+                ],
+                "grading": {
+                    "shadows": {"hue": 30.0, "sat": 40.0, "lum": 10.0},
+                    "midtones": {"hue": 120.0, "sat": 50.0, "lum": 5.0},
+                    "highlights": {"hue": 240.0, "sat": 60.0, "lum": -5.0},
+                    "blending": 55.0,
+                    "balance": -12.0
+                }
+            },
+            "label": "Mixer and grading fixture"
+        }),
+    )
+    .unwrap();
+    app.ui.open_sections = vec!["color".into()];
+    app.ui.mixer_tab = "mixer".into();
+    app.ui.mixer_adjust = "hsl".into();
+    app.ui.mixer_group = "hue".into();
+    app.ui.grading_mode = "3way".into();
+    app.ui.toggle_flyout("mixer");
+    app.ui.toggle_flyout("grading");
+    let mut h = Headless::new(app, [1280.0, 1400.0], 1.0);
+    assert!(h.settle(Duration::from_secs(15)));
+    let photo = ids[0];
+
+    let nudge = |h: &mut Headless, control: &str| {
+        focus_workspace_control(h, control);
+        let rec = craft::ui::runtime::focus::focused_rec(&h.view.ctx).expect("a real focus stop");
+        assert_eq!(rec.stop.id, slider_hit(h, control).id, "{control}");
+        assert!(crate::widgets::slider_has_focus(&h.view.ctx), "{control}");
+        let spec = lightcraft_develop::controls::find(control).unwrap();
+        let before_value = control_value(h, photo, control);
+        let before = h.app.session.develop_of(photo).unwrap();
+        let undo = h.app.session.undo.len();
+        let r = h.app.run("develop.nudgeFocused", json!({})).unwrap_or_else(|e| panic!("{control}: nudgeFocused: {e}"));
+        assert_eq!(r["control"], control);
+        assert_eq!(r["queued"], 1);
+        h.step();
+        let after = crate::widgets::nudged(spec, before_value, 1.0);
+        assert_eq!(control_value(h, photo, control), after, "{control}: one step up");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{control}: one undo step");
+        h.step();
+        assert_eq!(control_value(h, photo, control), after, "{control}: the queued step lands once");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{control}: no second undo entry");
+        h.app.run("edit.undo", Value::Null).unwrap();
+        h.step();
+        assert_eq!(*h.app.session.develop_of(photo).unwrap(), *before, "{control}: undo restores the photo");
+    };
+
+    nudge(&mut h, "mixer.red.hue");
+    nudge(&mut h, "grading.shadows.lum");
+    nudge(&mut h, "grading.blending");
+
+    h.app.ui.mixer_tab = "point".into();
+    h.app.ui.point_color = 0;
+    h.app.ui.grading_mode = "shadows".into();
+    h.step();
+    h.step();
+    assert!(slider_hit(&h, "pointColor.0.hueShift").enabled);
+    assert!(!h.app.widget_hits.iter().any(|(name, _)| name == "slider:pointColor.1.hueShift"));
+    assert!(!h.app.widget_hits.iter().any(|(name, _)| name == "slider:grading.midtones.lum"));
+
+    focus_workspace_control(&mut h, "pointColor.0.hueShift");
+    let rec = craft::ui::runtime::focus::focused_rec(&h.view.ctx).expect("a real focus stop");
+    assert_eq!(rec.stop.id, slider_hit(&h, "pointColor.0.hueShift").id);
+    let before_samples = h.app.session.develop_of(photo).unwrap().point_colors.clone();
+    let spec = lightcraft_develop::controls::find("pointColor.0.hueShift").unwrap();
+    let undo = h.app.session.undo.len();
+    let r = h.app.run("develop.nudgeFocused", json!({})).unwrap();
+    assert_eq!(r["control"], "pointColor.0.hueShift");
+    assert_eq!(r["queued"], 1);
+    h.step();
+    let after_samples = &h.app.session.develop_of(photo).unwrap().point_colors;
+    assert_eq!(after_samples[0].hue_shift, crate::widgets::nudged(spec, before_samples[0].hue_shift, 1.0));
+    assert_eq!(after_samples[1].hue_shift, before_samples[1].hue_shift, "sample 1 is untouched");
+    assert_eq!(after_samples[1].range, before_samples[1].range, "sample 1 range is untouched");
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+    h.step();
+    assert_eq!(h.app.session.undo.len(), undo + 1, "the point-color step lands once");
+    h.app.run("edit.undo", Value::Null).unwrap();
+    h.step();
+    assert_eq!(h.app.session.develop_of(photo).unwrap().point_colors[0].hue_shift, before_samples[0].hue_shift);
+    assert_eq!(h.app.session.develop_of(photo).unwrap().point_colors[1].hue_shift, before_samples[1].hue_shift);
+
+    nudge(&mut h, "grading.shadows.hue");
+    nudge(&mut h, "grading.shadows.sat");
+}
+
+/// Physical arrow keys on a hovered workspace value readout nudge it once, a disabled row never takes a queued
+/// nudge, and a step queued before the photo changes never lands on the next photo.
+#[test]
+fn workspace_hovered_nudges_apply_once_and_disabled_or_cross_photo_steps_do_not_land() {
+    let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let ids = app.session.visible_cloned();
+    app.run("library.select", json!({"ids": [ids[0]]})).unwrap();
+    app.run("workspace.develop", Value::Null).unwrap();
+    app.ui.open_sections = vec!["light".into(), "effects".into()];
+    let mut h = Headless::new(app, [1280.0, 900.0], 1.0);
+    assert!(h.settle(Duration::from_secs(15)));
+    let photo = ids[0];
+
+    let arrow_up = |h: &mut Headless| {
+        for pressed in [true, false] {
+            h.events.push(egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                physical_key: Some(egui::Key::ArrowUp),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+    };
+
+    for (control, focus) in [("light.exposure", true), ("effects.texture", false)] {
+        if focus {
+            let r = h.app.run("develop.focusNextControl", json!({})).unwrap();
+            assert_eq!(r["control"], control);
+            h.step();
+        } else {
+            request(&mut h, "ui.clickWidget", json!({"id": format!("slider:{control}")}));
+            h.step();
+        }
+        assert!(crate::widgets::slider_has_focus(&h.view.ctx), "{control}: focus is adopted");
+        request(&mut h, "ui.hoverWidget", json!({"id": format!("sliderValue:{control}")}));
+        let spec = lightcraft_develop::controls::find(control).unwrap();
+        let before = control_value(&h, photo, control);
+        let undo = h.app.session.undo.len();
+        arrow_up(&mut h);
+        assert_eq!(control_value(&h, photo, control), crate::widgets::nudged(spec, before, 1.0), "{control}: Up on the hovered readout");
+        assert_eq!(h.app.session.undo.len(), undo + 1, "{control}: one undo step");
+    }
+
+    let size_before = h.app.session.develop_of(photo).unwrap().grain.size;
+    crate::widgets::queue_value_nudge(&h.view.ctx, "grain.size", 1);
+    assert!(crate::widgets::value_nudge_pending(&h.view.ctx));
+    h.step();
+    assert_eq!(h.app.session.develop_of(photo).unwrap().grain.size, size_before, "a disabled row does not take the nudge");
+    assert!(!crate::widgets::value_nudge_pending(&h.view.ctx));
+
+    focus_workspace_control(&mut h, "light.exposure");
+    let next = ids[1];
+    let first_before = h.app.session.develop_of(photo).unwrap().light.exposure;
+    let next_before = h.app.session.develop_of(next).unwrap().light.exposure;
+    let r = h.app.run("develop.nudgeFocused", json!({})).unwrap();
+    assert_eq!(r["control"], "light.exposure");
+    assert!(crate::widgets::value_nudge_pending(&h.view.ctx));
+    h.app.run("library.select", json!({"ids": [next]})).unwrap();
+    assert_eq!(h.app.session.active(), Some(next));
+    h.step();
+    assert!(!crate::widgets::value_nudge_pending(&h.view.ctx), "the photo change drops the waiting step");
+    assert_eq!(h.app.session.develop_of(photo).unwrap().light.exposure, first_before, "the first photo keeps its value");
+    assert_eq!(h.app.session.develop_of(next).unwrap().light.exposure, next_before, "the queued step never lands on the next photo");
+}

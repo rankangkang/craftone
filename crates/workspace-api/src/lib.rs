@@ -112,3 +112,7 @@ pub mod optics;
 pub mod aidefringe;
 
 pub mod lens_blur;
+
+pub mod mixer;
+
+pub mod grading;
