@@ -1,5 +1,5 @@
 use super::{
-    Align2, ControlSpec, DevelopSettings, Icon, LightcraftApp, PhotoId, Section, Sense, SliderOut, Tokens, Track, Value, divider, json, pos2, vec2,
+    Align2, ControlSpec, DevelopSettings, LightcraftApp, PhotoId, Section, Sense, SliderOut, Tokens, Track, Value, divider, json, pos2, vec2,
 };
 use crate::state::InteractionOwner;
 use crate::widgets::{PANEL_LEFT, panel_row, slider_on};
@@ -60,27 +60,10 @@ fn release(app: &mut LightcraftApp) {
 }
 
 pub(crate) fn control(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: &str, enabled: bool) {
-    control_override(app, ui, d, id, enabled, None);
-}
-
-/// [`control`] with the slider's `label_override`: the Channel Mixer's rows say just "Red", "Green" or
-/// "Blue" under their output's sub-title, while the control's own label ("Red from Blue") stays for
-/// menus, history and scripting, and is what a screen reader hears.
-pub(crate) fn control_override(
-    app: &mut LightcraftApp,
-    ui: &mut egui::Ui,
-    d: &DevelopSettings,
-    id: &str,
-    enabled: bool,
-    label_override: Option<&str>,
-) {
     let Some((spec, parameter)) = lightcraft_workspace_runtime::edit::global(d, id, enabled) else { return };
     let v = parameter.value;
     // a typed draft or a gesture belongs to the photo it began on
-    let out = match label_override {
-        Some(short) => crate::widgets::slider_short(ui, spec, v, enabled, short, egui::Id::unique(app.session.active())),
-        None => slider_on(ui, spec, v, enabled, None, egui::Id::unique(app.session.active()), app.ui.settings.temp_scale),
-    };
+    let out = slider_on(ui, spec, v, enabled, None, egui::Id::unique(app.session.active()), app.ui.settings.temp_scale);
     apply(app, spec, out, Adjustment::Global(id));
 }
 
@@ -200,198 +183,14 @@ fn hdr_settings(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings)
     control(app, ui, d, "hdr.maxEv", true);
 }
 
-/// Quick Develop (grid with several photos selected): relative steps applied to every selected
-/// photo from its own value.
-pub(super) fn quick_develop(app: &mut LightcraftApp, ui: &mut egui::Ui, n: usize) {
-    use std::hash::{Hash as _, Hasher as _};
-    // This one workflow needs the old bordered rectangular atom face, not the SDK's
-    // square ghost IconButton. Only that face/measurement is local; the supported
-    // component lifecycle owns input, focus, cancellation and accessibility.
-    mod quick_arrow {
-        use craft::behavior::Metrics;
-        use craft::theme::{State, Stateful, States};
-        use craft::ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Show as _, Styled as _};
-        use craft::ui::primitives::{Glyph, IconSpec};
-        use craft::ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, UiTokens};
-        use egui::{Color32, Painter, Rect, Response, Stroke, Ui, Vec2, vec2};
-
-        use crate::icons::Icon;
-
-        #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-        struct ArrowStyle {
-            #[style(focus)]
-            focus: FocusLook,
-            #[style(metrics)]
-            metrics: Metrics,
-            glyph: Stateful<StyleColor>,
-        }
-
-        #[derive(craft::ui::contract::MemoProps)]
-        struct ArrowGlyph(Icon);
-        impl Glyph for ArrowGlyph {
-            fn paint(&self, painter: &Painter, _: &UiTokens, rect: Rect, color: Color32, _: bool) {
-                crate::icons::paint(painter, rect, self.0, color);
-            }
-        }
-
-        #[derive(Component)]
-        struct QuickArrow {
-            #[common]
-            common: Common,
-            #[style_key]
-            focus: Color32,
-            #[style_key]
-            ink: [Color32; 4],
-            widgets: egui::style::Widgets,
-            padding: egui::Margin,
-            framed: bool,
-            gap: f32,
-            size: Vec2,
-            opacity: f32,
-            glyph: ArrowGlyph,
-        }
-
-        impl Component for QuickArrow {
-            const ROLE: Role = Role::BUTTON;
-            const OVERLAYS: bool = false;
-            const PARTS: bool = false;
-            const SHOWS_LABEL: bool = false;
-            type Style = ArrowStyle;
-            type Output = Response;
-
-            fn style(cx: &StyleCx<'_>, key: QuickArrowStyleKey) -> ArrowStyle {
-                let [rest, hover, pressed, disabled] = key.ink.map(|c| cx.color(craft::theme::Rgba::from(c)));
-                ArrowStyle {
-                    focus: FocusLook::new(Stroke::new(2.0, key.focus), -2.0),
-                    metrics: Metrics::new(),
-                    glyph: Stateful::new(rest).off(States::new(rest, hover, pressed, disabled)),
-                }
-            }
-            fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
-                self.size
-            }
-            fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-                let visual = match cx.state().state {
-                    State::Rest => &self.widgets.inactive,
-                    State::Hover => &self.widgets.hovered,
-                    State::Pressed => &self.widgets.active,
-                    State::Disabled => &self.widgets.noninteractive,
-                };
-                if self.framed {
-                    // Match egui's native button frame, including state-dependent stroke,
-                    // corners and expansion without moving the measured layout rectangle.
-                    let mut frame = egui::Frame {
-                        fill: visual.weak_bg_fill,
-                        corner_radius: visual.corner_radius,
-                        inner_margin: self.padding,
-                        ..Default::default()
-                    }
-                    .apply_stroke_and_expansion_without_layout_shift(visual.bg_stroke, visual.expansion);
-                    frame.fill = frame.fill.gamma_multiply(self.opacity);
-                    frame.stroke.color = frame.stroke.color.gamma_multiply(self.opacity);
-                    ui.reserve_slot(cx.visible).extend(&cx.response.ctx, vec![frame.paint(cx.rect - frame.total_margin())]);
-                }
-                // The original arrow_button has an empty text atom followed by the 16 pt
-                // vector. Keep its native icon gap/offset rather than silently recentering it.
-                let icon_rect = Rect::from_center_size(cx.rect.center() + vec2(self.gap / 2.0, 0.0), Vec2::splat(16.0));
-                ui.draw().icon(icon_rect, &IconSpec::glyph(&self.glyph).color(cx.resolve(&cx.style.glyph)));
-            }
-            fn finish(self, cx: Cx<'_, Self>) -> Response {
-                cx.response.clone()
-            }
-        }
-
-        pub(super) fn show(ui: &mut Ui, owner: u64, control: &str, direction: &str, icon: Icon, label: String) -> bool {
-            let widgets = ui.visuals().widgets.clone();
-            let ink = [
-                widgets.inactive.fg_stroke.color,
-                widgets.hovered.fg_stroke.color,
-                widgets.active.fg_stroke.color,
-                widgets.noninteractive.fg_stroke.color,
-            ];
-            let framed = ui.visuals().button_frame;
-            let padding = if framed { ui.spacing().button_padding.into() } else { egui::Margin::ZERO };
-            let gap = ui.spacing().icon_spacing;
-            let font = ui.style().override_font_id.clone().unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
-            let empty_text = ui.painter().layout_no_wrap(String::new(), font, ui.visuals().text_color()).size();
-            let size = (vec2(empty_text.x + gap + 16.0, empty_text.y.max(16.0)) + padding.sum()).max(vec2(0.0, ui.spacing().interact_size.y));
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            // `measure::run` may wrap an otherwise ordinary Ui. The installed SDK's
-            // press lifecycle tests Ui sizing, so a dispatch-only guard after show_at
-            // is too late: that measured press can survive to a real release. Keep
-            // the identical layout allocation, but create no control/lifecycle here.
-            if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-                return false;
-            }
-            let response = QuickArrow {
-                common: Common::new(),
-                focus: crate::theme::Tokens::get(ui.ctx()).focus,
-                ink,
-                widgets,
-                padding,
-                framed,
-                gap,
-                size,
-                opacity: ui.opacity(),
-                glyph: ArrowGlyph(icon),
-            }
-            .id_salt(("quick-develop-arrow", owner, control, direction))
-            .label(label.clone())
-            .tooltip(label)
-            .show_at(ui, rect);
-            crate::widgets::register_response(format!("button:quick-{control}-{direction}"), rect, &response);
-            craft::ui::contract::clicked(&response)
-        }
-    }
-
-    // Hash the target context once per draw, not once per arrow. Ordinary edits and
-    // Undo/Redo keep it stable; library/active/selection/view handoffs get a new owner.
-    let mut context = std::collections::hash_map::DefaultHasher::new();
-    (app.session.library_generation(), std::mem::discriminant(&app.ui.view), app.session.active(), &app.session.selection.ids).hash(&mut context);
-    let owner = context.finish();
-    let t = Tokens::get(ui.ctx());
-    let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap;
-    egui::Frame::NONE.inner_margin(crate::widgets::panel_margin(0.0, gap.section)).show(ui, |ui| {
-        ui.label(egui::RichText::new(crate::i18n::tr_format!("Quick Develop · {n} photos", n = n)).color(t.text_label).size(12.5));
-        ui.add_space(gap.row);
-        let rows: [(&str, &str, f64, f64); 9] = [
-            ("Exposure", "light.exposure", 1.0 / 3.0, 1.0),
-            ("Contrast", "light.contrast", 5.0, 20.0),
-            ("Highlights", "light.highlights", 5.0, 20.0),
-            ("Shadows", "light.shadows", 5.0, 20.0),
-            ("Whites", "light.whites", 5.0, 20.0),
-            ("Blacks", "light.blacks", 5.0, 20.0),
-            ("Clarity", "effects.clarity", 5.0, 20.0),
-            ("Vibrance", "color.vibrance", 5.0, 20.0),
-            ("Temp", "wb.temp", 100.0, 500.0),
-        ];
-        egui::Grid::new("quick-develop").num_columns(5).spacing([gap.inline, gap.row]).show(ui, |ui| {
-            for (label, ctl, small, big) in rows {
-                ui.label(egui::RichText::new(crate::i18n::tr(label)).size(11.5).color(t.text_dim));
-                // Keep the existing automation ids while drawing all step arrows as vectors.
-                for (txt, icon, d) in [
-                    ("◀◀", Icon::ChevronDoubleLeft, -big),
-                    ("◀", Icon::ChevronLeft, -small),
-                    ("▶", Icon::ChevronRight, small),
-                    ("▶▶", Icon::ChevronDoubleRight, big),
-                ] {
-                    let tooltip = crate::i18n::tr_format!("{label} {d:+} on every selected photo", d = d, label = crate::i18n::tr(label));
-                    let clicked = { quick_arrow::show(ui, owner, ctl, txt, icon, tooltip) };
-                    if clicked && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-                        let _ = app.run("develop.quickAdjust", json!({"control": ctl, "delta": d}));
-                    }
-                }
-                ui.end_row();
-            }
-        });
-    });
-}
-
 /// The preview-only notice's Reload from Disk: re-read the photo's file (a raw a newer version can
 /// decode, whose drive was offline when the library opened) in the background; a toast says what
 /// came of it once it's done (`crate::reload`).
 pub(crate) fn reload_preview_only(app: &mut LightcraftApp, ctx: &egui::Context, id: PhotoId) {
-    match app.run("photo.reload", json!({"ids": [id.0]})) {
+    let photo = lightcraft_workspace_runtime::photos::key(&app.session, id);
+    let command =
+        lightcraft_workspace_runtime::header::command(&app.session, &lightcraft_workspace_api::header::Action::Reload { photo }, None, None);
+    match command.and_then(|(id, params)| app.run(id, params)) {
         Err(e) => crate::reload::report_error(app, ctx, e),
         Ok(r) if r["background"] == true => {}
         // No file was scheduled. The background callback reports individual file errors.
@@ -400,80 +199,6 @@ pub(crate) fn reload_preview_only(app: &mut LightcraftApp, ctx: &egui::Context, 
         }
         Ok(_) => app.toast(ctx, crate::i18n::tr("This raw variant still can't be decoded")),
     }
-}
-
-/// Which of the Edit header's buttons were clicked.
-#[derive(Default)]
-pub(super) struct HeaderClicks {
-    pub(super) auto: bool,
-    pub(super) bw: bool,
-    pub(super) hdr: bool,
-    pub(super) reset: bool,
-}
-
-/// The Edit header's buttons: Auto, B&W and HDR on the left, Reset on the right. A button that doesn't fit on the
-/// row starts the next one (long translations in a narrow panel, such as German *Zurücksetzen* beside HDR), so none
-/// covers another; Reset stays right-aligned on whichever row it lands.
-pub(super) fn header_buttons(ui: &mut egui::Ui, bw: bool, hdr: bool, reset_tip: &str) -> HeaderClicks {
-    let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap;
-    let between = gap.item;
-    let mut clicks = HeaderClicks::default();
-    let avail = ui.available_width();
-    let left = [("auto", "Auto", false), ("bw", "B&W", bw), ("hdr", "HDR", hdr)];
-    // rows of `left` indices, filled greedily; `used` is the width taken on the current (last) row
-    let mut rows: Vec<Vec<usize>> = Vec::new();
-    let mut row: Vec<usize> = Vec::new();
-    let mut used = 0.0;
-    for (i, (_, label, _)) in left.iter().enumerate() {
-        let w = crate::widgets::text_button_size(ui, label);
-        if row.is_empty() {
-            used = w;
-        } else if used + between + w > avail {
-            rows.push(std::mem::take(&mut row));
-            used = w;
-        } else {
-            used += between + w;
-        }
-        row.push(i);
-    }
-    rows.push(row);
-    let reset_on_last = used + between + crate::widgets::text_button_size(ui, "Reset") <= avail;
-    let reset = |ui: &mut egui::Ui, clicks: &mut HeaderClicks| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            clicks.reset = crate::widgets::text_button_quiet(ui, "reset", crate::i18n::tr("Reset"), false).on_hover_text(reset_tip).clicked();
-        });
-    };
-    let last = rows.len() - 1;
-    for (r, row) in rows.iter().enumerate() {
-        if r > 0 {
-            ui.add_space(gap.row);
-        }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = between;
-            for &i in row {
-                let (id, label, active) = left[i];
-                let mut resp = crate::widgets::text_button(ui, id, crate::i18n::tr(label), active);
-                if id == "hdr" {
-                    // HDR editing, next to B&W as Lightroom has it
-                    resp = resp.on_hover_text(crate::i18n::tr("Edit in HDR: highlights above SDR white, for HDR exports and displays"));
-                }
-                let clicked = resp.clicked();
-                match id {
-                    "auto" => clicks.auto = clicked,
-                    "bw" => clicks.bw = clicked,
-                    _ => clicks.hdr = clicked,
-                }
-            }
-            if r == last && reset_on_last {
-                reset(ui, &mut clicks);
-            }
-        });
-    }
-    if !reset_on_last {
-        ui.add_space(gap.row);
-        ui.horizontal(|ui| reset(ui, &mut clicks));
-    }
-    clicks
 }
 
 /// The Reset button's tooltip with the reset shortcut as this platform writes it (issue #1751).
@@ -488,6 +213,14 @@ pub(super) fn reset_tip(keymap: &crate::shortcuts::Keymap, mac: bool) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn header_buttons(ui: &mut egui::Ui, bw: bool, hdr: bool, reset_tip: &str) -> lightcraft_workspace_ui::header::Clicks {
+        let labels = lightcraft_workspace_ui::labels::Labels::new(
+            ["Auto", "B&W", "HDR", "Reset"].into_iter().map(|key| (key, crate::i18n::tr(key).to_owned())),
+        );
+        let photo = lightcraft_workspace_api::PhotoRef { library: 0, id: 0 };
+        lightcraft_workspace_ui::header::standard_buttons(ui, bw, hdr, reset_tip, &labels, photo)
+    }
 
     /// The Edit header's buttons never cover each other or run past the panel, in any language: a button that doesn't
     /// fit starts the next row, and Reset stays right-aligned. Before, Reset covered HDR in 11 of the 18 languages at

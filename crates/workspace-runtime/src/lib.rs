@@ -123,3 +123,17 @@ pub mod lens_blur;
 pub mod mixer;
 
 pub mod grading;
+
+pub mod header;
+
+pub mod white_balance;
+
+pub mod light;
+
+pub mod zones;
+
+pub mod color;
+
+pub mod channel_mixer;
+
+pub mod editor;

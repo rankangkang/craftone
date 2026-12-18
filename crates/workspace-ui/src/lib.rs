@@ -238,10 +238,17 @@ pub mod icon_button;
 pub mod sections;
 
 pub mod aidefringe;
+pub mod channel_mixer;
+pub mod color;
 pub mod curve;
 pub mod denoise;
+pub mod editor;
+pub mod header;
 pub mod lens_blur;
+pub mod light;
 pub mod mixer;
 pub mod motion;
 pub mod optics;
 pub mod progress;
+pub mod white_balance;
+pub mod zones;

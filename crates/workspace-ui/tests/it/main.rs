@@ -538,3 +538,5 @@ mod lens_blur;
 mod mixer;
 
 mod grading;
+
+mod edit;
