@@ -1,5 +1,6 @@
 //! Real engine jobs with procedural inputs and temporary libraries only.
 mod denoise;
+mod dialogs;
 mod files;
 mod presets_keyword;
 mod sidebar;

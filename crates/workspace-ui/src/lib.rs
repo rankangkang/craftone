@@ -272,3 +272,5 @@ pub mod progress;
 pub mod scopes;
 pub mod white_balance;
 pub mod zones;
+
+pub mod dialogs;

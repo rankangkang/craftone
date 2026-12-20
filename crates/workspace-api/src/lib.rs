@@ -105,6 +105,8 @@ pub struct Search<'a> {
 
 pub mod curve;
 
+pub mod dialogs;
+
 pub mod denoise;
 
 pub mod optics;

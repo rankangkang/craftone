@@ -115,6 +115,8 @@ pub mod tiles;
 
 pub mod curve;
 
+pub mod dialogs;
+
 pub mod denoise;
 
 pub mod optics;

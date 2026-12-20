@@ -120,14 +120,6 @@ pub(super) fn field<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egu
     .inner
 }
 
-/// The rest of a [`field`] row, laid out right to left: `add` places its trailing button(s) first,
-/// then a text field taking exactly the width that's left. (Subtracting a guessed button width
-/// instead made the auto-sized dialog grow every frame when the real button was wider, #8.)
-pub(super) fn trailing_button_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    let h = ui.spacing().interact_size.y.max(24.0);
-    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), h), egui::Layout::right_to_left(egui::Align::Center), add);
-}
-
 /// Dialogs that Return confirms with nothing focused (those with text fields confirm from the
 /// field: `dialog_field`).
 pub(super) fn return_confirms(dlg: &Dialog) -> bool {

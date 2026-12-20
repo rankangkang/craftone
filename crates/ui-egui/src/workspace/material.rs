@@ -1,7 +1,7 @@
 //! Instrument surfaces. Only chrome reads these colours. The proofing and
 //! display pipelines keep their own surround and colour transforms.
 use crate::theme::Tokens;
-use egui::{Color32, Pos2, Rect, Response, Stroke, Ui, vec2};
+use egui::{Color32, Pos2, Rect, Response, Stroke, Ui};
 
 pub(crate) fn surround(ui: &Ui) -> Color32 {
     Color32::from_gray(if ui.visuals().dark_mode { 46 } else { 184 })
@@ -127,27 +127,6 @@ pub(crate) fn sync_style(ctx: &egui::Context, kind: crate::theme::ThemeKind) {
 
 pub(crate) fn mat_ink(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode { Color32::from_gray(231) } else { Color32::from_gray(31) }
-}
-
-/// The same full-width, keyboard-focusable list in Settings and Export.
-pub(crate) fn page_row(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let label = crate::i18n::tr(label);
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), egui::Sense::click());
-    crate::widgets::announce_selected(&resp, label, selected);
-    let p = ui.painter();
-    if selected || resp.hovered() {
-        p.rect_filled(r, 2., if selected { t.button } else { t.hover });
-    }
-    if selected {
-        p.rect_filled(Rect::from_min_size(r.min, vec2(2., r.height())), 0., t.accent);
-    }
-    let font = if selected { t.semibold(12.5) } else { t.font(12.5) };
-    let g = crate::widgets::one_line(p, label, font, t.text_label, r.width() - 16.);
-    let cut = g.elided;
-    p.galley(r.left_center() + vec2(10., -g.size().y / 2.), g, t.text_label);
-    key_edges(ui, &t, &resp, false);
-    if cut { resp.on_hover_text(label) } else { resp }
 }
 
 /// An engraved rule ties a section title to its actions. Keep short and

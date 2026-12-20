@@ -37,15 +37,8 @@ pub(crate) fn labels(ctx: &egui::Context) -> Arc<Labels> {
     ctx.data_mut(|d| d.insert_temp(key, (language, Arc::clone(&labels))));
     labels
 }
-pub(crate) fn unknown_tags_warning(ui: &mut egui::Ui, template: &str) {
-    let l = labels(ui.ctx());
-    view::unknown_tags_warning(ui, &lightcraft_workspace_runtime::intake::unknown_tokens(template), &l)
-}
-pub(crate) use view::{insert_at_cursor, template_field};
-pub(crate) fn tag_help(ui: &mut egui::Ui, key: &str, text: &mut String, id: egui::Id) {
-    let l = labels(ui.ctx());
-    view::tag_help(ui, key, text, id, lightcraft_workspace_runtime::intake::template_help(), &l)
-}
+#[cfg(test)]
+pub(crate) use view::insert_at_cursor;
 
 #[cfg(test)]
 pub(crate) fn tag_toggle(ui: &mut egui::Ui, key: &str) -> bool {

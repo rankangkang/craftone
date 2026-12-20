@@ -24,12 +24,6 @@ pub(crate) use lightcraft_workspace_ui::form::picker as select;
 /// `rows` runs while the menu is open. `width` fixes the field's width.
 pub(crate) use lightcraft_workspace_ui::menus::{dropdown_menu, menu_row};
 
-/// A divider between groups of [`dropdown_menu`] rows.
-pub(crate) fn menu_divider(ui: &mut Ui) {
-    use craft::ui::contract::Show as _;
-    craft::ui::display::Divider::horizontal().show(ui);
-}
-
 /// A button with a vector arrow beside its text, on the framework pipeline; the arrow takes the room an egui button
 /// gives an icon atom (16 points and the icon gap), and the face follows the ui's button visuals.
 pub fn arrow_button(ui: &mut Ui, text: &str, icon: Icon, leading: bool) -> HitAreaOutput {
@@ -690,13 +684,6 @@ pub(crate) fn describe_dialog(ctx: &egui::Context, response: &Response, text: &s
 /// stays the same is not read again.
 pub(crate) fn announce_live(resp: &egui::Response) {
     resp.ctx.accesskit_node_builder(resp.id, |node| node.set_live(egui::accesskit::Live::Polite));
-}
-
-/// `r`, named `name` for screen readers: a plain egui field or slider whose caption is drawn
-/// beside it, or whose hint is all it shows.
-pub(crate) fn named(r: egui::Response, name: &str) -> egui::Response {
-    screen_reader_name(&r.ctx, r.id, name);
-    r
 }
 
 /// `text` laid out on one line, cut short with … when it is wider than `max` (the galley's

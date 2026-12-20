@@ -1,5 +1,5 @@
 //! Display rows for the export review. Paths are labels here, never write permissions.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
     Write,
     Renumber,
@@ -7,13 +7,14 @@ pub enum Placement {
     Skip,
     Error(String),
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CheckedFile {
     pub source_name: String,
     pub path: String,
     pub action: Placement,
 }
 
+#[derive(Clone)]
 pub struct NameExample {
     pub index: usize,
     pub source: String,

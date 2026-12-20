@@ -1,7 +1,15 @@
-use self::core::{check, choice_combo, num};
-use super::{ControlSpec, LightcraftApp, Section, SettingsGroup, Tokens, Track};
-
 mod core;
+
+use std::sync::Arc;
+
+use lightcraft_workspace_ui::dialogs::export as view;
+use lightcraft_workspace_ui::labels::Labels;
+
+use crate::LightcraftApp;
+use crate::theme::Tokens;
+
+pub(super) use lightcraft_workspace_api::dialogs::export::LABEL_W;
+pub(crate) use lightcraft_workspace_api::dialogs::export::{TIFF_LZW_NOTE, TIFF_LZW_NOTE_16};
 
 /// How many watermark previews for `ctx` are still rendering on their worker threads. The headless
 /// harness waits for them ([`crate::headless::Headless::busy`]): a render that lands after a test has
@@ -52,28 +60,14 @@ mod preview_rendering_tests {
 }
 
 /// SDK export settings over the existing dialog draft. Measuring never mutates the live draft.
-pub(super) fn export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, tokens: &Tokens, dialog: &mut super::Dialog) {
-    // The host already supplies the SDK theme mode in app::shell::prepare. This legacy
-    // dialog owns its egui labelled rows; wrapping them in an SDK Stack supplies an
-    // inherited `offered` width to each native child Ui and counts LABEL_W twice
-    // (`layout::open_room` restores the parent's offered width). Keep one layout owner.
-    // The controls themselves remain real SDK components, mounted in those row rects.
+pub(super) fn export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, _tokens: &Tokens, dialog: &mut super::Dialog) {
     let popup = craft::ui::runtime::overlay::top(ui.ctx())
         .and_then(|id| craft::ui::runtime::overlay::entry(ui.ctx(), id))
         .is_some_and(|entry| entry.rank == craft::ui::runtime::overlay::Rank::Popup);
     if popup && ui.is_enabled() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
         crate::widgets::take_escape(ui.ctx());
     }
-    let measuring = craft::ui::runtime::measure::active(ui.ctx());
-    let mut draft = dialog.clone();
-    if app.ui.workflow.is_some() {
-        core::workspace_export(app, ui, tokens, &mut draft);
-    } else {
-        core::body(app, ui, tokens, &mut draft);
-    }
-    if !measuring {
-        *dialog = draft;
-    }
+    core::body(app, ui, dialog);
 }
 
 /// The Export dialog's watermark preview: the first exported photo, as wide as the dialog whatever
@@ -88,27 +82,24 @@ pub(super) fn watermark_preview(
     opts: &lightcraft_engine::export::ExportOptions,
     resize: Option<lightcraft_engine::export::Resize>,
     id: lightcraft_catalog::PhotoId,
-) {
+) -> view::WatermarkPreview {
     use std::hash::{Hash, Hasher};
     // (pictures received so far: 1 the thumbnail, 2 the sharp render; the latest, or why none came)
     type Base = std::sync::Arc<std::sync::Mutex<(u8, Option<Result<lightcraft_raster::Rgba8, String>>)>>;
     type Shown = (u64, u8, lightcraft_engine::export::Watermark, usize, egui::TextureHandle);
-    let t = Tokens::get(ui.ctx());
-    let Some(photo) = app.session.catalog.photo(id).cloned() else { return };
+    let Some(photo) = app.session.catalog.photo(id).cloned() else { return view::WatermarkPreview::None };
     let (base_id, shown_id) = (egui::Id::unique("export-wm-preview-base"), egui::Id::unique("export-wm-preview-shown"));
-    // The measuring pass starts no render and draws nothing, but takes the room the real pass will: the picture
-    // last shown, at this width, or a line of text while none has come. Without it the rows under the preview
-    // ran past the end of the dialog's scroll (#5663).
-    if craft::ui::runtime::measure::active(ui.ctx()) {
+    // The measuring pass starts no render and publishes nothing, but takes the room the real pass
+    // will: the picture last shown, at this width, or a line of text while none has come.
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
         let width = ui.available_width();
         let height = match ui.ctx().data(|d| d.get_temp::<Shown>(shown_id)) {
             Some((.., tex)) => tex.size_vec2().y * width / tex.size_vec2().x.max(1.0),
             None => ui.text_style_height(&egui::TextStyle::Body),
         };
-        ui.allocate_space(egui::vec2(width, height));
-        return;
+        return view::WatermarkPreview::Measure { height };
     }
-    let Some(mut wm) = opts.watermark.clone() else { return };
+    let Some(mut wm) = opts.watermark.clone() else { return view::WatermarkPreview::None };
     wm.expand_text(&photo, opts.rights.as_deref());
     let label = if !wm.image.trim().is_empty() {
         crate::i18n::tr("Watermark preview with graphic").to_owned()
@@ -177,21 +168,8 @@ pub(super) fn watermark_preview(
             };
             let mut img = match photo_px {
                 Ok(img) => img,
-                Err(e) => {
-                    let note = if e.is_some() { "Preview unavailable" } else { "Loading preview…" };
-                    let r = ui
-                        .horizontal(|ui| {
-                            if e.is_none() {
-                                crate::progress::spinner(ui, 12.0);
-                            }
-                            ui.label(egui::RichText::new(crate::i18n::tr(note)).color(t.text_dim))
-                        })
-                        .inner;
-                    if let Some(e) = e {
-                        r.on_hover_text(e);
-                    }
-                    return;
-                }
+                Err(Some(detail)) => return view::WatermarkPreview::Unavailable { detail },
+                Err(None) => return view::WatermarkPreview::Loading { detail: None },
             };
             lightcraft_engine::export::draw_watermark_preview(&mut img, &wm, export_short);
             // shown through the monitor profile like every other preview
@@ -212,29 +190,14 @@ pub(super) fn watermark_preview(
             tex
         }
     };
-    let size = tex.size_vec2();
-    let scale = ui.available_width() / size.x.max(1.0);
-    let r = ui.vertical_centered(|ui| ui.add(egui::Image::new((tex.id(), size * scale)))).inner;
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
-    crate::widgets::register(ui, "image:exportWatermarkPreview", r.rect);
+    view::WatermarkPreview::Image { texture: tex.id(), size: tex.size_vec2(), label }
 }
-
-/// The 16-bit note: LZW's byte dictionary does worse on 16-bit samples than storing them, so
-/// 16-bit LZW TIFFs came out 10-33 % larger than uncompressed ones (issue #2882).
-pub(crate) const TIFF_LZW_NOTE_16: &str =
-    "At 16 bit, LZW is often larger than no compression, and larger and slower than ZIP. Use it only if other software needs LZW.";
-/// The note at 8 bit and 32-bit float: one 8-bit file in #2882 was larger with LZW too.
-pub(crate) const TIFF_LZW_NOTE: &str =
-    "LZW is usually larger and slower than ZIP, and can be larger than no compression. Use it only if other software needs LZW.";
 
 /// The note shown under Compression when a TIFF export uses LZW (none otherwise). The export
 /// keeps LZW: some software reads only LZW TIFFs.
 pub(crate) fn tiff_lzw_note(o: &lightcraft_engine::export::ExportOptions) -> Option<&'static str> {
-    use lightcraft_engine::export::{ExportFormat, OutputDepth, TiffCompression};
-    if o.format != ExportFormat::Tiff || o.tiff_compression != TiffCompression::Lzw {
-        return None;
-    }
-    Some(if o.effective_depth() == OutputDepth::U16 { TIFF_LZW_NOTE_16 } else { TIFF_LZW_NOTE })
+    let note = lightcraft_workspace_runtime::dialogs::export::tiff_lzw_note(o)?;
+    Some(if note == TIFF_LZW_NOTE_16 { TIFF_LZW_NOTE_16 } else { TIFF_LZW_NOTE })
 }
 
 /// [`tiff_lzw_note`] for an export preset's params: the hint on presets that write LZW TIFFs.
@@ -249,183 +212,88 @@ pub(super) fn export_dialog_params(
     resize: &lightcraft_engine::export::Resize,
     limit_kb: u32,
 ) -> serde_json::Value {
-    // With no embedded metadata, a preset can still supply the visible attribution.
-    let rights = if opts.format.is_rendered() && opts.metadata == lightcraft_engine::export::MetadataPolicy::None {
-        opts.watermark_rights()
-    } else {
-        opts.rights.clone()
-    };
-    let o = lightcraft_engine::export::ExportOptions {
-        resize: (!full_size).then_some(*resize),
-        limit_kb: (limit_kb > 0).then_some(limit_kb),
-        rights,
-        ..opts.clone()
-    };
-    o.to_json()
+    lightcraft_workspace_runtime::dialogs::export::dialog_params(opts, full_size, resize, limit_kb)
+}
+
+fn labels(ctx: &egui::Context) -> Arc<Labels> {
+    type Cached = (crate::i18n::Locale, Arc<Labels>);
+    let language = crate::i18n::language();
+    let key = egui::Id::unique("workspace-export-labels");
+    if let Some((_, labels)) = ctx.data(|d| d.get_temp::<Cached>(key)).filter(|(old, _)| *old == language) {
+        return labels;
+    }
+    let help = lightcraft_workspace_runtime::intake::template_help();
+    let keys = lightcraft_workspace_ui::template::KEYS
+        .iter()
+        .copied()
+        .chain(view::KEYS.iter().copied())
+        .chain(help.tokens.iter().map(|token| token.meaning))
+        .chain(help.directives.iter().map(|(_, meaning)| *meaning))
+        .chain(help.notes.iter().copied());
+    let formats = [
+        ("{n} photo{}", crate::i18n::tr_format!("{n} photo{}", "{0}", n = "{n}")),
+        ("Output {n}", crate::i18n::tr_format!("Output {n}", n = "{n}")),
+        (
+            "{time} · {photos} photos · {total} files",
+            crate::i18n::tr_format!("{time} · {photos} photos · {total} files", time = "{time}", photos = "{photos}", total = "{total}"),
+        ),
+        (
+            "Last run · {written} written · {verified} verified · {failed} failed",
+            crate::i18n::tr_format!(
+                "Last run · {written} written · {verified} verified · {failed} failed",
+                written = "{written}",
+                verified = "{verified}",
+                failed = "{failed}"
+            ),
+        ),
+        (
+            "Unknown tag{s} {} stay{} as typed (see Tags)",
+            crate::i18n::tr_format!("Unknown tag{s} {} stay{} as typed (see Tags)", "{0}", "{1}", s = "{s}"),
+        ),
+        ("Insert at the cursor (also written {})", crate::i18n::tr_format!("Insert at the cursor (also written {})", "{0}")),
+        ("{{date:…}} directives: {}", crate::i18n::tr_format!("{{date:…}} directives: {}", "{0}")),
+    ];
+    let labels = Arc::new(Labels::new(keys.map(|key| (key, crate::i18n::tr(key).to_owned())).chain(formats)));
+    ctx.data_mut(|d| d.insert_temp(key, (language, Arc::clone(&labels))));
+    labels
+}
+
+pub(super) fn field_edges(ui: &egui::Ui) -> Option<lightcraft_workspace_ui::text_field::Edges> {
+    crate::workspace::in_workspace(ui.ctx()).then(|| {
+        let t = crate::theme::Tokens::get(ui.ctx());
+        lightcraft_workspace_ui::text_field::Edges { accent: t.accent, dim: t.text_dim, border: t.button_border, divider: t.divider }
+    })
 }
 
 // ------------------------------------------------------------------------------------------ dialog widgets
 
 /// Two columns of settings-group checkboxes (Copy Settings, Create Preset) plus All / None.
 pub(super) fn group_checklist(ui: &mut egui::Ui, tag: &str, groups: &mut Vec<String>) {
-    use craft::behavior::Proposal;
-    use craft::ui::buttons::Button;
-    use craft::ui::choice::Checkbox;
-    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
-    use craft::ui::layout_components::Row;
-
-    let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
-    let enabled = ui.is_enabled();
-    let key_of = |g: &SettingsGroup| serde_json::to_value(g).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-    ui.columns(2, |cols| {
-        for (i, g) in SettingsGroup::ALL.iter().enumerate() {
-            let key = key_of(g);
-            let current = groups.contains(&key);
-            let item = || {
-                Checkbox::new(Bind::given(current))
-                    .id_salt(("settings-group-checklist", tag, *g))
-                    .label(crate::i18n::tr(g.label()).to_owned())
-                    .sizing(Sizing::FillWidth)
-            };
-            let column = &mut cols[i % 2];
-            if measuring {
-                // Measure the labelled flow, not just the Checkbox's indicator. This is an ordinary invisible
-                // public sizing run: no live target, draft edit or deferred gesture is published here.
-                let child = column.new_child(egui::UiBuilder::new().max_rect(column.available_rect_before_wrap()).sizing_pass().invisible());
-                let size = Row::new().measure_in(&child, Proposal::Ideal, |ui, _| item().show(ui));
-                column.allocate_exact_size(size, egui::Sense::hover());
-                continue;
-            }
-            let out = item().show(column);
-            // The whole labelled row is the checkbox's hit (box and label): register that, not the box alone.
-            crate::widgets::register_response(format!("{tag}:{key}"), out.response.interact_rect, &out.response);
-            if let Some(&on) = out.events.committed()
-                && enabled
-                && on != current
-            {
-                if on {
-                    groups.push(key);
-                } else {
-                    groups.retain(|x| *x != key);
-                }
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        let all = Button::new(crate::i18n::tr("All").to_owned()).id_salt(("settings-group-checklist-action", tag, "all")).show(ui);
-        if !measuring {
-            crate::widgets::register_response(format!("{tag}:all"), all.response.rect, &all.response);
-        }
-        if !measuring && enabled && all.clicked() {
-            *groups = SettingsGroup::ALL.iter().map(key_of).collect();
-        }
-        let none = Button::new(crate::i18n::tr("None").to_owned()).id_salt(("settings-group-checklist-action", tag, "none")).show(ui);
-        if !measuring {
-            crate::widgets::register_response(format!("{tag}:none"), none.response.rect, &none.response);
-        }
-        if !measuring && enabled && none.clicked() {
-            groups.clear();
-        }
-    });
+    view::group_checklist(ui, &labels(ui.ctx()), tag, groups);
 }
-
-/// Width of the label column in dialogs.
-pub(super) const LABEL_W: f32 = 78.0;
-
-const fn spec(id: &'static str, label: &'static str, min: f64, max: f64, default: f64, step: f64) -> ControlSpec {
-    ControlSpec { id, label, section: Section::Light, min, max, default, step, decimals: 0, track: Track::Plain }
-}
-
-pub(super) const QUALITY: ControlSpec = spec("export.quality", "Quality", 1.0, 100.0, 90.0, 1.0);
-
-pub(super) const LIMIT_KB: ControlSpec = spec("export.limitKb", "Limit file size (KB, 0 = off)", 0.0, 20_000.0, 0.0, 10.0);
-
-// whole pixels: a typed size is snapped to the step, and 1080 or 1350 must stay what was typed
-const SIZE_PX: ControlSpec = spec("export.sizePx", "Pixels", 16.0, 20_000.0, 2048.0, 1.0);
-
-const SIZE_W: ControlSpec = spec("export.sizeW", "Width (px)", 16.0, 20_000.0, 2048.0, 1.0);
-
-const SIZE_H: ControlSpec = spec("export.sizeH", "Height (px)", 16.0, 20_000.0, 2048.0, 1.0);
-
-const SIZE_MP: ControlSpec = ControlSpec { decimals: 1, ..spec("export.sizeMp", "Megapixels", 0.1, 100.0, 12.0, 0.1) };
-
-const SIZE_PCT: ControlSpec = spec("export.sizePercent", "Percent", 1.0, 400.0, 50.0, 1.0);
-
-pub(super) const START_NUMBER: ControlSpec = spec("export.startNumber", "Start number", 1.0, 9999.0, 1.0, 1.0);
-
-const PPI: ControlSpec = spec("export.ppi", "Resolution (ppi)", 1.0, 1200.0, 240.0, 1.0);
 
 /// Image Sizing: full size, or a resize mode and its value(s), don't enlarge, ppi.
+#[cfg(test)]
 pub(super) fn export_size(ui: &mut egui::Ui, full: &mut bool, r: &mut lightcraft_engine::export::Resize, ppi: &mut u16) {
-    use lightcraft_engine::export::ResizeMode as R;
-    const MODES: [(R, &str, &str); 8] = [
-        (R::LongEdge, "Long Edge", "longEdge"),
-        (R::ShortEdge, "Short Edge", "shortEdge"),
-        (R::Width, "Width", "width"),
-        (R::Height, "Height", "height"),
-        (R::WidthHeight, "Width & Height", "widthHeight"),
-        (R::Dimensions, "Dimensions", "dimensions"),
-        (R::Megapixels, "Megapixels", "megapixels"),
-        (R::Percent, "Percentage", "percent"),
-    ];
-    check(ui, "check:exportFullSize", "Full size", full);
-    if !*full {
-        let before = r.mode;
-        choice_combo(ui, "Resize to", "exportResizeMode", &MODES, &mut r.mode);
-        if r.mode != before {
-            // A sensible value for the new unit.
-            r.value = match r.mode {
-                R::Megapixels => 12.0,
-                R::Percent => 50.0,
-                _ if matches!(before, R::Megapixels | R::Percent) => 2048.0,
-                _ => r.value,
-            };
-            if matches!(r.mode, R::Dimensions | R::WidthHeight) && r.height == 0 {
-                r.height = r.value as u32;
-            }
-        }
-        let mut v = r.value as f64;
-        let spec = match r.mode {
-            R::Megapixels => &SIZE_MP,
-            R::Percent => &SIZE_PCT,
-            R::Dimensions | R::WidthHeight => &SIZE_W,
-            _ => &SIZE_PX,
-        };
-        if num(ui, spec, &mut v) {
-            r.value = v as f32;
-        }
-        if matches!(r.mode, R::Dimensions | R::WidthHeight) {
-            let mut h = r.height as f64;
-            if num(ui, &SIZE_H, &mut h) {
-                r.height = h as u32;
-            }
-        }
-        check(ui, "check:exportDontEnlarge", "Don't enlarge", &mut r.dont_enlarge);
-    }
-    let mut p = *ppi as f64;
-    if num(ui, &PPI, &mut p) {
-        *ppi = p as u16;
+    let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
+    let mut full_draft = *full;
+    let mut resize_draft = lightcraft_workspace_runtime::dialogs::export::resize_from_engine(*r);
+    let mut ppi_draft = *ppi;
+    view::export_size(ui, &labels(ui.ctx()), &mut full_draft, &mut resize_draft, &mut ppi_draft);
+    if !measuring {
+        *full = full_draft;
+        *r = lightcraft_workspace_runtime::dialogs::export::resize_to_engine(resize_draft);
+        *ppi = ppi_draft;
     }
 }
 
 /// All nine positions supported by both the text and graphic watermark renderer.
 /// Keep them in grid order so bottom-centre and edge-centre anchors are available in Export.
+#[cfg(test)]
 pub(super) const WM_POSITIONS: [(lightcraft_engine::export::Anchor, &str); 9] = {
     use lightcraft_engine::export::Anchor::*;
     [(TopLeft, "↖"), (Top, "↑"), (TopRight, "↗"), (Left, "←"), (Center, "•"), (Right, "→"), (BottomLeft, "↙"), (Bottom, "↓"), (BottomRight, "↘")]
 };
-
-pub(super) const WM_IMAGE_WIDTH: ControlSpec = spec("export.watermarkImageWidth", "Width (% of photo)", 2.0, 100.0, 20.0, 1.0);
-
-pub(super) const WM_SIZE: ControlSpec = spec("export.watermarkSize", "Size (% of short edge)", 1.0, 15.0, 3.5, 0.5);
-
-pub(super) const WM_OPACITY: ControlSpec = spec("export.watermarkOpacity", "Opacity (%)", 5.0, 100.0, 70.0, 1.0);
-
-pub(super) const WM_INSET_X: ControlSpec =
-    ControlSpec { decimals: 1, ..spec("export.watermarkInsetX", "Horizontal inset (% of short edge)", 0.0, 40.0, 2.5, 0.5) };
-
-pub(super) const WM_INSET_Y: ControlSpec =
-    ControlSpec { decimals: 1, ..spec("export.watermarkInsetY", "Vertical inset (% of short edge)", 0.0, 40.0, 2.5, 0.5) };
 
 #[cfg(test)]
 mod watermark_position_tests {
@@ -565,180 +433,49 @@ pub(super) fn variants(
     variants: &mut Vec<lightcraft_engine::export::variants::Variant>,
     set_name: &mut String,
 ) {
-    use crate::{
-        i18n::{tr, tr_format},
-        text_field::TextField,
+    use lightcraft_workspace_api::dialogs::export as api;
+    let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
+    let sets: Vec<api::VariantSet> =
+        app.session.export_sets.iter().map(lightcraft_workspace_runtime::dialogs::export::variant_set_from_engine).collect();
+    let mut draft = api::ExportVariantsDraft {
+        dir: dir.clone(),
+        variants: variants.iter().map(lightcraft_workspace_runtime::dialogs::export::variant_from_engine).collect(),
+        set_name: set_name.clone(),
     };
-    use lightcraft_engine::export::{
-        ExportFormat as F, OutputSpace as C,
-        variants::{Variant, validate_variants},
+    let error = lightcraft_workspace_runtime::dialogs::export::validate_variants(&draft.variants).err();
+    let help = lightcraft_workspace_runtime::intake::template_help();
+    let info = view::ExportInfo {
+        selected_count: 0,
+        folder_picker: app.services.pick_folder.is_some(),
+        graphic_picker: false,
+        subfolder_warning: None,
+        template_help: help,
+        unknown_tokens: &[],
+        workspace: Default::default(),
+        field_edges: field_edges(ui),
     };
-    output_sets(app, ui, variants, set_name);
-    super::frame::field(ui, "Folder", |ui| {
-        super::frame::trailing_button_row(ui, |ui| {
-            if let Some(pick) = app.services.pick_folder.as_mut()
-                && ui.button(tr("Choose…")).clicked()
-                && let Some(path) = pick()
-            {
-                *dir = path;
-            }
-            TextField::singleline("field:variantsFolder", dir).label(tr("Folder")).width(ui.available_width()).show(ui);
-        });
-    });
-    let mut remove = None;
-    let len = variants.len();
-    for (index, v) in variants.iter_mut().enumerate() {
-        ui.push_id(index, |ui| {
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.strong(tr_format!("Output {n}", n = index + 1));
-                if len > 1 && ui.button(tr("Remove output")).clicked() {
-                    remove = Some(index);
-                }
-            });
-            super::frame::field(ui, "Subfolder", |ui| {
-                TextField::singleline(&format!("field:outputFolder:{index}"), &mut v.subfolder)
-                    .label(tr("Subfolder"))
-                    .width(ui.available_width())
-                    .show(ui);
-            });
-            choice_combo(
-                ui,
-                "Format",
-                &format!("variantFormat{index}"),
-                &[(F::Jpeg, "JPEG", "jpeg"), (F::Png, "PNG", "png"), (F::Tiff, "TIFF", "tiff")],
-                &mut v.format,
-            );
-            choice_combo(
-                ui,
-                "Color space",
-                &format!("variantSpace{index}"),
-                &[
-                    (C::Srgb, "sRGB", "srgb"),
-                    (C::DisplayP3, "P3", "p3"),
-                    (C::AdobeRgb, "Adobe RGB", "adobeRgb"),
-                    (C::ProPhoto, "ProPhoto", "proPhoto"),
-                    (C::Rec2020, "Rec.2020", "rec2020"),
-                ],
-                &mut v.color_space,
-            );
-            ui.horizontal(|ui| {
-                let mut full = v.long_edge == 0;
-                if ui.checkbox(&mut full, tr("Full size")).changed() {
-                    v.long_edge = if full { 0 } else { 1600 };
-                }
-                if !full {
-                    let label = ui.label(tr("Long edge"));
-                    ui.add(egui::DragValue::new(&mut v.long_edge).range(1..=100_000).suffix(" px")).labelled_by(label.id);
-                }
-            });
-            if v.format == F::Jpeg {
-                ui.add(egui::Slider::new(&mut v.quality, 1..=100).text(tr("Quality")));
-            }
-            ui.checkbox(&mut v.remove_location, tr("Remove location information"));
-        });
+    let mut host = core::Host { app, photos: None, refresh: false, ctx: ui.ctx().clone() };
+    let labels = labels(ui.ctx());
+    view::variants(ui, &labels, &mut draft, &sets, error.as_deref(), &info, &mut host);
+    if !measuring {
+        *dir = draft.dir;
+        *variants = draft.variants.into_iter().map(|variant| lightcraft_workspace_runtime::dialogs::export::variant_to_engine(&variant)).collect();
+        *set_name = draft.set_name;
     }
-    if let Some(i) = remove {
-        variants.remove(i);
-    }
-    if ui.button(tr("Add output")).clicked() {
-        let mut n = variants.len() + 1;
-        while variants.iter().any(|v| v.subfolder.eq_ignore_ascii_case(&format!("Output-{n}"))) {
-            n += 1;
-        }
-        variants.push(Variant { subfolder: format!("Output-{n}"), ..Default::default() });
-    }
-    if let Err(message) = validate_variants(variants) {
-        ui.label(tr(&message));
-    }
-}
-
-fn output_sets(app: &mut LightcraftApp, ui: &mut egui::Ui, variants: &mut Vec<lightcraft_engine::export::variants::Variant>, name: &mut String) {
-    use crate::{i18n::tr, text_field::TextField};
-    use serde_json::json;
-    super::frame::field(ui, "Output set", |ui| {
-        let label = tr("Load saved set…");
-        crate::widgets::dropdown_menu(ui, "combo:outputSet", label, label, None, |ui| {
-            if app.session.export_sets.is_empty() {
-                crate::widgets::menu_row(ui, "empty", None, tr("No saved output sets"), None, false, false);
-            }
-            for set in &app.session.export_sets {
-                if crate::widgets::menu_row(ui, &set.name, None, &set.name, None, *name == set.name, true) {
-                    name.clone_from(&set.name);
-                    variants.clone_from(&set.variants);
-                }
-            }
-        });
-    });
-    super::frame::field(ui, "Set name", |ui| {
-        TextField::singleline("field:outputSetName", name).label(tr("Set name")).width(ui.available_width()).show(ui);
-    });
-    let exists = app.session.export_sets.iter().any(|s| s.name.eq_ignore_ascii_case(name.trim()));
-    ui.horizontal_wrapped(|ui| {
-        let label = tr(if exists { "Update output set" } else { "Save output set" });
-        if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(label)).clicked() {
-            match app.run("export.saveSet", json!({"name":name,"variants":variants,"replace":exists})) {
-                Err(e) => app.toast_error(ui.ctx(), e),
-                Ok(_) => app.toast(ui.ctx(), tr("Output set saved")),
-            }
-        }
-        if exists && ui.button(tr("Delete output set")).clicked() {
-            match app.run("export.deleteSet", json!({"name":name})) {
-                Err(e) => app.toast_error(ui.ctx(), e),
-                Ok(_) => {
-                    name.clear();
-                    app.toast(ui.ctx(), tr("Output set deleted"));
-                }
-            }
-        }
-    });
-    ui.separator();
 }
 
 pub(super) fn history(app: &mut LightcraftApp, ui: &mut egui::Ui, records: &serde_json::Value) {
-    use crate::i18n::{tr, tr_format};
-    let Some(jobs) = records["jobs"].as_array() else {
-        return;
+    let Some(history) = lightcraft_workspace_runtime::dialogs::export::history(records) else { return };
+    let running = app.session.activity.any_of(&["export", "multiExport"]);
+    let labels = labels(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let mut resume = |job: &lightcraft_workspace_api::dialogs::export::ExportJob| {
+        let params = lightcraft_workspace_runtime::dialogs::export::resume_params(job);
+        if let Err(error) = app.run("app.export", params) {
+            app.toast_error(&ctx, error);
+        }
     };
-    ui.label(tr("Verify existing files and export missing or changed outputs with new names. The original destination must be connected."));
-    if jobs.is_empty() {
-        ui.label(tr("No resumable exports in this library."));
-    }
-    if records["unreadable"].as_u64().is_some_and(|n| n > 0) {
-        ui.label(tr("Some export records could not be read."));
-    }
-    for job in jobs {
-        ui.push_id(job["id"].as_str(), |ui| {
-            ui.separator();
-            ui.strong(tr_format!(
-                "{time} · {photos} photos · {total} files",
-                time = job["created"].as_str().unwrap_or_default(),
-                photos = job["photos"],
-                total = job["total"]
-            ));
-            ui.label(job["dir"].as_str().unwrap_or_default());
-            let last = &job["last"];
-            if last.is_object() {
-                ui.label(tr_format!(
-                    "Last run · {written} written · {verified} verified · {failed} failed",
-                    written = last["written"],
-                    verified = last["verified"],
-                    failed = last["failed"]
-                ));
-                if last["cancelled"] == true {
-                    ui.label(tr("Cancelled"));
-                }
-            } else {
-                ui.label(tr("No final report. Verify files to continue."));
-            }
-            let enabled = !app.session.activity.any_of(&["export", "multiExport"]);
-            if ui.add_enabled(enabled, egui::Button::new(tr("Verify and resume"))).clicked()
-                && let Err(e) = app.run("app.export", serde_json::json!({"dir":job["dir"],"resume":job["id"],"background":true}))
-            {
-                app.toast_error(ui.ctx(), e);
-            }
-        });
-    }
+    view::history(ui, &labels, &history, running, &mut resume);
 }
 
 #[cfg(test)]
@@ -748,3 +485,35 @@ mod size_controls_flow_tests;
 #[cfg(test)]
 #[path = "settings_group_checklist_flow_tests.rs"]
 mod settings_group_checklist_flow_tests;
+
+#[cfg(test)]
+mod adapter_tests {
+    use lightcraft_engine::export::{Resize, ResizeMode};
+
+    use super::export_size;
+    use crate::headless::HeadlessView;
+
+    #[test]
+    fn export_size_adapter_roundtrips_engine_resize_and_skips_writes_when_measuring() {
+        let view = HeadlessView::new();
+        let expected = Resize { mode: ResizeMode::WidthHeight, value: 1080.0, height: 1350, dont_enlarge: false };
+        let mut output = view.ctx.run_ui(HeadlessView::raw_input(egui::vec2(720.0, 900.0), 1.0, 0.0, vec![]), |ui| {
+            let mut full = false;
+            let mut resize = expected;
+            let mut ppi = 300;
+            export_size(ui, &mut full, &mut resize, &mut ppi);
+            assert_eq!((full, resize, ppi), (false, expected, 300));
+        });
+        output.textures_delta.clear();
+        let mut full = true;
+        let mut resize = expected;
+        let mut ppi = 300;
+        let mut output = view.ctx.run_ui(HeadlessView::raw_input(egui::vec2(720.0, 900.0), 1.0, 0.0, vec![]), |ui| {
+            let ctx = ui.ctx().clone();
+            let mut sizing = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).sizing_pass().invisible());
+            craft::ui::runtime::measure::run(&ctx, || export_size(&mut sizing, &mut full, &mut resize, &mut ppi));
+        });
+        output.textures_delta.clear();
+        assert_eq!((full, resize, ppi), (true, expected, 300));
+    }
+}

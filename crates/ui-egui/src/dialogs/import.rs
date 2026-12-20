@@ -52,8 +52,9 @@ pub(crate) use scan::cards_seen;
 pub(crate) use scan::{HELD_RESOLVES, ScanEnd, scan_by_hand, stall_scan, stall_scan_of};
 pub use scan::{ScanTask, browse, open, poll_scan, running};
 #[cfg(test)]
+pub(crate) use tags::insert_at_cursor;
+#[cfg(test)]
 pub(crate) use tags::tag_toggle;
-pub(crate) use tags::{insert_at_cursor, tag_help, template_field, unknown_tags_warning};
 pub use task::{ImportTask, start, start_paths, tick};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

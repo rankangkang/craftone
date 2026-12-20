@@ -12,14 +12,6 @@ pub(crate) fn options(ctx: &egui::Context) -> field::Options<'_> {
     });
     field::Options { menu: ["Cut", "Copy", "Paste", "Select All"].map(crate::i18n::tr), edges }
 }
-pub(crate) fn register_field(
-    ui: &egui::Ui,
-    widget: &str,
-    response: &egui::Response,
-    record: Option<&craft::ui::runtime::inspect::Recorded>,
-) -> egui::Rect {
-    field::register_field(ui, widget, response, record, options(ui.ctx()).menu)
-}
 impl<'a> TextField<'a> {
     pub fn singleline(widget: &'a str, text: &'a mut String) -> Self {
         Self(field::TextField::singleline(widget, text))
