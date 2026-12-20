@@ -16,6 +16,7 @@ mod keyword_set;
 mod rename;
 mod sam_model;
 mod save_effect;
+mod text;
 
 pub(crate) use confirm::album_entries;
 pub use confirm::confirm_dialog;

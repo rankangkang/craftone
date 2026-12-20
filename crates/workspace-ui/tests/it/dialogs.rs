@@ -4,14 +4,17 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use lightcraft_workspace_api::dialogs::{
     cull::CullSettings,
-    export as api,
+    export as api, merge as merge_api,
     rename::{BLOCK_EMPTY, PersonRenamePlan, RenamePreviewRow},
+    rules_editor as rules_api,
     slideshow_export::{ExportSettings, Format},
 };
 use lightcraft_workspace_api::files::{CheckedFile, NameExample, Placement, TemplateHelp, TemplateToken};
-use lightcraft_workspace_ui::dialogs::{cull, export, rename, slideshow_export};
+use lightcraft_workspace_ui::album_picker::AlbumEntry;
+use lightcraft_workspace_ui::dialogs::{cull, export, merge as merge_view, rename, rules_editor as rules_view, slideshow_export};
 use lightcraft_workspace_ui::labels::Labels;
 use lightcraft_workspace_ui::registry;
+use lightcraft_workspace_ui::text::LabelsText;
 
 use super::import_forms::setup;
 
@@ -970,4 +973,590 @@ fn all_core_dialogs_keep_sizing_and_measurement_passes_pure_and_stable() {
         h.run_steps(2);
         assert!(has_rect(&h.state().rects, live_id), "{name} did not restore live controls after speculative passes");
     }
+}
+
+// --------------------------------------------------------------------------------- Merge
+
+struct MergeUi {
+    view: merge_api::ViewState,
+    sources: Vec<merge_api::SourcePhoto>,
+    image: Option<merge_view::PreviewImage>,
+    inspection: Option<merge_view::inspection::Frame>,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    used: Rect,
+    refresh_calls: usize,
+}
+
+impl HasRects for MergeUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+fn draw_merge(ui: &mut egui::Ui, state: &mut MergeUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    let MergeUi { view, sources, image, inspection, refresh_calls, .. } = state;
+    if let Some(frame) = *inspection {
+        let mut refresh = |_: &egui::Context, center: [f64; 2], pane: [usize; 2]| {
+            *refresh_calls += 1;
+            let next = merge_view::inspection::Frame { texture: egui::TextureId::User(2), size: pane, source_covers: center[0] < 0.5 };
+            *inspection = Some(next);
+            Some(next)
+        };
+        let host = merge_view::PreviewHost {
+            sources,
+            image: None,
+            inspection: Some(merge_view::inspection::Host { master_size: [1600, 1000], frame: Some(frame), refresh: &mut refresh }),
+        };
+        merge_view::body(ui, &text, view, host);
+    } else {
+        let host = merge_view::PreviewHost { sources, image: *image, inspection: None };
+        merge_view::body(ui, &text, view, host);
+    }
+}
+
+fn merge_harness(state: MergeUi) -> Harness<'static, MergeUi> {
+    Harness::builder().with_context_setup(setup).allow_missing_glyphs().with_size(vec2(900., 760.)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, state: &mut MergeUi| {
+            let _ = registry::take_registries(ui.ctx());
+            state.used = match state.pass {
+                Pass::Real => {
+                    draw_merge(ui, state);
+                    ui.min_rect()
+                }
+                Pass::Sizing => {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).sizing_pass().invisible());
+                    draw_merge(&mut child, state);
+                    child.min_rect()
+                }
+                Pass::Measure => {
+                    let ctx = ui.ctx().clone();
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+                    craft::ui::runtime::measure::run(&ctx, || draw_merge(&mut child, state));
+                    child.min_rect()
+                }
+            };
+            state.rects = registry::take_registries(ui.ctx()).0;
+        },
+        state,
+    )
+}
+
+fn merge_ui(view: merge_api::ViewState, image: Option<merge_view::PreviewImage>) -> MergeUi {
+    MergeUi {
+        view,
+        sources: vec![
+            merge_api::SourcePhoto { id: 10, name: Some("A.CR3".into()) },
+            merge_api::SourcePhoto { id: 20, name: Some("B.CR3".into()) },
+            merge_api::SourcePhoto { id: 30, name: Some("C.CR3".into()) },
+        ],
+        image,
+        inspection: None,
+        pass: Pass::Real,
+        rects: Vec::new(),
+        used: Rect::NOTHING,
+        refresh_calls: 0,
+    }
+}
+
+#[test]
+fn merge_view_renders_mode_controls_selection_brush_and_zoom() {
+    let mut options = merge_api::MergeOptions::for_command("merge.hdr");
+    options.deghost = "medium".into();
+    let mut h = merge_harness(merge_ui(merge_api::ViewState { options, ..Default::default() }, None));
+    h.run_steps(3);
+    for id in [
+        "merge.preview",
+        "combo:mergeMaster",
+        "check:merge.align",
+        "button:mergeDeghost-0",
+        "check:merge.showOverlay",
+        "check:merge.autoSettings",
+        "check:merge.stack",
+    ] {
+        assert!(has_rect(&h.state().rects, id), "HDR is missing {id}");
+    }
+    for id in ["button:mergeProjection-0", "slider:merge.bracket", "combo:stackMethod"] {
+        assert!(!has_rect(&h.state().rects, id), "HDR must not show {id}");
+    }
+    click_id(&mut h, "check:merge.align");
+    h.run_steps(2);
+    assert!(!h.state().view.options.align);
+
+    h.state_mut().image = Some(merge_view::PreviewImage { texture: egui::TextureId::User(1), size: [1024, 683] });
+    h.run_steps(3);
+    click_id(&mut h, "merge.preview");
+    h.run_steps(2);
+    assert!(h.state().view.zoom.is_some(), "clicking the preview zooms in on that point");
+    click_id(&mut h, "merge.preview");
+    h.run_steps(2);
+    assert_eq!(h.state().view.zoom, None, "clicking a zoomed preview fits it again");
+
+    h.state_mut().view.options = merge_api::MergeOptions::for_command("merge.panorama");
+    h.run_steps(3);
+    for id in ["button:mergeProjection-0", "slider:merge.boundaryWarp", "check:merge.fillEdges", "check:merge.autoCrop"] {
+        assert!(has_rect(&h.state().rects, id), "panorama is missing {id}");
+    }
+    assert!(!has_rect(&h.state().rects, "button:mergeDeghost-0"));
+
+    h.state_mut().view.options = merge_api::MergeOptions::for_command("merge.hdrPanorama");
+    h.run_steps(3);
+    for id in ["button:mergeProjection-0", "button:mergeDeghost-0", "slider:merge.bracket"] {
+        assert!(has_rect(&h.state().rects, id), "HDR panorama is missing {id}");
+    }
+    assert!(!has_rect(&h.state().rects, "check:merge.showOverlay"), "the deghost overlay is HDR-only");
+
+    let mut stack = merge_api::MergeOptions::for_command("merge.stack");
+    stack.mode = merge_api::StackMode::StarTrails;
+    h.state_mut().view.options = stack;
+    h.state_mut().view.zoom = None;
+    h.run_steps(3);
+    for id in [
+        "combo:stackMethod",
+        "combo:darkFrame",
+        "merge.sourceBrush",
+        "check:merge.autoSettings",
+        "check:merge.stack",
+        "slider:merge.trailDecay",
+        "slider:merge.gapPixels",
+    ] {
+        assert!(has_rect(&h.state().rects, id), "star trails is missing {id}");
+    }
+    for id in ["check:merge.align", "check:merge.fillEdges", "button:mergeProjection-0", "button:mergeDeghost-0"] {
+        assert!(!has_rect(&h.state().rects, id), "star trails must not show {id}");
+    }
+    click_id(&mut h, "merge.sourceBrush");
+    h.run_steps(3);
+    assert!(h.state().view.brush.enabled);
+    for id in ["combo:brushSource", "slider:merge.brushRadius", "slider:merge.brushX", "slider:merge.brushY"] {
+        assert!(has_rect(&h.state().rects, id), "source brush is missing {id}");
+    }
+    // The options column scrolls; AccessKit activation also proves the raw button is reachable without pointer clipping.
+    h.get_by_label("Place dab").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(h.state().view.options.strokes.len(), 1);
+    let stroke = &h.state().view.options.strokes[0];
+    assert_eq!((stroke.source, stroke.action), (1, merge_api::BrushAction::Keep));
+    assert!((stroke.radius - 0.05).abs() < 1e-6);
+    assert_eq!(stroke.points, vec![[0.5, 0.5]]);
+    assert!(h.state().view.brush.points.is_empty());
+    h.get_by_label("Undo last stroke").click_accesskit();
+    h.run_steps(2);
+    assert!(h.state().view.options.strokes.is_empty());
+}
+
+#[test]
+fn merge_view_keeps_sizing_and_measurement_passes_pure_and_stable() {
+    for (command, mode, image) in [
+        ("merge.hdr", merge_api::StackMode::Focus, Some(merge_view::PreviewImage { texture: egui::TextureId::User(1), size: [1200, 800] })),
+        ("merge.stack", merge_api::StackMode::StarTrails, None),
+    ] {
+        let mut options = merge_api::MergeOptions::for_command(command);
+        options.mode = mode;
+        let view = merge_api::ViewState { options, brush: merge_api::BrushState { enabled: true, ..Default::default() }, ..Default::default() };
+        let mut h = merge_harness(merge_ui(view, image));
+        h.run_steps(3);
+        assert!(!h.state().rects.is_empty(), "{command} must publish live controls");
+        let snapshot = format!("{:?}", h.state().view);
+        let real_used = h.state().used;
+        assert!(real_used.is_finite() && real_used.width() > 0.0 && real_used.height() > 0.0);
+
+        for pass in [Pass::Sizing, Pass::Measure] {
+            h.state_mut().pass = pass;
+            h.run_steps(2);
+            let used = h.state().used;
+            assert!(used.is_finite() && used.width() > 0.0 && used.height() > 0.0, "{command} {pass:?} geometry");
+            h.run_steps(1);
+            assert_eq!(h.state().used, used, "{command} {pass:?} geometry must stay stable");
+            assert!(h.state().rects.is_empty(), "{command} {pass:?} published controls");
+            assert_eq!(format!("{:?}", h.state().view), snapshot, "{command} {pass:?} changed the draft");
+            assert_eq!(h.ctx.memory(|m| m.focused()), None, "{command} {pass:?} took focus");
+        }
+        h.state_mut().pass = Pass::Real;
+        h.run_steps(2);
+        assert!(!h.state().rects.is_empty(), "{command} restores live controls after speculative passes");
+    }
+}
+
+#[test]
+fn merge_inspection_refreshes_only_on_live_passes_and_pans_with_keys() {
+    let options = merge_api::MergeOptions { command: "merge.stack".into(), inspect_source: Some(1), ..Default::default() };
+    let mut state = merge_ui(merge_api::ViewState { options, ..Default::default() }, None);
+    state.inspection = Some(merge_view::inspection::Frame { texture: egui::TextureId::User(2), size: [450, 360], source_covers: true });
+    let mut h = merge_harness(state);
+    h.run_steps(3);
+    assert_eq!(h.state().refresh_calls, 1, "the first live pass renders the comparison slice");
+    assert_eq!(h.state().view.inspection.center, Some([0.5, 0.5]));
+    assert!(h.state().view.inspection.pane.iter().all(|&n| n > 0));
+    for id in ["merge.compare", "combo:inspect-source", "merge.preview"] {
+        assert!(has_rect(&h.state().rects, id), "inspection is missing {id}");
+    }
+    assert!(h.query_by_label("The selected source does not cover this point.").is_some());
+
+    let snapshot = format!("{:?}", h.state().view);
+    let calls = h.state().refresh_calls;
+    for pass in [Pass::Sizing, Pass::Measure] {
+        h.state_mut().pass = pass;
+        h.run_steps(2);
+        assert!(h.state().rects.is_empty(), "{pass:?} must not publish controls");
+        assert_eq!(h.state().refresh_calls, calls, "{pass:?} must not render a comparison slice");
+        assert_eq!(format!("{:?}", h.state().view), snapshot, "{pass:?} changed the draft");
+        assert_eq!(h.ctx.memory(|m| m.focused()), None, "{pass:?} took focus");
+    }
+    h.state_mut().pass = Pass::Real;
+    h.run_steps(2);
+
+    click_id(&mut h, "merge.preview");
+    h.run_steps(2);
+    h.key_press(Key::ArrowLeft);
+    h.run_steps(3);
+    let center = h.state().view.inspection.center.unwrap();
+    assert!(center[0] < 0.5 && (center[1] - 0.5).abs() < 1e-6, "{center:?}");
+    assert!(h.state().refresh_calls > calls);
+    assert!(h.query_by_label("The selected source does not cover this point.").is_none(), "moving into the covered region clears the notice");
+}
+
+// --------------------------------------------------------------------------------- Rules editor
+
+fn rules_test_catalog() -> rules_api::FieldCatalog {
+    const TEXT_OPS: &[rules_api::Operator] = &[("contains", "contains"), ("isEmpty", "is empty")];
+    const BOOL_OPS: &[rules_api::Operator] = &[("is", "is")];
+    const NUMBER_OPS: &[rules_api::Operator] = &[("is", "is"), ("gte", "is ≥"), ("between", "is between")];
+    const DATE_OPS: &[rules_api::Operator] = &[("is", "is"), ("between", "is between"), ("inLast", "is in the last")];
+    const GEO_OPS: &[rules_api::Operator] = &[("inside", "is inside"), ("outside", "is outside")];
+    const FLAG_CHOICES: &[rules_api::Choice] = &[("pick", "Picked"), ("reject", "Rejected"), ("none", "Unflagged")];
+    rules_api::FieldCatalog {
+        top_level: &["rating", "flag", "album", "edited"],
+        groups: &[("Date", &["captureDate"]), ("Location", &["gpsArea", "gpsRadius"]), ("Description", &["person"])],
+        fields: vec![
+            rules_api::FieldMeta { id: "rating", label: "Rating", kind: rules_api::Kind::Number, operators: NUMBER_OPS },
+            rules_api::FieldMeta { id: "flag", label: "Pick Flag", kind: rules_api::Kind::Choice(FLAG_CHOICES), operators: BOOL_OPS },
+            rules_api::FieldMeta { id: "album", label: "Album", kind: rules_api::Kind::Album, operators: BOOL_OPS },
+            rules_api::FieldMeta { id: "edited", label: "Has Edits", kind: rules_api::Kind::Bool, operators: BOOL_OPS },
+            rules_api::FieldMeta { id: "captureDate", label: "Capture Date", kind: rules_api::Kind::Date, operators: DATE_OPS },
+            rules_api::FieldMeta { id: "gpsArea", label: "GPS Area", kind: rules_api::Kind::Area, operators: GEO_OPS },
+            rules_api::FieldMeta { id: "gpsRadius", label: "GPS Radius", kind: rules_api::Kind::Circle, operators: GEO_OPS },
+            rules_api::FieldMeta { id: "person", label: "People", kind: rules_api::Kind::Keywords, operators: TEXT_OPS },
+        ],
+        text_operators: TEXT_OPS,
+    }
+}
+
+fn test_date_picker(ui: &mut egui::Ui, salt: &str, value: &mut Option<String>, min: Option<&str>, max: Option<&str>, today: &str) {
+    if ui.button(format!("Pick date {salt}")).clicked() {
+        *value = Some(max.or(min).unwrap_or(today).to_owned());
+    }
+}
+
+struct RulesUi {
+    rules: rules_api::RuleSet,
+    problems: Vec<rules_api::Problem>,
+    albums: Vec<AlbumEntry>,
+    catalog: rules_api::FieldCatalog,
+    refocus: rules_view::rules_reorder::Refocus,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    used: Rect,
+}
+
+impl HasRects for RulesUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+fn draw_rules(ui: &mut egui::Ui, state: &mut RulesUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    let RulesUi { rules, problems, albums, catalog, refocus, .. } = state;
+    let env = rules_view::Env { problems, today: "2026-12-21", albums, catalog, text: &text, date_picker: Some(test_date_picker) };
+    rules_view::edit(ui, rules, &env, refocus);
+}
+
+fn rules_harness(state: RulesUi) -> Harness<'static, RulesUi> {
+    Harness::builder().with_context_setup(setup).allow_missing_glyphs().with_size(vec2(1200., 1200.)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, state: &mut RulesUi| {
+            let _ = registry::take_registries(ui.ctx());
+            state.used = match state.pass {
+                Pass::Real => {
+                    draw_rules(ui, state);
+                    ui.min_rect()
+                }
+                Pass::Sizing => {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).sizing_pass().invisible());
+                    draw_rules(&mut child, state);
+                    child.min_rect()
+                }
+                Pass::Measure => {
+                    let ctx = ui.ctx().clone();
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+                    craft::ui::runtime::measure::run(&ctx, || draw_rules(&mut child, state));
+                    child.min_rect()
+                }
+            };
+            state.rects = registry::take_registries(ui.ctx()).0;
+        },
+        state,
+    )
+}
+
+fn rules_ui(rules: rules_api::RuleSet, problems: Vec<rules_api::Problem>) -> RulesUi {
+    RulesUi {
+        rules,
+        problems,
+        albums: vec![
+            AlbumEntry { id: 7, name: "Trip".into(), parent: None, depth: 0, folder: false, smart: false, blocked: None },
+            AlbumEntry { id: 9, name: "Portraits".into(), parent: None, depth: 0, folder: false, smart: false, blocked: None },
+        ],
+        catalog: rules_test_catalog(),
+        refocus: Default::default(),
+        pass: Pass::Real,
+        rects: Vec::new(),
+        used: Rect::NOTHING,
+    }
+}
+
+fn rule_num(n: i64) -> rules_api::RuleValue {
+    rules_api::RuleValue::Number(rules_api::RuleNumber::Int(n))
+}
+
+fn rule_float(n: f64) -> rules_api::RuleValue {
+    rules_api::RuleValue::Number(rules_api::RuleNumber::Float(n))
+}
+
+fn rule_field(field: &str, op: &str, value: rules_api::RuleValue) -> rules_api::Rule {
+    rules_api::Rule::Field { field: field.into(), op: op.into(), value }
+}
+
+fn rules_object(entries: impl IntoIterator<Item = (&'static str, rules_api::RuleValue)>) -> rules_api::RuleValue {
+    rules_api::RuleValue::Object(entries.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
+}
+
+fn nested_rules() -> rules_api::RuleSet {
+    rules_api::RuleSet {
+        mode: rules_api::Match::All,
+        rules: vec![
+            rule_field("rating", "gte", rule_num(3)),
+            rule_field("flag", "is", rules_api::RuleValue::String("pick".into())),
+            rule_field("edited", "is", rules_api::RuleValue::Bool(true)),
+            rule_field("album", "is", rules_api::RuleValue::Number(rules_api::RuleNumber::UInt(1))),
+            rules_api::Rule::Group {
+                group: rules_api::RuleSet {
+                    mode: rules_api::Match::Any,
+                    rules: vec![
+                        rule_field("captureDate", "is", rules_api::RuleValue::String("2026".into())),
+                        rule_field(
+                            "gpsArea",
+                            "inside",
+                            rules_object([
+                                ("south", rule_float(10.0)),
+                                ("west", rule_float(-5.0)),
+                                ("north", rule_float(20.0)),
+                                ("east", rule_float(8.0)),
+                            ]),
+                        ),
+                        rule_field(
+                            "gpsRadius",
+                            "inside",
+                            rules_object([("lat", rule_float(48.8)), ("lon", rule_float(2.3)), ("radius", rule_float(500.0))]),
+                        ),
+                        rule_field("person", "contains", rules_api::RuleValue::String("Ada".into())),
+                    ],
+                },
+            },
+        ],
+    }
+}
+
+#[test]
+fn rules_editor_view_renders_nested_controls_and_edits_every_value_kind() {
+    let problems =
+        vec![rules_api::Problem { path: vec![2], field: Some("edited".into()), issue: rules_api::Issue::NotYesNo, message: "is yes or no".into() }];
+    let mut h = rules_harness(rules_ui(nested_rules(), problems));
+    h.run_steps(3);
+    for id in [
+        "ruleGrip:rules-0",
+        "ruleGrip:rules-4",
+        "ruleGrip:rules-4-0",
+        "ruleMatch:rules",
+        "ruleMatch:rules-4",
+        "ruleField:rules-0",
+        "ruleOp:rules-0",
+        "field:rules-0",
+        "ruleChoice:rules-1",
+        "ruleBool:rules-2",
+        "albumPicker:rules-3",
+        "ruleProblem:rules-2",
+        "button:ruleRemove-rules-0",
+        "button:ruleAdd-rules-0",
+        "button:ruleAddEnd-rules",
+        "button:ruleAddGroup-rules",
+    ] {
+        assert!(has_rect(&h.state().rects, id), "rules editor is missing {id}");
+    }
+    assert!(h.query_by_label("Rule 1 of 5: Rating is ≥ 3. Move with the arrow keys").is_some());
+    assert!(h.query_by_label("Group 5 of 5: match any, 4 inside. Move with the arrow keys").is_some());
+    for label in ["South", "West", "North", "East", "Latitude", "Longitude", "Radius (m)"] {
+        assert!(h.query_by_label(label).is_some(), "GPS value is missing label {label}");
+    }
+
+    click_id(&mut h, "ruleOp:rules-0");
+    h.run_steps(2);
+    click_id(&mut h, "ruleOp:rules-0:item:between");
+    h.run_steps(2);
+    assert_eq!(
+        h.state().rules.rules[0],
+        rule_field("rating", "between", rules_api::RuleValue::Array(vec![rule_num(0), rule_num(0)])),
+        "switching to a range resets its value to the default pair"
+    );
+    click_id(&mut h, "ruleField:rules-0");
+    h.run_steps(2);
+    click_id(&mut h, "ruleFieldItem:flag:rules-0");
+    h.run_steps(2);
+    assert_eq!(h.state().rules.rules[0], rule_field("flag", "is", rules_api::RuleValue::String("pick".into())));
+
+    click_id(&mut h, "ruleChoice:rules-1");
+    h.run_steps(2);
+    click_id(&mut h, "ruleChoice:rules-1:item:reject");
+    h.run_steps(2);
+    assert_eq!(h.state().rules.rules[1], rule_field("flag", "is", rules_api::RuleValue::String("reject".into())));
+
+    click_id(&mut h, "ruleBool:rules-2");
+    h.run_steps(2);
+    click_id(&mut h, "ruleBool:rules-2:item:false");
+    h.run_steps(2);
+    assert_eq!(h.state().rules.rules[2], rule_field("edited", "is", rules_api::RuleValue::Bool(false)));
+
+    click_id(&mut h, "albumPicker:rules-3");
+    h.run_steps(3);
+    click_id(&mut h, "albumPickerItem:9:rules-3");
+    h.run_steps(3);
+    assert_eq!(h.state().rules.rules[3], rule_field("album", "is", rules_api::RuleValue::Number(rules_api::RuleNumber::UInt(9))));
+
+    h.get_by_label("Pick date rules-4-0").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().rules.rules[4],
+        rules_api::Rule::Group {
+            group: rules_api::RuleSet {
+                mode: rules_api::Match::Any,
+                rules: vec![
+                    rule_field("captureDate", "is", rules_api::RuleValue::String("2026-12-21".into())),
+                    rule_field(
+                        "gpsArea",
+                        "inside",
+                        rules_object([
+                            ("south", rule_float(10.0)),
+                            ("west", rule_float(-5.0)),
+                            ("north", rule_float(20.0)),
+                            ("east", rule_float(8.0))
+                        ]),
+                    ),
+                    rule_field(
+                        "gpsRadius",
+                        "inside",
+                        rules_object([("lat", rule_float(48.8)), ("lon", rule_float(2.3)), ("radius", rule_float(500.0))]),
+                    ),
+                    rule_field("person", "contains", rules_api::RuleValue::String("Ada".into())),
+                ],
+            },
+        }
+    );
+
+    click_id(&mut h, "ruleMatch:rules");
+    h.run_steps(2);
+    click_id(&mut h, "ruleMatch:rules:item:any");
+    h.run_steps(2);
+    assert_eq!(h.state().rules.mode, rules_api::Match::Any);
+    click_id(&mut h, "ruleMatch:rules-4");
+    h.run_steps(2);
+    click_id(&mut h, "ruleMatch:rules-4:item:none");
+    h.run_steps(2);
+    assert!(matches!(&h.state().rules.rules[4], rules_api::Rule::Group { group } if group.mode == rules_api::Match::None));
+
+    click_id(&mut h, "button:ruleAddGroup-rules");
+    h.run_steps(3);
+    assert_eq!(h.state().rules.rules.len(), 6);
+    assert_eq!(
+        h.state().rules.rules[5],
+        rules_api::Rule::Group { group: rules_api::RuleSet { mode: rules_api::Match::Any, rules: vec![rules_api::new_rule()] } }
+    );
+}
+
+fn reorder_rules() -> rules_api::RuleSet {
+    rules_api::RuleSet {
+        mode: rules_api::Match::All,
+        rules: vec![
+            rule_field("rating", "is", rule_num(1)),
+            rules_api::Rule::Group {
+                group: rules_api::RuleSet {
+                    mode: rules_api::Match::Any,
+                    rules: vec![rule_field("rating", "is", rule_num(2)), rule_field("rating", "is", rule_num(3))],
+                },
+            },
+            rule_field("rating", "is", rule_num(4)),
+        ],
+    }
+}
+
+#[test]
+fn rules_editor_reorders_with_keyboard_and_refuses_dragging_a_group_into_itself() {
+    let original = reorder_rules();
+    let mut h = rules_harness(rules_ui(original.clone(), Vec::new()));
+    h.run_steps(3);
+    h.get_by_label("Rule 1 of 3: Rating is 1. Move with the arrow keys").focus();
+    h.run_steps(2);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert!(matches!(&h.state().rules.rules[0], rules_api::Rule::Group { .. }), "Down passes the group above the moved rule");
+    assert_eq!(h.state().rules.rules[1], rule_field("rating", "is", rule_num(1)));
+    assert_eq!(h.state().rules.rules[2], rule_field("rating", "is", rule_num(4)));
+    assert_eq!(
+        craft::ui::runtime::focus::focused_rec(&h.ctx).map(|record| record.stop.id),
+        Some(rules_view::rules_reorder::grip_id("rules-1")),
+        "focus follows the moved row"
+    );
+
+    let mut h = rules_harness(rules_ui(original.clone(), Vec::new()));
+    h.run_steps(3);
+    let from = rect_at(&h.state().rects, "ruleGrip:rules-1").center();
+    let into = rect_at(&h.state().rects, "ruleGrip:rules-1-0").center();
+    h.event(Event::PointerMoved(from));
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(into));
+    h.run_steps(3);
+    assert!(h.query_by_label("A group can't go inside itself").is_some(), "a refused drop shows why");
+    h.event(Event::PointerButton { pos: into, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(h.state().rules, original, "a refused drop leaves the rules unchanged");
+}
+
+#[test]
+fn rules_editor_keeps_sizing_and_measurement_passes_pure_and_stable() {
+    let rules = nested_rules();
+    let problems =
+        vec![rules_api::Problem { path: vec![2], field: Some("edited".into()), issue: rules_api::Issue::NotYesNo, message: "is yes or no".into() }];
+    let mut h = rules_harness(rules_ui(rules, problems));
+    h.run_steps(3);
+    assert!(has_rect(&h.state().rects, "ruleGrip:rules-0"));
+    let snapshot = format!("{:?}|{:?}", h.state().rules, h.state().problems);
+    let real_used = h.state().used;
+    assert!(real_used.is_finite() && real_used.width() > 0.0 && real_used.height() > 0.0);
+    for pass in [Pass::Sizing, Pass::Measure] {
+        h.state_mut().pass = pass;
+        h.run_steps(2);
+        let used = h.state().used;
+        assert!(used.is_finite() && used.width() > 0.0 && used.height() > 0.0, "{pass:?} geometry");
+        h.run_steps(1);
+        assert_eq!(h.state().used, used, "{pass:?} geometry must stay stable");
+        assert!(h.state().rects.is_empty(), "{pass:?} published controls");
+        assert_eq!(format!("{:?}|{:?}", h.state().rules, h.state().problems), snapshot, "{pass:?} edited the rule tree");
+        assert_eq!(h.ctx.memory(|m| m.focused()), None, "{pass:?} took focus");
+    }
+    h.state_mut().pass = Pass::Real;
+    h.run_steps(2);
+    assert!(has_rect(&h.state().rects, "ruleGrip:rules-0"), "live controls return after speculative passes");
 }

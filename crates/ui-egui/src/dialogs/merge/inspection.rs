@@ -1,100 +1,54 @@
-use super::{LightcraftApp, MergeDialog};
-use crate::i18n::{tr, tr_format};
-use lightcraft_engine::merge::Comparison;
+//! Host 100% comparison state: profile conversion, texture upload and comparison slices.
+
 use std::sync::Arc;
+
+use lightcraft_engine::merge::Comparison;
+use lightcraft_workspace_ui::dialogs::merge::inspection::Frame;
+
+use super::MergeDialog;
 
 #[derive(Default)]
 pub(super) struct Inspect {
     pub images: Option<Box<Comparison>>,
     pub center: Option<[f64; 2]>,
     pub size: [usize; 2],
+    pub frame: Option<Frame>,
 }
 
-pub(super) fn controls(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) {
-    let mut compare = opts.inspect_source.is_some();
-    let toggle = ui.checkbox(&mut compare, tr("Compare at 100%"));
-    crate::widgets::register(ui, "merge.compare", toggle.rect);
-    if toggle.changed() {
-        opts.inspect_source = if compare {
-            app.merge.brush.enabled = false;
-            app.merge.inspect.center = app.merge.zoom.map(|(x, y)| [f64::from(x), f64::from(y)]);
-            let allowed = |i: &usize| Some(*i) != opts.dark_frame && !opts.disabled.contains(i);
-            let middle = app.merge.ids.len() / 2 + 1;
-            (1..=app.merge.ids.len()).filter(allowed).min_by_key(|i| i.abs_diff(middle))
-        } else {
-            None
-        };
-    }
-    if let Some(current) = opts.inspect_source {
-        let name = |i: usize| {
-            app.merge
-                .ids
-                .get(i - 1)
-                .and_then(|id| app.session.catalog.photo(*id))
-                .map(|p| format!("{i} · {}", p.file_name))
-                .unwrap_or_else(|| tr("Missing source").to_owned())
-        };
-        crate::widgets::dropdown_menu(ui, "combo:inspect-source", tr("Comparison source"), &name(current), Some(190.), |ui| {
-            for i in 1..=app.merge.ids.len() {
-                let enabled = Some(i) != opts.dark_frame && !opts.disabled.contains(&i);
-                if crate::widgets::menu_row(ui, i, None, &name(i), None, opts.inspect_source == Some(i), enabled) {
-                    opts.inspect_source = Some(i);
-                }
-            }
-        });
-        ui.label(tr("Source on the left, result on the right. Drag either pane or use the arrow keys to pan."));
-    }
+/// Borrows the host-owned comparison inputs while the workspace view draws.
+pub(super) struct HostBridge<'a> {
+    pub inspect: &'a mut Inspect,
+    pub preview: &'a mut Option<(egui::TextureHandle, [usize; 2], MergeDialog, serde_json::Value)>,
+    pub preview_pixels: &'a mut Option<Arc<egui::ColorImage>>,
+    pub renderer: &'a mut crate::render::Renderer,
 }
 
-pub(super) fn draw(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, rect: egui::Rect) {
-    let state = &mut app.merge.inspect;
-    let (Some(images), Some((tex, sz, _, _))) = (&state.images, &mut app.merge.preview) else { return };
-    let ppp = ui.ctx().pixels_per_point();
-    let pane = [(0.5 * rect.width() * ppp).round() as usize, (rect.height() * ppp).round() as usize];
-    let mut center = state.center.unwrap_or([0.5, 0.5]);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Pan linked source and result at 100%")));
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+impl HostBridge<'_> {
+    pub(super) fn master_size(&self) -> [usize; 2] {
+        self.inspect.images.as_ref().map_or([0, 0], |images| [images.master.width, images.master.height])
     }
-    if resp.clicked() || resp.drag_started() {
-        resp.request_focus();
+
+    pub(super) fn frame(&self) -> Option<Frame> {
+        self.inspect.frame
     }
-    let mut motion = if resp.dragged() { -resp.drag_delta() * ppp } else { egui::Vec2::ZERO };
-    if resp.has_focus() {
-        use egui::Key;
-        for (key, d) in [(Key::ArrowLeft, [-1.0, 0.0]), (Key::ArrowRight, [1.0, 0.0]), (Key::ArrowUp, [0.0, -1.0]), (Key::ArrowDown, [0.0, 1.0])] {
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
-                motion += egui::vec2(d[0], d[1]) * 32.0;
-            }
-        }
-    }
-    center[0] = (center[0] + f64::from(motion.x) / images.master.width as f64).clamp(0.0, 1.0);
-    center[1] = (center[1] + f64::from(motion.y) / images.master.height as f64).clamp(0.0, 1.0);
-    if state.size != pane || state.center != Some(center) {
-        let mut img = images.view(center, pane);
-        if let Some(display) = app.renderer.display()
-            && let Err(e) = display.profile.from_srgb(&mut img)
+
+    pub(super) fn refresh(&mut self, _ctx: &egui::Context, center: [f64; 2], pane: [usize; 2]) -> Option<Frame> {
+        let images = self.inspect.images.as_deref()?;
+        let source_covers = images.source_point(center).is_some();
+        let mut image = images.view(center, pane);
+        if let Some(display) = self.renderer.display()
+            && let Err(error) = display.profile.from_srgb(&mut image)
         {
-            log::warn!("display profile: {e}");
+            log::warn!("display profile: {error}");
         }
-        let size = [img.width, img.height];
-        let color = Arc::new(egui::ColorImage::from_rgba_unmultiplied(size, &img.as_bytes()));
-        tex.set(color.clone(), egui::TextureOptions::NEAREST);
-        *sz = size;
-        app.merge.preview_pixels = Some(color);
-        state.size = pane;
-        state.center = Some(center);
+        let size = [image.width, image.height];
+        let color = Arc::new(egui::ColorImage::from_rgba_unmultiplied(size, &image.as_bytes()));
+        let (texture, dimensions, _, _) = self.preview.as_mut()?;
+        texture.set(color.clone(), egui::TextureOptions::NEAREST);
+        *dimensions = size;
+        *self.preview_pixels = Some(color);
+        let frame = Frame { texture: texture.id(), size, source_covers };
+        self.inspect.frame = Some(frame);
+        Some(frame)
     }
-    let t = crate::theme::Tokens::get(ui.ctx());
-    let size = egui::vec2(sz[0] as f32, sz[1] as f32) / ppp;
-    let area = egui::Rect::from_center_size(rect.center(), size);
-    ui.painter_at(rect).image(tex.id(), area, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-    ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, t.text_dim));
-    if resp.has_focus() {
-        ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
-    }
-    if images.source_point(center).is_none() {
-        ui.label(tr("The selected source does not cover this point."));
-    }
-    ui.label(tr_format!("Source · Result at 100% · position {:.1}%, {:.1}%", center[0] * 100.0, center[1] * 100.0));
 }

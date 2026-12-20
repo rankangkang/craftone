@@ -9,11 +9,11 @@ use lightcraft_engine::{
 };
 use lightcraft_workspace_api::dialogs::{
     cull::{self as cull_api, CullSettings},
-    export as api, rename as rename_api, slideshow_export as slideshow_api,
+    export as api, merge as merge_api, rename as rename_api, rules_editor as rules_api, slideshow_export as slideshow_api,
 };
 use lightcraft_workspace_runtime::{
     delivery::ExportRows,
-    dialogs::{cull, export, rename, slideshow_export},
+    dialogs::{cull, export, merge as merge_runtime, rename, rules_editor as rules_runtime, slideshow_export},
 };
 use serde_json::{Value, json};
 
@@ -342,4 +342,261 @@ fn cull_gap_parsing_clamping_and_parameter_payloads_preserve_exact_values() {
     assert_eq!((params["stackGroups"].as_bool(), params["resetBursts"].as_bool()), (Some(true), Some(true)));
     let idle = CullSettings { reject_below: 0.0, ..settings };
     assert!(cull::cull_params(idle.reject_below, idle.pick_best, idle.burst_gap, idle.similarity).get("rejectBelow").is_none());
+}
+
+#[test]
+fn merge_options_roundtrip_and_validation() {
+    let options = merge_api::MergeOptions {
+        command: "merge.stack".into(),
+        mode: merge_api::StackMode::StarTrails,
+        dark_frame: Some(4),
+        gap_pixels: 3,
+        trail_decay: 12,
+        sequence: true,
+        master: merge_api::Master::Tiff32,
+        strokes: vec![merge_api::Stroke { source: 2, action: merge_api::BrushAction::Exclude, radius: 0.1, points: vec![[0.25, 0.5], [0.3, 0.55]] }],
+        disabled: vec![5],
+        align: false,
+        deghost: "medium".into(),
+        show_overlay: true,
+        auto_settings: false,
+        stack: true,
+        projection: "cylindrical".into(),
+        boundary_warp: 37.0,
+        auto_crop: false,
+        fill_edges: true,
+        bracket: 5,
+        max_megapixels: Some(250.0),
+        inspect_source: Some(2),
+    };
+    let params = merge_runtime::params(&options);
+    assert_eq!(params["command"], "merge.stack");
+    assert_eq!(params["mode"], "starTrails");
+    assert_eq!(params["master"], "tiff32");
+    assert_eq!(params["darkFrame"], 4);
+    assert_eq!(params["strokes"][0]["action"], "exclude");
+    assert!(params.get("inspectSource").is_none(), "the 100% inspection source is preview-only");
+
+    let mut expected = options.clone();
+    expected.inspect_source = None;
+    assert_eq!(merge_runtime::options_from_json(&params).unwrap(), expected);
+    assert!(merge_runtime::validate(&options).is_ok());
+
+    let bad_deghost = merge_api::MergeOptions { deghost: "extreme".into(), ..Default::default() };
+    assert!(merge_runtime::validate(&bad_deghost).unwrap_err().contains("deghost"));
+    let tiny_pano = merge_api::MergeOptions { max_megapixels: Some(0.01), ..merge_api::MergeOptions::for_command("merge.panorama") };
+    assert!(merge_runtime::validate(&tiny_pano).unwrap_err().contains("maxMegapixels"));
+}
+
+#[test]
+fn merge_saved_defaults_ignore_session_choices_and_snapshot_sources() {
+    let options = merge_api::MergeOptions {
+        command: "merge.stack".into(),
+        mode: merge_api::StackMode::StarTrails,
+        dark_frame: Some(4),
+        trail_decay: 12,
+        sequence: true,
+        strokes: vec![merge_api::Stroke { source: 2, action: merge_api::BrushAction::Exclude, radius: 0.1, points: vec![[0.25, 0.5]] }],
+        disabled: vec![5],
+        boundary_warp: 37.0,
+        inspect_source: Some(2),
+        ..Default::default()
+    };
+    let saved = merge_runtime::defaults_to_save(&options);
+    let restored = merge_runtime::options_from_json(&saved).unwrap();
+    assert_eq!(restored.mode, merge_api::StackMode::StarTrails);
+    assert_eq!(restored.boundary_warp, 37.0);
+    assert!(restored.strokes.is_empty(), "strokes stay with the open dialog");
+    assert!(restored.disabled.is_empty() && restored.dark_frame.is_none());
+    assert!(!restored.sequence && restored.inspect_source.is_none());
+
+    let last = merge_runtime::last_options("merge.stack", Some(&saved));
+    assert_eq!(last.command, "merge.stack");
+    assert_eq!(last.mode, merge_api::StackMode::StarTrails);
+    assert!(last.strokes.is_empty() && last.inspect_source.is_none());
+    assert_eq!(merge_runtime::last_options("merge.hdr", Some(&json!({"align": "not a boolean"}))), merge_api::MergeOptions::for_command("merge.hdr"));
+    let partial = merge_runtime::options_from_json(&json!({"align": false, "futureField": 1})).unwrap();
+    assert!(!partial.align && partial.command == "merge.hdr", "unknown keys are ignored and omitted keys take defaults");
+    assert!(merge_runtime::options_from_json(&json!({"darkFrame": "one"})).unwrap_err().contains("darkFrame"));
+
+    let mut session = Session::with_demo();
+    let ids: Vec<PhotoId> = session.visible().iter().take(2).copied().collect();
+    let sources = merge_runtime::source_snapshot(&session, &ids);
+    assert_eq!(sources.len(), ids.len());
+    for (row, id) in sources.iter().zip(&ids) {
+        let expected = session.catalog.photo(*id).unwrap().file_name.clone();
+        assert_eq!((row.id, row.name.as_deref()), (id.0, Some(expected.as_str())));
+    }
+    assert_eq!(merge_runtime::source_snapshot(&session, &[PhotoId(99_999)]), [merge_api::SourcePhoto { id: 99_999, name: None }]);
+}
+
+#[test]
+fn merge_preview_info_keeps_typed_statistics_and_omitted_total() {
+    let info = merge_runtime::preview_info(&json!({
+        "used": [1, 2],
+        "omitted": [{"id": 3, "path": "/photos/c.jpg"}, {"id": 4}],
+        "projection": "spherical",
+        "fov": [120.5, 60.25],
+        "ev": [0.0, 1.5],
+        "frames": 5,
+        "unaligned": 2,
+        "linearReason": "sameExposure"
+    }));
+    assert_eq!(info.used, 2);
+    assert_eq!(info.omitted, ["/photos/c.jpg"]);
+    assert_eq!(info.omitted_total, 2, "entries without a path still count as omitted photos");
+    assert_eq!((info.projection.as_str(), info.fov), ("spherical", [120.5, 60.25]));
+    assert_eq!((info.frames, info.unaligned, info.linear_reason.as_deref()), (5, 2, Some("sameExposure")));
+    assert_eq!(info.ev, [0.0, 1.5]);
+}
+
+fn api_kind(kind: lightcraft_engine::catalog::rules::Kind) -> rules_api::Kind {
+    use lightcraft_engine::catalog::rules::Kind;
+    match kind {
+        Kind::Text => rules_api::Kind::Text,
+        Kind::Keywords => rules_api::Kind::Keywords,
+        Kind::Number => rules_api::Kind::Number,
+        Kind::Date => rules_api::Kind::Date,
+        Kind::Album => rules_api::Kind::Album,
+        Kind::Choice(choices) => rules_api::Kind::Choice(choices),
+        Kind::Bool => rules_api::Kind::Bool,
+        Kind::Area => rules_api::Kind::Area,
+        Kind::Circle => rules_api::Kind::Circle,
+    }
+}
+
+#[test]
+fn rules_editor_runtime_field_catalog_matches_catalog() {
+    use lightcraft_engine::catalog::rules::{self as catalog_rules, FIELD_GROUPS, FIELDS, Kind, TOP_LEVEL_FIELDS, ops_for};
+    let catalog = rules_runtime::field_catalog();
+    assert_eq!(catalog.top_level, TOP_LEVEL_FIELDS);
+    assert_eq!(catalog.groups, FIELD_GROUPS);
+    for (id, label, kind) in FIELDS {
+        let field = catalog.field(id).unwrap_or_else(|| panic!("missing field {id}"));
+        assert_eq!((field.label, field.kind), (*label, api_kind(*kind)));
+        assert_eq!(field.operators, ops_for(*kind));
+        assert_eq!(catalog.label(id), Some(*label));
+        assert_eq!(catalog.choice_label(id, "pick"), catalog_rules::choice_label(id, "pick"));
+        let (op, op_label) = ops_for(*kind)[0];
+        assert_eq!(catalog.operator_label(id, op), Some(op_label));
+    }
+    assert_eq!(catalog.operators("not a field"), catalog.text_operators);
+    assert_eq!(catalog.text_operators, ops_for(Kind::Text));
+}
+
+#[test]
+fn rules_editor_runtime_roundtrips_rules_and_defaults() {
+    use lightcraft_engine::catalog::{
+        self,
+        rules::{self as catalog_rules, FIELDS, Kind, ops_for},
+    };
+    let nested = catalog_rules::RuleSet {
+        mode: catalog_rules::Match::Any,
+        rules: vec![
+            catalog_rules::Rule::Field { field: "rating".into(), op: "gte".into(), value: json!(3) },
+            catalog_rules::Rule::Group {
+                group: catalog_rules::RuleSet {
+                    mode: catalog_rules::Match::All,
+                    rules: vec![
+                        catalog_rules::Rule::Field {
+                            field: "gpsArea".into(),
+                            op: "inside".into(),
+                            value: json!({"south": 10.5, "west": -5.0, "north": 20.0, "east": 8.25}),
+                        },
+                        catalog_rules::Rule::Group {
+                            group: catalog_rules::RuleSet {
+                                mode: catalog_rules::Match::None,
+                                rules: vec![
+                                    catalog_rules::Rule::Field {
+                                        field: "captureDate".into(),
+                                        op: "inLast".into(),
+                                        value: json!({"n": 7, "unit": "weeks"}),
+                                    },
+                                    catalog_rules::Rule::Field { field: "caption".into(), op: "contains".into(), value: json!(null) },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            },
+        ],
+    };
+    let api_tree = rules_runtime::rule_set_to_api(&nested);
+    assert_eq!(api_tree.mode, rules_api::Match::Any);
+    assert!(matches!(&api_tree.rules[0], rules_api::Rule::Field { value: rules_api::RuleValue::Number(rules_api::RuleNumber::Int(3)), .. }));
+    assert_eq!(rules_runtime::rule_set_from_api(&api_tree), nested);
+    assert_eq!(rules_runtime::rule_from_api(&rules_runtime::rule_to_api(&nested.rules[1])), nested.rules[1]);
+
+    assert_eq!(
+        rules_runtime::rule_from_api(&rules_runtime::new_rule()),
+        catalog_rules::Rule::Field { field: "rating".into(), op: "gte".into(), value: json!(3) }
+    );
+    let year = catalog_rules::now().get(..4).unwrap().to_owned();
+    assert_eq!(
+        rules_runtime::rule_value_to_json(&rules_runtime::default_value("captureDate", "between")),
+        json!([format!("{year}-01"), format!("{year}-12")])
+    );
+    let area = rules_runtime::rule_value_to_json(&rules_runtime::default_value("gpsArea", "inside"));
+    assert_eq!(
+        catalog_rules::GpsArea::parse(&area).map(|area| (area.south, area.west, area.north, area.east)).ok(),
+        Some((-90.0, -180.0, 90.0, 180.0))
+    );
+
+    let library = catalog::Catalog::new();
+    let photo = catalog::Photo::new(PhotoId(1), catalog::Source::Demo { scene: 0 }, "a.jpg", "JPEG", 10, 10, "2026-10-01T00:00:00");
+    for (field, _, kind) in FIELDS {
+        for (op, _) in ops_for(*kind) {
+            let rule = catalog_rules::Rule::Field {
+                field: (*field).into(),
+                op: (*op).into(),
+                value: rules_runtime::rule_value_to_json(&rules_runtime::default_value(field, op)),
+            };
+            let set = catalog_rules::RuleSet { mode: catalog_rules::Match::All, rules: vec![rule] };
+            let problems = set.check(&library);
+            let waits_for_user = matches!(kind, Kind::Text | Kind::Keywords) || *field == "album";
+            assert!(problems.is_empty() || waits_for_user && !matches!(*op, "isEmpty" | "isNotEmpty"), "{field} {op}: {problems:?}");
+            let _ = set.matches(&photo, &library);
+        }
+    }
+}
+
+#[test]
+fn rules_editor_runtime_roundtrips_every_problem_issue() {
+    use lightcraft_engine::catalog::rules as catalog_rules;
+    for (index, issue) in catalog_rules::Issue::ALL.into_iter().enumerate() {
+        let original = catalog_rules::Problem { path: vec![index, 0], field: Some("rating".into()), issue, message: format!("problem {index}") };
+        let converted = rules_runtime::problems_to_api(std::slice::from_ref(&original));
+        assert!(!converted[0].issue.text().is_empty());
+        assert_eq!(rules_runtime::problem_to_catalog(&converted[0]), original);
+    }
+}
+
+#[test]
+fn rules_move_refuses_groups_that_nest_too_deep_or_enter_themselves() {
+    use lightcraft_engine::catalog::rules as catalog_rules;
+    use lightcraft_workspace_api::dialogs::rules_editor::rules_move::{self, Refusal, Verdict};
+    let leaf = || catalog_rules::Rule::Field { field: "rating".into(), op: "gte".into(), value: json!(3) };
+    let tall = catalog_rules::Rule::Group {
+        group: catalog_rules::RuleSet {
+            mode: catalog_rules::Match::All,
+            rules: vec![catalog_rules::Rule::Group {
+                group: catalog_rules::RuleSet {
+                    mode: catalog_rules::Match::All,
+                    rules: vec![catalog_rules::Rule::Group {
+                        group: catalog_rules::RuleSet { mode: catalog_rules::Match::All, rules: vec![leaf()] },
+                    }],
+                },
+            }],
+        },
+    };
+    let sibling = catalog_rules::Rule::Group { group: catalog_rules::RuleSet { mode: catalog_rules::Match::Any, rules: vec![leaf()] } };
+    let mut moved = rules_runtime::rule_set_to_api(&catalog_rules::RuleSet { mode: catalog_rules::Match::All, rules: vec![tall, sibling] });
+    assert_eq!(rules_move::judge(&moved, &[0], &[0, 0]), Verdict::Refused(Refusal::IntoItself));
+    assert!(rules_move::move_node(&mut moved, &[0], &[0, 0]).is_none());
+    assert_eq!(rules_move::judge(&moved, &[0], &[1, 0]), Verdict::Refused(Refusal::TooDeep));
+    assert!(rules_move::move_node(&mut moved, &[0], &[1, 0]).is_none());
+    assert_eq!(rules_move::judge(&moved, &[0], &[2]), Verdict::Moves);
+    assert_eq!(rules_move::move_node(&mut moved, &[0], &[2]), Some(vec![1]));
+    let shape = rules_runtime::rule_set_from_api(&moved);
+    assert!(matches!(&shape.rules[1], catalog_rules::Rule::Group { group } if group.rules.len() == 1));
 }

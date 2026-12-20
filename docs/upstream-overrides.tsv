@@ -269,6 +269,10 @@ M	panel	crates/ui-egui/src/dialogs/merge.rs
 M	panel	crates/ui-egui/src/dialogs/print_view.rs
 M	test	crates/ui-egui/src/dialogs/print_view_wave110_tests.rs
 M	panel	crates/ui-egui/src/dialogs/rename.rs
+M	panel	crates/ui-egui/src/dialogs/rules_editor.rs
+M	panel	crates/ui-egui/src/dialogs/rules_editor/controls.rs
+M	panel	crates/ui-egui/src/dialogs/rules_editor/rules_move.rs
+M	panel	crates/ui-egui/src/dialogs/rules_editor/rules_reorder.rs
 M	panel	crates/ui-egui/src/dialogs/sam_model.rs
 M	panel	crates/ui-egui/src/dialogs/settings.rs
 M	panel	crates/ui-egui/src/dialogs/settings/agents.rs

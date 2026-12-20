@@ -22,7 +22,7 @@ pub(crate) use lightcraft_workspace_ui::form::picker as select;
 /// A framework dropdown whose list is a menu of rows the caller fills (choices with automation names of their own,
 /// actions after a divider): a field showing `face`, named `label`, registered as `name` with its real response;
 /// `rows` runs while the menu is open. `width` fixes the field's width.
-pub(crate) use lightcraft_workspace_ui::menus::{dropdown_menu, menu_row};
+pub(crate) use lightcraft_workspace_ui::menus::menu_row;
 
 /// A button with a vector arrow beside its text, on the framework pipeline; the arrow takes the room an egui button
 /// gives an icon atom (16 points and the icon gap), and the face follows the ui's button visuals.
@@ -435,18 +435,6 @@ pub(crate) fn menu_dropdown<T: Copy + PartialEq>(ui: &mut Ui, id: &str, label: &
     value_dropdown(ui, id, label, hint, items, current, None)
 }
 
-/// The same value menu with a boxed face. Registers `combo:{id}` and each live row as `{id}:{key}`.
-pub(crate) fn boxed_menu_dropdown<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    id: &str,
-    label: &str,
-    items: &[(T, &str, &str)],
-    current: T,
-    width: f32,
-) -> Option<T> {
-    value_dropdown(ui, id, label, "", items, current, Some(width))
-}
-
 fn value_dropdown<T: Copy + PartialEq>(
     ui: &mut Ui,
     id: &str,
@@ -724,8 +712,6 @@ pub(crate) fn elide_head(text: &str, max: f32, width: impl Fn(&str) -> f32) -> S
 pub mod album_picker;
 pub mod button;
 pub mod date_picker;
-mod menu_field;
-pub(crate) use menu_field::menu_field;
 mod hit_area;
 mod icon_button;
 #[cfg(test)]

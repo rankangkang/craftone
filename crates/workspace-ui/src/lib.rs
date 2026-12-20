@@ -117,6 +117,7 @@ pub mod preview;
 pub mod settings;
 pub mod sheet;
 pub mod survey;
+pub mod text;
 
 #[derive(Clone, Debug)]
 pub struct Palette {
