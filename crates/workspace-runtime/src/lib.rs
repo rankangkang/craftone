@@ -151,4 +151,5 @@ pub mod pixel_values;
 pub mod red_eye;
 pub mod remove;
 pub mod scopes;
+pub mod settings;
 pub mod tool_overlay;

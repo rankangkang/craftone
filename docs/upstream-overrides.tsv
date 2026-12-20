@@ -269,9 +269,11 @@ M	panel	crates/ui-egui/src/dialogs/print_view.rs
 M	test	crates/ui-egui/src/dialogs/print_view_wave110_tests.rs
 M	panel	crates/ui-egui/src/dialogs/sam_model.rs
 M	panel	crates/ui-egui/src/dialogs/settings.rs
-M	product	crates/ui-egui/src/dialogs/settings/agents.rs
+M	panel	crates/ui-egui/src/dialogs/settings/agents.rs
+M	panel	crates/ui-egui/src/dialogs/settings/appearance.rs
+M	panel	crates/ui-egui/src/dialogs/settings/controls.rs
 M	panel	crates/ui-egui/src/dialogs/settings/display.rs
-M	product	crates/ui-egui/src/dialogs/settings/general.rs
+M	panel	crates/ui-egui/src/dialogs/settings/general.rs
 M	panel	crates/ui-egui/src/dialogs/settings/import.rs
 M	test	crates/ui-egui/src/dialogs/settings/import_default_preset_flow_tests.rs
 M	panel	crates/ui-egui/src/dialogs/settings/libraries.rs

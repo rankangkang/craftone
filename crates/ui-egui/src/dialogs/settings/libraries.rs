@@ -1,4 +1,5 @@
 use super::{LightcraftApp, Value, json};
+use lightcraft_workspace_runtime::settings as runtime_settings;
 
 // ------------------------------------------------------------------------------- Open Library…
 
@@ -8,20 +9,13 @@ use super::{LightcraftApp, Value, json};
 /// library it would move the folder on disk with nothing to relink, leaving this library's photos
 /// missing (issue #3140).
 pub(crate) fn can_switch_library(app: &LightcraftApp) -> Result<(), String> {
-    if crate::lightroom_import::is_running(app) {
-        return Err("wait for Lightroom catalog import to finish before switching libraries".into());
-    }
-    if app.import.is_some() || app.scan.is_some() {
-        return Err("wait for the import to finish before switching libraries".into());
-    }
-    if app.pending_picks.iter().any(|p| p.command == "folder.move") {
-        return Err("wait for Move Folder To… to finish before switching libraries".into());
-    }
-    // they were meant for the library open now (issue #2779)
-    if !app.waiting_import.files.is_empty() {
-        return Err("wait for the photos waiting to be imported before switching libraries".into());
-    }
-    Ok(())
+    runtime_settings::can_switch_library(lightcraft_workspace_api::settings::SwitchBlockers {
+        lightroom_import: crate::lightroom_import::is_running(app),
+        import_or_scan: app.import.is_some() || app.scan.is_some(),
+        moving_folder: app.pending_picks.iter().any(|p| p.command == "folder.move"),
+        // they were meant for the library open now (issue #2779)
+        waiting_import: !app.waiting_import.files.is_empty(),
+    })
 }
 
 /// `app.openLibrary {path?}`: close the current library and open (or create) the one at `path`,
@@ -122,14 +116,12 @@ fn switch_library(app: &mut LightcraftApp, path: &str) -> Result<Value, String> 
 
 /// Put `path` first in the recent list, without duplicates, capped at [`RECENT_LIBRARIES`].
 pub fn remember_library(recent: &mut Vec<String>, path: &str) {
-    recent.retain(|r| r != path);
-    recent.insert(0, path.to_string());
-    recent.truncate(crate::state::RECENT_LIBRARIES);
+    runtime_settings::remember_library(recent, path);
 }
 
 /// A library's name as people see it: its folder's name.
 pub fn library_name(dir: &std::path::Path) -> String {
-    dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string())
+    runtime_settings::library_name(dir)
 }
 
 /// The open library's name (`None`: in memory, nothing is saved).
@@ -145,7 +137,7 @@ pub fn new_library(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> 
     can_switch_library(app)?;
     let name = match p.get("name") {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(valid_library_name(s)?),
+        Some(Value::String(s)) => Some(runtime_settings::validate_library_name(s)?),
         Some(_) => return Err("app.newLibrary: name must be a string".into()),
     };
     // from the menu: ask for the name first (default prefilled), then for the location
@@ -194,23 +186,6 @@ pub fn new_library(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> 
     switch_library(app, &dir.to_string_lossy())
 }
 
-/// Characters a folder name can't hold on Windows (and `/`, which no system allows).
-const RESERVED_NAME_CHARS: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
-
-fn valid_library_name(s: &str) -> Result<&str, String> {
-    let n = s.trim();
-    // Windows drops trailing dots and spaces from a folder name: refuse them rather than
-    // creating a folder whose name differs from the one asked for (spaces around the name
-    // are trimmed first)
-    let bad = n.is_empty() || n == "." || n == ".." || n.ends_with(['.', ' ']) || n.contains(RESERVED_NAME_CHARS) || n.chars().any(char::is_control);
-    if bad {
-        return Err(format!(
-            "app.newLibrary: {s:?} can't be a library name (a folder name without < > : \" / \\ | ? * and not ending in a dot or space)"
-        ));
-    }
-    Ok(n)
-}
-
 /// `base` inside `location`, or `base 2`, `base 3`… if that is taken.
 pub(crate) fn free_name(location: &std::path::Path, base: &str) -> std::path::PathBuf {
     let first = location.join(base);
@@ -230,17 +205,14 @@ pub(crate) fn free_name(location: &std::path::Path, base: &str) -> std::path::Pa
 /// one entry (an error if the list doesn't hold it) and `clear` forgets them all; neither touches
 /// anything on disk (issue #1290).
 pub fn recent_libraries(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    match p.get("remove") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(path)) => {
-            if !forget_library(&mut app.ui.settings, path) {
-                return Err(format!("app.recentLibraries: {path:?} is not in the recent libraries"));
-            }
-            app.recent_checks.forget(path);
+    let (remove, clear) = runtime_settings::recent_libraries_request(p)?;
+    if let Some(path) = remove {
+        if !forget_library(&mut app.ui.settings, &path) {
+            return Err(format!("app.recentLibraries: {path:?} is not in the recent libraries"));
         }
-        Some(_) => return Err("app.recentLibraries: remove must be a library path (a string)".into()),
+        app.recent_checks.forget(&path);
     }
-    if p.get("clear").and_then(Value::as_bool) == Some(true) {
+    if clear {
         for path in std::mem::take(&mut app.ui.settings.recent_libraries) {
             app.recent_checks.forget(&path);
         }
@@ -253,8 +225,14 @@ pub fn recent_libraries(app: &mut LightcraftApp, p: &Value) -> Result<Value, Str
         .iter()
         .map(|r| {
             let d = std::path::Path::new(r);
-            let exists = checks.exists(r);
-            json!({"path": r, "name": library_name(d), "exists": exists, "checking": checks.is_checking(r), "open": open.as_deref() == Some(d), "lastOpened": settings.recent_opened.get(r)})
+            let row = runtime_settings::recent_library_row(
+                r,
+                checks.exists(r),
+                checks.is_checking(r),
+                open.as_deref() == Some(d),
+                settings.recent_opened.get(r).cloned(),
+            );
+            json!({"path": row.path, "name": row.name, "exists": row.exists, "checking": row.checking, "open": row.open, "lastOpened": row.last_opened})
         })
         .collect();
     Ok(Value::Array(list))
@@ -263,10 +241,9 @@ pub fn recent_libraries(app: &mut LightcraftApp, p: &Value) -> Result<Value, Str
 /// Forget `path` in File ▸ Open Recent Library (and when it was opened); the library itself is
 /// left where it is. False if the list didn't hold it.
 pub fn forget_library(settings: &mut crate::state::AppSettings, path: &str) -> bool {
-    let before = settings.recent_libraries.len();
-    settings.recent_libraries.retain(|r| r != path);
+    let forgot = runtime_settings::forget_library(&mut settings.recent_libraries, path);
     settings.recent_opened.remove(path);
-    settings.recent_libraries.len() != before
+    forgot
 }
 
 #[cfg(test)]

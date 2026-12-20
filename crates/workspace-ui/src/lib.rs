@@ -114,6 +114,7 @@ pub mod mask_hit;
 pub mod masking;
 pub mod material;
 pub mod preview;
+pub mod settings;
 pub mod sheet;
 pub mod survey;
 

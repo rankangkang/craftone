@@ -552,3 +552,4 @@ mod edit;
 
 mod aux_panels;
 mod monitors;
+mod settings;

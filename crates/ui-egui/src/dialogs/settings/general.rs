@@ -1,208 +1,230 @@
-use super::widgets::{check, choices, field, heading, hint, path_label, row};
-use super::{LightcraftApp, RichText, StartupView, Tokens, json};
+use super::{LightcraftApp, Tokens};
+use lightcraft_workspace_api::settings::{
+    EditFile as ApiEditFile, EditFormat as ApiEditFormat, EditSpace as ApiEditSpace, GeneralAction, GeneralSettings, LanguageOption,
+    LaunchLibrary as ApiLaunchLibrary, LensDatabase, LibraryLaunch, LightroomImport as ApiLightroomImport, StartupView as ApiStartupView,
+};
+use lightcraft_workspace_runtime::settings as runtime_settings;
+use lightcraft_workspace_ui::settings::general as view;
+#[cfg(test)]
+use serde_json::json;
 
 // ------------------------------------------------------------------------------------- General
 
 pub(super) fn general_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    row(ui, t, "Language", |ui| {
-        // each language by its own name (the catalogs keep the names as they are), keyed by its code
-        let languages: Vec<_> = crate::i18n::Locale::for_picker().into_iter().map(|language| (language, language.name(), language.code())).collect();
-        if let Some(language) = crate::widgets::boxed_menu_dropdown(ui, "settingsLanguage", "Language", &languages, app.ui.language, 150.0) {
-            app.ui.language = language;
-            crate::i18n::set_language(language);
+    let labels = super::labels(ui.ctx());
+    let mut state = snapshot(app);
+    let actions = view::show(ui, t, &labels, super::chrome(ui.ctx()), &mut state, observe_launch);
+    apply_general_actions(app, ui, &state, actions);
+}
+
+fn snapshot(app: &LightcraftApp) -> GeneralSettings {
+    use crate::state::{EditFile, EditFormat, EditSpace, LightroomImport, StartupView};
+    let languages = crate::i18n::Locale::for_picker()
+        .into_iter()
+        .map(|language| LanguageOption { code: language.code().to_owned(), name: language.name().to_owned() })
+        .collect();
+    let location = match &app.session.library {
+        Some(library) => library.dir.display().to_string(),
+        None => crate::i18n::tr("In memory — nothing is saved").to_owned(),
+    };
+    let startup_view = match app.ui.settings.startup_view {
+        StartupView::Last => ApiStartupView::Last,
+        StartupView::Grid => ApiStartupView::Grid,
+        StartupView::Detail => ApiStartupView::Detail,
+    };
+    let lightroom_import = match app.ui.settings.lightroom_import {
+        LightroomImport::Ask => ApiLightroomImport::Ask,
+        LightroomImport::AlwaysMerge => ApiLightroomImport::AlwaysMerge,
+    };
+    let edit_file = |file: EditFile| ApiEditFile {
+        format: match file.format {
+            EditFormat::Psd => ApiEditFormat::Psd,
+            EditFormat::Tiff => ApiEditFormat::Tiff,
+        },
+        color_space: match file.color_space {
+            EditSpace::AdobeRgb => ApiEditSpace::AdobeRgb,
+            EditSpace::ProPhoto => ApiEditSpace::ProPhoto,
+            EditSpace::DisplayP3 => ApiEditSpace::DisplayP3,
+            EditSpace::Srgb => ApiEditSpace::Srgb,
+        },
+        bit_depth: file.bit_depth,
+    };
+    let show_update_check = {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            !crate::channel::is_nightly()
         }
-    });
-    library_launch_section(app, ui, t);
-    // File ▸ Import Lightroom Catalog… (#2672): the window that asks where a catalog goes, or not
-    let policy_label = "When importing a Lightroom catalog";
-    ui.label(RichText::new(crate::i18n::tr(policy_label)).color(t.text_label));
-    row(ui, t, "", |ui| {
-        use crate::state::LightroomImport;
-        let modes = [
-            (LightroomImport::Ask, "Ask where to import it", "ask"),
-            (LightroomImport::AlwaysMerge, "Always merge into the open library", "alwaysMerge"),
-        ];
-        if let Some(mode) = crate::widgets::menu_dropdown(ui, "settingsLightroomImport", policy_label, "", &modes, app.ui.settings.lightroom_import) {
-            app.ui.settings.lightroom_import = mode;
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
         }
-    });
-    heading(ui, t, "Startup");
-    row(ui, t, crate::i18n::tr("Open in"), |ui| {
-        choices(
-            ui,
-            "settingsStartup",
-            &[(StartupView::Last, "Last view"), (StartupView::Grid, "Photo Grid"), (StartupView::Detail, "Detail View")],
-            &mut app.ui.settings.startup_view,
-        );
-    });
-    #[cfg(not(target_arch = "wasm32"))]
-    if !crate::channel::is_nightly() {
-        check(ui, "settings.checkForUpdatesAtStart", &mut app.ui.settings.check_for_updates_at_start, "Check for updates at start");
+    };
+    GeneralSettings {
+        languages,
+        language: app.ui.language.code().to_owned(),
+        library: LibraryLaunch { location, can_pick_folder: app.services.pick_folder.is_some(), at_launch: launch_to_api(app.ui.settings.at_launch) },
+        lightroom_import,
+        startup_view,
+        show_update_check,
+        check_for_updates_at_start: app.ui.settings.check_for_updates_at_start,
+        auto_advance: app.ui.auto_advance,
+        confirm_delete: app.ui.settings.confirm_delete,
+        ask_before_move: app.ui.settings.ask_before_move,
+        close_dialogs_outside: app.ui.settings.close_dialogs_outside,
+        photocraft_path: app.ui.settings.photocraft_path.clone(),
+        photocraft_file: edit_file(app.ui.settings.photocraft_file),
+        external_editor: app.ui.settings.external_editor.clone(),
+        external_file: edit_file(app.ui.settings.external_file),
+        lens_database: lens_database(app),
     }
-    heading(ui, t, "Culling");
-    check(ui, "settings.autoAdvance", &mut app.ui.auto_advance, "Auto Advance: move to the next photo after rating or flagging");
-    check(ui, "settings.confirmDelete", &mut app.ui.settings.confirm_delete, "Confirm before moving photos to Recently Deleted");
-    check(ui, "settings.askBeforeMove", &mut app.ui.settings.ask_before_move, "Confirm before moving photos to another folder on disk");
-    heading(ui, t, "Dialogs");
-    check(ui, "settings.closeDialogsOutside", &mut app.ui.settings.close_dialogs_outside, "Close a dialog by clicking outside it");
-    heading(ui, t, "External Editing");
-    row(ui, t, crate::i18n::tr("PhotoCraft"), |ui| {
-        field(
-            ui,
-            crate::text_field::TextField::singleline("field:photocraftPath", &mut app.ui.settings.photocraft_path)
-                .hint(crate::i18n::tr("Found automatically"))
-                .width(220.0),
-        );
-    });
-    edit_file_rows(ui, t, "photocraftFile", &mut app.ui.settings.photocraft_file);
-    hint(
-        ui,
-        t,
-        crate::i18n::tr(
-            "Photo → Edit In → Edit in PhotoCraft (⇧⌘E, or right-click a photo) renders a copy with your edits, stacks it with the original and opens it in PhotoCraft. Save there and the copy updates here. As PSD, PhotoCraft saves straight back to it. Leave the location empty unless you use a portable copy.",
-        ),
-    );
-    row(ui, t, crate::i18n::tr("Other editor"), |ui| {
-        field(
-            ui,
-            crate::text_field::TextField::singleline("field:externalEditor", &mut app.ui.settings.external_editor)
-                .hint(crate::i18n::tr("System default"))
-                .width(220.0),
-        );
-    });
-    edit_file_rows(ui, t, "externalFile", &mut app.ui.settings.external_file);
-    hint(ui, t, crate::i18n::tr("Edit in Other Editor (⌥⌘E) opens the copy in this application (an app name on macOS, a program path elsewhere)."));
-    hint(
-        ui,
-        t,
-        crate::i18n::tr(
-            "To hand this editor the original file itself instead (the raw, without a copy: DxO PhotoLab, for example), right-click a photo → Edit In → Open Original in Other Editor (RAW, no copy).",
-        ),
-    );
-    #[cfg(not(target_arch = "wasm32"))]
-    lens_profiles(app, ui, t);
+}
+
+fn launch_to_api(choice: crate::state::LaunchLibrary) -> ApiLaunchLibrary {
+    match choice {
+        crate::state::LaunchLibrary::Last => ApiLaunchLibrary::Last,
+        crate::state::LaunchLibrary::Ask => ApiLaunchLibrary::Ask,
+    }
+}
+
+fn launch_from_api(choice: ApiLaunchLibrary) -> crate::state::LaunchLibrary {
+    match choice {
+        ApiLaunchLibrary::Last => crate::state::LaunchLibrary::Last,
+        ApiLaunchLibrary::Ask => crate::state::LaunchLibrary::Ask,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lens_database(app: &LightcraftApp) -> Option<LensDatabase> {
+    use lightcraft_engine::lensfun_download::{self, Offer};
+    let running = app.session.lensfun.running();
+    let own = std::env::var_os(lightcraft_engine::lens_profiles::ENV).is_some_and(|value| !value.is_empty());
+    let installed = lensfun_download::default_dir().is_some_and(|dir| lensfun_download::installed(&dir));
+    let status = if own {
+        crate::i18n::tr("Lens profiles are read from the folder LIGHTCRAFT_LENSFUN_DIR names.").to_owned()
+    } else if running {
+        crate::i18n::tr("Downloading the lens database…").to_owned()
+    } else if installed {
+        crate::i18n::tr("The lens database is installed.").to_owned()
+    } else {
+        crate::i18n::tr_format!("The lens database is not installed (about {size} MB).", size = lensfun_download::download_megabytes())
+    };
+    Some(LensDatabase { status, can_download: !own && !running && !installed, offer: app.ui.settings.lens_database != Offer::Declined })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn lens_database(_: &LightcraftApp) -> Option<LensDatabase> {
+    None
+}
+
+fn apply_general_actions(app: &mut LightcraftApp, ui: &egui::Ui, state: &GeneralSettings, actions: Vec<GeneralAction>) {
+    use crate::state::{EditFile, EditFormat, EditSpace, LightroomImport, StartupView};
+    for action in actions {
+        let command = match runtime_settings::general_command(state, &action) {
+            Ok(command) => command,
+            Err(error) => {
+                log::warn!("settings: {error}");
+                continue;
+            }
+        };
+        if let Some((id, params)) = command {
+            let _ = app.run(id, params);
+            continue;
+        }
+        let edit_file = |file: ApiEditFile| EditFile {
+            format: match file.format {
+                ApiEditFormat::Psd => EditFormat::Psd,
+                ApiEditFormat::Tiff => EditFormat::Tiff,
+            },
+            color_space: match file.color_space {
+                ApiEditSpace::AdobeRgb => EditSpace::AdobeRgb,
+                ApiEditSpace::ProPhoto => EditSpace::ProPhoto,
+                ApiEditSpace::DisplayP3 => EditSpace::DisplayP3,
+                ApiEditSpace::Srgb => EditSpace::Srgb,
+            },
+            bit_depth: file.bit_depth,
+        };
+        match action {
+            GeneralAction::SetLanguage(code) => {
+                if let Some(language) = crate::i18n::Locale::parse(&code) {
+                    app.ui.language = language;
+                    crate::i18n::set_language(language);
+                }
+            }
+            GeneralAction::OpenLibrary | GeneralAction::NewLibrary => {}
+            GeneralAction::SetAtLaunch(choice) => app.ui.settings.at_launch = launch_from_api(choice),
+            GeneralAction::SetLightroomImport(mode) => {
+                app.ui.settings.lightroom_import = match mode {
+                    ApiLightroomImport::Ask => LightroomImport::Ask,
+                    ApiLightroomImport::AlwaysMerge => LightroomImport::AlwaysMerge,
+                };
+            }
+            GeneralAction::SetStartupView(mode) => {
+                app.ui.settings.startup_view = match mode {
+                    ApiStartupView::Last => StartupView::Last,
+                    ApiStartupView::Grid => StartupView::Grid,
+                    ApiStartupView::Detail => StartupView::Detail,
+                };
+            }
+            GeneralAction::SetCheckForUpdatesAtStart(on) => app.ui.settings.check_for_updates_at_start = on,
+            GeneralAction::SetAutoAdvance(on) => app.ui.auto_advance = on,
+            GeneralAction::SetConfirmDelete(on) => app.ui.settings.confirm_delete = on,
+            GeneralAction::SetAskBeforeMove(on) => app.ui.settings.ask_before_move = on,
+            GeneralAction::SetCloseDialogsOutside(on) => app.ui.settings.close_dialogs_outside = on,
+            GeneralAction::SetPhotocraftPath(path) => app.ui.settings.photocraft_path = path,
+            GeneralAction::SetPhotocraftFile(file) => app.ui.settings.photocraft_file = edit_file(file),
+            GeneralAction::SetExternalEditor(path) => app.ui.settings.external_editor = path,
+            GeneralAction::SetExternalFile(file) => app.ui.settings.external_file = edit_file(file),
+            GeneralAction::SetLensOffer(offer) => {
+                use lightcraft_engine::lensfun_download::Offer;
+                app.ui.settings.lens_database = if offer { Offer::Ask } else { Offer::Declined };
+            }
+            GeneralAction::DownloadLensDatabase => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Err(error) = crate::lens_db::download_default(app) {
+                    app.toast(ui.ctx(), error);
+                }
+                #[cfg(target_arch = "wasm32")]
+                let _ = &ui;
+            }
+        }
+    }
+}
+
+fn observe_launch(ui: &egui::Ui, alias: &str, response: &egui::Response, clicked: bool) {
+    #[cfg(test)]
+    general_library_launch_flow_tests::observe(ui, alias, response, false, clicked);
+    #[cfg(not(test))]
+    let _ = (ui, alias, response, clicked);
 }
 
 /// The live General Library/launch section. Host UI state still owns the launch preference.
+#[cfg(test)]
 fn library_launch_section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    heading(ui, t, "Library");
+    let labels = super::labels(ui.ctx());
     let location = match &app.session.library {
-        Some(l) => l.dir.display().to_string(),
-        None => crate::i18n::tr("In memory — nothing is saved").to_string(),
+        Some(library) => library.dir.display().to_string(),
+        None => crate::i18n::tr("In memory — nothing is saved").to_owned(),
     };
-    row(ui, t, crate::i18n::tr("Location"), |ui| {
-        path_label(ui, "settingsLocation", &location, egui::TextStyle::Body.resolve(ui.style()), t.text, 0.0);
-    });
-    row(ui, t, "", |ui| {
-        let can = app.services.pick_folder.is_some();
-        if library_launch_button(ui, "button:settingsOpenLibrary", "Open Library…", can) {
-            let _ = app.run("app.openLibrary", json!({}));
-        }
-        if library_launch_button(ui, "button:settingsNewLibrary", "New Library…", can) {
-            let _ = app.run("app.newLibrary", json!({}));
-        }
-        if !can {
-            hint(ui, t, crate::i18n::tr("not available here"));
-        }
-    });
-    // Preserve the host's existing capability rule, including the whole native Settings route.
-    if app.services.pick_folder.is_some() {
-        use crate::state::LaunchLibrary;
-        row(ui, t, crate::i18n::tr("At launch"), |ui| {
-            let mut at_launch = app.ui.settings.at_launch;
-            // Measurement/sizing may consume a native button result, but cannot change host UI state.
-            if choices(ui, "settingsAtLaunch", &[(LaunchLibrary::Last, "Open the last library"), (LaunchLibrary::Ask, "Ask me")], &mut at_launch)
-                && library_launch_input(ui)
-            {
-                app.ui.settings.at_launch = at_launch;
+    let mut state =
+        LibraryLaunch { location, can_pick_folder: app.services.pick_folder.is_some(), at_launch: launch_to_api(app.ui.settings.at_launch) };
+    let actions = view::library_launch_section(ui, t, &labels, super::chrome(ui.ctx()), &mut state, observe_launch);
+    for action in actions {
+        match action {
+            GeneralAction::OpenLibrary => {
+                let _ = app.run("app.openLibrary", serde_json::json!({}));
             }
-        });
-        hint(ui, t, crate::i18n::tr("Ask me lists your recent libraries at launch. Holding Alt (Option on a Mac) as the window appears asks once."));
+            GeneralAction::NewLibrary => {
+                let _ = app.run("app.newLibrary", serde_json::json!({}));
+            }
+            GeneralAction::SetAtLaunch(choice) => app.ui.settings.at_launch = launch_from_api(choice),
+            _ => {}
+        }
     }
-}
-
-fn library_launch_input(ui: &egui::Ui) -> bool {
-    ui.is_enabled() && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx())
-}
-
-/// Only General's Open/New controls; their command and picker owners stay unchanged.
-fn library_launch_button(ui: &mut egui::Ui, alias: &str, label: &str, can: bool) -> bool {
-    use craft::ui::contract::{Props as _, Show as _};
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    let (response, clicked) = {
-        let shown = craft::ui::buttons::Button::new(crate::i18n::tr(label).to_owned()).id_salt(alias).enabled(can && real).show(ui);
-        let clicked = shown.clicked();
-        (shown.response, clicked)
-    };
-    if real {
-        crate::widgets::register_response(alias, response.rect, &response);
-    }
-    #[cfg(test)]
-    general_library_launch_flow_tests::observe(ui, alias, &response, false, clicked);
-    can && library_launch_input(ui) && clicked
 }
 
 #[cfg(test)]
 #[path = "general_library_launch_flow_tests.rs"]
 mod general_library_launch_flow_tests;
-
-/// Lens profiles: whether the lens database is here, a button that downloads it (nothing is fetched without a
-/// click: the first launch offers it once, [`crate::lens_db`]), and the startup offer turned back on or off.
-#[cfg(not(target_arch = "wasm32"))]
-fn lens_profiles(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    use lightcraft_engine::lensfun_download::{self, Offer};
-    heading(ui, t, "Lens profiles");
-    let running = app.session.lensfun.running();
-    // (the user's own folder, LIGHTCRAFT_LENSFUN_DIR, is read instead and never replaced)
-    let own = std::env::var_os(lightcraft_engine::lens_profiles::ENV).is_some_and(|v| !v.is_empty());
-    let installed = lensfun_download::default_dir().is_some_and(|d| lensfun_download::installed(&d));
-    let status = if own {
-        crate::i18n::tr("Lens profiles are read from the folder LIGHTCRAFT_LENSFUN_DIR names.").to_string()
-    } else if running {
-        crate::i18n::tr("Downloading the lens database…").to_string()
-    } else if installed {
-        crate::i18n::tr("The lens database is installed.").to_string()
-    } else {
-        crate::i18n::tr_format!("The lens database is not installed (about {size} MB).", size = lensfun_download::download_megabytes())
-    };
-    row(ui, t, crate::i18n::tr("Lens database"), |ui| {
-        ui.label(RichText::new(status).color(t.text));
-        if super::controls::button(ui, "settingsLensDatabase", "Download Lens Database", !own && !running && !installed)
-            && let Err(e) = crate::lens_db::download_default(app)
-        {
-            app.toast(ui.ctx(), e);
-        }
-    });
-    let mut offer = app.ui.settings.lens_database != Offer::Declined;
-    if check(ui, "settings.lensDatabaseOffer", &mut offer, "Offer the lens database download when Craftone starts") {
-        app.ui.settings.lens_database = if offer { Offer::Ask } else { Offer::Declined };
-    }
-    hint(
-        ui,
-        t,
-        crate::i18n::tr(
-            "lensfun's open lens database (CC BY-SA 3.0) corrects distortion and vignetting for many lenses. It is only downloaded when you choose to.",
-        ),
-    );
-}
-
-/// The file Edit In hands an editor: format, colour space and bit depth (`button:{id}Format-…`).
-fn edit_file_rows(ui: &mut egui::Ui, t: &Tokens, id: &str, file: &mut crate::state::EditFile) {
-    use crate::state::{EditFormat, EditSpace};
-    row(ui, t, "", |ui| {
-        choices(ui, &format!("{id}Format"), &[(EditFormat::Psd, "PSD"), (EditFormat::Tiff, "TIFF")], &mut file.format);
-        ui.separator();
-        choices(ui, &format!("{id}Depth"), &[(16u8, "16-bit"), (8, "8-bit")], &mut file.bit_depth);
-    });
-    row(ui, t, "", |ui| {
-        choices(
-            ui,
-            &format!("{id}Space"),
-            &[(EditSpace::AdobeRgb, "Adobe RGB"), (EditSpace::ProPhoto, "ProPhoto"), (EditSpace::DisplayP3, "P3"), (EditSpace::Srgb, "sRGB")],
-            &mut file.color_space,
-        );
-    });
-}
 
 // -------------------------------------------------------------------------------------- Import
 

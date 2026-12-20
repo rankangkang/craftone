@@ -213,30 +213,3 @@ pub(super) fn only_shows(dlg: &Dialog) -> bool {
             | Dialog::MergeResult { .. }
     ) || matches!(dlg, Dialog::SynchronizeFolder { counts: Some(c), .. } if c.up_to_date())
 }
-
-pub(super) fn choice_bank<V: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, options: &[(V, &str)], value: &mut V) -> bool {
-    let widths = options.iter().map(|(_, label)| crate::widgets::text_button_size(ui, label) + 10.).collect::<Vec<_>>();
-    let join = crate::workspace::in_workspace(ui.ctx()) && widths.iter().sum::<f32>() <= ui.available_width();
-    let t = crate::theme::Tokens::get(ui.ctx());
-    let spacing = ui.spacing().item_spacing.x;
-    ui.spacing_mut().item_spacing.x = if join { 0. } else { 4. };
-    let before = *value;
-    for (i, ((v, l), width)) in options.iter().zip(widths).enumerate() {
-        let key = format!("{id}-{i}");
-        let r = if join {
-            let (_, r) = ui.allocate_exact_size(egui::vec2(width, 24.), egui::Sense::click());
-            let label = crate::i18n::tr(l);
-            crate::widgets::announce_selected(&r, label, before == *v);
-            crate::workspace::material::segment(ui, &t, &r, label, before == *v, crate::workspace::material::Join::at(i, options.len()));
-            crate::widgets::register_response(format!("button:{key}"), r.rect, &r);
-            r
-        } else {
-            crate::widgets::text_button(ui, &key, l, before == *v).response
-        };
-        if r.clicked() {
-            *value = *v;
-        }
-    }
-    ui.spacing_mut().item_spacing.x = spacing;
-    *value != before
-}

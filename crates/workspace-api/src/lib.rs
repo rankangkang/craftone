@@ -146,5 +146,6 @@ pub mod presets;
 pub mod red_eye;
 pub mod remove;
 pub mod scopes;
+pub mod settings;
 pub mod sidebar;
 pub mod tool_overlay;

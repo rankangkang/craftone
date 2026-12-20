@@ -28,9 +28,6 @@ pub(crate) fn key_edges(ui: &Ui, t: &Tokens, response: &Response, on: bool) {
 pub(crate) fn lamp(ui: &Ui, t: &Tokens, at: Pos2, on: bool) {
     material::lamp(ui, &palette(ui, t), at, on);
 }
-pub(crate) fn segment(ui: &Ui, t: &Tokens, resp: &Response, label: &str, active: bool, join: Join) {
-    material::segment(ui, &palette(ui, t), resp, label, active, join);
-}
 pub(crate) fn mode_key(ui: &Ui, t: &Tokens, resp: &Response, label: &str, active: bool, join: Join) {
     material::mode_key(ui, &palette(ui, t), resp, label, active, join);
 }

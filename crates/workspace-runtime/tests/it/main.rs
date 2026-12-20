@@ -338,3 +338,4 @@ mod masking;
 mod mixer;
 mod negative;
 mod optics;
+mod settings;

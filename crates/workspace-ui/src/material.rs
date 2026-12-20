@@ -216,3 +216,23 @@ pub fn mode_key(ui: &Ui, t: &Palette, resp: &Response, label: &str, active: bool
     ui.painter().galley(center - g.size() / 2., g, ink);
     lamp(ui, t, pos2(center.x, resp.rect.bottom() - 2.5), active || resp.is_pointer_button_down_on());
 }
+
+/// The full-width, keyboard-focusable category row used by Settings and Export.
+pub fn page_row(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), selected, label.to_owned()));
+    let palette = crate::theme::palette(ui, &t);
+    if selected || response.hovered() {
+        ui.painter().rect_filled(rect, 2., if selected { t.button } else { t.hover });
+    }
+    if selected {
+        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, vec2(2., rect.height())), 0., t.accent);
+    }
+    let font = if selected { t.semibold(12.5) } else { t.font(12.5) };
+    let galley = crate::one_line(ui.painter(), label, font, t.text_label, rect.width() - 16.);
+    let cut = galley.elided;
+    ui.painter().galley(rect.left_center() + vec2(10., -galley.size().y / 2.), galley, t.text_label);
+    key_edges(ui, &palette, &response, false);
+    if cut { response.on_hover_text(label) } else { response }
+}
