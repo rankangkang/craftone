@@ -8,11 +8,18 @@ pub(crate) fn labels(ctx: &egui::Context) -> Arc<Labels> {
     if let Some((_, labels)) = ctx.data(|d| d.get_temp::<Cached>(key)).filter(|(old, _)| *old == language) {
         return labels;
     }
+    let labels = labels_now();
+    ctx.data_mut(|d| d.insert_temp(key, (language, Arc::clone(&labels))));
+    labels
+}
+
+pub(crate) fn labels_now() -> Arc<Labels> {
     let help = lightcraft_workspace_runtime::intake::template_help();
     let keys = view::KEYS
         .iter()
         .copied()
         .chain(lightcraft_workspace_ui::import::KEYS.iter().copied())
+        .chain(lightcraft_workspace_ui::dialogs::import::KEYS.iter().copied())
         .chain(lightcraft_workspace_ui::template_browser::KEYS.iter().copied())
         .chain(help.tokens.iter().map(|t| t.meaning))
         .chain(lightcraft_workspace_runtime::intake::recipe_controls().iter().map(|s| s.label))
@@ -33,9 +40,7 @@ pub(crate) fn labels(ctx: &egui::Context) -> Arc<Labels> {
         ("{{date:…}} directives: {}", crate::i18n::tr_format!("{{date:…}} directives: {}", "{0}")),
         ("Delete “{name}”?", crate::i18n::tr_format!("Delete “{name}”?", name = "{name}")),
     ];
-    let labels = Arc::new(Labels::new(keys.map(|key| (key, crate::i18n::tr(key).to_owned())).chain(formats)));
-    ctx.data_mut(|d| d.insert_temp(key, (language, Arc::clone(&labels))));
-    labels
+    Arc::new(Labels::new(keys.map(|key| (key, crate::i18n::tr(key).to_owned())).chain(formats)))
 }
 #[cfg(test)]
 pub(crate) use view::insert_at_cursor;

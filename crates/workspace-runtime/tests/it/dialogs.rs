@@ -10,22 +10,27 @@ use lightcraft_engine::{
     Session,
     catalog::{Op, PhotoId},
     export as engine_export,
+    import::{ImportCandidate, ImportUprightMode, ImportWarning, ImportWarningCode},
     rename::RenamePlan,
     slideshow_export as engine_slideshow,
 };
 use lightcraft_workspace_api::dialogs::{
     credits as credits_api,
     cull::{self as cull_api, CullSettings},
-    export as api, faces as faces_api, keymap as keymap_api, keyword_set as keyword_api, lightroom_destination as lightroom_api, merge as merge_api,
-    rename as rename_api, rules_editor as rules_api, sam_model as sam_api, slideshow_export as slideshow_api, updates as updates_api,
+    export as api, faces as faces_api, import as import_api, keymap as keymap_api, keyword_set as keyword_api,
+    lightroom_destination as lightroom_api, merge as merge_api, rename as rename_api, rules_editor as rules_api, sam_model as sam_api,
+    slideshow_export as slideshow_api, updates as updates_api,
 };
+use lightcraft_workspace_api::files::ImportDraft;
 use lightcraft_workspace_runtime::{
     delivery::ExportRows,
     dialogs::{
-        credits as credits_runtime, cull, export, faces as faces_runtime, keymap as keymap_runtime, keyword_set as keyword_runtime,
-        lightroom_destination as lightroom_runtime, merge as merge_runtime, rename, rules_editor as rules_runtime, sam_model as sam_runtime,
-        slideshow_export, updates as updates_runtime,
+        credits as credits_runtime, cull, export, faces as faces_runtime, import as import_runtime, keymap as keymap_runtime,
+        keyword_set as keyword_runtime, lightroom_destination as lightroom_runtime, merge as merge_runtime, rename, rules_editor as rules_runtime,
+        sam_model as sam_runtime, slideshow_export, updates as updates_runtime,
     },
+    intake::AlbumChoices,
+    saved::PresetCache,
 };
 use serde_json::{Value, json};
 
@@ -1148,4 +1153,241 @@ fn lightroom_destination_runtime_builds_import_params() {
     assert_eq!(lightroom_runtime::new_library_params(Path::new(&temp.0), "Trips"), json!({"path": temp.0.to_string_lossy(), "name": "Trips"}));
     assert_eq!(lightroom_api::ok_label_key(true), "Create Library and Import");
     assert_eq!(lightroom_api::ok_label_key(false), "Import");
+}
+
+#[test]
+fn import_runtime_snapshots_candidates_and_initializes_review_selection() {
+    let mut session = Session::with_demo();
+    let deleted = session.catalog.photos().next().unwrap().id;
+    session.execute("photo.delete", &json!({"ids": [deleted.0]})).unwrap();
+    let album = session.execute("album.create", &json!({"name": "P7 Import Destination"})).unwrap()["id"].as_u64().unwrap();
+    let candidates = vec![
+        ImportCandidate {
+            path: "browsed.png".into(),
+            name: "browsed.png".into(),
+            format: "PNG".into(),
+            duplicate: Some("content".into()),
+            existing: Some(deleted.0),
+            local: true,
+            ..Default::default()
+        },
+        ImportCandidate {
+            path: "twin.png".into(),
+            name: "twin.png".into(),
+            format: "PNG".into(),
+            duplicate: Some("content".into()),
+            browsed_twin: Some("browsed.png".into()),
+            ..Default::default()
+        },
+        ImportCandidate {
+            path: "copy.png".into(),
+            name: "copy.png".into(),
+            format: "JPG".into(),
+            duplicate: Some("content".into()),
+            ..Default::default()
+        },
+        ImportCandidate {
+            path: "kept.jpg".into(),
+            name: "kept.jpg".into(),
+            format: "JPG".into(),
+            width: 640,
+            height: 480,
+            file_size: 1234,
+            captured: Some("2024-05-06T07:08:09".into()),
+            ..Default::default()
+        },
+    ];
+
+    assert!(!import_runtime::candidate(&candidates[0]).in_trash);
+    assert!(import_runtime::candidate_with_trash(&candidates[0], true).in_trash);
+    let flags = import_runtime::trashed_flags(&session, &candidates);
+    assert_eq!(flags, [true, false, false, false]);
+    let snap = import_runtime::candidates(&candidates, &flags);
+    assert_eq!((snap[0].path, snap[0].in_trash), ("browsed.png", true));
+    assert_eq!((snap[3].width, snap[3].height, snap[3].file_size), (640, 480, 1234));
+    assert_eq!(snap[3].captured, Some("2024-05-06T07:08:09"));
+    assert_eq!(import_api::dup_counts(snap.iter().copied(), &flags, false), (0, 2, 1));
+
+    let in_place = import_runtime::scan_state(&session, &candidates, false, Some(album));
+    assert_eq!(in_place.album, Some(album));
+    assert_eq!(in_place.selection.selected_paths(&snap), ["browsed.png", "kept.jpg"]);
+    assert_eq!(in_place.selection.trashed, flags);
+
+    let copied = import_runtime::scan_state(&session, &candidates, true, Some(u64::MAX));
+    assert_eq!(copied.album, None, "an album that no longer exists is not offered");
+    assert_eq!(copied.selection.selected_paths(&snap), ["twin.png", "kept.jpg"]);
+    assert!(copied.selection.copy && !copied.selection.move_files);
+
+    let other = Session::new();
+    assert!(import_runtime::in_library(&other, None));
+    assert!(import_runtime::in_library(&other, Some(other.library_generation())));
+    assert!(!import_runtime::in_library(&other, Some(session.library_generation())));
+    assert!(import_runtime::check_library(&other, Some(other.library_generation())).is_ok());
+    assert_eq!(import_runtime::check_library(&other, Some(session.library_generation())).unwrap_err(), import_runtime::STALE_LIBRARY);
+}
+
+#[test]
+fn import_runtime_preflights_refuse_busy_states() {
+    assert_eq!(import_runtime::sync_preflight(true), Err(import_runtime::Blocker::Synchronizing));
+    assert_eq!(import_runtime::sync_preflight(false), Ok(()));
+    assert_eq!(import_runtime::open_preflight(true, true), Err(import_runtime::Blocker::ScanRunning));
+    assert_eq!(import_runtime::open_preflight(false, true), Err(import_runtime::Blocker::ReviewPending));
+    assert_eq!(import_runtime::open_preflight(false, false), Ok(()));
+    assert_eq!(import_runtime::browse_preflight(false, false), Ok(()));
+    assert_eq!(import_runtime::browse_preflight(true, false), Err(import_runtime::Blocker::BrowseImportRunning));
+    assert_eq!(import_runtime::browse_preflight(false, true), Err(import_runtime::Blocker::BrowseImportRunning));
+    assert_eq!(import_runtime::start_preflight(false, true, true, false, false), Err(import_runtime::Blocker::LightroomImport));
+    assert_eq!(import_runtime::start_preflight(false, false, false, false, false), Err(import_runtime::Blocker::StaleLibrary));
+    assert_eq!(import_runtime::start_preflight(true, true, false, true, true), Err(import_runtime::Blocker::Synchronizing));
+    assert_eq!(import_runtime::start_preflight(false, false, true, false, false), Ok(()));
+    assert_eq!(import_runtime::start_preflight(false, false, true, true, false), Err(import_runtime::Blocker::ImportRunning));
+    assert_eq!(import_runtime::start_preflight(false, false, true, false, true), Err(import_runtime::Blocker::ImportRunning));
+    assert_eq!(import_runtime::start_paths_preflight(true, false, false, false), Err(import_runtime::Blocker::Synchronizing));
+    assert_eq!(import_runtime::start_paths_preflight(false, false, true, false), Err(import_runtime::Blocker::ImportRunning));
+    assert_eq!(import_runtime::start_paths_preflight(false, false, false, false), Ok(()));
+}
+
+#[test]
+fn import_runtime_builds_options_and_example_paths() {
+    let mut session = Session::with_demo();
+    let album = session.execute("album.create", &json!({"name": "P7 Import Album"})).unwrap()["id"].as_u64().unwrap();
+    session.execute("preset.saveRecipe", &json!({"name": "P7 Import Recipe", "recipe": [{"id": "light.exposure", "value": 0.4}]})).unwrap();
+    session
+        .metadata_presets
+        .push(lightcraft_engine::cmd::metadata::MetadataPreset { name: "P7 Metadata Preset".into(), fields: json!({"copyright": "Ada"}) });
+    let mut album_cache = AlbumChoices::default();
+    let albums = import_runtime::albums(&session, &mut album_cache);
+    assert!(albums.iter().any(|a| a.id == album && a.name == "P7 Import Album"));
+    assert!(std::sync::Arc::ptr_eq(&albums, &import_runtime::albums(&session, &mut album_cache)));
+    let mut preset_cache = PresetCache::default();
+    let presets = import_runtime::presets(&mut preset_cache, &session);
+    assert!(presets.entries.iter().any(|p| p.name == "P7 Import Recipe"));
+    assert!(std::sync::Arc::ptr_eq(&presets, &import_runtime::presets(&mut preset_cache, &session)));
+    assert_eq!(import_runtime::metadata_presets(&session), ["P7 Metadata Preset"]);
+    assert!(import_runtime::recipe_options().iter().any(|control| control.id == "light.exposure"));
+    assert!(import_runtime::template_help().tokens.iter().any(|token| token.tag == "{name}"));
+
+    let mut draft = ImportDraft::default();
+    assert!(!import_runtime::has_options(&draft));
+    draft.keywords = " , ".into();
+    assert!(!import_runtime::has_options(&draft));
+    draft.keywords = "travel".into();
+    assert!(import_runtime::has_options(&draft));
+    draft.keywords.clear();
+    draft.preset = "p7-preset".into();
+    assert!(import_runtime::has_options(&draft));
+    draft.preset.clear();
+    draft.metadata_preset = "P7 Metadata Preset".into();
+    assert!(import_runtime::has_options(&draft));
+
+    let candidate = import_api::Candidate {
+        path: "/source/photo.png",
+        name: "photo.png",
+        format: "PNG",
+        width: 640,
+        height: 480,
+        captured: Some("2024-05-06T07:08:09"),
+        ..Default::default()
+    };
+    let relative = "{date:%Y}/{date:%Y%m%d}";
+    let destination = import_runtime::example_destination(&session, Some(candidate), "/photos/out/", "custom", relative, "frame-{seq}").unwrap();
+    assert!(Path::new(&destination).starts_with("/photos/out"), "{destination}");
+    assert!(destination.contains("2024/20240506") && destination.contains("frame-"), "{destination}");
+    let backup = import_runtime::example_backup(&session, Some(candidate), "/backup/", "custom", relative, "frame-{seq}").unwrap();
+    assert!(Path::new(&backup).starts_with("/backup"), "{backup}");
+    assert_eq!(
+        Path::new(&backup).strip_prefix("/backup").unwrap(),
+        Path::new(&destination).strip_prefix("/photos/out").unwrap(),
+        "the backup mirrors the destination's folders and name"
+    );
+    assert_eq!(import_runtime::example_backup(&session, Some(candidate), "   ", "custom", relative, "frame-{seq}"), None);
+    assert_eq!(import_runtime::example_destination(&session, None, "/photos/out", "custom", relative, ""), None);
+}
+
+#[test]
+fn import_runtime_start_task_accepts_engine_payloads_and_creates_no_album_on_refusal() {
+    let mut session = Session::with_demo();
+    let candidates = vec![
+        ImportCandidate { path: "one.png".into(), name: "one.png".into(), format: "PNG".into(), ..Default::default() },
+        ImportCandidate { path: "two.png".into(), name: "two.png".into(), format: "PNG".into(), ..Default::default() },
+    ];
+    let snap = import_runtime::candidates(&candidates, &[]);
+    let mut selection = import_api::Selection::new(&snap);
+    selection.checked[1] = false;
+    let mut draft = ImportDraft {
+        keywords: "travel, night".into(),
+        recipe: BTreeMap::from([("light.exposure".into(), 0.5)]),
+        new_album: "P7 Imported Photos".into(),
+        ..Default::default()
+    };
+    let generation = session.library_generation();
+    let before = session.catalog.albums().count();
+    let task = import_runtime::start_task(&mut session, &candidates, &selection, &draft, Some(generation)).unwrap();
+    assert_eq!(task.total, 1, "only the checked candidate is queued");
+    assert_eq!(session.catalog.albums().count(), before + 1);
+    let created = session.catalog.albums().find(|a| a.name == "P7 Imported Photos").unwrap().id.0;
+    assert_eq!(task.params["album"].as_u64(), Some(created));
+    assert_eq!(task.params["keywords"], json!(["travel", "night"]));
+    assert_eq!(task.params["recipe"], json!([{"id": "light.exposure", "value": 0.5}]));
+    let mut check = task.params.clone();
+    check["paths"] = json!(["one.png"]);
+    lightcraft_engine::cmd::library::import_params(&session, &check).expect("the engine accepts the reviewed payload");
+
+    let stale_generation = session.library_generation();
+    let mut other = Session::new();
+    let albums = other.catalog.albums().count();
+    assert_eq!(
+        import_runtime::start_task(&mut other, &candidates, &selection, &draft, Some(stale_generation)).unwrap_err(),
+        import_runtime::STALE_LIBRARY
+    );
+    assert_eq!(other.catalog.albums().count(), albums, "a stale review creates no album");
+
+    draft.keywords = "travel*".into();
+    draft.new_album = "P7 Refused Album".into();
+    let albums = other.catalog.albums().count();
+    let current_generation = other.library_generation();
+    assert!(import_runtime::start_task(&mut other, &candidates, &selection, &draft, Some(current_generation)).is_err());
+    assert_eq!(other.catalog.albums().count(), albums, "a refused import creates no album");
+}
+
+fn import_warning(path: &str, code: ImportWarningCode, profile: Option<&str>, mode: Option<ImportUprightMode>, fields: &[&str]) -> ImportWarning {
+    ImportWarning {
+        path: path.into(),
+        code,
+        profile: profile.map(str::to_owned),
+        mode,
+        fields: fields.iter().map(|field| (*field).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn import_runtime_groups_xmp_warnings_and_caps_lines_and_fields() {
+    let mut warnings = vec![
+        import_warning("a.ARW", ImportWarningCode::CameraProfile, Some("Faithful"), None, &[]),
+        import_warning("b.ARW", ImportWarningCode::CameraProfile, Some("Faithful"), None, &[]),
+        import_warning("c.ARW", ImportWarningCode::UnmappedXmp, None, None, &["F10", "F02", "F09", "F01", "F08", "F03", "F07", "F04", "F06", "F05"]),
+        import_warning("d.ARW", ImportWarningCode::UprightGeometry, None, Some(ImportUprightMode::Off), &[]),
+        import_warning("e.ARW", ImportWarningCode::UprightGeometry, None, Some(ImportUprightMode::Guided), &[]),
+    ];
+    for i in 0..7 {
+        warnings.push(import_warning("p.ARW", ImportWarningCode::CameraProfile, Some(&format!("P{i}")), None, &[]));
+    }
+    let summary = import_runtime::warning_summary(&warnings);
+    assert_eq!(summary.total, warnings.len());
+    assert_eq!(summary.lines.len(), import_api::MAX_WARNING_LINES);
+    assert_eq!(summary.more, 4);
+    assert_eq!(
+        summary.lines.iter().map(|line| (line.warning.code, line.warning.profile.as_deref(), line.count)).take(3).collect::<Vec<_>>(),
+        [
+            (import_api::WarningCode::CameraProfile, Some("Faithful"), 2),
+            (import_api::WarningCode::UnmappedXmp, None, 1),
+            (import_api::WarningCode::UprightGeometry, None, 2),
+        ]
+    );
+    let (fields, omitted) = import_api::warning_fields(&summary.lines[1].warning.fields);
+    assert_eq!((fields.len(), omitted), (import_api::MAX_WARNING_FIELDS, 2));
+    assert!(fields.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert_eq!(summary.lines[0].warning.profile.as_deref(), Some("Faithful"));
+    assert_eq!(summary.lines[3].warning.profile.as_deref(), Some("P0"), "first-seen group order survives the cap");
+    assert_eq!(import_runtime::warning_summary(&[]), import_api::WarningSummary { total: 0, lines: Vec::new(), more: 0 });
 }

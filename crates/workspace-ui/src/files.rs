@@ -137,6 +137,7 @@ pub fn badge_rect(img: Rect, cb: Rect, text: Vec2) -> Rect {
     Rect::from_min_size(pos2(left, top), size)
 }
 
+pub use lightcraft_workspace_api::dialogs::import::check_range;
 use lightcraft_workspace_api::files::{CheckedFile, NameExample, OutputLine, Placement};
 pub fn example(ui: &mut egui::Ui, ink: Color32, name: &NameExample) -> egui::Response {
     let caption = format!("{} → {}", name.source, name.destination);
@@ -169,12 +170,4 @@ pub fn checked_row(ui: &mut egui::Ui, t: &Palette, row: &CheckedFile, labels: [&
         ui.add(egui::Label::new(caption).truncate().selectable(true)).on_hover_text(hint)
     })
     .inner
-}
-
-/// Return the range and new check state. The host applies the change
-/// only to eligible rows, leaving duplicates and unavailable files alone.
-pub fn check_range(checked: &[bool], anchor: Option<usize>, item: usize, shift: bool) -> Option<(std::ops::RangeInclusive<usize>, bool)> {
-    let on = !*checked.get(item)?;
-    let from = anchor.filter(|a| shift && *a < checked.len()).unwrap_or(item);
-    Some((from.min(item)..=from.max(item), on))
 }

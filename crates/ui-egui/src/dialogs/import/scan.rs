@@ -1,5 +1,11 @@
-use super::{ImportDialog, LightcraftApp, Ordering, ScanProgress, Value, json};
+use std::sync::atomic::Ordering;
+
+use lightcraft_engine::import::ScanProgress;
+use lightcraft_workspace_runtime::dialogs::import as runtime;
 use lightcraft_workspace_runtime::scan;
+use serde_json::{Value, json};
+
+use super::{ImportDialog, LightcraftApp};
 pub(crate) use scan::{ScanEnd, StoppingScans};
 
 /// A folder scan running on a worker thread (a network share can take minutes to read; the
@@ -39,12 +45,6 @@ fn scan_guard(app: &LightcraftApp, progress: &ScanProgress, browse: bool) -> lig
     app.session.activity.start("scan", label, lightcraft_engine::activity::Cancel::Flag(progress.cancel.clone()))
 }
 
-/// An import and a Synchronize Folder never run at once: each readies its files against the
-/// library as it was when it started, so both could add the same file.
-pub(crate) fn busy_synchronizing(app: &LightcraftApp) -> Result<(), String> {
-    if app.sync_run.is_some() { Err(crate::i18n::tr("A folder is being synchronized").to_string()) } else { Ok(()) }
-}
-
 /// Settings → Import → "Show the import review when a camera or card is connected", called with
 /// each device scan while it's on. The first look only notes the cards already in. A card that
 /// shows up after that opens Import from Device once nothing else is open, and a card that is
@@ -69,12 +69,7 @@ pub(crate) fn cards_seen(app: &mut LightcraftApp, now: Vec<lightcraft_engine::de
 
 /// Scan `paths` in the background, then open the review dialog (see [`poll_scan`]).
 pub fn open(app: &mut LightcraftApp, paths: Vec<String>) -> Result<Value, String> {
-    if app.scan.is_some() {
-        return Err("a scan is already running".into());
-    }
-    if app.review_pending.is_some() {
-        return Err("an import review is waiting for the open dialog to close".into());
-    }
+    runtime::open_preflight(app.scan.is_some(), app.review_pending.is_some()).map_err(|blocker| blocker.message().to_string())?;
     let sources = paths;
     let (progress, rx) = scan::review(&mut app.session, &sources)?;
     let guard = scan_guard(app, &progress, false);
@@ -102,9 +97,8 @@ pub fn browse(app: &mut LightcraftApp, path: &str, subfolders: Option<bool>) -> 
     // by name here, without reading the disk (a link on a stalled network mount would freeze the window): the worker
     // resolves the folder, checks it is one, and the view takes its spelling when it says (see `poll_scan`)
     let dir = lightcraft_engine::import::browse_spelling(std::path::Path::new(path)).map_err(|e| e.to_string())?;
-    if app.scan.as_ref().is_some_and(|t| !t.browse) || app.import.as_ref().is_some_and(|t| !t.browse) {
-        return Err("an import is running".into());
-    }
+    runtime::browse_preflight(app.scan.as_ref().is_some_and(|t| !t.browse), app.import.as_ref().is_some_and(|t| !t.browse))
+        .map_err(|blocker| blocker.message().to_string())?;
     let dir_s = dir.to_string_lossy().trim_end_matches(['/', '\\']).to_string();
     let subfolders = subfolders.unwrap_or_else(|| app.session.browse.as_ref().is_some_and(|b| b.subfolders));
     let running = app.scan.as_ref().is_some_and(|t| t.browse) || app.import.as_ref().is_some_and(|t| t.browse);
@@ -248,18 +242,9 @@ pub fn poll_scan(app: &mut LightcraftApp, ctx: &egui::Context) {
     app.renderer.forget_imports();
     let mut d = ImportDialog::new(out.candidates);
     (d.scan_limited, d.unreadable, d.unsupported) = (out.truncated, out.unreadable, out.unsupported);
-    let trashed = d
-        .candidates
-        .iter()
-        .map(|c| {
-            c.duplicate.is_some()
-                && c.existing.is_some_and(|id| app.session.catalog.photo(lightcraft_catalog::PhotoId(id)).is_some_and(|p| p.deleted))
-        })
-        .collect();
-    d.set_trashed(trashed);
-    d.set_transfer(task.copy, false);
-    // only an album the review offers (it may have been deleted while the scan ran)
-    d.album = task.album.filter(|id| app.session.catalog.album(lightcraft_catalog::AlbumId(*id)).is_some_and(|a| !a.folder && !a.is_smart()));
+    let state = runtime::scan_state(&app.session, &d.candidates, task.copy, task.album);
+    d.commit_selection(state.selection);
+    d.album = state.album;
     d.sources = task.sources;
     d.library = Some(app.session.library_generation());
     app.review_pending_listed = Some(out.listed);

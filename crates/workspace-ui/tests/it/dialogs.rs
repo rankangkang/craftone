@@ -1,20 +1,24 @@
 //! Headless Core Dialog views: Export, Slideshow Export, Rename (photo/person/keyword), and Auto-Cull.
 
+use std::collections::HashSet;
+
+use craft::ui::contract::Entry;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use lightcraft_workspace_api::dialogs::{
     credits as credits_api,
     cull::CullSettings,
-    export as api, faces as faces_api, keymap as keymap_api, keyword_set as keyword_api, lightroom_destination as lightroom_api, merge as merge_api,
+    export as api, faces as faces_api, import as import_api, keymap as keymap_api, keyword_set as keyword_api,
+    lightroom_destination as lightroom_api, merge as merge_api,
     rename::{BLOCK_EMPTY, PersonRenamePlan, RenamePreviewRow},
     rules_editor as rules_api, sam_model as sam_api,
     slideshow_export::{ExportSettings, Format},
     updates as updates_api,
 };
-use lightcraft_workspace_api::files::{CheckedFile, NameExample, Placement, TemplateHelp, TemplateToken};
+use lightcraft_workspace_api::files::{CheckedFile, ImportDraft, NameExample, Number, Placement, SourceSummary, TemplateHelp, TemplateToken};
 use lightcraft_workspace_ui::album_picker::AlbumEntry;
 use lightcraft_workspace_ui::dialogs::{
-    credits as credits_view, cull, export, faces as faces_view, keymap as keymap_view, keyword_set as keyword_view,
+    credits as credits_view, cull, export, faces as faces_view, import as import_view, keymap as keymap_view, keyword_set as keyword_view,
     lightroom_destination as lightroom_view, merge as merge_view, rename, rules_editor as rules_view, sam_model as sam_view, slideshow_export,
     updates as updates_view,
 };
@@ -2761,4 +2765,425 @@ fn lightroom_destination_dialog_edits_choices_disables_merge_only_controls_and_k
     h.run_steps(2);
     assert!(!has_rect(&h.state().rects, "button:lightroomLibraryChoose"));
     h.get_by_label("Merge into the open library “Open library” (1 photo)");
+}
+
+// --------------------------------------------------------------------------------- Import review
+
+#[derive(Default)]
+struct ImportTestHost {
+    thumbnails: Vec<(usize, usize)>,
+    retained: Vec<HashSet<u32>>,
+}
+
+impl import_view::Host for ImportTestHost {
+    fn thumbnail(&mut self, index: usize, edge: usize) -> Option<(egui::TextureId, [usize; 2])> {
+        self.thumbnails.push((index, edge));
+        Some((egui::TextureId::User(17), [192, 128]))
+    }
+
+    fn retain_thumbnails(&mut self, visible: &HashSet<u32>) {
+        self.retained.push(visible.clone());
+    }
+}
+
+struct ImportUi {
+    candidates: Vec<import_api::Candidate<'static>>,
+    selection: import_api::Selection,
+    draft: ImportDraft,
+    scan_limited: bool,
+    unreadable: usize,
+    unsupported: usize,
+    workspace: bool,
+    thumb_size: f32,
+    live_library: bool,
+    source_summary: Option<SourceSummary>,
+    sources_len: usize,
+    source_joined: String,
+    can_copy: bool,
+    pick_folder: bool,
+    albums: Vec<AlbumEntry>,
+    presets: Vec<Entry<String>>,
+    metadata: Vec<String>,
+    recipe: Vec<Number<'static>>,
+    folder_error: Option<String>,
+    unknown_folder: Vec<String>,
+    unknown_rename: Vec<String>,
+    destination_example: Option<String>,
+    backup_example: Option<String>,
+    intents: Vec<import_api::Intent>,
+    host: ImportTestHost,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    used: Rect,
+}
+
+impl HasRects for ImportUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+fn import_ui() -> ImportUi {
+    let candidates = vec![
+        import_api::Candidate {
+            path: "a.jpg",
+            name: "a.jpg",
+            format: "JPG",
+            width: 6000,
+            height: 4000,
+            file_size: 2_500_000,
+            captured: Some("2024-05-06T07:08:09"),
+            ..Default::default()
+        },
+        import_api::Candidate { path: "b.jpg", name: "b.jpg", format: "JPG", duplicate: Some("path"), existing: Some(10), ..Default::default() },
+        import_api::Candidate { path: "c.png", name: "c.png", format: "PNG", duplicate: Some("content"), ..Default::default() },
+        import_api::Candidate {
+            path: "d.png",
+            name: "d.png",
+            format: "PNG",
+            duplicate: Some("path"),
+            existing: Some(11),
+            in_trash: true,
+            ..Default::default()
+        },
+        import_api::Candidate {
+            path: "bad.png",
+            name: "bad.png",
+            format: "PNG",
+            error: Some("Permission denied (os error 13)"),
+            ..Default::default()
+        },
+        import_api::Candidate { path: "browsed.png", name: "browsed.png", format: "PNG", local: true, existing: Some(12), ..Default::default() },
+    ];
+    let selection = import_api::Selection {
+        checked: vec![true, false, false, true, false, true],
+        trashed: vec![false, false, false, true, false, false],
+        copy: false,
+        move_files: false,
+        on_deleted: "restore".into(),
+        last_clicked: None,
+    };
+    ImportUi {
+        candidates,
+        selection,
+        draft: ImportDraft { on_deleted: "restore".into(), ..Default::default() },
+        scan_limited: true,
+        unreadable: 2,
+        unsupported: 1,
+        workspace: true,
+        thumb_size: import_api::THUMB_SIZE_DEFAULT,
+        live_library: true,
+        source_summary: Some(SourceSummary::Folder("Trip".into())),
+        sources_len: 1,
+        source_joined: "/photos/Trip".into(),
+        can_copy: true,
+        pick_folder: true,
+        albums: vec![AlbumEntry { id: 1, name: "Trip Album".into(), parent: None, depth: 0, folder: false, smart: false, blocked: None }],
+        presets: vec![Entry::new(String::new(), "None"), Entry::new("warm".into(), "Warm")],
+        metadata: vec!["Copyright".into()],
+        recipe: vec![Number { id: "light.exposure", label: "Exposure", min: -5.0, max: 5.0, default: 0.0, step: 0.1, decimals: 2 }],
+        folder_error: None,
+        unknown_folder: Vec::new(),
+        unknown_rename: Vec::new(),
+        destination_example: Some("/photos/out/2024/20240506/frame-1.jpg".into()),
+        backup_example: Some("/backup/2024/20240506/frame-1.jpg".into()),
+        intents: Vec::new(),
+        host: ImportTestHost::default(),
+        pass: Pass::Real,
+        rects: Vec::new(),
+        used: Rect::NOTHING,
+    }
+}
+
+fn draw_import_review(ui: &mut egui::Ui, state: &mut ImportUi) {
+    let _ = registry::take_registries(ui.ctx());
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    let ImportUi {
+        candidates,
+        selection,
+        draft,
+        scan_limited,
+        unreadable,
+        unsupported,
+        workspace,
+        thumb_size,
+        live_library,
+        source_summary,
+        sources_len,
+        source_joined,
+        can_copy,
+        pick_folder,
+        albums,
+        presets,
+        metadata,
+        recipe,
+        folder_error,
+        unknown_folder,
+        unknown_rename,
+        destination_example,
+        backup_example,
+        intents,
+        host,
+        pass,
+        rects,
+        used,
+    } = state;
+    let info = import_view::Info {
+        workspace: *workspace,
+        thumb_size: *thumb_size,
+        live_library: *live_library,
+        source_summary: source_summary.as_ref(),
+        sources_len: *sources_len,
+        source_joined,
+        can_copy: *can_copy,
+        pick_folder: *pick_folder,
+        field_edges: None,
+        albums,
+        presets,
+        metadata,
+        recipe,
+        folder_error: folder_error.as_deref(),
+        unknown_folder,
+        unknown_rename,
+        destination_example: destination_example.as_deref(),
+        backup_example: backup_example.as_deref(),
+        help: template_help(),
+    };
+    let mut review = import_api::Review {
+        candidates: candidates.as_slice(),
+        selection: selection.clone(),
+        draft: draft.clone(),
+        scan_limited: *scan_limited,
+        unreadable: *unreadable,
+        unsupported: *unsupported,
+    };
+    let (produced, area) = match *pass {
+        Pass::Real => {
+            import_view::note_body_room(ui, ui.available_height());
+            let produced = import_view::body(ui, &mut review, &info, &labels, &text, host);
+            import_view::note_dialog_bottom(ui);
+            (produced, ui.min_rect())
+        }
+        Pass::Sizing => {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).sizing_pass().invisible());
+            import_view::note_body_room(&child, child.available_height());
+            let produced = import_view::body(&mut child, &mut review, &info, &labels, &text, host);
+            import_view::note_dialog_bottom(&child);
+            (produced, child.min_rect())
+        }
+        Pass::Measure => {
+            let ctx = ui.ctx().clone();
+            let mut produced = Vec::new();
+            craft::ui::runtime::measure::run(&ctx, || {
+                import_view::note_body_room(ui, ui.available_height());
+                produced = import_view::body(ui, &mut review, &info, &labels, &text, host);
+                import_view::note_dialog_bottom(ui);
+            });
+            (produced, ui.min_rect())
+        }
+    };
+    if *pass == Pass::Real {
+        *selection = review.selection;
+        *draft = review.draft;
+        intents.extend(produced);
+    }
+    *used = area;
+    *rects = registry::take_registries(ui.ctx()).0;
+}
+
+fn import_harness(state: ImportUi) -> Harness<'static, ImportUi> {
+    Harness::builder()
+        .with_context_setup(setup)
+        .allow_missing_glyphs()
+        .with_size(vec2(1300.0, 1100.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(draw_import_review, state)
+}
+
+fn import_painted_text(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| import_painted_text(shape, out)),
+        _ => {}
+    }
+}
+
+fn import_painted(h: &Harness<'_, ImportUi>) -> Vec<String> {
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        import_painted_text(&clipped.shape, &mut out);
+    }
+    out
+}
+
+fn import_shift_click(h: &mut Harness<'_, ImportUi>, at: Pos2) {
+    let modifiers = Modifiers { shift: true, ..Modifiers::NONE };
+    h.event(Event::ModifiersChanged(modifiers));
+    h.event(Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers });
+        h.run_steps(2);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(1);
+}
+
+fn import_snapshot(state: &ImportUi) -> String {
+    format!("{:?}|{:?}|{:?}|{}|{}", state.selection, state.draft, state.intents, state.host.thumbnails.len(), state.host.retained.len())
+}
+
+#[test]
+fn import_review_renders_counts_notes_badges_form_sections_and_type_controls() {
+    let mut h = import_harness(import_ui());
+    h.run_steps(3);
+    let painted = import_painted(&h);
+    for line in [
+        "6 found · 3 selected",
+        "· 1 already in the library",
+        "· 1 identical copies",
+        "· 1 in Recently Deleted",
+        "Stopped at the scan limit: there may be more photos · 2 folders could not be read · 1 file skipped (not a supported photo type)",
+        "Folder “Trip” (and its subfolders)",
+        "In library",
+        "Duplicate",
+        "Will be restored",
+        "Unreadable",
+    ] {
+        assert!(painted.iter().any(|text| text == line), "missing {line:?} in {painted:?}");
+    }
+    for id in [
+        "label:importScanNote",
+        "label:importSource",
+        "label:importModeHelp",
+        "button:importAll",
+        "button:importNone",
+        "button:importType:JPG",
+        "button:importType:PNG",
+        "slider:importThumbSize",
+        "sliderValue:importThumbSize",
+        "button:importAdd",
+        "button:importCopy",
+        "button:importMove",
+        "albumPicker:import-album",
+        "combo:importPreset",
+        "combo:importMetadata",
+        "field:importKeywords",
+        "button:importRecipeToggle",
+        "combo:importOnDeleted",
+    ] {
+        assert!(has_rect(&h.state().rects, id), "missing control {id}");
+    }
+    h.get_by_label("bad.png · Unreadable");
+    h.get_by_label("b.jpg · Duplicate");
+    h.get_by_label("c.png · Duplicate");
+
+    let nodes = h.get_by_label("bad.png · Unreadable");
+    nodes.hover();
+    h.run_steps(60);
+    let painted = import_painted(&h);
+    assert!(painted.iter().any(|text| text.contains("Permission denied (os error 13)")), "unreadable tooltip missing: {painted:?}");
+
+    h.state_mut().draft.keywords = "beach".into();
+    h.run_steps(2);
+    assert!(import_painted(&h).iter().any(|text| text == "Keywords and presets apply to new files only, not to photos already in Local"));
+
+    click_id(&mut h, "button:importNone");
+    h.run_steps(2);
+    assert_eq!(h.state().selection.selected_count(&h.state().candidates), 0);
+    assert!(import_painted(&h).iter().any(|text| text == "6 found · 0 selected"));
+    click_id(&mut h, "button:importAll");
+    h.run_steps(2);
+    assert_eq!(h.state().selection.selected_paths(&h.state().candidates), ["a.jpg", "d.png", "browsed.png"]);
+
+    click_id(&mut h, "button:importType:JPG");
+    assert_eq!(h.state().selection.selected_paths(&h.state().candidates), ["d.png", "browsed.png"]);
+    assert!(!h.state().selection.type_checked(&h.state().candidates, "JPG"));
+    click_id(&mut h, "button:importType:JPG");
+    assert_eq!(h.state().selection.selected_paths(&h.state().candidates), ["a.jpg", "d.png", "browsed.png"]);
+    assert!(h.state().selection.type_checked(&h.state().candidates, "JPG"));
+
+    let d_rect = rect_at(&h.state().rects, "import:3").center();
+    click_at(&mut h, d_rect);
+    h.run_steps(2);
+    assert!(!h.state().selection.is_trashed(0), "fixture sanity");
+    assert!(!h.state().selection.checked[3]);
+    assert!(import_painted(&h).iter().any(|text| text == "In Recently Deleted"));
+
+    click_id(&mut h, "button:importCopy");
+    h.run_steps(2);
+    assert!(h.state().selection.copy && h.state().draft.copy);
+    assert_eq!(h.state().selection.selected_paths(&h.state().candidates), ["a.jpg"]);
+    assert!(!import_painted(&h).iter().any(|text| text == "Keywords and presets apply to new files only, not to photos already in Local"));
+    let d_copy_rect = rect_at(&h.state().rects, "import:3").center();
+    click_at(&mut h, d_copy_rect);
+    h.run_steps(2);
+    assert_eq!(h.state().selection.selected_paths(&h.state().candidates), ["a.jpg", "d.png"], "copying still offers a photo in Recently Deleted");
+    for id in ["button:importDest", "button:importBackup", "check:importDng", "field:importRename", "combo:importOrganize", "label:importBackup"] {
+        assert!(has_rect(&h.state().rects, id), "missing copy control {id}");
+    }
+    let painted = import_painted(&h);
+    assert!(painted.iter().any(|text| text == "Example: /photos/out/2024/20240506/frame-1.jpg"), "{painted:?}");
+    assert!(painted.iter().any(|text| text == "Backup: /backup/2024/20240506/frame-1.jpg"), "{painted:?}");
+    click_id(&mut h, "button:importDest");
+    click_id(&mut h, "button:importBackup");
+    assert!(h.state().intents.contains(&import_api::Intent::PickDestination));
+    assert!(h.state().intents.contains(&import_api::Intent::PickBackup));
+}
+
+#[test]
+fn import_review_shift_click_keeps_duplicates_unchanged_and_thumbnail_size_drives_host_edges() {
+    let mut h = import_harness(import_ui());
+    h.run_steps(3);
+    let first = rect_at(&h.state().rects, "import:0").center();
+    click_at(&mut h, first);
+    h.run_steps(2);
+    assert_eq!(h.state().selection.checked, [false, false, false, true, false, true]);
+    let trashed = rect_at(&h.state().rects, "import:3").center();
+    import_shift_click(&mut h, trashed);
+    assert_eq!(h.state().selection.checked, [false, false, false, false, false, true], "the range skips non-importable duplicates");
+    assert_eq!(h.state().selection.selected_paths(&h.state().candidates), ["browsed.png"]);
+    import_shift_click(&mut h, first);
+    assert_eq!(h.state().selection.checked, [true, false, false, true, false, true]);
+
+    let old_edge = h.state().host.thumbnails.iter().map(|(_, edge)| *edge).max().unwrap();
+    assert!(h.state().host.retained.iter().any(|visible| visible.contains(&0) && visible.contains(&3)));
+    assert!(h.state().host.thumbnails.iter().any(|(index, _)| *index == 0));
+    let field = rect_at(&h.state().rects, "sliderValue:importThumbSize").center();
+    replace_text_at(&mut h, field, "240");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().intents.contains(&import_api::Intent::SetThumbSize(240.0)), "{:?}", h.state().intents);
+    assert_eq!(h.state().selection.checked, [true, false, false, true, false, true], "changing size keeps the selection");
+    h.state_mut().intents.clear();
+    h.state_mut().host.thumbnails.clear();
+    h.state_mut().thumb_size = 240.0;
+    h.run_steps(3);
+    let new_edge = h.state().host.thumbnails.iter().map(|(_, edge)| *edge).max().unwrap();
+    assert!(new_edge > old_edge, "a larger thumbnail requests a sharper host preview: {old_edge} -> {new_edge}");
+}
+
+#[test]
+fn import_review_sizing_and_measurement_passes_stay_pure() {
+    let mut h = import_harness(import_ui());
+    h.run_steps(3);
+    assert!(has_rect(&h.state().rects, "import:0"));
+    let before = import_snapshot(h.state());
+
+    for pass in [Pass::Sizing, Pass::Measure] {
+        h.state_mut().pass = pass;
+        h.run_steps(2);
+        let used = h.state().used;
+        assert!(used.is_finite() && used.width() > 0.0 && used.height() > 0.0, "{pass:?} must measure a real body");
+        h.run_steps(1);
+        assert_eq!(h.state().used, used, "{pass:?} layout was unstable across frames");
+        assert!(h.state().rects.is_empty(), "{pass:?} published controls: {:?}", h.state().rects);
+        assert_eq!(import_snapshot(h.state()), before, "{pass:?} changed the draft, selection, intents or host");
+        assert_eq!(h.ctx.memory(|memory| memory.focused()), None, "{pass:?} took focus");
+    }
+
+    h.state_mut().pass = Pass::Real;
+    h.run_steps(2);
+    assert!(has_rect(&h.state().rects, "import:0"));
+    assert!(has_rect(&h.state().rects, "button:importAll"));
 }

@@ -4,6 +4,7 @@ pub mod credits;
 pub mod cull;
 pub mod export;
 pub mod faces;
+pub mod import;
 pub mod keymap;
 pub mod keyword_set;
 pub mod lightroom_destination;

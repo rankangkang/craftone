@@ -119,6 +119,55 @@ impl Text for HostText {
                 let what = named(args, "what").and_then(text).unwrap_or("");
                 crate::i18n::tr_format!("Rule {n} of {m}: {what}. Move with the arrow keys", n = n, m = m, what = what)
             }
+            "{n} found · {sel} selected" => {
+                let n = named(args, "n").and_then(count).unwrap_or(0);
+                let sel = named(args, "sel").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("{n} found · {sel} selected", n = n, sel = sel)
+            }
+            "· {dups} already in the library" => {
+                let dups = named(args, "dups").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("· {dups} already in the library", dups = dups)
+            }
+            "· {in_source} identical copies" => {
+                let in_source = named(args, "in_source").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("· {in_source} identical copies", in_source = in_source)
+            }
+            "· {trashed} in Recently Deleted" => {
+                let trashed = named(args, "trashed").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("· {trashed} in Recently Deleted", trashed = trashed)
+            }
+            "{n} folder{} could not be read" => {
+                let plural = positional(args, 0).and_then(text).unwrap_or("");
+                let n = named(args, "n").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("{n} folder{} could not be read", plural, n = n)
+            }
+            "{n} file{} skipped (not a supported photo type)" => {
+                let plural = positional(args, 0).and_then(text).unwrap_or("");
+                let n = named(args, "n").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("{n} file{} skipped (not a supported photo type)", plural, n = n)
+            }
+            "Folder “{}” (and its subfolders)" => {
+                let name = positional(args, 0).and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("Folder “{}” (and its subfolders)", name)
+            }
+            "{} files" => {
+                crate::i18n::tr_format!("{} files", positional(args, 0).and_then(count).unwrap_or(0))
+            }
+            "{f} folders (and their subfolders)" => {
+                let f = named(args, "f").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("{f} folders (and their subfolders)", f = f)
+            }
+            "{} files and {f} folder{}" => {
+                let files = positional(args, 0).and_then(count).unwrap_or(0);
+                let plural = positional(args, 1).and_then(text).unwrap_or("");
+                let f = named(args, "f").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("{} files and {f} folder{}", files, plural, f = f)
+            }
+            "{} item{}" => {
+                let n = positional(args, 0).and_then(count).unwrap_or(0);
+                let plural = positional(args, 1).and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("{} item{}", n, plural)
+            }
             _ => lightcraft_workspace_ui::text::format_template(crate::i18n::tr(key), args),
         }
     }

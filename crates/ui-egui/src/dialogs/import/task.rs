@@ -1,52 +1,27 @@
-use super::scan::{busy_synchronizing, running};
-use super::{ImportDialog, ImportUprightMode, ImportWarning, ImportWarningCode, LightcraftApp, Value, json};
-use lightcraft_workspace_api::files::{ImportReview, Transfer};
-
+use lightcraft_engine::import::ImportWarning;
+use lightcraft_workspace_api::dialogs::import as view;
+use lightcraft_workspace_runtime::dialogs::import as runtime;
 use lightcraft_workspace_runtime::intake::ImportState;
 pub use lightcraft_workspace_runtime::intake::ImportTask;
+use serde_json::{Value, json};
+
+use super::{ImportDialog, LightcraftApp};
 
 /// Start importing the dialog's checked files (the dialog's OK / `ui.dialog.confirm`). Refused while another
 /// import runs: replacing `app.import` would stop its worker.
 pub fn start(app: &mut LightcraftApp, d: &ImportDialog) -> Result<Value, String> {
-    busy_synchronizing(app)?;
-    // a Lightroom catalog import owns the catalog until it ends (its photos may share a file's content), as for a drop
-    if app.lightroom.is_some() {
-        return Err(crate::i18n::tr("Finish Lightroom catalog import before adding photos").to_string());
-    }
-    if !d.in_library(app) {
-        return Err("another library was opened since the photos were scanned: nothing was imported".into());
-    }
-    // a browse scan that finishes starts its own import, replacing this one
-    if app.import.is_some() || app.scan.as_ref().is_some_and(|t| t.browse) {
-        return Err(crate::i18n::tr("An import is running").to_string());
-    }
-    let queue = d.selected_paths();
-    let transfer = match (d.copy, d.move_files) {
-        (false, _) => Transfer::Add,
-        (true, false) => Transfer::Copy { dng: d.dng },
-        (true, true) => Transfer::Move,
-    };
-    let total = queue.len();
-    let mut task = ImportTask::from_review(
-        &mut app.session,
-        queue,
-        ImportReview {
-            library: d.library,
-            transfer,
-            album: d.album,
-            keywords: &d.keywords,
-            recipe: &d.recipe,
-            on_deleted: &d.on_deleted,
-            new_album: &d.new_album,
-            preset: &d.preset,
-            metadata_preset: &d.metadata_preset,
-            destination: &d.destination,
-            organize: &d.organize,
-            folder_template: &d.folder_template,
-            rename: &d.rename,
-            backup: &d.backup,
-        },
-    )?;
+    runtime::start_preflight(
+        app.sync_run.is_some(),
+        app.lightroom.is_some(),
+        runtime::in_library(&app.session, d.library),
+        app.import.is_some(),
+        app.scan.as_ref().is_some_and(|t| t.browse),
+    )
+    .map_err(|blocker| crate::i18n::tr(blocker.message()).to_string())?;
+    let selection = d.selection();
+    let draft = d.draft();
+    let mut task = runtime::start_task(&mut app.session, &d.candidates, &selection, &draft, d.library)?;
+    let total = task.total;
     task.set_listing(app.review_listed.take());
     app.import = Some(task);
     app.renderer.forget_imports();
@@ -55,10 +30,8 @@ pub fn start(app: &mut LightcraftApp, d: &ImportDialog) -> Result<Value, String>
 
 /// Start importing `paths` (files or folders) in the background, e.g. dropped on the window.
 pub fn start_paths(app: &mut LightcraftApp, paths: Vec<String>) -> Result<Value, String> {
-    busy_synchronizing(app)?;
-    if running(app) {
-        return Err(crate::i18n::tr("An import is running").to_string());
-    }
+    runtime::start_paths_preflight(app.sync_run.is_some(), app.import.is_some(), app.scan.is_some(), app.review_pending.is_some())
+        .map_err(|blocker| crate::i18n::tr(blocker.message()).to_string())?;
     let undo0 = app.session.undo.len();
     let total = paths.len();
     app.import = Some(ImportTask::new(&app.session, paths, json!({"mode": "add"}), undo0, false));
@@ -98,150 +71,108 @@ fn log_warnings(warnings: &[ImportWarning]) {
     }
 }
 
-fn xmp_warning_text(warning: &ImportWarning) -> String {
+fn xmp_warning_text(warning: &view::Warning) -> String {
     let path = &warning.path;
     match warning.code {
-        ImportWarningCode::CameraProfile => crate::i18n::tr_format!(
+        view::WarningCode::CameraProfile => crate::i18n::tr_format!(
             "XMP profile \"{profile}\" was not applied for {path}; colors may differ from Lightroom.",
             profile = warning.profile.as_deref().unwrap_or_default(),
             path = path,
         ),
-        ImportWarningCode::UprightGeometry => match warning.mode.unwrap_or(ImportUprightMode::Unknown) {
-            ImportUprightMode::Off => crate::i18n::tr_format!(
+        view::WarningCode::UprightGeometry => match warning.mode.unwrap_or(view::UprightMode::Unknown) {
+            view::UprightMode::Off => crate::i18n::tr_format!(
                 "Lightroom geometry for {path} was not preserved; saved transform is ignored because Upright is Off.",
                 path = path,
             ),
-            ImportUprightMode::Guided => crate::i18n::tr_format!(
+            view::UprightMode::Guided => crate::i18n::tr_format!(
                 "Lightroom geometry for {path} was not preserved; Guided Upright saved transform is unsupported.",
                 path = path,
             ),
-            ImportUprightMode::Auto => crate::i18n::tr_format!(
+            view::UprightMode::Auto => crate::i18n::tr_format!(
                 "Lightroom geometry was not preserved for {path}; {mode} will be recalculated.",
                 path = path,
                 mode = crate::i18n::tr("Auto")
             ),
-            ImportUprightMode::Level => crate::i18n::tr_format!(
+            view::UprightMode::Level => crate::i18n::tr_format!(
                 "Lightroom geometry was not preserved for {path}; {mode} will be recalculated.",
                 path = path,
                 mode = crate::i18n::tr("Level")
             ),
-            ImportUprightMode::Vertical => crate::i18n::tr_format!(
+            view::UprightMode::Vertical => crate::i18n::tr_format!(
                 "Lightroom geometry was not preserved for {path}; {mode} will be recalculated.",
                 path = path,
                 mode = crate::i18n::tr("Vertical")
             ),
-            ImportUprightMode::Full => crate::i18n::tr_format!(
+            view::UprightMode::Full => crate::i18n::tr_format!(
                 "Lightroom geometry was not preserved for {path}; {mode} will be recalculated.",
                 path = path,
                 mode = crate::i18n::tr("Full")
             ),
-            ImportUprightMode::Unknown => {
+            view::UprightMode::Unknown => {
                 crate::i18n::tr_format!("Lightroom geometry for {path} was not preserved; saved Upright transform is unsupported.", path = path,)
             }
         },
-        ImportWarningCode::UnmappedXmp => {
+        view::WarningCode::UnmappedXmp => {
             crate::i18n::tr_format!("XMP adjustments were not imported for {path}: {fields}.", path = path, fields = field_list(&warning.fields),)
         }
     }
 }
 
-/// The most warning lines the finish toast shows before a "+N more" line (#3050): the overlay
-/// must not grow with the import.
-const MAX_WARNING_LINES: usize = 6;
-
-/// The most field names one warning line lists before "+N more", for one photo or several.
-const MAX_WARNING_FIELDS: usize = 8;
-
-/// Warnings that say the same thing about different photos, one entry per distinct message in
-/// first-seen order: the warning to render and how many photos it covers. A profile groups by
-/// name, Upright by what its line says, unmapped fields by the field set; a group of one keeps its photo's
-/// path in [`xmp_warning_text`].
-fn grouped_warnings(warnings: &[ImportWarning]) -> Vec<(&ImportWarning, usize)> {
-    let mut by_key: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut groups: Vec<(&ImportWarning, usize)> = Vec::new();
-    for w in warnings {
-        let key = match w.code {
-            ImportWarningCode::CameraProfile => format!("profile:{}", w.profile.as_deref().unwrap_or_default()),
-            ImportWarningCode::UprightGeometry => match w.mode.unwrap_or(ImportUprightMode::Unknown) {
-                // a counted line names the mode only where it will be recalculated; Off, Guided and an
-                // unknown mode all read "unsupported or ignored", so they are one line
-                mode @ (ImportUprightMode::Auto | ImportUprightMode::Level | ImportUprightMode::Vertical | ImportUprightMode::Full) => {
-                    format!("upright:{mode:?}")
-                }
-                _ => "upright:unsupported".to_owned(),
-            },
-            ImportWarningCode::UnmappedXmp => {
-                let mut fields = w.fields.clone();
-                fields.sort_unstable();
-                format!("xmp:{}", fields.join("\u{1f}"))
-            }
-        };
-        match by_key.get(&key) {
-            Some(&i) => groups[i].1 = groups[i].1.saturating_add(1),
-            None => {
-                by_key.insert(key, groups.len());
-                groups.push((w, 1));
-            }
-        }
-    }
-    groups
-}
-
 /// The field names one warning line lists: in the grouping key's canonical order, capped with
 /// "+N more" (#3050).
 fn field_list(fields: &[String]) -> String {
-    let mut fields = fields.to_vec();
-    fields.sort_unstable();
-    let mut list = fields.iter().take(MAX_WARNING_FIELDS).map(String::as_str).collect::<Vec<_>>().join(", ");
-    if fields.len() > MAX_WARNING_FIELDS {
+    let (shown, omitted) = view::warning_fields(fields);
+    let mut list = shown.join(", ");
+    if omitted > 0 {
         list.push_str(", ");
-        list.push_str(&crate::i18n::tr_format!("+{n} more", n = fields.len() - MAX_WARNING_FIELDS));
+        list.push_str(&crate::i18n::tr_format!("+{n} more", n = omitted));
     }
     list
 }
 
 /// One line for a group of `n` photos the same warning covers: a single photo keeps the detailed
 /// per-photo message with its path; several collapse into the count instead of repeating (#3050).
-fn warning_line(w: &ImportWarning, n: usize) -> String {
-    if n == 1 {
-        return xmp_warning_text(w);
+fn warning_line(group: &view::WarningGroup) -> String {
+    if group.count == 1 {
+        return xmp_warning_text(&group.warning);
     }
+    let (w, n) = (&group.warning, group.count);
     // a group here has two photos or more: "photos" is literal (a `{s}` capture breaks once a catalog
     // translates the message, `build.rs` moving its text into a macro)
     match w.code {
-        ImportWarningCode::CameraProfile => crate::i18n::tr_format!(
+        view::WarningCode::CameraProfile => crate::i18n::tr_format!(
             "XMP profile \"{profile}\" was not applied for {n} photos; colors may differ from Lightroom.",
             n = n,
             profile = w.profile.as_deref().unwrap_or_default(),
         ),
-        ImportWarningCode::UprightGeometry => {
+        view::WarningCode::UprightGeometry => {
             let recalculated = |mode: &str| {
                 crate::i18n::tr_format!("Lightroom geometry was not preserved for {n} photos; {mode} will be recalculated.", n = n, mode = mode,)
             };
-            match w.mode.unwrap_or(ImportUprightMode::Unknown) {
-                ImportUprightMode::Auto => recalculated(crate::i18n::tr("Auto")),
-                ImportUprightMode::Level => recalculated(crate::i18n::tr("Level")),
-                ImportUprightMode::Vertical => recalculated(crate::i18n::tr("Vertical")),
-                ImportUprightMode::Full => recalculated(crate::i18n::tr("Full")),
+            match w.mode.unwrap_or(view::UprightMode::Unknown) {
+                view::UprightMode::Auto => recalculated(crate::i18n::tr("Auto")),
+                view::UprightMode::Level => recalculated(crate::i18n::tr("Level")),
+                view::UprightMode::Vertical => recalculated(crate::i18n::tr("Vertical")),
+                view::UprightMode::Full => recalculated(crate::i18n::tr("Full")),
                 _ => crate::i18n::tr_format!(
                     "Lightroom geometry for {n} photos was not preserved; the saved transform is unsupported or ignored.",
                     n = n,
                 ),
             }
         }
-        ImportWarningCode::UnmappedXmp => {
+        view::WarningCode::UnmappedXmp => {
             crate::i18n::tr_format!("XMP adjustments were not imported for {n} photos: {fields}.", n = n, fields = field_list(&w.fields),)
         }
     }
 }
 
 fn xmp_warnings_text(warnings: &[ImportWarning]) -> String {
-    let groups = grouped_warnings(warnings);
-    let mut lines: Vec<String> = groups.iter().take(MAX_WARNING_LINES).map(|(w, n)| warning_line(w, *n)).collect();
-    if groups.len() > MAX_WARNING_LINES {
-        lines.push(crate::i18n::tr_format!("+{n} more", n = groups.len() - MAX_WARNING_LINES));
+    let summary = runtime::warning_summary(warnings);
+    let mut lines: Vec<String> = summary.lines.iter().map(warning_line).collect();
+    if summary.more > 0 {
+        lines.push(crate::i18n::tr_format!("+{n} more", n = summary.more));
     }
-    crate::i18n::tr_format!("Import warnings ({n}):\n{warnings}", n = warnings.len(), warnings = lines.join("\n"),)
+    crate::i18n::tr_format!("Import warnings ({n}):\n{warnings}", n = summary.total, warnings = lines.join("\n"),)
 }
 
 /// The name of the import's one undo step.
