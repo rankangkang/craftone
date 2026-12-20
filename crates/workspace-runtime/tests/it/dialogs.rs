@@ -1,5 +1,11 @@
 //! Core dialog models: export options/payloads, slideshow export, rename plans, and culling.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use lightcraft_engine::cmd::keywords::KeywordSet;
+use lightcraft_engine::segment::DownloadStatus;
 use lightcraft_engine::{
     Session,
     catalog::{Op, PhotoId},
@@ -8,12 +14,18 @@ use lightcraft_engine::{
     slideshow_export as engine_slideshow,
 };
 use lightcraft_workspace_api::dialogs::{
+    credits as credits_api,
     cull::{self as cull_api, CullSettings},
-    export as api, merge as merge_api, rename as rename_api, rules_editor as rules_api, slideshow_export as slideshow_api,
+    export as api, faces as faces_api, keymap as keymap_api, keyword_set as keyword_api, lightroom_destination as lightroom_api, merge as merge_api,
+    rename as rename_api, rules_editor as rules_api, sam_model as sam_api, slideshow_export as slideshow_api, updates as updates_api,
 };
 use lightcraft_workspace_runtime::{
     delivery::ExportRows,
-    dialogs::{cull, export, merge as merge_runtime, rename, rules_editor as rules_runtime, slideshow_export},
+    dialogs::{
+        credits as credits_runtime, cull, export, faces as faces_runtime, keymap as keymap_runtime, keyword_set as keyword_runtime,
+        lightroom_destination as lightroom_runtime, merge as merge_runtime, rename, rules_editor as rules_runtime, sam_model as sam_runtime,
+        slideshow_export, updates as updates_runtime,
+    },
 };
 use serde_json::{Value, json};
 
@@ -599,4 +611,541 @@ fn rules_move_refuses_groups_that_nest_too_deep_or_enter_themselves() {
     assert_eq!(rules_move::move_node(&mut moved, &[0], &[2]), Some(vec![1]));
     let shape = rules_runtime::rule_set_from_api(&moved);
     assert!(matches!(&shape.rules[1], catalog_rules::Rule::Group { group } if group.rules.len() == 1));
+}
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("lc-workspace-dialogs-{tag}-{}-{}", std::process::id(), TEMP_SEQ.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn faces_runtime_parses_models_and_downloads() {
+    let list = json!({
+        "dir": "/models",
+        "enabled": true,
+        "embedder": "embed-selected",
+        "runtime": true,
+        "gpu": {
+            "cpuOnly": false,
+            "detection": {"device": "Metal"},
+            "recognition": {"checking": true}
+        },
+        "catalog": {"models": 2, "errors": ["broken entry"]},
+        "models": [
+            {
+                "id": "detect-a",
+                "name": "Detector",
+                "role": "detector",
+                "installed": true,
+                "selected": false,
+                "sizeBytes": 1_500_000,
+                "downloadHost": "example.invalid",
+                "source": "https://example.invalid/detector.onnx",
+                "provenance": "Open detection corpus",
+                "speedText": "4x faster",
+                "licence": {
+                    "name": "MIT",
+                    "commercial": "yes",
+                    "notice": "Keep the notice",
+                    "url": "https://example.invalid/licence"
+                },
+                "accepted": {"selfTest": {"ok": true}},
+                "known": true
+            },
+            {
+                "id": "embed-selected",
+                "name": "Embedder in use",
+                "role": "embedder",
+                "installed": true,
+                "selected": true,
+                "sizeBytes": 1_800_000,
+                "licence": {"name": "Apache-2.0", "commercial": "yes"},
+                "known": true
+            },
+            {
+                "id": "embed-a",
+                "name": "Embedder to download",
+                "role": "embedder",
+                "installed": false,
+                "selected": false,
+                "sizeBytes": 2_000_000,
+                "downloadHost": "mirror.invalid",
+                "licence": {"name": "Research", "commercial": "no"},
+                "known": true
+            }
+        ]
+    });
+    let downloads = json!({"downloads": [
+        {"id": "embed-a", "state": "running", "bytes": 500, "total": 2000},
+        {"id": "gone", "state": "failed", "error": "offline"}
+    ]});
+    let snap = faces_runtime::parse_models_list(&list, &downloads);
+    assert!(snap.dir_available && snap.enabled && snap.runtime);
+    assert_eq!(snap.embedder.as_deref(), Some("embed-selected"));
+    assert_eq!(snap.gpu.detection, faces_api::GpuDevice::Device("Metal".into()));
+    assert_eq!(snap.gpu.recognition, faces_api::GpuDevice::Checking);
+    assert_eq!(snap.catalog_errors, ["broken entry"]);
+    assert_eq!(snap.detectors().count(), 1);
+    assert_eq!(snap.embedders().count(), 2);
+    assert!(snap.usable_embedder());
+    assert_eq!(snap.setup(false), faces_api::Setup::Running);
+    assert_eq!(faces_api::ModelsSnapshot { enabled: false, ..snap.clone() }.setup(false), faces_api::Setup::TurnOn);
+    assert_eq!(faces_api::ModelsSnapshot { runtime: false, ..snap.clone() }.setup(false), faces_api::Setup::Unavailable);
+
+    let detector = snap.detector().unwrap();
+    assert_eq!(detector.role, faces_api::Role::Detector);
+    assert!(detector.installed && !detector.selected && detector.known);
+    assert_eq!(detector.licence.commercial, faces_api::Commercial::Yes);
+    assert_eq!(detector.licence.line_parts(), ("MIT", "commercial use allowed"));
+    assert_eq!(detector.self_test, Some(faces_api::SelfTest { ok: true }));
+    assert_eq!(detector.speed_text.as_deref(), Some("4x faster"));
+    assert_eq!(snap.model("embed-selected").unwrap().role, faces_api::Role::Embedder);
+    assert_eq!(snap.download("embed-a").unwrap().state, faces_api::DownloadState::Running);
+    assert_eq!(snap.download("gone").unwrap().error.as_deref(), Some("offline"));
+    assert_eq!(faces_runtime::parse_role(&json!("other")), faces_api::Role::Other);
+    assert_eq!(faces_runtime::parse_commercial(&json!("maybe")), faces_api::Commercial::Unknown);
+}
+
+#[test]
+fn faces_runtime_parses_terms_and_plans_install_commands() {
+    let list = json!({"models": [
+        {"id": "detect-a", "role": "detector", "installed": true, "sizeBytes": 1_500_000,
+         "downloadHost": "example.invalid", "source": "https://example.invalid/detector.onnx",
+         "provenance": "Open detection corpus", "licence": {"name": "MIT", "commercial": "yes"}},
+        {"id": "embed-a", "name": "Embedder to download", "role": "embedder", "sizeBytes": 2_000_000,
+         "downloadHost": "mirror.invalid", "licence": {"name": "Research", "commercial": "no"}}
+    ]});
+    let detector_terms = faces_runtime::parse_terms(&faces_runtime::download_info(&list["models"][0]));
+    assert_eq!(detector_terms.kind, faces_api::InspectKind::Known);
+    assert!(detector_terms.is_download() && detector_terms.can_accept());
+    assert_eq!(detector_terms.source_url(), Some("https://example.invalid/detector.onnx"));
+    assert_eq!(detector_terms.provenance(), Some("Open detection corpus"));
+    let download_terms = faces_runtime::parse_terms(&list["models"][1]);
+    assert_eq!(download_terms.kind, faces_api::InspectKind::Unsupported);
+    assert!(!download_terms.can_accept());
+    let download_terms = faces_runtime::parse_terms(&faces_runtime::download_info(&list["models"][1]));
+    assert_eq!(download_terms.kind, faces_api::InspectKind::Known);
+    assert_eq!(download_terms.file_name, "embed-a");
+    assert_eq!(download_terms.host.as_deref(), Some("mirror.invalid"));
+    assert!(download_terms.is_download());
+    assert!(faces_runtime::install_command("", &download_terms, false).unwrap_err().contains("accept"));
+    assert_eq!(
+        faces_runtime::install_command("", &download_terms, true).unwrap(),
+        ("faces.models.download", json!({"id": "embed-a", "acknowledged": true}))
+    );
+    let file_terms = faces_runtime::parse_terms(&json!({
+        "kind": "draft",
+        "fileName": "family.onnx",
+        "sizeBytes": 1234,
+        "model": {"id": "family", "role": "embedder", "licence": {"name": "Own terms", "commercial": "unknown"}},
+        "assumptions": ["recognition model"],
+        "reason": "unknown manifest"
+    }));
+    assert!(file_terms.can_accept() && !file_terms.is_download());
+    assert_eq!(file_terms.assumptions, ["recognition model"]);
+    assert_eq!(
+        faces_runtime::install_command("/models/family.onnx", &file_terms, true).unwrap(),
+        ("faces.models.install", json!({"path": "/models/family.onnx", "acknowledged": true}))
+    );
+    assert_eq!(faces_runtime::parse_install_outcome(&json!({"installed": {"name": "Detector", "role": "detector"}})), ("Detector".into(), true));
+    assert_eq!(faces_runtime::parse_install_outcome(&json!({"installed": {"name": "Embedder", "role": "embedder"}})), ("Embedder".into(), false));
+}
+
+#[test]
+fn faces_runtime_parses_suggestions_pump_and_command_payloads() {
+    let hints = faces_runtime::parse_suggestions(&json!({"photos": [{"faces": [
+        {
+            "index": 0,
+            "suggestion": {"name": "Ada", "score": 0.91},
+            "candidates": [{"name": "Ada", "score": 0.91}, {"name": "Bea", "score": 0.4}]
+        },
+        {"index": "invalid", "suggestion": {"name": "Nope", "score": 1.0}}
+    ]}]}));
+    assert_eq!(hints.by_index.len(), 1);
+    assert_eq!(hints.by_index[&0].suggestion.as_ref().map(|(name, _)| name.as_str()), Some("Ada"));
+    assert_eq!(hints.by_index[&0].candidates.len(), 2);
+
+    let pump = faces_runtime::parse_pump(&json!({
+        "active": true, "indexedFaces": 12, "pendingPhotos": 3, "inFlight": 1, "peak": 20, "saveError": "disk full"
+    }));
+    assert_eq!(
+        pump,
+        faces_api::PumpSnapshot { active: true, indexed_faces: 12, pending_photos: 3, save_error: Some("disk full".into()), peak: 20, in_flight: 1 }
+    );
+    let busy = pump.schedule(true);
+    assert!(busy.busy);
+    assert_eq!((busy.wait_secs, busy.next_pump_secs), (Some(0.05), 0.05));
+    let idle = faces_runtime::parse_pump(&json!({"active": true})).schedule(true);
+    assert!(!idle.busy);
+    assert_eq!((idle.wait_secs, idle.next_pump_secs), (Some(5.0), 1.0));
+    let off = pump.schedule(false);
+    assert!(!off.busy);
+    assert_eq!((off.wait_secs, off.next_pump_secs), (None, 0.0));
+
+    let rows = vec![
+        json!({"id": "run", "state": "running"}),
+        json!({"id": "done", "state": "done"}),
+        json!({"id": "installed", "state": "installed"}),
+        json!({"id": "failed", "state": "failed"}),
+        json!({"id": "cancelled", "state": "cancelled"}),
+        json!({"id": "unknown", "state": "weird"}),
+    ];
+    let watched = ["run", "done", "installed", "failed", "cancelled", "unknown", "vanished"].map(String::from).to_vec();
+    assert_eq!(faces_runtime::due(&rows, watched), (vec!["installed".into()], vec!["run".into(), "done".into()]));
+    assert_eq!(faces_runtime::enable_params(true), json!({"enabled": true}));
+    assert_eq!(faces_runtime::gpu_params(true), json!({"cpuOnly": true}));
+    assert_eq!(faces_runtime::remove_params("m"), json!({"id": "m"}));
+    assert_eq!(faces_runtime::select_params("m"), json!({"id": "m"}));
+    assert_eq!(faces_runtime::cancel_params("m"), json!({"id": "m"}));
+    assert_eq!(faces_runtime::pump_command("light"), ("faces.pump", json!({"pace": "light"})));
+    assert_eq!(faces_runtime::suggest_params(42), json!({"ids": [42], "budgetMs": 0}));
+}
+
+#[test]
+fn faces_runtime_snapshots_a_live_session() {
+    let dir = TempDir::new("faces");
+    let mut session = Session::new();
+    session.face_models_dir = Some(dir.0.join("models"));
+    let live = faces_runtime::read_models(&mut session);
+    let live_snapshot = faces_runtime::snapshot(&mut session, &live);
+    assert!(live_snapshot.dir_available && live_snapshot.runtime);
+    assert!(!live_snapshot.models.is_empty());
+    assert!(live_snapshot.downloads.is_empty());
+    assert_eq!(session.execute("faces.enable", &faces_runtime::enable_params(false)).unwrap()["enabled"], false);
+    session.execute("faces.gpu", &faces_runtime::gpu_params(true)).unwrap();
+    assert_eq!(session.execute("faces.gpu", &json!({})).unwrap()["cpuOnly"], true);
+    assert!(faces_runtime::read_downloads(&mut session)["downloads"].is_array());
+    drop(session);
+}
+
+#[test]
+fn sam_runtime_reads_the_segmenter_and_uses_the_shared_by_hand_policy() {
+    let dir = TempDir::new("sam");
+    let model_dir = dir.0.join("sam3");
+    let mut session = Session::new();
+    session.segmenter.dir = Some(model_dir.clone());
+    let snap = sam_runtime::snapshot(&session, true);
+    assert_eq!(snap.model_bytes, sam_api::MODEL_BYTES);
+    assert_eq!(snap.license_name, sam_api::LICENSE_NAME);
+    assert_eq!(snap.license_url, sam_api::LICENSE_URL);
+    assert_eq!(snap.dir, Some(model_dir.display().to_string()));
+    assert_eq!(snap.mirrors, session.segmenter.mirrors());
+    assert!(snap.can_open_folder);
+    assert_eq!(snap.installed, session.segmenter.installed());
+    assert_eq!(snap.download, sam_runtime::download_snapshot(&session.segmenter.download_status()));
+    assert_eq!(snap.by_hand(), sam_runtime::sam_by_hand_segmenter(&session.segmenter));
+    assert_eq!(sam_runtime::sam_by_hand(&session), snap.by_hand());
+    assert_eq!(snap.by_hand(), !snap.installed && !snap.download.running && snap.mirrors.is_empty());
+
+    let status = DownloadStatus {
+        running: true,
+        done: 500_000_000,
+        total: 2_000_000_000,
+        file: "model.safetensors".into(),
+        error: Some("retry later".into()),
+        cancelled: false,
+        finished: false,
+    };
+    let download = sam_runtime::download_snapshot(&status);
+    assert!(download.running && !download.finished);
+    assert!((download.done_gb() - 0.5).abs() < 1e-9);
+    assert!((download.total_gb() - 2.0).abs() < 1e-9);
+    assert_eq!(download.file, "model.safetensors");
+    assert_eq!(download.error.as_deref(), Some("retry later"));
+    assert_eq!(sam_runtime::download_command(), ("segment.model.download", json!({"acknowledged": true})));
+}
+
+#[test]
+fn updates_runtime_builds_shared_models_and_enforces_the_nightly_channel() {
+    let info = updates_api::UpdateInfo {
+        app: "Craftone".into(),
+        developer: "Craftone".into(),
+        version: "1.2.3".into(),
+        releases_url: "https://example.invalid/releases".into(),
+        ready_text: "Restart to finish installing.".into(),
+    };
+    let failed = updates_runtime::model(info.clone(), updates_api::UpdateStatus::Failed("offline".into()));
+    assert_eq!(failed.title, "Craftone Updates");
+    assert_eq!(failed.app_version(), "Craftone v1.2.3");
+    assert_eq!(failed.developer_line(), "by Craftone");
+    assert!(!failed.modeless && !failed.is_spinner());
+    assert_eq!(failed.error(), Some("offline"));
+    assert_eq!(failed.error_heading(), Some("Could not check for updates."));
+    assert_eq!(
+        failed.choices.iter().map(|choice| (choice.id, choice.action)).collect::<Vec<_>>(),
+        [("button:updatesOk", updates_api::Action::Close), ("button:updatesCheckAgain", updates_api::Action::CheckAgain)]
+    );
+    let ready = updates_runtime::model(info.clone(), updates_api::UpdateStatus::Ready);
+    assert_eq!(ready.choices.last().map(|choice| choice.action), Some(updates_api::Action::RestartToUpdate));
+    let updated = updates_runtime::model(info.clone(), updates_api::UpdateStatus::Updated("1.3.0".into()));
+    assert!(updated.modeless);
+    assert_eq!(updated.choices.len(), 1);
+    let checking = updates_runtime::model(info, updates_api::UpdateStatus::Checking);
+    assert!(checking.is_spinner() && checking.choices.is_empty());
+
+    assert_eq!(updates_runtime::check_request(false), Ok(()));
+    assert_eq!(updates_runtime::check_request(true), Err(updates_runtime::NIGHTLY_ERROR));
+    let web = updates_runtime::web_check();
+    assert_eq!(web.status, updates_api::UpdateStatus::Idle);
+    assert_eq!(web.info.app, "Craftone");
+    assert_eq!(updates_runtime::WEB_CHECK_MESSAGE, "Update check is not supported in the web browser.");
+    assert!(!updates_api::result_window_shows(&web.status, false));
+    assert!(updates_api::blocks_input(&updates_api::UpdateStatus::Failed("offline".into()), false, false));
+    assert!(!updates_api::blocks_input(&updates_api::UpdateStatus::Failed("offline".into()), false, true));
+}
+
+#[test]
+fn keymap_runtime_builds_rows_fixed_keys_and_shortcut_payloads() {
+    let bindables = [
+        keymap_api::Bindable { id: "view.survey", label: "Survey", default: Some("N") },
+        keymap_api::Bindable { id: "view.detail", label: "Detail", default: Some("D") },
+        keymap_api::Bindable { id: "view.hidden", label: "Unbound", default: None },
+    ];
+    let mut keymap = BTreeMap::new();
+    keymap.insert("view.survey".into(), "F9".into());
+    let rows = keymap_runtime::rows(&bindables, &keymap, Some("view.detail"), |id, default| match id {
+        "view.survey" => Some("F9".into()),
+        "view.detail" => None,
+        _ => default.map(str::to_owned),
+    });
+    assert_eq!(rows.len(), 3);
+    assert_eq!((rows[0].shortcut.as_deref(), rows[0].changed, rows[0].recording), (Some("F9"), true, false));
+    assert_eq!((rows[1].shortcut.as_deref(), rows[1].changed, rows[1].recording), (None, true, true));
+    assert_eq!((rows[2].shortcut.as_deref(), rows[2].changed, rows[2].recording), (None, false, false));
+
+    let fixed = keymap_runtime::fixed_rows(&[("R", "Pick")], |shortcut| shortcut == "1");
+    assert_eq!(fixed.len(), keymap_api::FIXED_KEY_DEFS.len() + 1);
+    assert_eq!((fixed[0].shortcut.as_str(), fixed[0].label, fixed[0].struck), ("R", "Pick", false));
+    assert!(fixed.iter().find(|row| row.shortcut == "1").unwrap().struck);
+    assert!(!fixed.iter().find(|row| row.shortcut == "0").unwrap().struck);
+    assert_eq!(keymap_api::menu_text("Cmd+Shift+Z", true), "⇧⌘Z");
+    assert_eq!(keymap_api::menu_text("Cmd+Shift+Z", false), "Ctrl+Shift+Z");
+
+    assert_eq!(keymap_runtime::set_shortcut_params("view.survey", Some("F9")), json!({"id": "view.survey", "shortcut": "F9"}));
+    assert_eq!(keymap_runtime::set_shortcut_params("view.survey", None), json!({"id": "view.survey", "shortcut": null}));
+    assert_eq!(keymap_runtime::reset_shortcut_params("view.survey"), json!({"id": "view.survey", "reset": true}));
+    assert_eq!(keymap_runtime::reset_all_params(), json!({}));
+    assert_eq!(
+        keymap_runtime::parse_set_response(&json!({
+            "id": "view.survey", "shortcut": "F9", "removedFrom": ["view.detail", 3]
+        })),
+        keymap_runtime::ShortcutResponse { id: "view.survey".into(), shortcut: Some("F9".into()), removed_from: vec!["view.detail".into()] }
+    );
+}
+
+#[test]
+fn credits_runtime_orders_contributors_and_formats_model_rows() {
+    let people = [
+        credits_api::Contributor {
+            login: "zed",
+            display_name: None,
+            real_name: None,
+            prs: 2,
+            commits: 4,
+            lines_added: 1200,
+            lines_deleted: 50,
+            binary_added: 0,
+            binary_deleted: 0,
+            first_commit: "2026-01-02T00:00:00Z",
+            last_commit: "2026-02-01T00:00:00Z",
+        },
+        credits_api::Contributor {
+            login: "alice",
+            display_name: Some("Alice"),
+            real_name: None,
+            prs: 5,
+            commits: 8,
+            lines_added: 100,
+            lines_deleted: 200,
+            binary_added: 2,
+            binary_deleted: 1,
+            first_commit: "",
+            last_commit: "2026-03-01T00:00:00Z",
+        },
+    ];
+    let names = |list: Vec<&credits_api::Contributor>| list.into_iter().map(|person| person.login).collect::<Vec<_>>();
+    assert_eq!(names(credits_runtime::sorted(&people, credits_api::NameMode::Username, credits_api::SortKey::Name, true)), ["alice", "zed"]);
+    assert_eq!(names(credits_runtime::sorted(&people, credits_api::NameMode::Username, credits_api::SortKey::Commits, false)), ["alice", "zed"]);
+    assert_eq!(names(credits_runtime::sorted(&people, credits_api::NameMode::Username, credits_api::SortKey::FirstCommit, false)), ["zed", "alice"]);
+    let summary = credits_runtime::summary(&people[0]);
+    assert!(summary.starts_with("@zed: 2 PRs, 4 commits, +1,200 / −50 lines (Δ +1,150)"), "{summary}");
+    assert!(summary.contains("+0 / −0 binary assets, 2026-01-02 – 2026-02-01"), "{summary}");
+
+    let models = [
+        credits_api::Model { company: "Anthropic", model: "Claude", version: "4", commits: 1200, lines_added: 3000, lines_deleted: 500 },
+        credits_api::Model { company: "OpenAI", model: "GPT", version: "5", commits: 800, lines_added: 1000, lines_deleted: 250 },
+    ];
+    let rows = credits_runtime::model_rows(&models, 2000);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].company, "Anthropic");
+    assert_eq!(rows[0].model, "Claude");
+    assert_eq!(rows[0].version, "4");
+    assert_eq!(rows[0].commits, "1,200");
+    assert_eq!(rows[0].share, "60%");
+    assert_eq!(rows[0].lines, "+3,000 / −500");
+    assert_eq!((rows[1].commits.as_str(), rows[1].share.as_str()), ("800", "40%"));
+}
+
+#[test]
+fn keyword_set_runtime_validates_names_and_builds_engine_accepted_commands() {
+    let mut session = Session::new();
+    session.keyword_sets = vec![
+        KeywordSet { name: "Travel".into(), keywords: vec!["beach".into()] },
+        KeywordSet { name: "Weddings".into(), keywords: vec!["ceremony".into()] },
+    ];
+    assert_eq!(keyword_runtime::existing_names(&session), ["Travel", "Weddings"]);
+
+    let draft = keyword_api::Draft { name: "  Summer  ".into(), slots: vec!["sun".into()], as_new: false };
+    let (command, params) = keyword_runtime::save_command(&session, &draft, None).unwrap();
+    assert_eq!(command, "keyword.saveSet");
+    assert_eq!(params["name"], "Summer");
+    assert_eq!(params["keywords"].as_array().unwrap().len(), keyword_api::SLOT_COUNT);
+    assert_eq!(params["new"], true);
+    assert!(params.get("replace").is_none());
+    session.execute(command, &params).unwrap();
+    let saved = session.keyword_sets.iter().find(|set| set.name == "Summer").unwrap();
+    assert_eq!(saved.keywords, ["sun"], "the engine keeps the typed slot and trims trailing empty slots");
+
+    let rename = keyword_api::Draft::new("Ceremonies", &["vows".into()], false);
+    let (_, params) = keyword_runtime::save_command(&session, &rename, Some("Weddings")).unwrap();
+    assert_eq!(params["replace"], "Weddings");
+    assert!(params.get("new").is_none());
+    session.execute("keyword.saveSet", &params).unwrap();
+    assert_eq!(session.keyword_sets.iter().find(|set| set.name == "Ceremonies").unwrap().keywords[0], "vows");
+    assert!(session.keyword_sets.iter().all(|set| set.name != "Weddings"));
+
+    let copy = keyword_api::Draft::new("Travel Copy", &["sea".into()], true);
+    let (_, params) = keyword_runtime::save_command(&session, &copy, Some("Travel")).unwrap();
+    assert_eq!(params["new"], true);
+    assert!(params.get("replace").is_none());
+    session.execute("keyword.saveSet", &params).unwrap();
+    assert!(session.keyword_sets.iter().any(|set| set.name == "Travel"));
+    assert!(session.keyword_sets.iter().any(|set| set.name == "Travel Copy"));
+
+    let vanished = keyword_api::Draft::new("Deleted", &[], false);
+    let (_, params) = keyword_runtime::save_command(&session, &vanished, Some("Deleted")).unwrap();
+    assert_eq!(params["new"], true);
+    assert!(params.get("replace").is_none());
+
+    assert_eq!(keyword_runtime::save_command(&session, &keyword_api::Draft::new("  ", &[], false), None).unwrap_err(), keyword_api::NameError::Empty);
+    assert_eq!(
+        keyword_runtime::save_command(&session, &keyword_api::Draft::new("recent keywords", &[], false), None).unwrap_err(),
+        keyword_api::NameError::BuiltIn
+    );
+    assert_eq!(
+        keyword_runtime::save_command(&session, &keyword_api::Draft::new("travel", &[], false), None).unwrap_err(),
+        keyword_api::NameError::Duplicate("travel".into())
+    );
+}
+
+#[test]
+fn lightroom_destination_runtime_uses_session_context() {
+    let temp = TempDir::new("lightroom");
+    let library = temp.0.join("Library");
+    let mut session = Session::new().with_fs();
+    session.open_library(&library, false).unwrap();
+    assert!(lightroom_runtime::on_disk(&session));
+    assert_eq!(lightroom_runtime::library_photos(&session), 0);
+    assert_eq!(lightroom_runtime::library_dir(&session), Some(library.clone()));
+    assert_eq!(lightroom_runtime::default_location(&session), Some(temp.0.clone()));
+    assert_eq!(lightroom_runtime::decide(lightroom_api::ImportSetting::Ask, &session, None), lightroom_api::Plan::Ask { new_library: false });
+    assert_eq!(
+        lightroom_runtime::decide(lightroom_api::ImportSetting::Ask, &session, Some(lightroom_api::Destination::Open)),
+        lightroom_api::Plan::Merge
+    );
+    assert_eq!(
+        lightroom_runtime::decide(lightroom_api::ImportSetting::Ask, &session, Some(lightroom_api::Destination::New)),
+        lightroom_api::Plan::NewLibrary
+    );
+    assert_eq!(lightroom_runtime::decide(lightroom_api::ImportSetting::AlwaysMerge, &session, None), lightroom_api::Plan::Merge);
+
+    let full = temp.0.join("Full");
+    session.open_library(&full, true).unwrap();
+    assert!(lightroom_runtime::library_photos(&session) > 0);
+    assert_eq!(lightroom_runtime::library_dir(&session), Some(full));
+    assert_eq!(lightroom_runtime::decide(lightroom_api::ImportSetting::Ask, &session, None), lightroom_api::Plan::Ask { new_library: true });
+    let generation = session.library_generation();
+    assert_eq!(lightroom_runtime::check_generation(generation, generation), Ok(()));
+    assert_eq!(lightroom_runtime::check_generation(generation, generation.wrapping_add(1)), Err(lightroom_api::STALE_ERROR));
+    let _ = session.close_library();
+
+    let memory = Session::new();
+    assert!(!lightroom_runtime::on_disk(&memory));
+    assert_eq!(lightroom_runtime::decide(lightroom_api::ImportSetting::Ask, &memory, None), lightroom_api::Plan::Merge);
+}
+
+#[test]
+fn lightroom_destination_runtime_parses_requests_and_resolves_locations_and_names() {
+    let temp = TempDir::new("lightroom-paths");
+    assert_eq!(lightroom_runtime::parse_request(&json!({})).unwrap(), lightroom_api::Request::default());
+    assert_eq!(
+        lightroom_runtime::parse_request(&json!({"into": null, "name": "Trips", "location": "/abs"})).unwrap(),
+        lightroom_api::Request { into: None, name: Some("Trips".into()), location: Some("/abs".into()) }
+    );
+    assert_eq!(
+        lightroom_runtime::parse_request(&json!({"into": "new", "name": "Trips", "location": "/abs"})).unwrap(),
+        lightroom_api::Request { into: Some(lightroom_api::Destination::New), name: Some("Trips".into()), location: Some("/abs".into()) }
+    );
+    assert_eq!(lightroom_runtime::parse_request(&json!({"into": "open"})).unwrap().into, Some(lightroom_api::Destination::Open));
+    for bad in [json!({"into": "elsewhere"}), json!({"into": 1}), json!({"name": 3}), json!({"location": ["a"]})] {
+        let error = lightroom_runtime::parse_request(&bad).unwrap_err();
+        assert!(error.starts_with("file.importLightroom:"), "{bad}: {error}");
+    }
+
+    let abs = temp.0.to_str().unwrap();
+    assert_eq!(lightroom_runtime::resolve_location(Some(&format!("  {abs}  ")), None).unwrap(), temp.0);
+    assert_eq!(lightroom_runtime::resolve_location(None, Some(temp.0.clone())).unwrap(), temp.0);
+    assert!(lightroom_runtime::resolve_location(Some("relative/dir"), None).unwrap_err().contains("full folder path"));
+    assert!(lightroom_runtime::resolve_location(Some("   "), None).unwrap_err().contains("choose where"));
+    assert!(lightroom_runtime::resolve_location(None, None).unwrap_err().contains("no library is open on disk"));
+
+    assert_eq!(lightroom_runtime::default_name("/x/Travel.lrcat", None, |_, _| PathBuf::new()), "Travel");
+    assert_eq!(lightroom_runtime::default_name("/x/Backups/Travel.zip", None, |_, _| PathBuf::new()), "Travel");
+    assert_eq!(lightroom_runtime::default_name("", None, |_, _| PathBuf::new()), "Lightroom Catalog");
+    let probed = std::cell::Cell::new(false);
+    let name = lightroom_runtime::default_name("/x/Travel.lrcat", Some(&temp.0), |location, stem| {
+        probed.set(true);
+        assert_eq!(location, temp.0);
+        assert_eq!(stem, "Travel");
+        location.join("Travel 2")
+    });
+    assert_eq!(name, "Travel 2");
+    assert!(probed.get());
+}
+
+#[test]
+fn lightroom_destination_runtime_builds_import_params() {
+    let temp = TempDir::new("lightroom-params");
+    let catalog = "/x/Travel.lrcat";
+    let then = ["/x/Second.lrcat".to_string()];
+    assert_eq!(
+        lightroom_runtime::confirm_params(catalog, true, "Trips", "/dest", &then),
+        json!({
+            "path": catalog,
+            "into": "new",
+            "name": "Trips",
+            "location": "/dest",
+            "paths": [catalog, "/x/Second.lrcat"]
+        })
+    );
+    assert_eq!(lightroom_runtime::confirm_params(catalog, false, "ignored", "/ignored", &[]), json!({"path": catalog, "into": "open"}));
+    assert_eq!(lightroom_runtime::merge_params(catalog), json!({"path": catalog}));
+    assert_eq!(lightroom_runtime::new_library_params(Path::new(&temp.0), "Trips"), json!({"path": temp.0.to_string_lossy(), "name": "Trips"}));
+    assert_eq!(lightroom_api::ok_label_key(true), "Create Library and Import");
+    assert_eq!(lightroom_api::ok_label_key(false), "Import");
 }

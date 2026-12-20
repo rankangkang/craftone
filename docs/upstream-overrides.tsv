@@ -253,6 +253,7 @@ M	bridge	crates/ui-egui/src/channel.rs
 M	bridge	crates/ui-egui/src/control.rs
 M	panel	crates/ui-egui/src/dialogs.rs
 M	panel	crates/ui-egui/src/dialogs/confirm.rs
+M	panel	crates/ui-egui/src/dialogs/credits.rs
 M	panel	crates/ui-egui/src/dialogs/cull.rs
 M	panel	crates/ui-egui/src/dialogs/export.rs
 M	panel	crates/ui-egui/src/dialogs/export/core.rs
@@ -264,7 +265,9 @@ M	panel	crates/ui-egui/src/dialogs/import/controls.rs
 M	panel	crates/ui-egui/src/dialogs/import/scan.rs
 M	panel	crates/ui-egui/src/dialogs/import/tags.rs
 M	panel	crates/ui-egui/src/dialogs/import/task.rs
-M	product	crates/ui-egui/src/dialogs/lightroom_destination.rs
+M	panel	crates/ui-egui/src/dialogs/keymap.rs
+M	panel	crates/ui-egui/src/dialogs/keyword_set.rs
+M	panel	crates/ui-egui/src/dialogs/lightroom_destination.rs
 M	panel	crates/ui-egui/src/dialogs/merge.rs
 M	panel	crates/ui-egui/src/dialogs/print_view.rs
 M	test	crates/ui-egui/src/dialogs/print_view_wave110_tests.rs

@@ -52,7 +52,6 @@ use performance::performance_tab;
 use slideshow::slideshow_tab;
 #[cfg(test)]
 pub(crate) use widgets::choices;
-pub(crate) use widgets::{check, heading, hint};
 
 pub mod slide_layout;
 pub mod slide_overlays;

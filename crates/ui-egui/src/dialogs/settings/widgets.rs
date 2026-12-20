@@ -1,6 +1,5 @@
+#[cfg(test)]
 use lightcraft_workspace_ui::settings::controls;
-
-use super::Tokens;
 
 /// `path` shortened to fit `max` (as `width` measures it) by dropping leading folders, after
 /// either kind of separator, so that its end stays (`…/Pictures/Library`,
@@ -9,19 +8,6 @@ use super::Tokens;
 #[cfg(test)]
 pub(super) fn elide_path(path: &str, max: f32, width: impl Fn(&str) -> f32) -> String {
     controls::elide_path(path, max, width)
-}
-
-pub(crate) fn heading(ui: &mut egui::Ui, t: &Tokens, text: &str) {
-    controls::heading(ui, t, text, crate::i18n::tr(text));
-}
-
-pub(crate) fn hint(ui: &mut egui::Ui, t: &Tokens, text: &str) {
-    controls::hint(ui, t, crate::i18n::tr(text));
-}
-
-/// A checkbox addressable as `check:{id}`; true when toggled.
-pub(crate) fn check(ui: &mut egui::Ui, id: &str, value: &mut bool, label: &str) -> bool {
-    controls::check(ui, id, value, crate::i18n::tr(label))
 }
 
 /// Mutually exclusive buttons (`button:{id}-{index}`).

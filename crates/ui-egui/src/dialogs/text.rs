@@ -12,6 +12,49 @@ impl Text for HostText {
 
     fn format(&self, key: &str, args: &[(&str, FormatArg<'_>)]) -> String {
         match key {
+            "Faces are found by {detector} ({size}, included)." => {
+                let detector = named(args, "detector").and_then(text).unwrap_or("");
+                let size = named(args, "size").and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("Faces are found by {detector} ({size}, included).", detector = detector, size = size)
+            }
+            "{faces} faces learned." => {
+                let faces = named(args, "faces").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("{faces} faces learned.", faces = faces)
+            }
+            "Scanning photos for faces: {left} left · {faces} faces so far" => {
+                let left = named(args, "left").and_then(count).unwrap_or(0);
+                let faces = named(args, "faces").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("Scanning photos for faces: {left} left · {faces} faces so far", left = left, faces = faces)
+            }
+            "{got} of {total} from {host}" => {
+                let got = named(args, "got").and_then(text).unwrap_or("");
+                let total = named(args, "total").and_then(text).unwrap_or("");
+                let host = named(args, "host").and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("{got} of {total} from {host}", got = got, total = total, host = host)
+            }
+            "Trained on: {provenance}" => {
+                let provenance = named(args, "provenance").and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("Trained on: {provenance}", provenance = provenance)
+            }
+            "Restore {}" => {
+                let chord = positional(args, 0).and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("Restore {}", chord)
+            }
+            "Keywords ({first}–{last})" => {
+                let first = named(args, "first").and_then(text).unwrap_or("");
+                let last = named(args, "last").and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("Keywords ({first}–{last})", first = first, last = last)
+            }
+            "Where should the Lightroom catalog “{catalog}” go?" => {
+                let catalog = named(args, "catalog").and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("Where should the Lightroom catalog “{catalog}” go?", catalog = catalog)
+            }
+            "Merge into the open library “{library}” ({count} photo{})" => {
+                let plural = positional(args, 0).and_then(text).unwrap_or("");
+                let library = named(args, "library").and_then(text).unwrap_or("");
+                let count = named(args, "count").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("Merge into the open library “{library}” ({count} photo{})", plural, library = library, count = count)
+            }
             "{stage}… {:.0}%" => {
                 let percent = positional(args, 0).and_then(number).unwrap_or(0.0);
                 let stage = named(args, "stage").and_then(text).unwrap_or("");

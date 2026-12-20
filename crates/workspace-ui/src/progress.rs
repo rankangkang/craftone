@@ -130,7 +130,7 @@ impl Progress {
                 // motion is reduced)
                 let reduced = crate::motion::reduced(ui.ctx());
                 let (x, len) = sweep_span(inner.width(), ui.input(|i| i.time), reduced);
-                if !reduced {
+                if !reduced && !crate::form::measuring(ui) {
                     ui.ctx().request_repaint_after(FRAME);
                 }
                 Rect::from_min_size(pos2(inner.left() + x, inner.top()), vec2(len, inner.height()))
@@ -200,7 +200,7 @@ pub fn spinner(ui: &mut Ui, size: f32) -> Response {
     if ui.is_rect_visible(rect) {
         let reduced = crate::motion::reduced(ui.ctx());
         paint_spinner(ui.painter(), rect, t.text_dim, ui.input(|i| i.time), reduced);
-        if !reduced {
+        if !reduced && !crate::form::measuring(ui) {
             ui.ctx().request_repaint_after(FRAME);
         }
     }

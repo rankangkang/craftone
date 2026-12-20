@@ -166,27 +166,13 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
         }
         Dialog::DeleteKeyword { keyword, .. } => app.run("keyword.delete", json!({"keyword": keyword})),
         Dialog::KeywordSet { replaces, name, slots, as_new } => {
-            use lightcraft_catalog::keywords::same;
-            let name = name.trim();
-            if name.is_empty() {
-                return Err(crate::i18n::tr("A keyword set needs a name").to_string());
+            use lightcraft_workspace_api::dialogs::keyword_set::{Draft, NameError};
+            let draft = Draft::new(name, slots, *as_new);
+            match lightcraft_workspace_runtime::dialogs::keyword_set::save_command(&app.session, &draft, replaces.as_deref()) {
+                Ok((command, params)) => app.run(command, params),
+                Err(NameError::Duplicate(name)) => Err(crate::i18n::tr_format!("There is a keyword set “{name}” already", name = name)),
+                Err(error) => Err(crate::i18n::tr(error.key()).to_string()),
             }
-            if same(name, lightcraft_engine::cmd::keywords::RECENT) {
-                return Err(crate::i18n::tr("Recent Keywords is built in: choose another name").to_string());
-            }
-            // the set it renames: none when saving as new, or when it was deleted meanwhile (then it is
-            // saved anew rather than refused)
-            let sets = &app.session.keyword_sets;
-            let renames = replaces.as_deref().filter(|_| !as_new).filter(|old| sets.iter().any(|x| same(&x.name, old)));
-            if sets.iter().any(|x| same(&x.name, name) && !renames.is_some_and(|old| same(&x.name, old))) {
-                return Err(crate::i18n::tr_format!("There is a keyword set “{name}” already", name = name));
-            }
-            let mut params = json!({"name": name, "keywords": slots});
-            match renames {
-                Some(old) => params["replace"] = json!(old),
-                None => params["new"] = json!(true),
-            }
-            app.run("keyword.saveSet", params)
         }
         Dialog::MoveKeyword { keyword, parent } => {
             let r = app.run("keyword.move", json!({"keyword": keyword, "parent": parent, "merge": true}));

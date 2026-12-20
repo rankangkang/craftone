@@ -1,37 +1,20 @@
 //! File ▸ Import Lightroom Catalog…: where the catalog goes (issue #2672).
 //!
-//! Before the import starts, a window asks whether the catalog's photos, collections and edits
-//! merge into the library open now or go into a new library, named after the catalog and put next
-//! to the open one. The new library is made and opened as File ▸ New Library… does
-//! (`app.newLibrary`: refused in a folder that isn't empty, or while another import runs), then the
-//! catalog is imported into it. Settings ▸ General ▸ Library (or the window's "Don't ask again")
-//! turns the question off: the catalog then merges into the open library, as it always did.
-//!
-//! Only the app command `file.importLightroom` changes: it takes `{into?: "open" | "new", name?,
-//! location?}` so the control channel can make the choice without the window. The import itself
-//! (`library.importLightroom`, [`crate::lightroom_import`]) is unchanged. A session with no
-//! library on disk (in memory) has nothing to put a new library next to: it merges without asking.
+//! The destination decision, request parsing, default-name policy and command payloads live in
+//! the workspace runtime; the engine-free dialog body lives in the workspace UI. This host file
+//! keeps the session command boundary, the native folder picker and the existing public API.
 
 use std::path::{Path, PathBuf};
 
-use craft::behavior::Proposal;
-use craft::ui::buttons::Button;
-use craft::ui::choice::{Checkbox, Radio, RadioGroup};
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft::ui::text::TextField;
+use lightcraft_workspace_api::dialogs::lightroom_destination as api;
+use lightcraft_workspace_runtime::dialogs::lightroom_destination as runtime;
 use serde_json::{Value, json};
 
+use super::text::HostText;
 use crate::LightcraftApp;
 use crate::state::{Dialog, LightroomImport};
 
-/// Where `file.importLightroom {into}` puts the catalog.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Destination {
-    /// `"open"`: merge into the library open now.
-    Open,
-    /// `"new"`: a new library, opened before the import.
-    New,
-}
+pub use lightcraft_workspace_api::dialogs::lightroom_destination::{Destination, Plan};
 
 /// The destination params of `file.importLightroom`, checked.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,74 +31,40 @@ impl Request {
     /// Read `{into?, name?, location?}` from `file.importLightroom`'s params. A wrong type or an
     /// unknown `into` is an error, before any file dialog opens.
     pub fn parse(p: &Value) -> Result<Request, String> {
-        let into = match p.get("into") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if s == "open" => Some(Destination::Open),
-            Some(Value::String(s)) if s == "new" => Some(Destination::New),
-            Some(v) => return Err(format!("file.importLightroom: `into` must be \"open\" or \"new\", not {v}")),
-        };
-        let text = |key: &str| match p.get(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) => Ok(Some(s.clone())),
-            Some(v) => Err(format!("file.importLightroom: `{key}` must be a string, not {v}")),
-        };
-        Ok(Request { into, name: text("name")?, location: text("location")? })
+        let parsed = runtime::parse_request(p)?;
+        Ok(Request { into: parsed.into, name: parsed.name, location: parsed.location })
     }
 }
 
-/// What `file.importLightroom` does with a catalog.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Plan {
-    /// Import into the library open now.
-    Merge,
-    /// Make a new library, open it, import into it.
-    NewLibrary,
-    /// Show the window; `new_library`: "Create a new library" is the choice it opens with.
-    Ask { new_library: bool },
+fn import_setting(setting: LightroomImport) -> api::ImportSetting {
+    match setting {
+        LightroomImport::Ask => api::ImportSetting::Ask,
+        LightroomImport::AlwaysMerge => api::ImportSetting::AlwaysMerge,
+    }
 }
 
-/// The decision, from the setting, the open library (`on_disk`: saved in a folder, not in memory;
-/// `photos`: how many it holds) and the command's `into`. `into` always wins; without it a library
-/// in memory, or the setting "Always merge", merges; otherwise the window asks, opening on "Merge"
-/// when the library is empty (there is nothing to merge with) and on "Create a new library" when
-/// it holds photos.
+/// The decision, from the setting, the open library and the command's `into`.
 pub fn decide(setting: LightroomImport, on_disk: bool, photos: usize, into: Option<Destination>) -> Plan {
-    match into {
-        Some(Destination::Open) => Plan::Merge,
-        Some(Destination::New) => Plan::NewLibrary,
-        None if !on_disk || setting == LightroomImport::AlwaysMerge => Plan::Merge,
-        None => Plan::Ask { new_library: photos > 0 },
-    }
-}
-
-/// The photos in the open library (not those in Recently Deleted or browsed under Local).
-fn library_photos(app: &LightcraftApp) -> usize {
-    app.session.catalog.photos().filter(|p| p.in_library()).count()
-}
-
-/// The open library's folder, when it is saved on disk.
-fn library_dir(app: &LightcraftApp) -> Option<PathBuf> {
-    app.session.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.clone())
+    api::decide(import_setting(setting), on_disk, photos, into)
 }
 
 /// Where a new library goes by default: next to the open one (its parent folder).
 pub fn default_location(app: &LightcraftApp) -> Option<PathBuf> {
-    library_dir(app).and_then(|d| d.parent().map(Path::to_path_buf))
+    runtime::default_location(&app.session)
 }
 
-/// The new library's default name: the catalog's file name without `.lrcat` (`Travel.lrcat` →
-/// `Travel`; a backup's `Travel.zip` gives `Travel` too), or `Travel 2`, `Travel 3`… when `location` has something by that name already.
+fn free_name(location: &Path, stem: &str) -> PathBuf {
+    crate::panels::settings::free_name(location, stem)
+}
+
+/// The new library's default name: the catalog's file name without `.lrcat` (or the backup's
+/// `.zip`), or the next free name when `location` already has something by that name.
 pub fn default_name(catalog: &Path, location: Option<&Path>) -> String {
-    let stem = catalog.file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty());
-    let stem = stem.unwrap_or_else(|| "Lightroom Catalog".to_string());
-    match location {
-        Some(loc) => crate::panels::settings::free_name(loc, &stem).file_name().map_or(stem.clone(), |n| n.to_string_lossy().into_owned()),
-        None => stem,
-    }
+    runtime::default_name(&catalog.to_string_lossy(), location, free_name)
 }
 
-/// Refuse while a Lightroom catalog task or another import runs (as the import itself would),
-/// before a window asks a question whose answer couldn't be carried out.
+/// Refuse while a Lightroom catalog task or another import runs, before a window asks a question
+/// whose answer couldn't be carried out.
 fn busy(app: &LightcraftApp) -> Result<(), String> {
     if crate::lightroom_import::is_running(app) {
         return Err("a Lightroom catalog task is already running; wait for it to finish".into());
@@ -127,29 +76,28 @@ fn busy(app: &LightcraftApp) -> Result<(), String> {
 }
 
 /// `file.importLightroom` once the catalog `path` is known: merge, make a new library first, or
-/// ask, as [`decide`] says. Returns the import's start (`{running, kind, path}`), with
-/// `library: {path, name, photos}` when a new library was made, or `{asking: true, path, into}`
-/// while the window asks (`into`: the choice it opens with).
+/// ask, as the shared decision says.
 pub fn import(app: &mut LightcraftApp, path: &str, req: &Request) -> Result<Value, String> {
     // the browser build can't import a catalog at all: the import says so (and no library is made)
     if cfg!(target_arch = "wasm32") {
-        return app.run("library.importLightroom", json!({"path": path}));
+        return app.run("library.importLightroom", runtime::merge_params(path));
     }
-    let on_disk = library_dir(app).is_some();
-    match decide(app.ui.settings.lightroom_import, on_disk, library_photos(app), req.into) {
-        Plan::Merge => app.run("library.importLightroom", json!({"path": path})),
+    let setting = import_setting(app.ui.settings.lightroom_import);
+    match runtime::decide(setting, &app.session, req.into) {
+        Plan::Merge => app.run("library.importLightroom", runtime::merge_params(path)),
         Plan::NewLibrary => into_new_library(app, path, req),
         Plan::Ask { new_library } => {
             busy(app)?;
             if !Path::new(path).is_file() {
                 return Err(format!("{path}: there is no Lightroom catalog file here"));
             }
-            let location = req.location.clone().or_else(|| default_location(app).map(|d| d.to_string_lossy().into_owned())).unwrap_or_default();
-            let name = req.name.clone().unwrap_or_else(|| default_name(Path::new(path), (!location.is_empty()).then_some(Path::new(&location))));
+            let location = req.location.clone().or_else(|| default_location(app).map(|dir| dir.to_string_lossy().into_owned())).unwrap_or_default();
+            let name =
+                req.name.clone().unwrap_or_else(|| runtime::default_name(path, (!location.is_empty()).then_some(Path::new(&location)), free_name));
             app.ui.dialog = Some(Dialog::LightroomDestination {
                 catalog: path.to_string(),
                 library: crate::panels::settings::open_library_name(app).unwrap_or_default(),
-                photos: library_photos(app),
+                photos: runtime::library_photos(&app.session),
                 new_library,
                 name,
                 location,
@@ -162,195 +110,77 @@ pub fn import(app: &mut LightcraftApp, path: &str, req: &Request) -> Result<Valu
     }
 }
 
-/// Make the new library (`app.newLibrary {path: location, name}`: its rules, its errors), open it
-/// and import the catalog there. The catalog is checked first, so a mistyped path doesn't leave an
-/// empty library behind.
+/// Make the new library, open it and import the catalog there. The catalog is checked first, so
+/// a mistyped path doesn't leave an empty library behind.
 fn into_new_library(app: &mut LightcraftApp, path: &str, req: &Request) -> Result<Value, String> {
     busy(app)?;
     if !Path::new(path).is_file() {
         return Err(format!("{path}: there is no Lightroom catalog file here"));
     }
-    let location = match req.location.as_deref().map(str::trim) {
-        Some("") => return Err("file.importLightroom: choose where to put the new library (`location`)".into()),
-        Some(l) => PathBuf::from(l),
-        None => default_location(app).ok_or("file.importLightroom: no library is open on disk to put the new one next to; give `location`")?,
-    };
-    if !location.is_absolute() {
-        return Err(format!("file.importLightroom: {}: the location must be a full folder path", location.display()));
-    }
-    let name = req.name.clone().unwrap_or_else(|| default_name(Path::new(path), Some(&location)));
-    let library = app.run("app.newLibrary", json!({"path": location.to_string_lossy(), "name": name}))?;
-    let mut started = app.run("library.importLightroom", json!({"path": path}))?;
-    if let Some(o) = started.as_object_mut() {
-        o.insert("library".into(), library);
+    let location = runtime::resolve_location(req.location.as_deref(), default_location(app))?;
+    let name = req.name.clone().unwrap_or_else(|| runtime::default_name(path, Some(&location), free_name));
+    let library = app.run("app.newLibrary", runtime::new_library_params(&location, &name))?;
+    let mut started = app.run("library.importLightroom", runtime::merge_params(path))?;
+    if let Some(object) = started.as_object_mut() {
+        object.insert("library".into(), library);
     }
     Ok(started)
 }
 
-/// The window's choice as `file.importLightroom` params.
-fn params(catalog: &str, new_library: bool, name: &str, location: &str) -> Value {
-    if new_library { json!({"path": catalog, "into": "new", "name": name, "location": location}) } else { json!({"path": catalog, "into": "open"}) }
-}
-
 /// The window's confirm button: import as chosen. "Don't ask again" is kept once a merge has
-/// started (it only applies to merging). Another library opened while the window was up (by an
-/// agent, the control channel) makes the window stale for both choices: nothing is merged into
-/// it, and no new library is made from defaults that described the library it replaced.
+/// started (it only applies to merging). Another library opened while the window was up makes
+/// the window stale for both choices.
 pub fn confirm(app: &mut LightcraftApp, dialog: &Dialog) -> Result<Value, String> {
     let Dialog::LightroomDestination { catalog, new_library, name, location, dont_ask, generation, then, .. } = dialog else {
         return Err("not the Lightroom catalog destination window".into());
     };
-    if *generation != app.session.library_generation() {
-        return Err(crate::i18n::tr("Another library was opened since this window appeared: nothing was imported").to_string());
-    }
-    let mut p = params(catalog, *new_library, name, location);
-    // several catalogs chosen: the others follow this one
-    if !then.is_empty() {
-        p["paths"] = json!(std::iter::once(catalog.clone()).chain(then.iter().cloned()).collect::<Vec<_>>());
-    }
-    let r = app.run("file.importLightroom", p)?;
+    runtime::check_generation(app.session.library_generation(), *generation).map_err(|error| crate::i18n::tr(error).to_owned())?;
+    let params = runtime::confirm_params(catalog, *new_library, name, location, then);
+    let result = app.run("file.importLightroom", params)?;
     if !*new_library && *dont_ask {
         app.ui.settings.lightroom_import = LightroomImport::AlwaysMerge;
     }
-    Ok(r)
+    Ok(result)
 }
 
-/// After a failed confirm the window stays open to be corrected (a folder that isn't empty, a
-/// name a folder can't have), unless the library it named has gone.
+/// After a failed confirm the window stays open to be corrected, unless the library it named has
+/// gone.
 pub fn keeps_open_on_error(app: &LightcraftApp, dialog: &Dialog) -> bool {
-    matches!(dialog, Dialog::LightroomDestination { generation, .. } if *generation == app.session.library_generation())
+    matches!(dialog, Dialog::LightroomDestination { generation, .. } if runtime::check_generation(app.session.library_generation(), *generation).is_ok())
 }
 
 /// The confirm button's label.
 pub fn ok_label(dialog: &Dialog) -> &'static str {
     match dialog {
-        Dialog::LightroomDestination { new_library: true, .. } => "Create Library and Import",
-        _ => "Import",
+        Dialog::LightroomDestination { new_library, .. } => api::ok_label_key(*new_library),
+        _ => api::ok_label_key(false),
     }
-}
-
-fn measuring(ui: &egui::Ui) -> bool {
-    ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
-}
-
-/// Register only actual mounted SDK controls, never speculative measurement hits.
-fn register(ui: &egui::Ui, id: &str, response: &egui::Response) {
-    if !measuring(ui) {
-        crate::widgets::register_response(id, response.rect, response);
-    }
-}
-
-/// Native caption rows have already spent their width; mount fields in their real remainder.
-fn text(ui: &mut egui::Ui, id: &str, label: &str, value: &mut String, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width.max(1.0), 24.0), egui::Sense::hover());
-    let shown = TextField::new(label.to_owned(), Bind::bound(value)).id_salt(id).limit(None).submits().show_at(ui, rect);
-    register(ui, id, &shown.response);
 }
 
 /// The window's body: the two choices, the new library's name and location, and "Don't ask again".
 pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dialog: &mut Dialog) {
     let Dialog::LightroomDestination { catalog, library, photos, new_library, name, location, dont_ask, .. } = dialog else { return };
-    let t = crate::theme::Tokens::get(ui.ctx());
-    let tr = crate::i18n::tr;
-    let file = Path::new(catalog.as_str()).file_name().map_or_else(|| catalog.clone(), |n| n.to_string_lossy().into_owned());
-    let question = crate::i18n::tr_format!("Where should the Lightroom catalog “{catalog}” go?", catalog = file);
-    ui.label(&question);
-    ui.label(egui::RichText::new(catalog.as_str()).color(t.text_dim));
-    ui.add_space(4.0);
-    let n = *photos;
-    let merge = crate::i18n::tr_format!(
-        "Merge into the open library “{library}” ({count} photo{})",
-        if n == 1 { "" } else { "s" },
-        library = library,
-        count = n
-    );
-    let indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
-    let note = |ui: &mut egui::Ui, text: &str| {
-        ui.horizontal(|ui| {
-            ui.add_space(indent);
-            ui.add(egui::Label::new(egui::RichText::new(text).color(t.text_dim)).wrap());
-        });
+    let mut draft = api::Draft { new_library: *new_library, name: name.clone(), location: location.clone(), dont_ask: *dont_ask };
+    let view = lightcraft_workspace_ui::dialogs::lightroom_destination::View {
+        catalog,
+        library,
+        photos: *photos,
+        can_pick_folder: app.services.pick_folder.is_some(),
     };
-    let choices = |ui: &mut egui::Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
-        let open = Radio::new(false).id_salt("lightroomDestination-open").label(merge.clone()).show(ui);
-        register(ui, "radio:lightroomDestination-open", &open);
-        note(
-            ui,
-            if n == 0 {
-                tr("The library is empty: the catalog's photos, collections and edits become its first.")
-            } else {
-                tr("The catalog's photos, collections and edits join the ones already in this library.")
-            },
-        );
-        let new = Radio::new(true).id_salt("lightroomDestination-new").label(tr("Create a new library").to_owned()).show(ui);
-        register(ui, "radio:lightroomDestination-new", &new);
-    };
-    // The legacy dialog owns the outer row. Measure in its actual width, not the enclosing SDK column.
-    let width = ui.available_width().max(1.0);
-    let mut measuring_value = *new_library;
-    let child = ui.new_child(
-        egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, f32::INFINITY))).sizing_pass().invisible(),
-    );
-    let size = RadioGroup::new(question.clone(), Bind::bound(&mut measuring_value)).id_salt("lightroomDestination").measure_in(
-        &child,
-        Proposal::Width(width),
-        choices,
-    );
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, size.y.max(24.0)), egui::Sense::hover());
-    RadioGroup::new(question.clone(), Bind::bound(new_library)).id_salt("lightroomDestination").show_at(ui, rect, choices);
-    ui.add_enabled_ui(*new_library, |ui| {
-        // a field's caption, left-aligned in a column as wide as the longer one (in any language)
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let caption_w = [tr("Library name"), tr("Location")]
-            .iter()
-            .map(|c| ui.painter().layout_no_wrap(c.to_string(), font.clone(), t.text_label).size().x)
-            .fold(60.0_f32, f32::max)
-            + 8.0;
-        let caption = |ui: &mut egui::Ui, text: &str| {
-            ui.allocate_ui_with_layout(egui::vec2(caption_w, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_min_width(caption_w);
-                ui.label(egui::RichText::new(text).color(t.text_label));
-            });
-        };
-        ui.horizontal(|ui| {
-            ui.add_space(indent);
-            caption(ui, tr("Library name"));
-            text(ui, "field:lightroomLibraryName", tr("Library name"), name, ui.available_width().max(120.0));
-        });
-        ui.horizontal(|ui| {
-            ui.add_space(indent);
-            caption(ui, tr("Location"));
-            let choose = app.services.pick_folder.is_some();
-            let mut button = Button::new(tr("Choose…").to_owned()).id_salt("lightroomLibraryChoose");
-            let button_w = if choose { button.measure_in(ui, Proposal::Ideal).x.max(80.0) + ui.spacing().item_spacing.x } else { 0.0 };
-            text(ui, "field:lightroomLibraryLocation", tr("Location"), location, (ui.available_width() - button_w).max(120.0));
-            if choose {
-                let shown = button.show(ui);
-                register(ui, "button:lightroomLibraryChoose", &shown.response);
-                if !measuring(ui)
-                    && shown.clicked()
-                    && let Some(pick) = app.services.pick_folder.as_mut()
-                    && let Some(d) = pick()
-                {
-                    *location = d;
-                }
-            }
-        });
-        note(ui, tr("Craftone opens the new library, then imports the catalog into it. Its folder must be new or empty."));
-    });
-    ui.add_space(4.0);
-    // (it only speaks of merging: unticked and greyed out while a new library is chosen)
-    let mut ticked = *dont_ask && !*new_library;
-    let c = Checkbox::new(Bind::bound(&mut ticked))
-        .id_salt("lightroomDontAsk")
-        .label(tr("Don't ask again (always merge into the open library)").to_owned())
-        .enabled(!*new_library)
-        .show(ui);
-    register(ui, "check:lightroomDontAsk", &c.response);
-    if !*new_library {
-        *dont_ask = ticked;
+    let intent = lightcraft_workspace_ui::dialogs::lightroom_destination::body(ui, &mut draft, view, &HostText);
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
+        return;
     }
-    ui.label(egui::RichText::new(tr("To be asked again: Settings → General → When importing a Lightroom catalog.")).size(11.0).color(t.text_dim));
+    *new_library = draft.new_library;
+    *name = draft.name;
+    *location = draft.location;
+    *dont_ask = draft.dont_ask;
+    if intent == Some(api::Intent::ChooseFolder)
+        && let Some(pick) = app.services.pick_folder.as_mut()
+        && let Some(picked) = pick()
+    {
+        *location = picked;
+    }
 }
 
 #[cfg(test)]

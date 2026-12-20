@@ -470,10 +470,12 @@ fn photos_queue_actions(ui: &mut egui::Ui, running: Option<(u64, u64)>, queued: 
 }
 
 /// Why a model download failed, as a sentence: the engine's reason, or a message in the UI language.
+#[cfg(test)]
 pub(crate) fn download_failure(d: &Value) -> String {
     sentence(d["error"].as_str().unwrap_or_else(|| tr("The download failed")))
 }
 
+#[cfg(test)]
 pub(super) fn sentence(s: &str) -> String {
     view::sentence(s)
 }

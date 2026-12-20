@@ -34,6 +34,7 @@ impl<'a> TextField<'a> {
     pub fn select_on_focus(self, on: bool) -> Self {
         Self(self.0.select_on_focus(on))
     }
+    #[cfg(test)]
     pub(crate) fn begin_edit(self, on: bool) -> Self {
         Self(self.0.begin_edit(on))
     }

@@ -3,15 +3,21 @@
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use lightcraft_workspace_api::dialogs::{
+    credits as credits_api,
     cull::CullSettings,
-    export as api, merge as merge_api,
+    export as api, faces as faces_api, keymap as keymap_api, keyword_set as keyword_api, lightroom_destination as lightroom_api, merge as merge_api,
     rename::{BLOCK_EMPTY, PersonRenamePlan, RenamePreviewRow},
-    rules_editor as rules_api,
+    rules_editor as rules_api, sam_model as sam_api,
     slideshow_export::{ExportSettings, Format},
+    updates as updates_api,
 };
 use lightcraft_workspace_api::files::{CheckedFile, NameExample, Placement, TemplateHelp, TemplateToken};
 use lightcraft_workspace_ui::album_picker::AlbumEntry;
-use lightcraft_workspace_ui::dialogs::{cull, export, merge as merge_view, rename, rules_editor as rules_view, slideshow_export};
+use lightcraft_workspace_ui::dialogs::{
+    credits as credits_view, cull, export, faces as faces_view, keymap as keymap_view, keyword_set as keyword_view,
+    lightroom_destination as lightroom_view, merge as merge_view, rename, rules_editor as rules_view, sam_model as sam_view, slideshow_export,
+    updates as updates_view,
+};
 use lightcraft_workspace_ui::labels::Labels;
 use lightcraft_workspace_ui::registry;
 use lightcraft_workspace_ui::text::LabelsText;
@@ -1559,4 +1565,1200 @@ fn rules_editor_keeps_sizing_and_measurement_passes_pure_and_stable() {
     h.state_mut().pass = Pass::Real;
     h.run_steps(2);
     assert!(has_rect(&h.state().rects, "ruleGrip:rules-0"), "live controls return after speculative passes");
+}
+
+// --------------------------------------------------------------------------------- P19c dialogs
+
+fn draw_with_pass<S>(ui: &mut egui::Ui, pass: Pass, state: &mut S, draw: fn(&mut egui::Ui, &mut S)) -> (Rect, Vec<(String, Rect)>) {
+    let _ = registry::take_registries(ui.ctx());
+    let used = match pass {
+        Pass::Real => {
+            draw(ui, state);
+            ui.min_rect()
+        }
+        Pass::Sizing => {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).sizing_pass().invisible());
+            draw(&mut child, state);
+            child.min_rect()
+        }
+        Pass::Measure => {
+            let ctx = ui.ctx().clone();
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+            craft::ui::runtime::measure::run(&ctx, || draw(&mut child, state));
+            child.min_rect()
+        }
+    };
+    (used, registry::take_registries(ui.ctx()).0)
+}
+
+trait P19cState: HasRects {
+    fn pass_mut(&mut self) -> &mut Pass;
+    fn bounds(&self) -> Rect;
+    fn set_bounds(&mut self, bounds: Rect);
+    fn set_rects(&mut self, rects: Vec<(String, Rect)>);
+}
+
+fn p19c_harness<S: P19cState + 'static>(state: S, draw: fn(&mut egui::Ui, &mut S), size: egui::Vec2) -> Harness<'static, S> {
+    Harness::builder().with_context_setup(setup).allow_missing_glyphs().with_size(size).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, state: &mut S| {
+            let pass = *state.pass_mut();
+            let (bounds, rects) = draw_with_pass(ui, pass, state, draw);
+            state.set_bounds(bounds);
+            state.set_rects(rects);
+        },
+        state,
+    )
+}
+
+fn assert_p19c_passes_stable<S: P19cState>(h: &mut Harness<'static, S>, name: &str, live_ids: &[&str], snapshot: fn(&S) -> String) {
+    h.run_steps(3);
+    for id in live_ids {
+        assert!(has_rect(h.state().rects(), id), "{name} is missing live control {id}");
+    }
+    let base = snapshot(h.state());
+    let real_bounds = h.state().bounds();
+    let check_bounds = real_bounds.is_finite() && real_bounds.width() > 0.0 && real_bounds.height() > 0.0;
+    for pass in [Pass::Sizing, Pass::Measure] {
+        *h.state_mut().pass_mut() = pass;
+        h.run_steps(2);
+        if check_bounds {
+            let bounds = h.state().bounds();
+            if bounds.is_finite() && bounds.width() > 0.0 && bounds.height() > 0.0 {
+                h.run_steps(1);
+                assert_eq!(h.state().bounds(), bounds, "{name} {pass:?} geometry moved between frames");
+            }
+        }
+        assert!(h.state().rects().is_empty(), "{name} {pass:?} published controls: {:?}", h.state().rects());
+        assert_eq!(snapshot(h.state()), base, "{name} {pass:?} changed state or emitted an intent");
+        assert_eq!(h.ctx.memory(|memory| memory.focused()), None, "{name} {pass:?} took focus");
+    }
+    *h.state_mut().pass_mut() = Pass::Real;
+    h.run_steps(2);
+    for id in live_ids {
+        assert!(has_rect(h.state().rects(), id), "{name} did not restore live control {id}");
+    }
+}
+
+// --------------------------------------------------------------------------------- Faces
+
+fn face_model(id: &str, name: &str, role: faces_api::Role, installed: bool, selected: bool) -> faces_api::Model {
+    faces_api::Model {
+        id: id.into(),
+        name: name.into(),
+        role,
+        installed,
+        selected,
+        size_bytes: Some(1_500_000),
+        download_host: "example.invalid".into(),
+        source: None,
+        provenance: None,
+        licence: faces_api::Licence { name: "MIT".into(), commercial: faces_api::Commercial::Yes, notice: "Keep the notice".into(), url: None },
+        speed_text: None,
+        self_test: None,
+        known: true,
+    }
+}
+
+fn faces_snapshot() -> faces_api::ModelsSnapshot {
+    let mut detector = face_model("detector-a", "Detector", faces_api::Role::Detector, false, false);
+    detector.source = Some("https://example.invalid/detector".into());
+    detector.provenance = Some("Open detection corpus".into());
+    let mut embedder = face_model("embed-selected", "Embedder", faces_api::Role::Embedder, true, true);
+    embedder.licence.name = "Apache-2.0".into();
+    let other = face_model("embed-other", "Other embedder", faces_api::Role::Embedder, true, false);
+    let mut running = face_model("embed-running", "Running model", faces_api::Role::Embedder, false, false);
+    running.download_host = "mirror.invalid".into();
+    running.licence =
+        faces_api::Licence { name: "Research".into(), commercial: faces_api::Commercial::No, notice: "Non-commercial use".into(), url: None };
+    faces_api::ModelsSnapshot {
+        dir_available: true,
+        enabled: true,
+        embedder: Some("embed-selected".into()),
+        runtime: true,
+        gpu: faces_api::GpuSnapshot {
+            cpu_only: false,
+            detection: faces_api::GpuDevice::Device("Metal".into()),
+            recognition: faces_api::GpuDevice::Cpu(Some("slower than the CPU".into())),
+        },
+        models: vec![detector, embedder, other, running],
+        downloads: vec![faces_api::Download {
+            id: "embed-running".into(),
+            state: faces_api::DownloadState::Running,
+            bytes: 500_000_000,
+            total: 2_000_000_000,
+            error: None,
+        }],
+        catalog_errors: vec!["broken entry".into()],
+    }
+}
+
+struct FacesSettingsUi {
+    snapshot: faces_api::ModelsSnapshot,
+    scan: faces_api::ScanProgress,
+    can_pick_model_file: bool,
+    actions: Vec<faces_api::SettingsAction>,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    bounds: Rect,
+}
+
+impl HasRects for FacesSettingsUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+impl P19cState for FacesSettingsUi {
+    fn pass_mut(&mut self) -> &mut Pass {
+        &mut self.pass
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+        self.rects = rects;
+    }
+}
+
+fn draw_faces_settings(ui: &mut egui::Ui, state: &mut FacesSettingsUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    let tokens = lightcraft_workspace_ui::theme::Tokens::get(ui.ctx());
+    state.actions.extend(faces_view::settings_tab(ui, &tokens, &state.snapshot, state.scan, state.can_pick_model_file, &text));
+}
+
+#[test]
+fn faces_settings_tab_publishes_exact_ids_and_returns_typed_actions() {
+    let state = FacesSettingsUi {
+        snapshot: faces_snapshot(),
+        scan: faces_api::ScanProgress { active: true, pending: 4, peak: 10, indexed: 6 },
+        can_pick_model_file: true,
+        actions: Vec::new(),
+        pass: Pass::Real,
+        rects: Vec::new(),
+        bounds: Rect::NOTHING,
+    };
+    let mut h = p19c_harness(state, draw_faces_settings, vec2(1200.0, 1100.0));
+    assert_p19c_passes_stable(
+        &mut h,
+        "Faces settings",
+        &[
+            "check:settings.facesEnabled",
+            "check:settings.facesCpuOnly",
+            "faces:device:detection",
+            "faces:device:recognition",
+            "faces:scanProgress",
+            "faces:download:detector-a",
+            "faces:get:detector-a",
+            "faces:remove:embed-selected",
+            "faces:use:embed-other",
+            "faces:cancelDownload:embed-running",
+            "faces:addModel",
+        ],
+        |state| format!("{:?}|{:?}", state.snapshot, state.actions),
+    );
+    let take = |h: &mut Harness<'static, FacesSettingsUi>| std::mem::take(&mut h.state_mut().actions);
+    click_id(&mut h, "check:settings.facesEnabled");
+    assert_eq!(take(&mut h), [faces_api::SettingsAction::Enable(false)]);
+    click_id(&mut h, "check:settings.facesCpuOnly");
+    assert_eq!(take(&mut h), [faces_api::SettingsAction::SetCpuOnly(true)]);
+    click_id(&mut h, "faces:download:detector-a");
+    assert_eq!(take(&mut h), [faces_api::SettingsAction::Download("detector-a".into())]);
+    click_id(&mut h, "faces:get:detector-a");
+    assert_eq!(take(&mut h), [faces_api::SettingsAction::OpenPage("https://example.invalid/detector".into())]);
+    click_id(&mut h, "faces:remove:embed-selected");
+    assert_eq!(take(&mut h), [faces_api::SettingsAction::Remove("embed-selected".into())]);
+    click_id(&mut h, "faces:use:embed-other");
+    assert_eq!(take(&mut h), [faces_api::SettingsAction::Use("embed-other".into())]);
+    click_id(&mut h, "faces:cancelDownload:embed-running");
+    assert_eq!(take(&mut h), [faces_api::SettingsAction::CancelDownload("embed-running".into())]);
+    click_id(&mut h, "faces:addModel");
+    assert_eq!(take(&mut h), [faces_api::SettingsAction::AddModel]);
+}
+
+struct FacesTermsUi {
+    terms: faces_api::ModelTerms,
+    accepted: bool,
+    banner: faces_api::Setup,
+    accepted_events: Vec<bool>,
+    open_pages: Vec<String>,
+    banner_clicks: usize,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    bounds: Rect,
+}
+
+impl HasRects for FacesTermsUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+impl P19cState for FacesTermsUi {
+    fn pass_mut(&mut self) -> &mut Pass {
+        &mut self.pass
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+        self.rects = rects;
+    }
+}
+
+fn draw_faces_terms(ui: &mut egui::Ui, state: &mut FacesTermsUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    let tokens = lightcraft_workspace_ui::theme::Tokens::get(ui.ctx());
+    if faces_view::setup_banner(ui, state.banner, &text) {
+        state.banner_clicks += 1;
+    }
+    let action = faces_view::model_dialog(ui, &tokens, &state.terms, &mut state.accepted, &text);
+    if let Some(accepted) = action.accepted {
+        state.accepted_events.push(accepted);
+    }
+    if let Some(url) = action.open_page {
+        state.open_pages.push(url);
+    }
+}
+
+fn faces_terms_state() -> FacesTermsUi {
+    let mut model = face_model("detector-a", "Detector", faces_api::Role::Detector, false, false);
+    model.source = Some("https://example.invalid/detector".into());
+    model.provenance = Some("Open detection corpus".into());
+    FacesTermsUi {
+        terms: faces_api::ModelTerms {
+            kind: faces_api::InspectKind::Known,
+            file_name: "detector.onnx".into(),
+            size_bytes: Some(1_500_000),
+            model: Some(model),
+            already_installed: false,
+            download: Some("detector-a".into()),
+            host: Some("example.invalid".into()),
+            assumptions: Vec::new(),
+            reason: None,
+        },
+        accepted: false,
+        banner: faces_api::Setup::GetModel,
+        accepted_events: Vec::new(),
+        open_pages: Vec::new(),
+        banner_clicks: 0,
+        pass: Pass::Real,
+        rects: Vec::new(),
+        bounds: Rect::NOTHING,
+    }
+}
+
+#[test]
+fn faces_terms_dialog_and_setup_banner_keep_consent_page_and_measurement_boundaries() {
+    let mut h = p19c_harness(faces_terms_state(), draw_faces_terms, vec2(900.0, 800.0));
+    assert_p19c_passes_stable(&mut h, "Faces terms", &["faces:setup", "faceModel:page", "check:faceModel.accept"], |state| {
+        format!("{:?}|{}|{:?}|{:?}|{}", state.terms, state.accepted, state.accepted_events, state.open_pages, state.banner_clicks)
+    });
+    click_id(&mut h, "faces:setup");
+    assert_eq!(h.state().banner_clicks, 1);
+    click_id(&mut h, "faceModel:page");
+    assert_eq!(h.state().open_pages, ["https://example.invalid/detector"]);
+    for expected in [true, false] {
+        click_id(&mut h, "check:faceModel.accept");
+        assert_eq!(h.state().accepted, expected);
+    }
+    assert_eq!(h.state().accepted_events, [true, false]);
+
+    h.state_mut().banner = faces_api::Setup::Running;
+    h.state_mut().terms = faces_api::ModelTerms {
+        kind: faces_api::InspectKind::Unsupported,
+        file_name: "broken.onnx".into(),
+        size_bytes: Some(1234),
+        model: None,
+        already_installed: false,
+        download: None,
+        host: None,
+        assumptions: Vec::new(),
+        reason: Some("nested graph unsupported".into()),
+    };
+    h.run_steps(2);
+    assert!(!has_rect(h.state().rects(), "faces:setup"));
+    assert!(!has_rect(h.state().rects(), "faceModel:page"));
+    assert!(!has_rect(h.state().rects(), "check:faceModel.accept"));
+    h.get_by_label("This file cannot be used yet");
+    h.get_by_label("Nested graph unsupported.");
+}
+
+struct FaceEditorUi {
+    text: String,
+    fresh: bool,
+    candidates: Vec<(String, f32)>,
+    people: Vec<String>,
+    setup: faces_api::Setup,
+    events: Vec<faces_api::Editor>,
+    measuring: bool,
+    rects: Vec<(String, Rect)>,
+}
+
+impl HasRects for FaceEditorUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+fn face_editor_harness(state: FaceEditorUi) -> Harness<'static, FaceEditorUi> {
+    Harness::builder().with_context_setup(setup).allow_missing_glyphs().with_size(vec2(600.0, 400.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, state: &mut FaceEditorUi| {
+            let _ = registry::take_registries(ui.ctx());
+            let labels = Labels::default();
+            let label_text = LabelsText(&labels);
+            if state.measuring {
+                let ctx = ui.ctx().clone();
+                let mut value = state.text.clone();
+                let mut fresh = state.fresh;
+                let outcome = craft::ui::runtime::measure::run(&ctx, || {
+                    faces_view::name_editor(
+                        &ctx,
+                        egui::pos2(20.0, 20.0),
+                        faces_view::NameEditor {
+                            text: &mut value,
+                            fresh: &mut fresh,
+                            candidates: &state.candidates,
+                            people: &state.people,
+                            setup: state.setup,
+                        },
+                        &label_text,
+                    )
+                });
+                assert_eq!(outcome, faces_api::Editor::Open);
+                assert_eq!(value, state.text);
+                assert_eq!(fresh, state.fresh);
+            } else {
+                let outcome = {
+                    let FaceEditorUi { text: value, fresh, candidates, people, setup, .. } = &mut *state;
+                    faces_view::name_editor(
+                        ui.ctx(),
+                        egui::pos2(20.0, 20.0),
+                        faces_view::NameEditor { text: value, fresh, candidates, people, setup: *setup },
+                        &label_text,
+                    )
+                };
+                if outcome != faces_api::Editor::Open {
+                    state.events.push(outcome);
+                }
+            }
+            state.rects = registry::take_registries(ui.ctx()).0;
+        },
+        state,
+    )
+}
+
+#[test]
+fn faces_name_editor_keeps_suggestions_setup_keyboard_endings_and_measure_purity() {
+    let mut h = face_editor_harness(FaceEditorUi {
+        text: String::new(),
+        fresh: true,
+        candidates: vec![("Ada".into(), 0.95)],
+        people: vec!["Ada".into(), "Bea".into()],
+        setup: faces_api::Setup::GetModel,
+        events: Vec::new(),
+        measuring: false,
+        rects: Vec::new(),
+    });
+    h.run_steps(3);
+    for id in ["field:faceName", "faceName:pick:Ada", "faces:setup"] {
+        assert!(has_rect(&h.state().rects, id), "missing {id}");
+    }
+    let focus_before = h.ctx.memory(|memory| memory.focused());
+
+    h.state_mut().measuring = true;
+    h.state_mut().text = "Ada".into();
+    h.state_mut().fresh = true;
+    h.run_steps(2);
+    assert!(h.state().rects.is_empty(), "measurement registered editor controls");
+    assert!(h.state().events.is_empty());
+    assert_eq!((h.state().text.as_str(), h.state().fresh), ("Ada", true));
+    assert_eq!(h.ctx.memory(|memory| memory.focused()), focus_before, "measurement must not move keyboard focus");
+    h.state_mut().measuring = false;
+    h.state_mut().text.clear();
+    h.run_steps(2);
+
+    click_id(&mut h, "faceName:pick:Ada");
+    assert_eq!(h.state().events.last(), Some(&faces_api::Editor::Submit("Ada".into())));
+    click_id(&mut h, "faces:setup");
+    assert_eq!(h.state().events.last(), Some(&faces_api::Editor::Setup));
+
+    h.state_mut().events.clear();
+    let field = rect_at(&h.state().rects, "field:faceName").center();
+    replace_text_at(&mut h, field, "  Bea  ");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().events.last(), Some(&faces_api::Editor::Submit("Bea".into())));
+
+    h.state_mut().events.clear();
+    h.state_mut().fresh = true;
+    h.state_mut().text = "Ada".into();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().events.contains(&faces_api::Editor::Cancel), "{:?}", h.state().events);
+}
+
+// --------------------------------------------------------------------------------- SAM 3
+
+fn sam_snapshot(running: bool) -> sam_api::SamSnapshot {
+    sam_api::SamSnapshot {
+        installed: false,
+        download: if running {
+            sam_api::DownloadSnapshot {
+                running: true,
+                done: 500_000_000,
+                total: 2_000_000_000,
+                file: "model.safetensors".into(),
+                error: None,
+                cancelled: false,
+                finished: false,
+            }
+        } else {
+            sam_api::DownloadSnapshot::default()
+        },
+        dir: Some("/models/sam3".into()),
+        mirrors: if running { vec!["https://mirror.invalid".into()] } else { Vec::new() },
+        can_open_folder: true,
+        model_bytes: sam_api::MODEL_BYTES,
+        license_name: sam_api::LICENSE_NAME.into(),
+        license_url: sam_api::LICENSE_URL.into(),
+    }
+}
+
+struct SamUi {
+    snapshot: sam_api::SamSnapshot,
+    error: Option<String>,
+    folder_label: &'static str,
+    actions: Vec<sam_api::SamAction>,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    bounds: Rect,
+}
+
+impl HasRects for SamUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+impl P19cState for SamUi {
+    fn pass_mut(&mut self) -> &mut Pass {
+        &mut self.pass
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+        self.rects = rects;
+    }
+}
+
+fn draw_sam(ui: &mut egui::Ui, state: &mut SamUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    if let Some(action) = sam_view::body(ui, &state.snapshot, state.error.as_deref(), state.folder_label, &text) {
+        state.actions.push(action);
+    }
+}
+
+#[test]
+fn sam_model_dialog_renders_progress_manual_setup_and_measurement_safe_actions() {
+    let mut h = p19c_harness(
+        SamUi {
+            snapshot: sam_snapshot(true),
+            error: None,
+            folder_label: "Show in File Manager",
+            actions: Vec::new(),
+            pass: Pass::Real,
+            rects: Vec::new(),
+            bounds: Rect::NOTHING,
+        },
+        draw_sam,
+        vec2(900.0, 700.0),
+    );
+    assert_p19c_passes_stable(&mut h, "SAM download", &["link:samLicense", "progress:samDownload", "button:samCancel"], |state| {
+        format!("{:?}|{:?}", state.snapshot, state.actions)
+    });
+    click_id(&mut h, "button:samCancel");
+    assert_eq!(h.state().actions, [sam_api::SamAction::CancelDownload]);
+    h.state_mut().actions.clear();
+    click_id(&mut h, "link:samLicense");
+    assert_eq!(h.state().actions, [sam_api::SamAction::OpenLicense]);
+
+    h.state_mut().snapshot = sam_snapshot(false);
+    h.state_mut().actions.clear();
+    h.run_steps(3);
+    assert_p19c_passes_stable(&mut h, "SAM by hand", &["link:samLicense", "link:samHelp", "button:samFolder"], |state| {
+        format!("{:?}|{:?}", state.snapshot, state.actions)
+    });
+    h.state_mut().actions.clear();
+    h.get_by_label("Read the SAM License").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().actions.last(), Some(&sam_api::SamAction::OpenLicense));
+    h.state_mut().actions.clear();
+    click_id(&mut h, "button:samFolder");
+    assert_eq!(h.state().actions, [sam_api::SamAction::OpenFolder]);
+    h.state_mut().actions.clear();
+    click_id(&mut h, "link:samHelp");
+    assert_eq!(h.state().actions, [sam_api::SamAction::OpenHelp]);
+
+    h.state_mut().snapshot.installed = true;
+    h.state_mut().actions.clear();
+    h.run_steps(2);
+    assert!(!has_rect(&h.state().rects, "link:samLicense"));
+    assert!(!has_rect(&h.state().rects, "button:samFolder"));
+    h.get_by_label("The SAM 3 model is installed: Object and Describe masks are ready.");
+}
+
+// --------------------------------------------------------------------------------- Updates
+
+fn update_info() -> updates_api::UpdateInfo {
+    updates_api::UpdateInfo {
+        app: "Craftone".into(),
+        developer: "Craftone".into(),
+        version: "1.2.3".into(),
+        releases_url: "https://example.invalid/releases".into(),
+        ready_text: "Restart to finish installing.".into(),
+    }
+}
+
+struct UpdatesResultUi {
+    model: updates_api::UpdateModel,
+    actions: Vec<updates_api::Action>,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    bounds: Rect,
+}
+
+impl HasRects for UpdatesResultUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+impl P19cState for UpdatesResultUi {
+    fn pass_mut(&mut self) -> &mut Pass {
+        &mut self.pass
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+        self.rects = rects;
+    }
+}
+
+fn draw_updates_result(ui: &mut egui::Ui, state: &mut UpdatesResultUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    if let Some(action) = updates_view::result_dialog(ui, &state.model, &text) {
+        state.actions.push(action);
+    }
+}
+
+#[test]
+fn updates_result_dialog_renders_footer_hits_and_keeps_measurement_inert() {
+    let model = updates_api::UpdateModel::new(update_info(), updates_api::UpdateStatus::Failed("offline".into()));
+    let mut h = p19c_harness(
+        UpdatesResultUi { model, actions: Vec::new(), pass: Pass::Real, rects: Vec::new(), bounds: Rect::NOTHING },
+        draw_updates_result,
+        vec2(900.0, 700.0),
+    );
+    h.run_steps(4);
+    for id in ["dialog:updates", "button:updatesOk", "button:updatesCheckAgain"] {
+        assert!(has_rect(&h.state().rects, id), "missing {id}");
+    }
+    let base = format!("{:?}|{:?}", h.state().model, h.state().actions);
+    for pass in [Pass::Sizing, Pass::Measure] {
+        h.state_mut().pass = pass;
+        h.run_steps(2);
+        assert!(h.state().rects.is_empty(), "{pass:?} published update controls");
+        assert!(h.state().actions.is_empty(), "{pass:?} emitted an update action");
+        assert_eq!(format!("{:?}|{:?}", h.state().model, h.state().actions), base);
+        assert_eq!(h.ctx.memory(|memory| memory.focused()), None);
+    }
+    h.state_mut().pass = Pass::Real;
+    h.run_steps(3);
+    assert!(has_rect(&h.state().rects, "button:updatesCheckAgain"));
+    click_id(&mut h, "button:updatesCheckAgain");
+    assert_eq!(h.state().actions, [updates_api::Action::CheckAgain]);
+
+    h.state_mut().actions.clear();
+    h.state_mut().model = updates_api::UpdateModel::new(update_info(), updates_api::UpdateStatus::Ready);
+    h.run_steps(3);
+    assert!(has_rect(&h.state().rects, "button:updatesRestart"));
+    click_id(&mut h, "button:updatesRestart");
+    assert_eq!(h.state().actions, [updates_api::Action::RestartToUpdate]);
+
+    h.state_mut().actions.clear();
+    h.state_mut().model = updates_api::UpdateModel::new(update_info(), updates_api::UpdateStatus::UpToDate);
+    h.run_steps(3);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().actions, [updates_api::Action::Close]);
+
+    h.state_mut().actions.clear();
+    h.state_mut().model = updates_api::UpdateModel::new(update_info(), updates_api::UpdateStatus::Checking);
+    h.run_steps(3);
+    assert!(!has_rect(&h.state().rects, "button:updatesOk"));
+    assert!(!has_rect(&h.state().rects, "button:updatesCheckAgain"));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().actions, [updates_api::Action::Close]);
+}
+
+struct UpdatesWebUi {
+    message: Option<String>,
+    closed: bool,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    bounds: Rect,
+}
+
+impl HasRects for UpdatesWebUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+impl P19cState for UpdatesWebUi {
+    fn pass_mut(&mut self) -> &mut Pass {
+        &mut self.pass
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+        self.rects = rects;
+    }
+}
+
+fn draw_updates_web(ui: &mut egui::Ui, state: &mut UpdatesWebUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    if updates_view::web_dialog(ui, state.message.as_deref(), &text) {
+        state.closed = true;
+    }
+}
+
+#[test]
+fn updates_web_dialog_reports_unsupported_check_and_dismisses() {
+    let mut h = p19c_harness(
+        UpdatesWebUi {
+            message: Some("Update check is not supported in the web browser.".into()),
+            closed: false,
+            pass: Pass::Real,
+            rects: Vec::new(),
+            bounds: Rect::NOTHING,
+        },
+        draw_updates_web,
+        vec2(900.0, 600.0),
+    );
+    h.run_steps(4);
+    assert!(has_rect(&h.state().rects, "button:updatesWebOk"));
+    h.get_by_label("Update check is not supported in the web browser.");
+    for pass in [Pass::Sizing, Pass::Measure] {
+        h.state_mut().pass = pass;
+        h.run_steps(2);
+        assert!(h.state().rects.is_empty(), "{pass:?} published web update controls");
+        assert!(!h.state().closed);
+    }
+    h.state_mut().pass = Pass::Real;
+    h.run_steps(2);
+    click_id(&mut h, "button:updatesWebOk");
+    assert!(h.state().closed);
+
+    let mut h = p19c_harness(
+        UpdatesWebUi {
+            message: Some("Update check is not supported in the web browser.".into()),
+            closed: false,
+            pass: Pass::Real,
+            rects: Vec::new(),
+            bounds: Rect::NOTHING,
+        },
+        draw_updates_web,
+        vec2(900.0, 600.0),
+    );
+    h.run_steps(4);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().closed);
+}
+
+// --------------------------------------------------------------------------------- Keyboard shortcuts
+
+struct KeymapUi {
+    rows: Vec<keymap_api::BindingRow>,
+    fixed: Vec<keymap_api::FixedKeyRow>,
+    can_reset_all: bool,
+    mac: bool,
+    intents: Vec<keymap_api::Intent>,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    bounds: Rect,
+}
+
+impl HasRects for KeymapUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+impl P19cState for KeymapUi {
+    fn pass_mut(&mut self) -> &mut Pass {
+        &mut self.pass
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+        self.rects = rects;
+    }
+}
+
+fn draw_keymap(ui: &mut egui::Ui, state: &mut KeymapUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    let view = keymap_view::View { rows: &state.rows, fixed: &state.fixed, can_reset_all: state.can_reset_all, mac: state.mac, list_height: 400.0 };
+    if let Some(intent) = keymap_view::body(ui, &text, view) {
+        state.intents.push(intent);
+    }
+}
+
+fn keymap_state() -> KeymapUi {
+    KeymapUi {
+        rows: vec![
+            keymap_api::BindingRow {
+                id: "view.survey".into(),
+                label: "Survey view",
+                default: Some("N"),
+                shortcut: Some("N".into()),
+                changed: false,
+                recording: false,
+            },
+            keymap_api::BindingRow {
+                id: "view.detail".into(),
+                label: "Detail view",
+                default: Some("D"),
+                shortcut: None,
+                changed: true,
+                recording: false,
+            },
+            keymap_api::BindingRow {
+                id: "panel.presets".into(),
+                label: "Presets",
+                default: Some("P"),
+                shortcut: Some("P".into()),
+                changed: true,
+                recording: true,
+            },
+            keymap_api::BindingRow {
+                id: "edit.redo".into(),
+                label: "Redo",
+                default: Some("Cmd+Shift+Z"),
+                shortcut: Some("Cmd+Shift+Z".into()),
+                changed: false,
+                recording: false,
+            },
+        ],
+        fixed: vec![
+            keymap_api::FixedKeyRow { shortcut: "1".into(), label: "Rate ★", struck: false },
+            keymap_api::FixedKeyRow { shortcut: "Shift+0".into(), label: "Clear rating and advance", struck: true },
+        ],
+        can_reset_all: true,
+        mac: true,
+        intents: Vec::new(),
+        pass: Pass::Real,
+        rects: Vec::new(),
+        bounds: Rect::NOTHING,
+    }
+}
+
+#[test]
+fn keymap_editor_filters_records_clears_resets_and_stays_measurement_safe() {
+    let mut h = p19c_harness(keymap_state(), draw_keymap, vec2(1100.0, 900.0));
+    assert_p19c_passes_stable(
+        &mut h,
+        "Keyboard shortcuts",
+        &[
+            "field:shortcutsSearch",
+            "check:shortcuts.showAll",
+            "button:shortcutsResetAll",
+            "button:shortcut-view.survey",
+            "button:shortcutClear-view.survey",
+            "button:shortcutReset-view.survey",
+            "button:shortcut-panel.presets",
+            "button:shortcut-edit.redo",
+        ],
+        |state| format!("{:?}|{:?}|{:?}|{}|{}", state.rows, state.fixed, state.intents, state.can_reset_all, state.mac),
+    );
+    assert!(!has_rect(&h.state().rects, "button:shortcut-view.detail"));
+    h.get_by_label("⇧⌘Z");
+
+    click_id(&mut h, "check:shortcuts.showAll");
+    h.run_steps(2);
+    assert!(has_rect(&h.state().rects, "button:shortcut-view.detail"));
+    click_id(&mut h, "button:shortcut-view.detail");
+    assert_eq!(h.state().intents, [keymap_api::Intent::StartRecording("view.detail".into())]);
+    h.state_mut().intents.clear();
+    h.state_mut().rows[1].recording = true;
+    h.run_steps(2);
+    click_id(&mut h, "button:shortcut-view.detail");
+    assert_eq!(h.state().intents, [keymap_api::Intent::StopRecording]);
+    h.state_mut().intents.clear();
+
+    click_id(&mut h, "button:shortcutClear-view.survey");
+    assert_eq!(h.state().intents, [keymap_api::Intent::Clear("view.survey".into())]);
+    h.state_mut().intents.clear();
+    click_id(&mut h, "button:shortcutReset-panel.presets");
+    assert_eq!(h.state().intents, [keymap_api::Intent::Reset("panel.presets".into())]);
+    h.state_mut().intents.clear();
+    click_id(&mut h, "button:shortcutsResetAll");
+    assert_eq!(h.state().intents, [keymap_api::Intent::ResetAll]);
+    h.state_mut().intents.clear();
+
+    let search = rect_at(&h.state().rects, "field:shortcutsSearch").center();
+    replace_text_at(&mut h, search, "detail");
+    h.run_steps(2);
+    assert!(has_rect(&h.state().rects, "button:shortcut-view.detail"));
+    assert!(!has_rect(&h.state().rects, "button:shortcut-view.survey"));
+    let search = rect_at(&h.state().rects, "field:shortcutsSearch").center();
+    replace_text_at(&mut h, search, "⇧⌘Z");
+    h.run_steps(2);
+    assert!(has_rect(&h.state().rects, "button:shortcut-edit.redo"));
+    assert!(!has_rect(&h.state().rects, "button:shortcut-view.detail"));
+}
+
+// --------------------------------------------------------------------------------- Credits models table
+
+struct CreditsUi {
+    models: Vec<credits_api::Model>,
+    total_commits: u64,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    bounds: Rect,
+}
+
+impl HasRects for CreditsUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+impl P19cState for CreditsUi {
+    fn pass_mut(&mut self) -> &mut Pass {
+        &mut self.pass
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+        self.rects = rects;
+    }
+}
+
+fn draw_credits(ui: &mut egui::Ui, state: &mut CreditsUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    credits_view::models(ui, &state.models, state.total_commits, &text);
+}
+
+#[test]
+fn credits_model_table_renders_formatted_rows_and_empty_state() {
+    let state = CreditsUi {
+        models: vec![
+            credits_api::Model { company: "Anthropic", model: "Claude", version: "4", commits: 1200, lines_added: 3000, lines_deleted: 500 },
+            credits_api::Model { company: "OpenAI", model: "GPT", version: "5", commits: 800, lines_added: 1000, lines_deleted: 250 },
+        ],
+        total_commits: 2000,
+        pass: Pass::Real,
+        rects: Vec::new(),
+        bounds: Rect::NOTHING,
+    };
+    let mut h = p19c_harness(state, draw_credits, vec2(1200.0, 700.0));
+    assert_p19c_passes_stable(&mut h, "Credits models", &[], |state| format!("{:?}|{}", state.models, state.total_commits));
+    for text in ["Company", "Model", "Version", "Commits", "% of all commits", "Lines +/−", "Claude", "1,200", "60%", "+3,000 / −500"] {
+        h.get_by_label(text);
+    }
+    assert_eq!(h.query_all_by_label("Anthropic").count(), 2, "row and company cell");
+    assert_eq!(h.query_all_by_label("OpenAI").count(), 2, "row and company cell");
+    h.get_by_label("GPT");
+    h.get_by_label("40%");
+
+    h.state_mut().models.clear();
+    h.run_steps(2);
+    h.get_by_label("No model credits were built into this copy.");
+    assert!(h.query_by_label("Company").is_none());
+}
+
+// --------------------------------------------------------------------------------- Keyword set
+
+struct KeywordSetUi {
+    draft: keyword_api::Draft,
+    replacing: bool,
+    blocked: bool,
+    accepted: Option<keyword_api::Draft>,
+    closed: bool,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    bounds: Rect,
+}
+
+impl HasRects for KeywordSetUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+impl P19cState for KeywordSetUi {
+    fn pass_mut(&mut self) -> &mut Pass {
+        &mut self.pass
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+        self.rects = rects;
+    }
+}
+
+fn draw_keyword_set(ui: &mut egui::Ui, state: &mut KeywordSetUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    if let Some(output) = keyword_view::show(ui, &mut state.draft, state.replacing, craft::theme::Mode::Dark, state.blocked, &text) {
+        if let Some(accepted) = output.accepted {
+            state.accepted = Some(accepted);
+        }
+        if output.closed {
+            state.closed = true;
+        }
+    }
+}
+
+#[test]
+fn keyword_set_form_edits_nine_equal_slots_and_closes_on_save_cancel_or_escape() {
+    let mut h = p19c_harness(
+        KeywordSetUi {
+            draft: keyword_api::Draft::new("Weddings", &["ceremony".into(), "reception".into()], false),
+            replacing: true,
+            blocked: false,
+            accepted: None,
+            closed: false,
+            pass: Pass::Real,
+            rects: Vec::new(),
+            bounds: Rect::NOTHING,
+        },
+        draw_keyword_set,
+        vec2(1100.0, 900.0),
+    );
+    assert_p19c_passes_stable(
+        &mut h,
+        "Keyword set",
+        &[
+            "dialog:window",
+            "field:keywordSetName",
+            "field:keywordSetSlot:1",
+            "field:keywordSetSlot:9",
+            "check:keywordSetAsNew",
+            "button:dialogOk",
+            "button:dialogCancel",
+        ],
+        |state| format!("{:?}|{:?}|{}|{}", state.draft, state.accepted, state.replacing, state.closed),
+    );
+    let slots: Vec<Rect> = (1..=keyword_api::SLOT_COUNT).map(|index| rect_at(&h.state().rects, &format!("field:keywordSetSlot:{index}"))).collect();
+    for slot in &slots {
+        assert!(slot.width() >= 100.0, "{slot:?}");
+        assert!((slot.width() - slots[0].width()).abs() < 1.0, "{slot:?} vs {:?}", slots[0]);
+        assert!((slot.height() - slots[0].height()).abs() < 1.0, "{slot:?} vs {:?}", slots[0]);
+    }
+
+    let name = rect_at(&h.state().rects, "field:keywordSetName").center();
+    replace_text_at(&mut h, name, "Ceremonies");
+    h.run_steps(2);
+    assert_eq!(h.state().draft.name, "Ceremonies");
+    let slot = rect_at(&h.state().rects, "field:keywordSetSlot:3").center();
+    replace_text_at(&mut h, slot, "harbour");
+    h.run_steps(2);
+    assert_eq!(h.state().draft.slots[2], "harbour");
+    click_id(&mut h, "check:keywordSetAsNew");
+    h.run_steps(2);
+    assert!(h.state().draft.as_new);
+    click_id(&mut h, "button:dialogOk");
+    let accepted = h.state().accepted.clone().expect("Save returns the edited draft");
+    assert_eq!(accepted.name, "Ceremonies");
+    assert_eq!(accepted.slots.len(), keyword_api::SLOT_COUNT);
+    assert_eq!(accepted.slots[2], "harbour");
+    assert!(accepted.as_new && h.state().closed);
+
+    h.state_mut().accepted = None;
+    h.state_mut().closed = false;
+    h.run_steps(2);
+    click_id(&mut h, "button:dialogCancel");
+    assert!(h.state().closed && h.state().accepted.is_none());
+
+    h.state_mut().closed = false;
+    h.state_mut().draft.as_new = false;
+    h.run_steps(2);
+    let slot = rect_at(&h.state().rects, "field:keywordSetSlot:2").center();
+    replace_text_at(&mut h, slot, "discard this slot");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().closed && h.state().accepted.is_none(), "Escape from a dirty slot cancels the whole dialog");
+
+    h.state_mut().replacing = false;
+    h.state_mut().closed = false;
+    h.run_steps(2);
+    assert!(!has_rect(&h.state().rects, "check:keywordSetAsNew"));
+    h.state_mut().blocked = true;
+    h.run_steps(2);
+    click_id(&mut h, "button:dialogOk");
+    assert!(h.state().accepted.is_none() && !h.state().closed, "a blocked dialog cannot submit");
+}
+
+// --------------------------------------------------------------------------------- Lightroom destination
+
+struct LightroomUi {
+    catalog: &'static str,
+    library: &'static str,
+    photos: usize,
+    can_pick_folder: bool,
+    draft: lightroom_api::Draft,
+    intents: Vec<lightroom_api::Intent>,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+    bounds: Rect,
+}
+
+impl HasRects for LightroomUi {
+    fn rects(&self) -> &[(String, Rect)] {
+        &self.rects
+    }
+}
+
+impl P19cState for LightroomUi {
+    fn pass_mut(&mut self) -> &mut Pass {
+        &mut self.pass
+    }
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    fn set_bounds(&mut self, bounds: Rect) {
+        self.bounds = bounds;
+    }
+    fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+        self.rects = rects;
+    }
+}
+
+fn draw_lightroom_destination(ui: &mut egui::Ui, state: &mut LightroomUi) {
+    let labels = Labels::default();
+    let text = LabelsText(&labels);
+    let view = lightroom_view::View { catalog: state.catalog, library: state.library, photos: state.photos, can_pick_folder: state.can_pick_folder };
+    if let Some(intent) = lightroom_view::body(ui, &mut state.draft, view, &text) {
+        state.intents.push(intent);
+    }
+}
+
+#[test]
+fn lightroom_destination_dialog_edits_choices_disables_merge_only_controls_and_keeps_drafts() {
+    let mut h = p19c_harness(
+        LightroomUi {
+            catalog: "/photos/Travel.lrcat",
+            library: "Open library",
+            photos: 7,
+            can_pick_folder: true,
+            draft: lightroom_api::Draft { new_library: true, name: "Travel".into(), location: "/initial".into(), dont_ask: false },
+            intents: Vec::new(),
+            pass: Pass::Real,
+            rects: Vec::new(),
+            bounds: Rect::NOTHING,
+        },
+        draw_lightroom_destination,
+        vec2(1200.0, 900.0),
+    );
+    assert_p19c_passes_stable(
+        &mut h,
+        "Lightroom destination",
+        &[
+            "radio:lightroomDestination-open",
+            "radio:lightroomDestination-new",
+            "field:lightroomLibraryName",
+            "field:lightroomLibraryLocation",
+            "button:lightroomLibraryChoose",
+            "check:lightroomDontAsk",
+        ],
+        |state| format!("{:?}|{:?}|{}|{}", state.draft, state.intents, state.photos, state.can_pick_folder),
+    );
+    h.get_by_label("Create a new library");
+    h.get_by_label("Merge into the open library “Open library” (7 photos)");
+
+    click_id(&mut h, "check:lightroomDontAsk");
+    assert!(!h.state().draft.dont_ask, "the merge-only checkbox is disabled while creating a library");
+    let name = rect_at(&h.state().rects, "field:lightroomLibraryName").center();
+    replace_text_at(&mut h, name, "Summer proofs");
+    h.run_steps(2);
+    assert_eq!(h.state().draft.name, "Summer proofs");
+    let location = rect_at(&h.state().rects, "field:lightroomLibraryLocation").center();
+    replace_text_at(&mut h, location, "/typed/destination");
+    h.run_steps(2);
+    assert_eq!(h.state().draft.location, "/typed/destination");
+    h.state_mut().intents.clear();
+    click_id(&mut h, "button:lightroomLibraryChoose");
+    assert_eq!(h.state().intents, [lightroom_api::Intent::ChooseFolder]);
+
+    h.state_mut().intents.clear();
+    click_id(&mut h, "radio:lightroomDestination-open");
+    h.run_steps(2);
+    assert!(!h.state().draft.new_library);
+    click_id(&mut h, "button:lightroomLibraryChoose");
+    assert!(h.state().intents.is_empty(), "merge mode disables the new-library picker");
+    let disabled_name = rect_at(&h.state().rects, "field:lightroomLibraryName").center();
+    replace_text_at(&mut h, disabled_name, "must not edit");
+    assert_eq!(h.state().draft.name, "Summer proofs");
+
+    click_id(&mut h, "check:lightroomDontAsk");
+    assert!(h.state().draft.dont_ask);
+    click_id(&mut h, "radio:lightroomDestination-new");
+    h.run_steps(2);
+    assert!(h.state().draft.new_library && h.state().draft.dont_ask, "switching to a new library remembers the merge preference");
+    assert!(!h.state().draft.displayed_dont_ask());
+    click_id(&mut h, "check:lightroomDontAsk");
+    assert!(h.state().draft.dont_ask, "disabled checkbox must not erase the remembered setting");
+    click_id(&mut h, "radio:lightroomDestination-open");
+    h.run_steps(2);
+    assert!(h.state().draft.displayed_dont_ask(), "switching back restores the remembered checkbox");
+
+    h.state_mut().can_pick_folder = false;
+    h.state_mut().photos = 1;
+    h.run_steps(2);
+    assert!(!has_rect(&h.state().rects, "button:lightroomLibraryChoose"));
+    h.get_by_label("Merge into the open library “Open library” (1 photo)");
 }

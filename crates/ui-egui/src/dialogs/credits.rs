@@ -3,11 +3,9 @@
 //! build.rs from contributors/contributors.json; nothing is
 //! read at run time.
 
-use std::cmp::Ordering;
-
 use craft::ui::patterns::form_dialogs::{Contributor as FrameworkContributor, Credits as FrameworkCredits, ModelCredit as FrameworkModelCredit};
-
-use egui::RichText;
+use lightcraft_workspace_api::dialogs::credits as api;
+pub use lightcraft_workspace_api::dialogs::credits::{NameMode, SortKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contributor {
@@ -33,6 +31,33 @@ pub struct Model {
     pub commits: u64,
     pub lines_added: u64,
     pub lines_deleted: u64,
+}
+
+fn api_contributor(person: &Contributor) -> api::Contributor {
+    api::Contributor {
+        login: person.login,
+        display_name: person.display_name,
+        real_name: person.real_name,
+        prs: person.prs,
+        commits: person.commits,
+        lines_added: person.lines_added,
+        lines_deleted: person.lines_deleted,
+        binary_added: person.binary_added,
+        binary_deleted: person.binary_deleted,
+        first_commit: person.first_commit,
+        last_commit: person.last_commit,
+    }
+}
+
+fn api_model(model: &Model) -> api::Model {
+    api::Model {
+        company: model.company,
+        model: model.model,
+        version: model.version,
+        commits: model.commits,
+        lines_added: model.lines_added,
+        lines_deleted: model.lines_deleted,
+    }
 }
 
 // Keep the baked, consent-filtered DTOs as the source of truth. The SDK owns
@@ -79,90 +104,13 @@ pub fn framework_credits() -> &'static FrameworkCredits {
     })
 }
 
-/// Which name to show. Display and real names fall back to the `@username` when not given.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NameMode {
-    #[default]
-    Username,
-    DisplayName,
-    RealName,
-}
-
-impl NameMode {
-    pub const ALL: [NameMode; 3] = [NameMode::Username, NameMode::DisplayName, NameMode::RealName];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            NameMode::Username => "Username",
-            NameMode::DisplayName => "Display name",
-            NameMode::RealName => "Real name",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SortKey {
-    Name,
-    Prs,
-    Commits,
-    LinesAdded,
-    LinesDeleted,
-    LinesDelta,
-    BinaryAdded,
-    BinaryDeleted,
-    #[default]
-    FirstCommit,
-    LastCommit,
-}
-
-impl SortKey {
-    pub const ALL: [SortKey; 10] = [
-        SortKey::Name,
-        SortKey::Prs,
-        SortKey::Commits,
-        SortKey::LinesAdded,
-        SortKey::LinesDeleted,
-        SortKey::LinesDelta,
-        SortKey::BinaryAdded,
-        SortKey::BinaryDeleted,
-        SortKey::FirstCommit,
-        SortKey::LastCommit,
-    ];
-
-    /// Menu label and table header.
-    pub fn label(self) -> (&'static str, &'static str) {
-        match self {
-            SortKey::Name => ("Name (A–Z)", "Name"),
-            SortKey::Prs => ("Merged PRs", "PRs"),
-            SortKey::Commits => ("Commits", "Commits"),
-            SortKey::LinesAdded => ("Lines added", "+LOC"),
-            SortKey::LinesDeleted => ("Lines deleted", "−LOC"),
-            SortKey::LinesDelta => ("Line delta", "ΔLOC"),
-            SortKey::BinaryAdded => ("Binary assets added", "+Bin"),
-            SortKey::BinaryDeleted => ("Binary assets removed", "−Bin"),
-            SortKey::FirstCommit => ("First commit", "First"),
-            SortKey::LastCommit => ("Last commit", "Last"),
-        }
-    }
-
-    /// Names and dates read naturally oldest/A first; counts read biggest first.
-    pub fn default_ascending(self) -> bool {
-        matches!(self, SortKey::Name | SortKey::FirstCommit | SortKey::LastCommit)
-    }
-}
-
 impl Contributor {
     pub fn name(&self, mode: NameMode) -> String {
-        let chosen = match mode {
-            NameMode::Username => None,
-            NameMode::DisplayName => self.display_name,
-            NameMode::RealName => self.real_name,
-        };
-        chosen.map_or_else(|| format!("@{}", self.login), str::to_string)
+        api_contributor(self).name(mode)
     }
 
     pub fn lines_delta(&self) -> i128 {
-        i128::from(self.lines_added) - i128::from(self.lines_deleted)
+        api_contributor(self).lines_delta()
     }
 
     /// One line with everything we know, for tooltips.
@@ -183,112 +131,38 @@ impl Contributor {
     }
 }
 
-/// Alphabetical key: case-insensitive, ignoring the `@` of usernames.
-fn name_key(name: &str) -> String {
-    name.trim_start_matches('@').to_lowercase()
-}
-
-fn compare(a: &Contributor, b: &Contributor, mode: NameMode, key: SortKey) -> Ordering {
-    match key {
-        SortKey::Name => name_key(&a.name(mode)).cmp(&name_key(&b.name(mode))),
-        SortKey::Prs => a.prs.cmp(&b.prs),
-        SortKey::Commits => a.commits.cmp(&b.commits),
-        SortKey::LinesAdded => a.lines_added.cmp(&b.lines_added),
-        SortKey::LinesDeleted => a.lines_deleted.cmp(&b.lines_deleted),
-        SortKey::LinesDelta => a.lines_delta().cmp(&b.lines_delta()),
-        SortKey::BinaryAdded => a.binary_added.cmp(&b.binary_added),
-        SortKey::BinaryDeleted => a.binary_deleted.cmp(&b.binary_deleted),
-        // A PR-only contributor (no commit date) sorts after everyone with a date.
-        SortKey::FirstCommit => dated(a.first_commit).cmp(&dated(b.first_commit)),
-        SortKey::LastCommit => dated(a.last_commit).cmp(&dated(b.last_commit)),
-    }
-}
-
-fn dated(d: &str) -> (bool, &str) {
-    (d.is_empty(), d)
-}
-
 /// Contributors in display order. Ties fall back to the name (A–Z) so the order is stable.
 pub fn sorted(list: &[Contributor], mode: NameMode, key: SortKey, ascending: bool) -> Vec<&Contributor> {
-    let mut v: Vec<&Contributor> = list.iter().collect();
-    v.sort_by(|a, b| {
-        let o = compare(a, b, mode, key);
-        let o = if ascending { o } else { o.reverse() };
-        o.then_with(|| compare(a, b, mode, SortKey::Name)).then_with(|| a.login.cmp(b.login))
-    });
-    // Someone with no date for a date sort (credited only through a merged pull request) follows everyone with one in
-    // either direction, as the About dialog lists them.
-    let undated = |c: &&Contributor| match key {
-        SortKey::FirstCommit => c.first_commit.is_empty(),
-        SortKey::LastCommit => c.last_commit.is_empty(),
-        _ => false,
-    };
-    v.sort_by_key(|c| undated(c));
-    v
+    let rows: Vec<api::Contributor> = list.iter().map(api_contributor).collect();
+    api::sorted_indices(&rows, mode, key, ascending).into_iter().map(|index| &list[index]).collect()
 }
 
 fn group(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+    api::group(n)
 }
 
 fn signed(n: i128) -> String {
-    let g = group(u64::try_from(n.unsigned_abs()).unwrap_or(u64::MAX));
-    if n < 0 { format!("−{g}") } else { format!("+{g}") }
+    api::signed(n)
 }
 
 fn day(iso: &str) -> &str {
-    if iso.is_empty() { "—" } else { iso.get(..10).unwrap_or(iso) }
+    api::day(iso)
 }
-
-/// The scrolling list's height: the About dialog is a fixed-size, centred window.
-const LIST_HEIGHT: f32 = 360.0;
 
 fn profile_url(c: &Contributor) -> String {
-    format!("https://github.com/{}", c.login)
+    api_contributor(c).profile_url()
 }
-
-/// How the model table's spare width is shared out: to Company and Model, the text columns.
-const MODEL_GROW: [f32; 6] = [1.0, 2.0, 0.0, 0.0, 0.0, 0.0];
 
 /// The narrowest a column can be dragged.
-const MIN_COLUMN: f32 = 28.0;
-
-/// The width a column needs for its header and its widest cell.
-fn natural(ui: &egui::Ui, header: RichText, cells: impl Iterator<Item = String>) -> f32 {
-    let measure = |text: egui::WidgetText| text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
-    let widest = cells.map(|c| measure(c.into())).fold(measure(header.into()), f32::max);
-    widest + 2.0 * ui.spacing().button_padding.x
-}
+#[cfg(test)]
+const MIN_COLUMN: f32 = api::MIN_COLUMN;
 
 /// Opening column widths: each column's natural width, with the spare room shared out by `grow`,
 /// so the columns fill `room` exactly. When there is too little room, only the growing columns
 /// give way, each in proportion to its width above [`MIN_COLUMN`], and none goes below that.
+#[cfg(test)]
 fn fit_widths(natural: &[f32], grow: &[f32], room: f32) -> Vec<f32> {
-    let spare = room - natural.iter().sum::<f32>();
-    let weight = grow.iter().sum::<f32>();
-    let slack = |w: f32| (w - MIN_COLUMN).max(0.0);
-    let flexible: f32 = natural.iter().zip(grow).filter(|(_, g)| **g > 0.0).map(|(w, _)| slack(*w)).sum();
-    natural
-        .iter()
-        .zip(grow)
-        .map(|(w, g)| {
-            if *g > 0.0 && spare >= 0.0 {
-                w + spare * g / weight
-            } else if *g > 0.0 && flexible > 0.0 {
-                w - (-spare).min(flexible) * slack(*w) / flexible
-            } else {
-                *w
-            }
-        })
-        .collect()
+    api::fit_widths(natural, grow, room)
 }
 
 /// A striped table whose columns open at [`fit_widths`], so it fills the width and nothing scrolls
@@ -296,6 +170,7 @@ fn fit_widths(natural: &[f32], grow: &[f32], room: f32) -> Vec<f32> {
 /// only a table dragged wider than the window scrolls sideways. Text too long for its column is
 /// clipped. When a column's natural width or the window changes, the columns go back to a new fit,
 /// dropping any dragged widths.
+#[cfg(test)]
 fn fitted_table<'a>(ui: &'a mut egui::Ui, id: &str, natural: &[f32], grow: &[f32]) -> egui_extras::TableBuilder<'a> {
     // Every cell is followed by the item gap, and the vertical scrollbar keeps its margins.
     let s = ui.spacing();
@@ -320,70 +195,10 @@ fn fitted_table<'a>(ui: &'a mut egui::Ui, id: &str, natural: &[f32], grow: &[f32
     t
 }
 
-/// Add a cell's widget right-aligned (counts, dates) or left-aligned (names), vertically centred.
-fn aligned<R>(ui: &mut egui::Ui, right: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let layout = if right { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
-    ui.with_layout(layout, add).inner
-}
-
-fn row_height(ui: &egui::Ui) -> f32 {
-    ui.text_style_height(&egui::TextStyle::Body) + 6.0
-}
-
 /// About ▸ Models: AI models credited in Co-Authored-By trailers.
 pub fn models_ui(ui: &mut egui::Ui) {
-    if MODELS.is_empty() {
-        ui.label(crate::i18n::tr("No model credits were built into this copy."));
-        return;
-    }
-    let assisted: u64 = MODELS.iter().map(|m| m.commits).max().unwrap_or(0).max(1);
-    let h = row_height(ui);
-    let list_h = crate::panels::dialogs::list_height(ui, LIST_HEIGHT);
-    let titles = ["Company", "Model", "Version", "Commits", "% of all commits", "Lines +/−"];
-    // Company, Model and Version read as text; the counts line up on the right.
-    let right = [false, false, false, true, true, true];
-    let rows: Vec<[String; 6]> = MODELS
-        .iter()
-        .map(|m| {
-            [
-                m.company.to_string(),
-                m.model.to_string(),
-                m.version.to_string(),
-                group(m.commits),
-                format!("{:.0}%", 100.0 * m.commits as f64 / TOTAL_COMMITS.max(assisted) as f64),
-                format!("+{} / −{}", group(m.lines_added), group(m.lines_deleted)),
-            ]
-        })
-        .collect();
-    let widths: Vec<f32> = titles
-        .iter()
-        .enumerate()
-        .map(|(i, title)| natural(ui, RichText::new(crate::i18n::tr(title)).strong(), rows.iter().filter_map(|r| r.get(i).cloned())))
-        .collect();
-    ui.allocate_ui(egui::vec2(ui.available_width(), list_h), |ui| {
-        ui.set_max_height(list_h);
-        egui::ScrollArea::horizontal().id_salt("credits_models_scroll").auto_shrink([false, false]).show(ui, |ui| {
-            fitted_table(ui, "credits_models", &widths, &MODEL_GROW)
-                .header(h + 4.0, |mut header| {
-                    for (title, r) in titles.into_iter().zip(right) {
-                        header.col(|ui| {
-                            aligned(ui, r, |ui| ui.label(RichText::new(crate::i18n::tr(title)).strong()));
-                        });
-                    }
-                })
-                .body(|mut body| {
-                    for cells in rows {
-                        body.row(h, |mut row| {
-                            for (text, r) in cells.into_iter().zip(right) {
-                                row.col(|ui| {
-                                    aligned(ui, r, |ui| ui.label(text));
-                                });
-                            }
-                        });
-                    }
-                });
-        });
-    });
+    let models: Vec<api::Model> = MODELS.iter().map(api_model).collect();
+    lightcraft_workspace_ui::dialogs::credits::models(ui, &models, TOTAL_COMMITS, &super::text::HostText);
 }
 
 #[cfg(test)]
