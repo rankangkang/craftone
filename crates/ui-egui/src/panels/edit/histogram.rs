@@ -1,10 +1,20 @@
+use std::sync::Arc;
+
+#[cfg(test)]
+use super::Rect;
 use super::hdr_flow::{LayoutFlow, hdr_histogram_key, sdr_histogram_key};
 #[cfg(test)]
 use super::sliders::reset_tip;
-use super::{
-    Align2, Color32, Histogram, Icon, LightcraftApp, PhotoId, Rect, RichText, RightPanel, Sense, Slot, Stroke, Tokens, divider, json, paint, pos2,
-    register, vec2,
+use super::{Histogram, LightcraftApp, PhotoId, RichText, RightPanel, Slot, Tokens, divider, json, vec2};
+use lightcraft_workspace_api::{
+    PhotoRef,
+    histogram::{Action, HdrBins, Histogram as ApiHistogram},
+    scopes::ScopeKind,
 };
+use lightcraft_workspace_runtime::histogram as histogram_runtime;
+#[cfg(test)]
+use lightcraft_workspace_ui::histogram::clip_button_colors;
+use lightcraft_workspace_ui::{histogram as histogram_view, labels::Labels};
 
 // ------------------------------------------------------------------------------ histogram
 
@@ -54,34 +64,47 @@ fn histogram_height(app: &LightcraftApp, ui: &egui::Ui) -> f32 {
     )
 }
 
-/// Right-click menu of the histogram: one checkable row per scope, shown or hidden under the histogram. Each choice
-/// goes through the scope's toggling command and says what it did, as the menu closes away from the keyboard focus.
-fn scope_menu(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    use craft::ui::contract::{Props as _, Show as _};
-    use craft::ui::menu::MenuItem;
-
-    for row in &crate::panels::scopes::SCOPES {
-        let on = crate::panels::scopes::shown(&app.ui, row.scope);
-        let shown = MenuItem::new(crate::i18n::tr(row.label).to_owned()).id_salt(("histogram-scope-menu", row.widget)).entry_checked(on).show(ui);
-        // SDK measurement renders these rows too: it may neither publish invisible automation targets nor
-        // dispatch a command.
-        if !crate::panels::detail::host::live(ui) {
-            continue;
-        }
-        crate::widgets::register_response(row.widget, shown.response.rect, &shown.response);
-        if shown.ran {
-            let _ = app.run(row.command, json!({}));
-            let now = crate::panels::scopes::shown(&app.ui, row.scope);
-            app.toast(ui.ctx(), crate::i18n::tr(if now { row.shown_message } else { row.hidden_message }));
-        }
+fn api_histogram(source: &Histogram) -> ApiHistogram {
+    let bins = |values: &[u32]| std::array::from_fn(|i| values.get(i).copied().unwrap_or(0));
+    ApiHistogram {
+        r: bins(&source.r),
+        g: bins(&source.g),
+        b: bins(&source.b),
+        luma: bins(&source.luma),
+        total: source.total,
+        hdr: source.hdr.map(|b| HdrBins { from: b.from, stops: b.stops }),
+        hdr_union: source.hdr_union,
     }
+}
+
+fn words(ctx: &egui::Context) -> Arc<Labels> {
+    type Cached = (crate::i18n::Locale, Arc<Labels>);
+    let language = crate::i18n::language();
+    let id = egui::Id::unique("workspace-histogram-words");
+    if let Some((_, text)) = ctx.data(|data| data.get_temp::<Cached>(id)).filter(|(old, _)| *old == language) {
+        return text;
+    }
+    let text = Arc::new(Labels::new(histogram_view::KEYS.iter().map(|key| (*key, crate::i18n::tr(key).to_owned()))));
+    ctx.data_mut(|data| data.insert_temp(id, (language, text.clone())));
+    text
+}
+
+fn toggle_scope(app: &mut LightcraftApp, ui: &egui::Ui, id: PhotoId, kind: ScopeKind) {
+    let photo = PhotoRef { library: app.session.library_generation(), id: id.0 };
+    let stack = crate::panels::scopes::api_stack(&app.ui.scopes);
+    let Ok(((command, params), _)) = histogram_runtime::scope_menu(&app.session, photo, &stack, kind) else { return };
+    if app.run(command, params).is_err() {
+        return;
+    }
+    let scope = crate::panels::scopes::scope_of(kind);
+    let Some(row) = crate::panels::scopes::SCOPES.iter().find(|row| row.scope == scope) else { return };
+    let now = crate::panels::scopes::shown(&app.ui, scope);
+    app.toast(ui.ctx(), crate::i18n::tr(if now { row.shown_message } else { row.hidden_message }));
 }
 
 /// The histogram, its clipping buttons and the EXIF strip, drawn above the Edit panel's scrolling sliders
 /// ([`crate::panels::right::show`]).
 pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let t = Tokens::get(ui.ctx());
-    let w = ui.available_width();
     let hdr_edit = app.session.develop_of(id).is_some_and(|d| d.hdr.enabled);
     // a drag of an HDR edit: its drafts have no HDR histogram, so a small render beside them
     // gives one (at its own pace: the drafts don't wait for it)
@@ -101,177 +124,54 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
     let hist = steady_hdr_histogram(ui.ctx(), id, hdr_edit, hist);
     // the SDR ⇄ HDR layout change flows instead of cutting
     let flow = LayoutFlow::of(ui.ctx(), id, hist.as_ref());
-    // an HDR edit's histogram (`pipeline::hdr_histogram`) gets a colour bar and an SDR / HDR label
-    // row under the plot
-    let hdr = flow.hdr_bins();
-    let legend = 26.0 * flow.morph;
-    let live = crate::panels::detail::host::live(ui);
-    let (r, _) = ui.allocate_exact_size(vec2(w, histogram_height(app, ui) + legend), Sense::hover());
-    let target = live.then(|| {
-        crate::panels::detail::host::target(
-            ui,
-            ("edit-histogram", id),
-            r,
-            crate::panels::detail::host::Target::new(crate::i18n::tr("Histogram")).drag(),
-        )
-    });
-    let resp = target.as_ref().map_or_else(|| ui.response(), |target| target.response.clone());
-    if let Some(target) = &target {
-        crate::widgets::register_response("histogram", r, &target.response);
-        // the framework's context menu (secondary click, Menu key, Shift+F10) names the scopes; it adds no popup
-        // marker to its opener, so the node says how to reach it
-        ui.ctx().accesskit_node_builder(target.response.id, |node| {
-            node.set_description(crate::i18n::tr("Shift+F10 or the context-menu key opens the scope menu").to_string());
-        });
-        crate::panels::detail::host::context_menu(ui, &target.response, crate::i18n::tr("Histogram"), |ui| scope_menu(app, ui));
-    }
-    // an owned painter: the clipping buttons below borrow the Ui mutably
-    let p = &ui.painter().clone();
-    let workspace = app.ui.presentation().workspace_controls;
-    let plot = lightcraft_workspace_ui::develop::histogram_surface(ui, &crate::workspace::sheet::palette(ui, &t), r, legend, workspace);
-    // Lightroom Classic's tonal zones (Blacks / Shadows / Exposure / Highlights / Whites across the
-    // plot): a drag over one moves its control (the band and the readout show which and how far), a
-    // double-click puts it back to its default, and Shift drags a tenth as far. Only the pass that draws
-    // for real takes the pointer: a measuring run draws nothing, and the release it saw must not commit the
-    // drag the live pass still holds (`panels::histogram::interact`).
-    let zone = if live { crate::panels::histogram::interact(app, ui, &resp, plot, id) } else { None };
-    if let Some(a) = &zone {
-        crate::panels::histogram::paint_zone(p, plot, a, &t);
-    }
-    let x0 = flow.sdr_white_x(plot);
-    if let Some(b) = hdr {
-        // white for SDR, then one band per stop above SDR white: white too, or (Visualize HDR
-        // range on) in its colours; the row is revealed as it opens
-        let p = &p.with_clip_rect(Rect::from_min_max(pos2(r.left(), plot.bottom()), pos2(r.right(), plot.bottom() + legend)));
-        let bar = |a: f32, z: f32, c: Color32| p.rect_filled(Rect::from_min_max(pos2(a, plot.bottom() + 2.0), pos2(z, plot.bottom() + 7.0)), 0.0, c);
-        let white = Color32::from_rgb(228, 228, 230);
-        bar(plot.left(), x0 - 1.0, white);
-        let stops = b.stops.round().max(1.0) as usize;
-        let bands = lightcraft_pipeline::visualize::HDR_BANDS;
-        let colours = app.ui.hdr_visualize;
-        for k in 0..stops {
-            let c = if colours { bands.get(k).or(bands.last()).copied().unwrap_or([255, 255, 255]) } else { [228, 228, 230] };
-            let (a, z) = (x0 + (plot.right() - x0) * k as f32 / stops as f32, x0 + (plot.right() - x0) * (k + 1) as f32 / stops as f32);
-            bar(a + 1.0, z - 1.0, Color32::from_rgb(c[0], c[1], c[2]));
-        }
-        let y = plot.bottom() + 18.0;
-        p.text(pos2((plot.left() + x0) / 2.0, y), Align2::CENTER_CENTER, crate::i18n::tr("SDR"), t.font(12.5), t.text_label);
-        p.text(pos2((x0 + plot.right()) / 2.0, y), Align2::CENTER_CENTER, crate::i18n::tr("HDR"), t.font(12.5), t.text_label);
-        let info = Rect::from_center_size(pos2(plot.right() - 16.0, y), vec2(14.0, 14.0));
-        paint(p, info, Icon::Info, t.text_label);
-        // what the two ranges are: a framework target that carries the explanation as its tooltip (on hover or focus)
-        if live {
-            let _ = crate::panels::detail::host::target(
-                ui,
-                "hdrHistogramInfo",
-                info,
-                crate::panels::detail::host::Target::new(crate::i18n::tr("About the HDR histogram")).tooltip(crate::i18n::tr(
-                    "Left: the standard (SDR) range up to SDR white. Right: the HDR range, one band per stop above SDR white (the orange line: the HDR headroom). With Visualize HDR range on, the bands take its colours.",
-                )),
-            );
-        }
-    }
-    let clipping = hist.as_ref().map(|h| h.clipping());
-    // mid-way with no histogram of the new kind yet, the one being left is drawn alone
-    if let Some(h) = hist.or_else(|| flow.leaving()) {
-        // HDR: SDR on the left, a solid line at SDR white and dashed ones between the stops
-        if let Some(b) = hdr {
-            let stops = b.stops.round().max(1.0) as usize;
-            for k in 1..stops {
-                let x = x0 + (plot.right() - x0) * k as f32 / stops as f32;
-                let mut y = plot.top();
-                while y < plot.bottom() {
-                    p.line_segment([pos2(x, y), pos2(x, (y + 5.0).min(plot.bottom()))], Stroke::new(1.0, Color32::from_gray(150)));
-                    y += 9.0;
-                }
-            }
-            p.line_segment([pos2(x0, plot.top()), pos2(x0, plot.bottom())], Stroke::new(1.5, Color32::from_gray(160)));
-            // the photo's headroom limit on the fixed scale: marked, the range past it dimmed
-            let limit = app.session.develop_of(id).map_or(b.stops, |d| d.hdr.max_ev as f32);
-            if limit.is_finite() && limit >= 0.0 && limit < b.stops - 0.05 {
-                let x = x0 + (plot.right() - x0) * (limit / b.stops).clamp(0.0, 1.0);
-                p.rect_filled(Rect::from_min_max(pos2(x, plot.top()), plot.max), 0.0, Color32::from_black_alpha(70));
-                p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, Color32::from_rgb(230, 150, 60)));
-            }
-        }
-        flow.paint_curve(p, plot, &h, workspace.then_some(ui.visuals().dark_mode));
-    }
-    if workspace {
-        if live {
-            clipping_buttons(app, ui, plot, resp.clicked() && !resp.secondary_clicked(), clipping.map(|(low, high)| (low > 0.003, high > 0.003)));
-        }
-    } else {
-        // a right click opens the scope menu and leaves the clipping warnings alone
-        let mut clicked = live && resp.clicked() && !resp.secondary_clicked();
-        // both buttons keep clear of the panel's right edge, where its floating scroll bar widens when
-        // hovered beside the sliders, the left one too so they stay symmetric (#1640)
-        let [shadow_rect, highlight_rect] = crate::panels::histogram::clipping_rects(ui, plot);
-        for (name, rect, label, clipped) in [
-            ("shadows", shadow_rect, "Shadow clipping", clipping.map(|(lo, _)| lo > 0.003)),
-            ("highlights", highlight_rect, "Highlight clipping", clipping.map(|(_, hi)| hi > 0.003)),
-        ] {
-            let active = app.ui.show_clipping;
-            let status = match clipped {
-                Some(true) => "Clipping detected in this preview.",
-                Some(false) => "No clipping detected in this preview.",
-                None => "Histogram not yet available.",
-            };
-            let tip = format!(
-                "{}\n{}\n{}",
-                crate::i18n::tr(label),
-                crate::i18n::tr(if active {
-                    "Click to hide clipping warnings for shadows and highlights."
-                } else {
-                    "Click to show clipping warnings for shadows and highlights."
-                }),
-                crate::i18n::tr(status)
-            );
-            let key = ui.scope_id().with(("histogram-clipping", name));
-            let response = crate::panels::detail::host::target(
-                ui,
-                key,
-                rect,
-                crate::panels::detail::host::Target::new(crate::i18n::tr(label)).selected(active).tooltip(tip),
-            );
-            if crate::panels::detail::host::live(ui) {
-                crate::widgets::register_response(format!("histogram:{name}"), rect, &response);
-            }
-            clicked |= response.clicked();
-            // Keep the hit target comfortable, with a smaller box and clear space to the plot edges.
-            let box_rect = rect.shrink2(vec2(2.0, 2.0));
-            let (tile, mark) = clip_button_colors(&t, active, response.hovered(), clipped == Some(true));
-            p.rect_filled(box_rect, 3.0, tile);
-            if active {
-                p.rect_stroke(box_rect, 3.0, Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
-            }
-            paint(p, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), Icon::ChevronDown, mark);
-        }
-        if clicked {
-            let _ = app.run("view.clipping", json!({}));
-        }
-    }
-    // the tonal zone the pointer is on replaces the EXIF strip while it is there
-    if let Some(text) = zone.as_ref().and_then(|a| a.readout()) {
-        register(ui, "histogramReadout", r);
-        p.text(pos2(r.left() + r.width() / 2.0, r.bottom() - 13.0), Align2::CENTER_CENTER, text, t.font(12.5), t.text_label);
-    } else if let Some(ph) = app.session.catalog.photo(id) {
-        let m = &ph.meta;
-        let parts: Vec<String> = [
-            m.iso.map(|i| format!("ISO {i}")),
-            m.focal_mm.map(|f| format!("{f:.0}mm")),
-            m.aperture.map(|a| format!("f/{a:.1}")),
-            if m.shutter.is_empty() { None } else { Some(m.shutter.clone()) },
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
 
-        if !parts.is_empty() {
-            let text = parts.join(if workspace && w > 270. { "     " } else { " · " });
-            let y = r.bottom() - 13.0;
-            let x = r.left() + r.width() / 2.0;
-            let galley = crate::widgets::one_line(p, &text, t.font(if workspace { 11.5 } else { 12.5 }), t.text_label, w - 8.);
-            p.galley(pos2(x, y) - galley.size() / 2., galley, t.text_label);
+    let current = hist.as_ref().map(api_histogram);
+    let sdr = flow.sdr().map(api_histogram);
+    let hdr = flow.hdr().map(api_histogram);
+    let leaving = flow.leaving().map(api_histogram);
+    let hdr_bins = flow.hdr().and_then(|h| h.hdr).map(|b| HdrBins { from: b.from, stops: b.stops });
+    let legend_bins = flow.hdr_bins();
+    let headroom = legend_bins.map(|b| app.session.develop_of(id).map_or(b.stops, |d| d.hdr.max_ev as f32));
+
+    let photo = PhotoRef { library: app.session.library_generation(), id: id.0 };
+    let zones = histogram_runtime::zones(&app.session, photo).ok();
+    let exif = histogram_runtime::camera_summary(&app.session, photo).ok();
+    let clipping = crate::panels::histogram::api_clipping(&app.ui);
+    let clipped = hist.as_ref().map(|h| {
+        let (low, high) = h.clipping();
+        (low > 0.003, high > 0.003)
+    });
+    let scopes = std::array::from_fn(|i| crate::panels::scopes::shown(&app.ui, crate::panels::scopes::SCOPES[i].scope));
+    let model = histogram_view::Model {
+        photo,
+        workspace: app.ui.presentation().workspace_controls,
+        height: histogram_height(app, ui),
+        curve: histogram_view::Curve {
+            current: current.as_ref(),
+            sdr: sdr.as_ref(),
+            hdr: hdr.as_ref(),
+            leaving: leaving.as_ref(),
+            morph: flow.morph,
+            from: hdr_bins.map_or(255.0, |b| b.from as f32),
+            hdr_bins: legend_bins,
+            headroom,
+            visualize_hdr: app.ui.hdr_visualize,
+        },
+        zones: zones.as_ref().map_or(&[], |zones| zones.as_slice()),
+        clipping,
+        clipped,
+        exif: exif.as_ref(),
+        scopes,
+    };
+    let text = words(ui.ctx());
+    let output = histogram_view::show(ui, &model, &mut app.caches.histogram, text.as_ref());
+    for action in output.actions {
+        match action {
+            Action::Zone(action) => crate::panels::histogram::apply_zone_action(app, &action),
+            Action::Clipping(side) => {
+                let _ = app.run("view.clipping", histogram_runtime::clipping_params(side));
+            }
+            Action::ToggleScope(kind) => toggle_scope(app, ui, id, kind),
         }
     }
 }
@@ -391,67 +291,6 @@ pub(super) fn soft_proofing(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Phot
     divider(ui);
 }
 
-fn clipping_buttons(app: &mut LightcraftApp, ui: &egui::Ui, plot: Rect, plot_clicked: bool, clipping: Option<(bool, bool)>) {
-    let t = Tokens::get(ui.ctx());
-    let p = ui.painter();
-    let workspace = app.ui.presentation().workspace_controls;
-    let mut clicked = plot_clicked.then(|| json!({}));
-    // both buttons keep clear of the panel's right edge, where its floating scroll bar widens when
-    // hovered beside the sliders, the left one too so they stay symmetric (#1640)
-    let [shadow_rect, highlight_rect] = crate::panels::histogram::clipping_rects(ui, plot);
-    for (name, rect, label, clipped) in [
-        ("shadows", shadow_rect, "Shadow clipping", clipping.map(|(low, _)| low)),
-        ("highlights", highlight_rect, "Highlight clipping", clipping.map(|(_, high)| high)),
-    ] {
-        let response = ui.interact(rect, ui.scope_id().with(("histogram-clipping", name)), Sense::click());
-        register(ui, format!("histogram:{name}"), rect);
-        let side = if name == "shadows" { crate::state::ClippingSide::Shadows } else { crate::state::ClippingSide::Highlights };
-        let active = app.ui.clipping_enabled(side);
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, crate::i18n::tr(label)));
-        if response.clicked() {
-            clicked = Some(if workspace { json!({"side": side}) } else { json!({}) });
-        }
-        // Keep the hit target comfortable, with a smaller box and clear space to the plot edges.
-        let box_rect = rect.shrink2(vec2(2.0, 2.0));
-        let (tile, mark) = clip_button_colors(&t, active, response.hovered(), clipped == Some(true));
-        if workspace {
-            p.add(crate::workspace::material::key_face(box_rect.expand2(vec2(3., 0.)), tile, t.divider, active));
-            let left = name == "shadows";
-            let x = if left { rect.left() - 8. } else { rect.right() + 8. };
-            crate::workspace::material::lamp(ui, &t, pos2(x, rect.center().y), clipped == Some(true));
-        } else {
-            p.rect_filled(box_rect, 3.0, tile);
-        }
-        if response.has_focus() {
-            p.rect_stroke(rect, 2., Stroke::new(1., t.text), egui::StrokeKind::Inside);
-        }
-        if active {
-            p.rect_stroke(box_rect, 3.0, Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
-        }
-        paint(p, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), if workspace { Icon::Eye } else { Icon::ChevronDown }, mark);
-        let status = match clipped {
-            Some(true) => "Clipping detected in this preview.",
-            Some(false) => "No clipping detected in this preview.",
-            None => "Histogram not yet available.",
-        };
-        response.on_hover_text(format!(
-            "{}\n{}\n{}",
-            crate::i18n::tr(label),
-            crate::i18n::tr(if workspace {
-                if active { "Hide this warning. J turns both warnings off." } else { "Show this warning. J toggles both warnings." }
-            } else if active {
-                "Click to hide clipping warnings for shadows and highlights."
-            } else {
-                "Click to show clipping warnings for shadows and highlights."
-            }),
-            crate::i18n::tr(status)
-        ));
-    }
-    if let Some(params) = clicked {
-        let _ = app.run("view.clipping", params);
-    }
-}
-
 // These controls publish their real SDK response, never a second hover-only hit owner.
 fn proof_measuring(ui: &egui::Ui) -> bool {
     ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
@@ -499,14 +338,6 @@ fn proof_options(ui: &mut egui::Ui, intent: &mut lightcraft_engine::proof::Proof
 #[cfg(test)]
 #[path = "soft_proof_wave155_tests.rs"]
 mod soft_proof_wave155_tests;
-
-/// The tile and chevron colours of a clipping button, from the theme's own raised fills: the tile
-/// sits one step above the plot's backdrop (`field`, the sunken surface) and the chevron (bright when clipping shows, dim otherwise) stands 3:1 on it in every
-/// state and theme.
-fn clip_button_colors(t: &Tokens, active: bool, hovered: bool, clipped: bool) -> (Color32, Color32) {
-    let tile = if active || hovered { t.pressed } else { t.hover };
-    (tile, if clipped || active { t.text } else { t.text_dim })
-}
 
 #[cfg(test)]
 mod tests {

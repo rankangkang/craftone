@@ -316,6 +316,7 @@ fn local_sync_preview_and_one_step_undo_use_the_same_targets() {
     assert_eq!(original, s.develop_of(dest).unwrap());
 }
 
+mod monitors;
 mod print_map;
 
 mod map_view;

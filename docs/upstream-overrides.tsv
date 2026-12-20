@@ -360,6 +360,7 @@ M	panel	crates/ui-egui/src/panels/negative.rs
 M	panel	crates/ui-egui/src/panels/notices.rs
 M	panel	crates/ui-egui/src/panels/people.rs
 M	panel	crates/ui-egui/src/panels/person.rs
+M	panel	crates/ui-egui/src/panels/pixel_values.rs
 M	panel	crates/ui-egui/src/panels/presets.rs
 M	test	crates/ui-egui/src/panels/profile_tile_favorite_tests.rs
 M	panel	crates/ui-egui/src/panels/profiles.rs
@@ -372,6 +373,9 @@ M	test	crates/ui-egui/src/panels/right/info_draft_tests.rs
 M	panel	crates/ui-egui/src/panels/right/keywords.rs
 M	test	crates/ui-egui/src/panels/right/remove_controls_flow_tests.rs
 M	test	crates/ui-egui/src/panels/save_effect_flow_tests.rs
+M	panel	crates/ui-egui/src/panels/scopes.rs
+M	panel	crates/ui-egui/src/panels/scopes/vectorscope.rs
+M	panel	crates/ui-egui/src/panels/scopes/waveform.rs
 M	panel	crates/ui-egui/src/panels/second.rs
 M	panel	crates/ui-egui/src/panels/slideshow.rs
 M	panel	crates/ui-egui/src/panels/topbar.rs

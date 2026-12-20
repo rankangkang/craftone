@@ -143,9 +143,12 @@ pub mod editor;
 
 pub mod bursts;
 pub mod crop;
+pub mod histogram;
 pub mod keywords;
 pub mod mask_effects;
 pub mod masking;
+pub mod pixel_values;
 pub mod red_eye;
 pub mod remove;
+pub mod scopes;
 pub mod tool_overlay;

@@ -27,12 +27,6 @@ pub enum ClippingSide {
     Highlights,
 }
 
-impl UiState {
-    pub(crate) fn clipping_enabled(&self, side: ClippingSide) -> bool {
-        self.show_clipping && self.clipping_side.is_none_or(|active| active == side)
-    }
-}
-
 /// Which photo to show on the second display. Photo ids only apply
 /// to the open library, so a lock lives for that session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

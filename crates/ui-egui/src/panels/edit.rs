@@ -3,8 +3,9 @@
 
 use crate::workspace::editing::apply;
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use egui::epaint::{Mesh, Vertex};
-use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
+#[cfg(test)]
+use egui::Pos2;
+use egui::{Align2, Rect, RichText, Sense, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{ControlSpec, DevelopSettings, Section, Track, controls};
 use lightcraft_raster::Histogram;
@@ -14,11 +15,11 @@ use lightcraft_workspace_ui::develop;
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
-use crate::icons::{Icon, paint};
+use crate::icons::Icon;
 use crate::render::Slot;
 use crate::state::RightPanel;
 use crate::theme::Tokens;
-use crate::widgets::{SliderOut, divider, flyout_row, hex, panel_row, register, slider, text_button};
+use crate::widgets::{SliderOut, divider, flyout_row, panel_row, slider, text_button};
 
 mod color_controls;
 pub(crate) use color_controls::frame_begin as color_frame_begin;

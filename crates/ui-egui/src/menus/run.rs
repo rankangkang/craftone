@@ -237,165 +237,55 @@ fn bool_param(command: &str, p: &Value, key: &str) -> Result<Option<bool>, Strin
     }
 }
 
-/// An optional `space` parameter, the colour space the scopes measure in: absent or null is `None`, one of
-/// `srgb`, `displayP3`, `adobeRgb` or `rec2020` is that space, anything else is refused.
-fn scope_space_param(command: &str, p: &Value) -> Result<Option<lightcraft_engine::pipeline::OutputSpace>, String> {
-    match p.get("space") {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => v
-            .as_str()
-            .and_then(lightcraft_engine::pipeline::OutputSpace::parse)
-            .filter(|s| crate::state::SCOPE_SPACES.contains(s))
-            .map(Some)
-            .ok_or_else(|| format!("{command}: `space` must be srgb, displayP3, adobeRgb or rec2020")),
-    }
-}
-
 /// `view.vectorscope {show?, skinTones?, rings?, targets?, zoom?: 1 | 2 | 4, color?, extents?, brightness?: low | normal | high,
 /// orientation?: "standard" | "redRight", space?: "srgb" | "displayP3" | "adobeRgb" | "rec2020"}`:
 /// turns the vectorscope on or off under the histogram (on, it comes to the front) and sets how it draws. With no
 /// params it toggles; a setting alone leaves it on or off as it is. A bad value changes nothing. `space` is the
 /// colour space the scopes measure in (the waveform and the pixel readout too: one setting shared by all). The
 /// result says `show` (on), `front` (in front) and `space`.
-fn vectorscope_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    const COMMAND: &str = "view.vectorscope";
-    let mut set = app.ui.vectorscope;
-    let mut changed = false;
-    if let Some(orientation) = p.get("orientation").filter(|v| !v.is_null()) {
-        set.orientation =
-            serde_json::from_value(orientation.clone()).map_err(|_| format!("{COMMAND}: `orientation` must be standard or redRight"))?;
-        changed = true;
-    }
-    for (key, field) in [
-        ("skinTones", &mut set.skin_tones),
-        ("rings", &mut set.rings),
-        ("targets", &mut set.targets),
-        ("color", &mut set.color),
-        ("extents", &mut set.extents),
-    ] {
-        if let Some(on) = bool_param(COMMAND, p, key)? {
-            *field = on;
-            changed = true;
-        }
-    }
-    if let Some(z) = p.get("zoom").filter(|v| !v.is_null()) {
-        set.zoom = z
-            .as_u64()
-            .and_then(|z| u8::try_from(z).ok())
-            .filter(|z| crate::state::VectorscopeSettings::ZOOMS.contains(z))
-            .ok_or_else(|| format!("{COMMAND}: `zoom` must be 1, 2 or 4"))?;
-        changed = true;
-    }
-    if let Some(b) = p.get("brightness").filter(|v| !v.is_null()) {
-        set.brightness = serde_json::from_value(b.clone()).map_err(|_| format!("{COMMAND}: `brightness` must be low, normal or high"))?;
-        changed = true;
-    }
-    let space = scope_space_param(COMMAND, p)?;
-    changed |= space.is_some();
-    let show = scope_shown_after(app, COMMAND, p, crate::state::Scope::Vectorscope, changed)?;
-    app.ui.vectorscope = set;
-    app.ui.scope_space = space.unwrap_or(app.ui.scope_space);
-    scope_set(app, crate::state::Scope::Vectorscope, show);
-    Ok(scope_result(app, crate::state::Scope::Vectorscope, set))
-}
-
 /// `view.waveform {show?, channels?: "luma" | "rgb" | "red" | "green" | "blue", color?, graticule?, clipping?, gain?: 0.25 | 0.5 | 1 | 2 | 4, space?: "srgb" | "displayP3" | "adobeRgb" | "rec2020"}`: shows or hides the waveform
 /// under the histogram and sets how it draws, as `view.vectorscope` does: with no params it toggles, a setting alone
 /// leaves it on or off as it is, and a bad value changes nothing. `space` is the one colour space all the scopes
 /// measure in, as for `view.vectorscope`. It and the vectorscope can be on together.
-fn waveform_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    const COMMAND: &str = "view.waveform";
-    let mut set = app.ui.waveform;
-    let mut changed = false;
-    for (key, field) in [("color", &mut set.color), ("graticule", &mut set.graticule), ("clipping", &mut set.clipping)] {
-        if let Some(on) = bool_param(COMMAND, p, key)? {
-            *field = on;
-            changed = true;
-        }
-    }
-    if let Some(c) = p.get("channels").filter(|v| !v.is_null()) {
-        set.channels = serde_json::from_value(c.clone()).map_err(|_| format!("{COMMAND}: `channels` must be luma, rgb, red, green or blue"))?;
-        changed = true;
-    }
-    if let Some(g) = p.get("gain").filter(|v| !v.is_null()) {
-        set.gain = g
-            .as_f64()
-            .map(|g| g as f32)
-            .filter(|g| crate::state::WaveformSettings::GAINS.contains(g))
-            .ok_or_else(|| format!("{COMMAND}: `gain` must be 0.25, 0.5, 1, 2 or 4"))?;
-        changed = true;
-    }
-    let space = scope_space_param(COMMAND, p)?;
-    changed |= space.is_some();
-    let show = scope_shown_after(app, COMMAND, p, crate::state::Scope::Waveform, changed)?;
-    app.ui.waveform = set;
-    app.ui.scope_space = space.unwrap_or(app.ui.scope_space);
-    scope_set(app, crate::state::Scope::Waveform, show);
-    Ok(scope_result(app, crate::state::Scope::Waveform, set))
-}
-
-/// Whether the scope `scope` is on after a `view.*` command of it: `show` when given, else (no params) toggled,
-/// or as it is when a setting was `changed`.
-fn scope_shown_after(app: &LightcraftApp, command: &str, p: &Value, scope: crate::state::Scope, changed: bool) -> Result<bool, String> {
-    let on = app.ui.scopes.is_on(scope);
-    Ok(bool_param(command, p, "show")?.unwrap_or(if changed { on } else { !on }))
-}
-
-/// Turn `scope` on (it comes to the front, unless it already was on and `show` only repeats that) or off.
-fn scope_set(app: &mut LightcraftApp, scope: crate::state::Scope, show: bool) {
-    match (show, app.ui.scopes.is_on(scope)) {
-        (true, false) => app.ui.scopes.show(scope),
-        (false, true) => app.ui.scopes.hide(scope),
-        _ => {}
-    }
-}
-
-/// A scope command's result: its settings, whether it is on (`show`), whether it is in front (`front`) and the
-/// colour space the scopes measure in (`space`).
-fn scope_result(app: &LightcraftApp, scope: crate::state::Scope, set: impl serde::Serialize) -> Value {
-    let mut out = serde_json::to_value(set).unwrap_or_default();
-    if let Some(o) = out.as_object_mut() {
-        o.insert("show".into(), json!(app.ui.scopes.is_on(scope)));
-        o.insert("front".into(), json!(app.ui.scopes.front() == Some(scope)));
-        o.insert("space".into(), json!(app.ui.scope_space.id()));
-    }
-    out
-}
-
 /// `view.scopeFront {scope: "vectorscope" | "waveform"}`: bring a scope that is on to the front of the tabs under the
 /// histogram. A scope that is off, or one that is unknown, is an error and changes nothing. Returns the scope in front
 /// and the ones that are on, in order.
-fn scope_front_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    const COMMAND: &str = "view.scopeFront";
-    let scope = p
-        .get("scope")
-        .and_then(|s| serde_json::from_value::<crate::state::Scope>(s.clone()).ok())
-        .ok_or_else(|| format!("{COMMAND}: `scope` must be vectorscope or waveform"))?;
-    if !app.ui.scopes.bring_to_front(scope) {
-        return Err(format!("{COMMAND}: the {} is not on; turn it on first", crate::i18n::tr(crate::panels::scopes::label_of(scope))));
+fn scope_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Result<Value, String> {
+    let mut state = crate::panels::scopes::api_settings(&app.ui);
+    match lightcraft_workspace_runtime::scopes::command(&mut state, id, p) {
+        Ok(out) => {
+            crate::panels::scopes::set_settings(&mut app.ui, &state);
+            Ok(out)
+        }
+        Err(err) => {
+            if id == "view.scopeFront"
+                && let Some(kind) = p.get("scope").and_then(Value::as_str).and_then(lightcraft_workspace_api::scopes::ScopeKind::parse)
+                && !state.stack.is_on(kind)
+            {
+                let label = crate::panels::scopes::label_of(crate::panels::scopes::scope_of(kind));
+                return Err(format!("{id}: the {} is not on; turn it on first", crate::i18n::tr(label)));
+            }
+            Err(err)
+        }
     }
-    Ok(json!({"front": scope, "on": app.ui.scopes.on()}))
+}
+
+/// `view.pixelValues {show?, format?: rgb | rgbPercent | hsl | hsb | lab}`: no params toggles the strip, a
+/// format alone leaves it shown or hidden; a bad value changes nothing.
+fn pixel_values_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
+    let (show, format, out) =
+        lightcraft_workspace_runtime::pixel_values::command(app.ui.pixel_values, crate::panels::pixel_values::api_format(app.ui.pixel_format), p)?;
+    app.ui.pixel_values = show;
+    app.ui.pixel_format = crate::panels::pixel_values::state_format(format);
+    Ok(out)
 }
 
 /// What Shift+H says it switched to (the pins themselves may be off screen).
 fn toggle_clipping(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    use crate::state::ClippingSide::{Highlights, Shadows};
-    let ui = &mut app.ui;
-    let mut low = ui.clipping_enabled(Shadows);
-    let mut high = ui.clipping_enabled(Highlights);
-    match p.get("side").map(Value::as_str) {
-        Some(Some("shadows")) => low = !low,
-        Some(Some("highlights")) => high = !high,
-        None => (low, high) = (!ui.show_clipping, !ui.show_clipping),
-        _ => return Err("view.clipping: side must be shadows or highlights".into()),
-    }
-    ui.show_clipping = low || high;
-    ui.clipping_side = match (low, high) {
-        (true, false) => Some(Shadows),
-        (false, true) => Some(Highlights),
-        _ => None,
-    };
-    Ok(json!({"shadows":low,"highlights":high}))
+    let state = crate::panels::histogram::api_clipping(&app.ui);
+    let (next, out) = lightcraft_workspace_runtime::histogram::clipping(state, p)?;
+    crate::panels::histogram::set_clipping(&mut app.ui, next);
+    Ok(out)
 }
 
 fn tool_overlay_toast(mode: crate::state::ToolOverlay) -> String {
@@ -1308,28 +1198,8 @@ fn ui_commands_5(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.histogram = !app.ui.histogram;
             Ok(Value::Null)
         }
-        "view.pixelValues" => {
-            // {show?, format?: rgb | rgbPercent | hsl | hsb | lab}; no params toggles the strip, a
-            // format alone leaves it shown or hidden; a bad value changes nothing
-            let show = match bool_param("view.pixelValues", p, "show") {
-                Ok(show) => show,
-                Err(e) => return Some(Err(e)),
-            };
-            let format = match p.get("format").filter(|v| !v.is_null()).map(|f| serde_json::from_value(f.clone())) {
-                None => None,
-                Some(Ok(f)) => Some(f),
-                Some(Err(_)) => return Some(Err("view.pixelValues: `format` must be one of rgb, rgbPercent, hsl, hsb, lab".to_string())),
-            };
-            let show = show.unwrap_or(if format.is_none() { !app.ui.pixel_values } else { app.ui.pixel_values });
-            if let Some(f) = format {
-                app.ui.pixel_format = f;
-            }
-            app.ui.pixel_values = show;
-            Ok(json!({"show": show, "format": app.ui.pixel_format}))
-        }
-        "view.vectorscope" => vectorscope_command(app, p),
-        "view.waveform" => waveform_command(app, p),
-        "view.scopeFront" => scope_front_command(app, p),
+        "view.pixelValues" => pixel_values_command(app, p),
+        "view.vectorscope" | "view.waveform" | "view.scopeFront" | "view.scopeSpace" => scope_command(app, id, p),
         "view.maskEffects" => bool_param(id, p, "show").and_then(|show| {
             let photo = app.mask_preview_photo().ok_or("view.maskEffects needs a photo with masks in the Masking panel")?;
             let hidden = app.mask_effects_hidden();

@@ -136,12 +136,15 @@ pub mod masking;
 
 pub mod bursts;
 pub mod crop;
+pub mod histogram;
 pub mod info;
 pub mod keyword_list;
 pub mod keywords;
 pub mod negative;
+pub mod pixel_values;
 pub mod presets;
 pub mod red_eye;
 pub mod remove;
+pub mod scopes;
 pub mod sidebar;
 pub mod tool_overlay;

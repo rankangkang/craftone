@@ -700,6 +700,7 @@ pub struct Caches {
     remove: lightcraft_workspace_runtime::remove::Cache,
     red_eye: lightcraft_workspace_runtime::red_eye::Cache,
     tool_overlay: lightcraft_workspace_runtime::tool_overlay::Cache,
+    histogram: lightcraft_workspace_ui::histogram::State,
     negative: lightcraft_workspace_runtime::negative::Cache,
     export_rows: workspace::ExportRows,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,
