@@ -1,7 +1,21 @@
-//! Modal dialogs (new album, rename, create preset, choose settings to copy, export, about, shortcuts).
+//! Modal dialogs: the desktop host's adapters for the shared dialog shell and small workspace
+//! views, plus the app-level dialogs whose session, service and link work stays in the host.
 
+pub use lightcraft_workspace_api::dialogs::common::{ABOUT_TABS, WHATS_NEW};
+use lightcraft_workspace_api::dialogs::common::{
+    CaptureTimeDraft, CreatePresetDraft, DeleteEffectsSnapshot, DeleteKeywordSnapshot, DeletePresetGroupSnapshot, EmptyRecentlyDeletedSnapshot,
+    KeywordTagDraft, LabelNamesDraft, LightroomImportMode, LightroomResultSnapshot, MoveKeywordSnapshot, MovePhotosDraft, NewAlbumDraft,
+    RemoveFolderSnapshot, SelectionSettingsDraft, WelcomeOpeningKind, WhatsNewBlock, welcome_opening_kind, welcome_page_command, whats_new_blocks,
+};
+pub(crate) use lightcraft_workspace_api::dialogs::common::{
+    WELCOME_NEXT, WELCOME_PAGES, WELCOME_START, WELCOME_TITLE, welcome_pages, whats_new_glyphs,
+};
 use lightcraft_workspace_api::edit::{Destination, Settings as EditSettings, Transfer};
 use lightcraft_workspace_runtime::edit as edit_adapter;
+use lightcraft_workspace_ui::dialogs::shell::{BodyOutcome, DismissInput, ShellOptions, ShellWidth};
+use lightcraft_workspace_ui::dialogs::small::{self as small_dialogs, EmptyDeletedIntent, LocalPreview};
+use lightcraft_workspace_ui::dialogs::welcome::Labels as WelcomeLabels;
+use lightcraft_workspace_ui::form::measuring;
 use serde_json::json;
 
 use crate::LightcraftApp;
@@ -21,18 +35,19 @@ mod text;
 pub(crate) use confirm::album_entries;
 pub use confirm::confirm_dialog;
 pub use cull::{MAX_BURST_GAP, clamp_cull_burst, cull_params, fmt_gap, parse_gap};
-use export::group_checklist;
 pub(crate) use export::preset_lzw_note;
 pub(crate) use frame::field_escape_closes;
 pub use frame::{ConfirmStyle, confirm_style, list_height, prompt};
-use frame::{
-    DIALOG_CHROME_GUESS, DIALOG_MIN_BODY, DIALOG_SCREEN_MARGIN, clicked_backdrop, dialog_field, escaped_field, field, fit_lists, just_opened,
-    only_shows, return_confirms,
-};
+use frame::{DIALOG_CHROME_GUESS, DIALOG_MIN_BODY, clicked_backdrop, dialog_field, escaped_field, only_shows, return_confirms};
+pub(crate) use lightcraft_workspace_api::dialogs::shell::{BACKDROP_PRESS, BACKDROP_SHOWN, FooterSpec};
+pub(crate) use lightcraft_workspace_ui::dialogs::shell::{footer_button_responses, footer_buttons, framework_dialog_layer, host_ui, popup_open};
+// The host namespace keeps the legacy footer helper reachable even when dialogs use the shell directly.
+const _: fn(&mut egui::Ui, &'static str, &[FooterSpec]) -> Option<usize> = |ui, salt, buttons| footer_buttons(ui, salt, buttons);
 use rename::{person_rename_plan, rename_body, rename_keyword_body, rename_person_body};
 pub(crate) use sam_model::show_model_folder;
 use sam_model::{sam_by_hand, sam_model_body};
 use slideshow_export::slideshow_export_body;
+use text::HostText;
 
 pub mod credits;
 pub mod faces;
@@ -46,175 +61,61 @@ pub mod settings;
 pub mod slideshow_export;
 pub mod updates_ui;
 
-/// About dialog tabs: (widget id suffix, label). The credits come from `crate::credits`.
-pub const ABOUT_TABS: &[(&str, &str)] = &[("about", "About"), ("contributors", "Contributors"), ("models", "Models")];
-
-/// Help ▸ What's New (docs/whats-new.md).
-pub const WHATS_NEW: &str = include_str!("../../../docs/whats-new.md");
-
-/// A translated line of What's New with the symbols the dialog shows. The notes are written like the
-/// docs, with symbols Inter lacks (issue #1950): ▸ between menu items shows as → (as in the
-/// translations), the activity stack's ✕ as ×, and the sidebar's full-width ＋, which only the CJK
-/// faces have, as +.
-pub(crate) fn whats_new_glyphs(text: &str) -> String {
-    text.replace('▸', "→").replace('✕', "×").replace('＋', "+").replace('⋯', "More")
-}
-
-/// The tour's window title and the labels of its next and last-page buttons: translated in every
-/// catalog, with the pages' text (the test that pins it reads these).
-pub(crate) const WELCOME_TITLE: &str = "Welcome";
-pub(crate) const WELCOME_NEXT: &str = "Next";
-pub(crate) const WELCOME_START: &str = "Get Started";
-
-/// The first-run tour's pages: (title, what it does, where to find it). Every menu path names a
-/// real command (`file.addPhotos`, `view.photoGrid`, `view.detail`, `view.beforeAfter`,
-/// `dialog.cull`, `dialog.export`, `dialog.print`); `›` paints (the menu triangle `▸` does not).
-/// The pages that name a shortcut take the command's live binding at render time
-/// ([`welcome_body`]) — no key is written here, so no platform is shown a chord its menus do
-/// not bind.
-pub(crate) const WELCOME_PAGES: [(&str, &str, &str); 6] = [
-    (
-        "Welcome to Craftone",
-        "A fast, non-destructive photo library and raw developer: your originals stay untouched, and every edit can be revisited or reset.",
-        "Bring photos in with File › Import Photos…",
-    ),
-    (
-        "Find and organize",
-        "The Photo Grid lays the library out as justified rows: rate, flag and colour-label, filter, and gather photos into albums.",
-        "View › Photo Grid.",
-    ),
-    (
-        "Develop a photo",
-        "Open a photo to develop it: exposure, colour, detail and masks, all non-destructive. Use View › Before/After Side by Side to compare before and after.",
-        "View › Detail View.",
-    ),
-    (
-        "Cull a shoot",
-        "Assisted Culling scores focus and exposure, finds bursts, and flags blurry shots as rejects, so the keepers surface fast.",
-        "Photo › Assisted Culling…",
-    ),
-    (
-        "Share your work",
-        "Export renders JPEG, PNG, TIFF, WebP and more, sized as you like; Print lays a photo out on a page as PDF.",
-        "File › Export… · File › Print…",
-    ),
-    (
-        "Put agents to work",
-        "Everything in Craftone is a command, so AI agents can drive the running app over MCP: culling, editing, exporting on your word.",
-        "Start the app with --control 7980 (or LIGHTCRAFT_CONTROL_PORT), then craftone-cli mcp --connect attaches one to it.",
-    ),
-];
-
-/// The tour page that names the desktop-only launch flow: an MCP agent attaches over a `--control`
-/// port, which only the desktop app listens on. The browser build omits the page rather than
-/// telling browser users to launch a desktop binary.
-const WELCOME_DESKTOP_ONLY_PAGE: usize = 5;
-
-/// The tour's pages for `web_host` (the browser build) against the desktop's: the browser has no
-/// `--control` port for `craftone-cli` to attach to, so its tour omits [`WELCOME_DESKTOP_ONLY_PAGE`].
-/// The parameter is the pure decision; the running host passes [`welcome_pages_host`]'s answer.
-pub(crate) fn welcome_pages(web_host: bool) -> &'static [(&'static str, &'static str, &'static str)] {
-    if web_host { &WELCOME_PAGES[..WELCOME_DESKTOP_ONLY_PAGE] } else { &WELCOME_PAGES }
-}
-
-/// The pages this build's host shows: the web build (wasm32) hides the desktop-only page.
+/// The first-run tour's pages for this build's host: the web build (wasm32) hides the
+/// desktop-only page.
 fn welcome_pages_host() -> &'static [(&'static str, &'static str, &'static str)] {
-    welcome_pages(cfg!(target_arch = "wasm32"))
+    if cfg!(target_arch = "wasm32") { welcome_pages(true) } else { &WELCOME_PAGES }
 }
-
-/// The command whose shortcut a tour page's opening line names.
-fn welcome_page_command(page: usize) -> Option<&'static str> {
-    match page {
-        0 => Some("file.addPhotos"),
-        2 => Some("view.detail"),
-        4 => Some("dialog.print"),
-        _ => None,
-    }
-}
-
-/// The tour page that names Print. The browser build's File menu disables Print
-/// ([`crate::menus::ui_enabled`]), so that host's tour names Export alone in the opening line
-/// ([`welcome_opening`]) instead of a menu item the host greys out.
-const WELCOME_PRINT_PAGE: usize = 4;
 
 /// The opening line a tour page paints under its text: the pages that name a shortcut carry the
 /// command's live binding (`keys`), the Share page names Export alone on the web host, and the
 /// rest paint the page's own sentence.
 pub(crate) fn welcome_opening(page: usize, opening: &str, keys: Option<&str>, web_host: bool) -> String {
-    match (page, keys, web_host) {
-        (WELCOME_PRINT_PAGE, _, true) => crate::i18n::tr("File › Export…").to_string(),
-        (0, Some(keys), _) => crate::i18n::tr_format!("Bring photos in with File › Import Photos… ({keys}).", keys = keys),
-        (2, Some(keys), _) => crate::i18n::tr_format!("View › Detail View ({keys}).", keys = keys),
-        (WELCOME_PRINT_PAGE, Some(keys), _) => crate::i18n::tr_format!("File › Export… · File › Print… ({keys}).", keys = keys),
-        _ => crate::i18n::tr(opening).to_string(),
+    match welcome_opening_kind(page, keys.is_some(), web_host) {
+        WelcomeOpeningKind::WebExport => crate::i18n::tr("File › Export…").to_string(),
+        WelcomeOpeningKind::ImportShortcut => {
+            crate::i18n::tr_format!("Bring photos in with File › Import Photos… ({keys}).", keys = keys.unwrap_or_default())
+        }
+        WelcomeOpeningKind::DetailShortcut => crate::i18n::tr_format!("View › Detail View ({keys}).", keys = keys.unwrap_or_default()),
+        WelcomeOpeningKind::PrintShortcut => {
+            crate::i18n::tr_format!("File › Export… · File › Print… ({keys}).", keys = keys.unwrap_or_default())
+        }
+        WelcomeOpeningKind::Literal => crate::i18n::tr(opening).to_string(),
     }
 }
 
 /// The first-run tour: one page at a time, Back / Skip / Next under it. `close` is set when the
 /// tour is finished (Next on the last page) or skipped.
-fn welcome_body(app: &LightcraftApp, ui: &mut egui::Ui, t: &Tokens, page: &mut usize, close: &mut bool) {
+fn welcome_body(app: &LightcraftApp, ui: &mut egui::Ui, page: &mut usize, close: &mut bool) {
     let pages = welcome_pages_host();
-    let last = pages.len() - 1;
-    *page = (*page).min(last);
-    let (title, text, opening) = pages[*page];
-    let workspace_page = *page == 2 && app.ui.workflow.is_some();
-    let text = if workspace_page {
-        "Choose Develop to adjust the active photo. Choose Library to return to your grid or comparison. Auto Sync applies adjustments to the selected photos."
-    } else {
-        text
-    };
-    ui.add_space(2.0);
-    ui.label(egui::RichText::new(crate::i18n::tr(title)).font(t.semibold(16.0)).color(t.text));
-    ui.label(egui::RichText::new(crate::i18n::tr(text)).color(t.text_label));
-    ui.add_space(2.0);
+    let last = pages.len().saturating_sub(1);
+    let current = (*page).min(last);
+    let (_, _, opening) = pages[current];
+    let workspace_page = current == 2 && app.ui.workflow.is_some();
     // The pages that name a shortcut show the command's live binding, painted the way the menus
     // paint theirs (`menubar::shortcut_text`: `⌘⇧I` on macOS, `Ctrl+Shift+I` elsewhere) — never
     // a hard-coded key. A command whose binding was removed shows the menu path alone.
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
-    let command = if workspace_page { Some("workspace.develop") } else { welcome_page_command(*page) };
+    let command = if workspace_page { Some("workspace.develop") } else { welcome_page_command(current) };
     let keys =
         command.and_then(|id| crate::shortcuts::shortcut_of(&app.ui.settings.keymap, id)).map(|sc| crate::menus::menubar::shortcut_text(sc, mac));
     let opening = if workspace_page {
         let path = crate::i18n::tr("Window › Workspace › Develop");
         keys.map_or_else(|| path.to_owned(), |keys| format!("{path} ({keys})"))
     } else {
-        welcome_opening(*page, opening, keys.as_deref(), cfg!(target_arch = "wasm32"))
+        welcome_opening(current, opening, keys.as_deref(), cfg!(target_arch = "wasm32"))
     };
-    ui.label(egui::RichText::new(opening).color(t.text_dim));
-    ui.add_space(8.0);
-    // progress dots, centred: the active page's is the accent
-    let spacing = 12.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-    let x0 = rect.center().x - spacing * (last as f32) / 2.0;
-    for i in 0..pages.len() {
-        let c = egui::pos2(x0 + i as f32 * spacing, rect.center().y);
-        ui.painter().circle_filled(c, if i == *page { 2.5 } else { 1.5 }, if i == *page { t.accent } else { t.text_dim });
+    if lightcraft_workspace_ui::dialogs::welcome::body(
+        ui,
+        pages,
+        page,
+        &opening,
+        workspace_page,
+        &HostText,
+        WelcomeLabels { next: WELCOME_NEXT, start: WELCOME_START },
+    ) {
+        *close = true;
     }
-    ui.add_space(8.0);
-    use crate::button::{Button, Kind};
-    let back = Button::new(crate::i18n::tr("Back")).widget("button:welcomeBack").enabled(*page > 0).min_width(72.0);
-    let skip = Button::new(crate::i18n::tr("Skip")).kind(Kind::Ghost).widget("button:welcomeSkip").min_width(72.0);
-    let next_label = if *page == last { crate::i18n::tr(WELCOME_START) } else { crate::i18n::tr(WELCOME_NEXT) };
-    let next = Button::new(next_label).kind(Kind::Primary).widget("button:welcomeNext").min_width(84.0);
-    let gap = ui.spacing().item_spacing.x;
-    let row_w = ui.available_width().max(ui.min_rect().width()).max(1.0);
-    let (skip_w, next_w) = (skip.desired_size(ui).x, next.desired_size(ui).x);
-    ui.allocate_ui_with_layout(egui::vec2(row_w, next.desired_size(ui).y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        if back.show(ui).clicked() {
-            *page -= 1;
-        }
-        ui.add_space((ui.available_width() - skip_w - next_w - 2.0 * gap).max(0.0));
-        if skip.show(ui).clicked() {
-            *close = true;
-        }
-        if next.show(ui).clicked() {
-            if *page == last {
-                *close = true;
-            } else {
-                *page += 1;
-            }
-        }
-    });
 }
 
 /// The framework dialog of each kind of dialog: its id names its layer, its placement and its footer, so the
@@ -227,65 +128,31 @@ fn dialog_id(dialog: &Dialog) -> egui::Id {
     egui::Id::unique(("lightcraft.dialog", std::mem::discriminant(dialog), keyword_caller))
 }
 
-/// The egui layer the framework shows the dialog `id` on: the overlay host shows a layer container's `Area` under
-/// the runtime sub-id "area" of the container's id, in the foreground tier of a modal. The prompt and library
-/// windows name it before they are drawn, for the control channel's barrier.
-pub(crate) fn framework_dialog_layer(id: egui::Id) -> egui::LayerId {
-    egui::LayerId::new(egui::Order::Foreground, craft::ui::runtime::memory::sub(id, "area"))
-}
-
-/// Whether a popup (a menu, a dropdown, a list) is open above the open dialog: the layer that takes the keys is not
-/// the dialog's own modal layer, as of the last pass. Tests read it where they read "no overlay is open" before the
-/// dialog was one.
-pub(crate) fn popup_open(ctx: &egui::Context) -> bool {
-    use craft::ui::runtime::overlay;
-    overlay::top(ctx).and_then(|id| overlay::entry(ctx, id)).is_some_and(|entry| !entry.rank.is_modal())
-}
-
-/// A parent `Ui` for a framework dialog, which mounts its own layer: a plain `Ui` over the window on the background
-/// layer. Unlike an `egui::Area`, it never has a first-frame sizing pass, so a dialog is real from the frame it
-/// opens in.
-pub(crate) fn host_ui<R>(ctx: &egui::Context, id: egui::Id, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let mut ui = egui::Ui::new(ctx.clone(), id, egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.content_rect()));
-    add(&mut ui)
-}
-
 /// Block the underlying panels from the first frame, before the dialog's modal layer is recorded. Close background
 /// menus on entry only; popups subsequently opened inside the dialog stay usable.
 pub(crate) fn prepare(app: &LightcraftApp, ui: &mut egui::Ui) {
     let Some(dialog) = &app.ui.dialog else { return };
-    ui.disable();
-    // The framework owns each dialog's layer. Comparing it to egui's modal layer would close the dialog's own menus
-    // on every pass, so the entry is noted by pass instead.
-    let key = dialog_id(dialog).with("prepared");
-    let pass = ui.ctx().cumulative_pass_nr();
-    let previous = ui.data_mut(|data| data.get_temp::<u64>(key));
-    if previous.is_none_or(|previous| previous != pass && previous.checked_add(1) != Some(pass)) {
-        egui::Popup::close_all(ui.ctx());
-        // the framework's menus, dropdowns and lists too: the dialog's own layer is not a popup and stays
-        craft::ui::runtime::overlay::close_popups(ui.ctx());
-    }
-    ui.data_mut(|data| data.insert_temp(key, pass));
+    lightcraft_workspace_ui::dialogs::shell::prepare(ui, dialog_id(dialog));
 }
 
 /// The width a dialog first takes (its content may be wider).
 fn dialog_width(dlg: &Dialog) -> f32 {
     match dlg {
         Dialog::Import { .. } => crate::import::DIALOG_SIZE[0],
-        Dialog::SmartRules { .. } => 680.0,
-        Dialog::AllMetadata { .. } => 620.0,
-        Dialog::Print => 1100.0,
-        Dialog::FaceModel { .. } => 460.0,
-        Dialog::LightroomCatalog { .. } => 440.0,
-        Dialog::LightroomDestination { .. } => 480.0,
-        Dialog::Welcome { .. } => 460.0,
+        Dialog::SmartRules { .. } => lightcraft_workspace_api::dialogs::shell::DIALOG_SMART_RULES_WIDTH,
+        Dialog::AllMetadata { .. } => lightcraft_workspace_api::dialogs::shell::DIALOG_ALL_METADATA_WIDTH,
+        Dialog::Print => lightcraft_workspace_api::dialogs::shell::DIALOG_PRINT_WIDTH,
+        Dialog::FaceModel { .. } => lightcraft_workspace_api::dialogs::shell::DIALOG_FACE_MODEL_WIDTH,
+        Dialog::LightroomCatalog { .. } => lightcraft_workspace_api::dialogs::shell::DIALOG_LIGHTROOM_CATALOG_WIDTH,
+        Dialog::LightroomDestination { .. } => lightcraft_workspace_api::dialogs::shell::DIALOG_LIGHTROOM_DESTINATION_WIDTH,
+        Dialog::Welcome { .. } => lightcraft_workspace_api::dialogs::shell::DIALOG_WELCOME_WIDTH,
         // release notes are running text: at the 380 default every note wraps into a tall, thin column (#4382)
-        Dialog::WhatsNew => 560.0,
-        Dialog::LensDatabase { .. } => 440.0,
-        Dialog::ManageEffects { .. } => 560.0,
+        Dialog::WhatsNew => lightcraft_workspace_api::dialogs::shell::DIALOG_WHATS_NEW_WIDTH,
+        Dialog::LensDatabase { .. } => lightcraft_workspace_api::dialogs::shell::DIALOG_LENS_DATABASE_WIDTH,
+        Dialog::ManageEffects { .. } => lightcraft_workspace_api::dialogs::shell::DIALOG_MANAGE_EFFECTS_WIDTH,
         // Keep Export wide for the sliders, watermark preview and folder path even with compact dropdowns.
-        Dialog::Export { .. } => 599.2,
-        _ => 380.0,
+        Dialog::Export { .. } => lightcraft_workspace_api::dialogs::shell::DIALOG_EXPORT_WIDTH,
+        _ => lightcraft_workspace_api::dialogs::shell::DIALOG_DEFAULT_WIDTH,
     }
 }
 
@@ -361,74 +228,9 @@ pub(crate) fn show_under_prompt(app: &mut LightcraftApp, ctx: &egui::Context, sh
     }
 }
 
-/// A framework button in a dialog body, registered as `name` with its real response. True when it was clicked in a
-/// real run.
-fn dialog_button(ui: &mut egui::Ui, name: &str, label: &str) -> bool {
-    use craft::ui::buttons::Button;
-    use craft::ui::contract::{Props as _, Show as _};
-    let shown = Button::new(crate::i18n::tr(label).to_owned()).id_salt(("lc-dialog-button", name)).show(ui);
-    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-        return false;
-    }
-    crate::widgets::register_response(name, shown.response.rect, &shown.response);
-    ui.is_enabled() && shown.clicked()
-}
-
 /// A framework checkbox in a dialog body, registered as `name`; a measuring run edits nothing.
 fn dialog_check(ui: &mut egui::Ui, name: &str, label: &str, value: &mut bool) {
-    use craft::ui::choice::Checkbox;
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-    let mut draft = *value;
-    let shown = Checkbox::new(Bind::bound(&mut draft)).id_salt(("lc-dialog-check", name)).label(crate::i18n::tr(label).to_owned()).show(ui);
-    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-        return;
-    }
-    crate::widgets::register_response(name, shown.response.interact_rect, &shown.response);
-    if ui.is_enabled() {
-        *value = draft;
-    }
-}
-
-/// One button of a framework dialog footer drawn by the app: its shown label, its automation name, whether it can be
-/// used and whether it has the accent fill.
-pub(crate) struct FooterSpec {
-    pub label: String,
-    pub name: String,
-    pub enabled: bool,
-    pub primary: bool,
-}
-
-/// Draws `buttons` in a framework dialog's footer at their natural size (their labels are never cut short), in the
-/// order given, each registered under its automation name with its real response. Returns the index of the one
-/// clicked in a real run.
-pub(crate) fn footer_buttons(ui: &mut egui::Ui, salt: impl egui::AsIdSalt, buttons: &[FooterSpec]) -> Option<usize> {
-    footer_button_responses(ui, salt, buttons).0
-}
-
-/// [`footer_buttons`], with each button's response in a real run (none in a measuring run).
-pub(crate) fn footer_button_responses(ui: &mut egui::Ui, salt: impl egui::AsIdSalt, buttons: &[FooterSpec]) -> (Option<usize>, Vec<egui::Response>) {
-    use craft::theme::Variant;
-    use craft::ui::buttons::Button;
-    use craft::ui::contract::{Props as _, Show as _};
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    let salt = egui::Id::unique(salt);
-    let mut clicked = None;
-    let mut responses = Vec::new();
-    for (at, button) in buttons.iter().enumerate() {
-        let shown = Button::new(button.label.clone())
-            .id_salt((salt, button.name.as_str()))
-            .enabled(button.enabled)
-            .variant(if button.primary { Variant::PRIMARY } else { Variant::SECONDARY })
-            .show(ui);
-        if real {
-            crate::widgets::register_response(button.name.clone(), shown.response.rect, &shown.response);
-            if button.enabled && ui.is_enabled() && (shown.clicked() || crate::widgets::same_pass_click(&shown.response)) {
-                clicked = Some(at);
-            }
-            responses.push(shown.response.clone());
-        }
-    }
-    (clicked, responses)
+    lightcraft_workspace_ui::dialogs::shell::dialog_check(ui, name, crate::i18n::tr(label), value);
 }
 
 /// The footer of the generic dialog: Cancel and the confirm, the confirm on the right with Cancel to its left (macOS
@@ -466,17 +268,7 @@ impl Footer {
     }
 }
 
-/// The generic dialog in one framework `Dialog`: the body is `dialog_content`, the footer the Cancel/confirm pair,
-/// Escape and Enter are the framework's, and the open state is `app.ui.dialog`.
-/// The framework dialog's padding on both sides of its body, together.
-const DIALOG_PADDING: f32 = 16.0;
-
 fn shell(app: &mut LightcraftApp, host: &mut egui::Ui, blocked: bool) {
-    use std::cell::Cell;
-
-    use craft::ui::contract::{Bind, Props as _, ShowContainer as _};
-    use craft::ui::dialog::Dialog as FrameworkDialog;
-
     let ctx = host.ctx().clone();
     // A caller's measuring run of the whole dialog shows nothing the user can reach, and the dialog's id may open only
     // one stage a pass: the real run of the same pass shows it.
@@ -498,29 +290,23 @@ fn shell(app: &mut LightcraftApp, host: &mut egui::Ui, blocked: bool) {
     let Some(mut dlg) = app.ui.dialog.clone() else { return };
     let at_start = dlg.clone();
     let mut raw_blocked = blocked || held || crate::panels::library_problem::blocks_dialog_input(app);
-    let real = !host.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx);
     let t = Tokens::get(&ctx);
     let screen = ctx.content_rect();
     let title_bar = title_bar_band(app);
-    let title = dialog_title(app, &dlg);
+    let raw_title = dialog_title(app, &dlg);
+    let title = crate::i18n::tr(&raw_title).to_owned();
     // The import review can be resized (its photo grid takes the room).
     let import = matches!(dlg, Dialog::Import { .. });
 
     // The Print dialog sizes itself to the window and scrolls its settings column on its own.
     let print = matches!(dlg, Dialog::Print);
-    // Settings keeps its top edge, and the widest it has been, while tabs of different sizes are shown, so its tab
-    // row stays where it is (centred like the others, the row jumped with each tab's height)
+    // Settings keeps its top edge, and the widest it has been, while tabs of different sizes are shown.
     let settings = matches!(dlg, Dialog::Settings { .. });
-    let top = (screen.height() * 0.08).clamp(DIALOG_SCREEN_MARGIN, 96.0);
-    // Every dialog fits the window (#781): the framework scrolls a body that doesn't. Settings is never taller than
-    // `body_max`, so its tab bar stays put and its pages scroll by themselves.
     let id = dialog_id(&dlg);
     // The dialog's title bar, padding and footer as measured last time it was shown (never less than the guess).
     let chrome_id = id.with("chrome");
     let chrome = ctx.data(|d| d.get_temp::<f32>(chrome_id)).unwrap_or(DIALOG_CHROME_GUESS).max(DIALOG_CHROME_GUESS);
-    let body_max =
-        if settings { screen.height() - top - DIALOG_SCREEN_MARGIN - chrome } else { screen.height() - 2.0 * DIALOG_SCREEN_MARGIN - chrome }
-            .max(DIALOG_MIN_BODY);
+    let body_max = lightcraft_workspace_api::dialogs::shell::dialog_body_max(screen.height(), settings, chrome);
     // A press held from before this dialog was shown (on the dialog it replaced, or on the window under it) is not
     // this dialog's either: its release must not land on what this dialog put under the pointer.
     let shown_id = egui::Id::unique("lightcraft.dialog.shown-id");
@@ -540,162 +326,55 @@ fn shell(app: &mut LightcraftApp, host: &mut egui::Ui, blocked: bool) {
         ctx.data_mut(|d| d.insert_temp(speculative_id, true));
         raw_blocked = true;
     }
-    let widest_id = id.with("widest");
-    let widest = if settings { ctx.data(|d| d.get_temp::<f32>(widest_id)).unwrap_or(0.0).min(screen.width() * 0.9) } else { 0.0 };
-    // (the body's width: the dialog's padding comes on top of it)
-    let room = screen.width() - 2.0 * DIALOG_SCREEN_MARGIN - DIALOG_PADDING;
-    let width = dialog_width(&dlg).min(room).max(widest).max(1.0);
-    // As the old window did, the dialog starts at its width and grows to what its content needs, never to the
-    // window's: a field that fills the width it is given fills the dialog's.
-    let grown_id = id.with("grown");
-    let grown = ctx.data(|d| d.get_temp::<f32>(grown_id)).unwrap_or(0.0).min(room);
-    let max_width = width.max(grown);
-    // before the dialog: drawing it closes a dropdown the key or click lands outside of
-    let popup_was_open = egui::Popup::is_any_open(&ctx) || popup_open(&ctx);
-    let mut footer = Footer::of(app, &dlg);
-    let (informational, ok_at) = (footer.informational, footer.ok);
-    // The backdrop dims the window under the dialog. Like a macOS sheet, the dialog leaves the integrated title bar
-    // lit: the window buttons the OS draws over it do not dim. It is an area below the dialog's layer.
-    if real {
-        egui::Area::new(egui::Id::unique("dialog-dim")).order(egui::Order::Middle).fixed_pos(screen.min).interactable(false).show(&ctx, |ui| {
-            ui.painter().rect_filled(below_title_bar(screen, title_bar), 0.0, egui::Color32::from_black_alpha(crate::theme::SCRIM_ALPHA));
-        });
-    }
-    // What the body leaves the confirm this pass: the footer's state follows the draft the body just wrote.
-    let can_now: Cell<Option<bool>> = Cell::new(None);
-    let shown_layer: Cell<Option<egui::LayerId>> = Cell::new(None);
-    let picked: Cell<Option<usize>> = Cell::new(None);
-    let mut open = true;
+    let footer = Footer::of(app, &dlg);
+    let (informational, ok_at, primary) = (footer.informational, footer.ok, footer.primary);
+    let options = ShellOptions {
+        id,
+        title: &title,
+        width: if import { ShellWidth::Content } else { ShellWidth::Auto { initial: dialog_width(&dlg) } },
+        settings,
+        blocked: raw_blocked,
+        footer: footer.buttons,
+        ok: ok_at,
+        primary,
+        close_on_enter: return_confirms(&dlg),
+        fit_lists: !import && !print,
+        resizable: import.then_some(egui::vec2(crate::import::DIALOG_SIZE[0], crate::import::DIALOG_SIZE[1])),
+        dim: true,
+        title_bar,
+        keep_outside: false,
+    };
     let mut confirm = false;
     let mut close = false;
-    let mut content_w = 0.0f32;
-    let mut content_h = 0.0f32;
-    let mut dialog = FrameworkDialog::new(crate::i18n::tr(&title).to_owned())
-        .id(id)
-        .opened(Bind::bound(&mut open))
-        .enabled(!raw_blocked)
-        .closable(false)
-        // The dialog's own name field takes the focus when it opens (`dialog_field`); a dialog without one opens with
-        // nothing focused, so the first Tab reaches its first control, as before.
-        .initial_focus(craft::ui::runtime::focus::Initial::Keep);
-    if !footer.buttons.is_empty() {
-        let (buttons, can_now, picked) = (&mut footer.buttons, &can_now, &picked);
-        let (ok, primary) = (footer.ok, footer.primary);
-        let salt = id;
-        dialog = dialog.footer(move |ui, _| {
-            // the confirm follows the draft the body just wrote
-            if let (Some(at), Some(can)) = (ok, can_now.get())
-                && let Some(button) = buttons.get_mut(at)
-            {
-                button.enabled = can;
-                button.primary = primary && can;
-            }
-            if let Some(at) = footer_buttons(ui, salt, &buttons[..]) {
-                picked.set(Some(at));
-            }
-        });
-    }
-    // Every dialog may take the window less its margins (#781), as the old window did, rather than the framework's
-    // share of it: Settings' pages and the Print layout are as wide as they were.
-    let share = craft::ui::contract::overlay::ViewportShare::new(
-        (1.0 - 2.0 * DIALOG_SCREEN_MARGIN / screen.width().max(1.0)).clamp(0.5, 1.0),
-        (1.0 - 2.0 * DIALOG_SCREEN_MARGIN / screen.height().max(1.0)).clamp(0.5, 1.0),
-    );
-    // The app dims the window under the dialog itself ("dialog-dim" above), leaving the integrated title bar lit like a
-    // macOS sheet: the framework's own scrim would dim the bar too.
-    dialog = dialog
-        .backdrop(craft::ui::runtime::overlay::Backdrop::None)
-        .overlay(|overlay| overlay.fit(craft::ui::contract::overlay::OverlayFit::ContentCapped(share)));
-    // Return presses OK in a dialog without a text field of its own (Lightroom's default button); a dialog with a
-    // field confirms from the field.
-    dialog = dialog.close_on_enter(return_confirms(&dlg));
-    if import {
-        dialog = dialog.resizable(true).overlay(|overlay| overlay.size(egui::vec2(crate::import::DIALOG_SIZE[0], crate::import::DIALOG_SIZE[1])));
-    }
-    if settings {
-        dialog = dialog.first_place(egui::pos2(screen.center().x, screen.top() + top), egui::Align2::CENTER_TOP);
-    }
-    // A covered dialog takes no keys: its focused field must not read the Escape or the typing meant for what covers it.
-    let withheld: Vec<egui::Event> = if raw_blocked {
-        ctx.input_mut(|input| {
-            let (keys, rest) = std::mem::take(&mut input.events)
-                .into_iter()
-                .partition(|event| matches!(event, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Ime(_) | egui::Event::Paste(_)));
-            input.events = rest;
-            keys
-        })
-    } else {
-        Vec::new()
-    };
-    let output = dialog
-        .show(host, |ui, _| {
-            let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-            if real {
-                shown_layer.set(Some(ui.layer_id()));
-            }
-            if import {
-                // The review is as large as its window (it can be resized): its body takes the width the dialog gives
-                // it, less the scroll bar's gutter while it scrolls; a width of its own would run under the clip.
-                // It sizes its photo grid to the room the window's body has, not to the endless height of a scrolling
-                // body; the body itself still scrolls what goes on below (an opened recipe).
-                let window_h = ctx.data(|d| d.get_temp::<f32>(id.with("window-height"))).unwrap_or(crate::import::DIALOG_SIZE[1]);
-                let room = (window_h - chrome).min(body_max).max(DIALOG_MIN_BODY);
-                crate::import::note_body_room(ui, room);
-            } else {
-                ui.set_min_width(width);
-                ui.set_max_width(max_width);
-            }
-            ui.spacing_mut().item_spacing.y = 8.0;
-            // (the import review and Print size their own lists to the dialog)
-            fit_lists(ui, !import && !print, body_max, |ui| dialog_content(app, ui, &t, body_max, &mut confirm, &mut close, &mut dlg));
-            if import {
-                crate::import::note_dialog_bottom(ui);
-            }
-            if real {
-                content_w = ui.min_rect().width();
-                content_h = ui.min_rect().height();
-            }
-            can_now.set(Some(can_confirm(app, &dlg, informational)));
-        })
-        .output;
-    if !withheld.is_empty() {
-        ctx.input_mut(|input| input.events.extend(withheld));
-    }
-    if !real {
+    let output = lightcraft_workspace_ui::dialogs::shell::show(host, options, |ui| {
+        if import {
+            // The review is as large as its window (it can be resized): its body takes the width the dialog gives
+            // it, less the scroll bar's gutter while it scrolls; a width of its own would run under the clip.
+            // It sizes its photo grid to the room the window's body has, not to the endless height of a scrolling
+            // body; the body itself still scrolls what goes on below (an opened recipe).
+            let window_h = ctx.data(|d| d.get_temp::<f32>(id.with("window-height"))).unwrap_or(crate::import::DIALOG_SIZE[1]);
+            let room = (window_h - chrome).min(body_max).max(DIALOG_MIN_BODY);
+            crate::import::note_body_room(ui, room);
+        }
+        dialog_content(app, ui, &t, body_max, &mut confirm, &mut close, &mut dlg);
+        if import {
+            crate::import::note_dialog_bottom(ui);
+        }
+        BodyOutcome { can_confirm: Some(can_confirm(app, &dlg, informational)), confirm, close }
+    });
+    let Some(output) = output else { return };
+    if !output.real {
         return;
     }
-    // The window's hit belongs to the dialog's own layer, where its controls are.
-    let layer = shown_layer.get().unwrap_or_else(|| framework_dialog_layer(id));
-    // The dialog's own rect is its layer's: the area the overlay host shows it in.
-    let window_rect = ctx.memory(|m| m.area_rect(layer.id)).unwrap_or(output.response.rect);
-    let mut window = output.response.clone();
-    window.layer_id = layer;
-    window.rect = window_rect;
-    window.interact_rect = window_rect;
-    crate::widgets::register_response("dialog:window", window.rect, &window);
-    if import && ctx.data(|d| d.get_temp::<f32>(id.with("window-height"))).is_none_or(|h| (h - window_rect.height()).abs() > 0.5) {
-        ctx.data_mut(|d| d.insert_temp(id.with("window-height"), window_rect.height()));
+    if import && ctx.data(|d| d.get_temp::<f32>(id.with("window-height"))).is_none_or(|h| (h - output.window_rect.height()).abs() > 0.5) {
+        ctx.data_mut(|d| d.insert_temp(id.with("window-height"), output.window_rect.height()));
         ctx.request_repaint();
     }
-    if settings && content_w > widest + 0.5 {
-        ctx.data_mut(|d| d.insert_temp(widest_id, content_w));
-    }
-    // The chrome round a body shown whole (not scrolled by the dialog): what the window takes beyond its body.
-    let measured_chrome = window_rect.height() - content_h;
-    if content_h > 0.0 && content_h <= body_max && measured_chrome > chrome + 0.5 && measured_chrome < screen.height() / 2.0 {
-        ctx.data_mut(|d| d.insert_temp(chrome_id, measured_chrome));
-        ctx.request_repaint();
-    }
-    // Grown once: content that fills whatever width it is given would otherwise widen the dialog every frame.
-    if content_w > max_width + 0.5 && ctx.data(|d| d.get_temp::<f32>(grown_id)).is_none() {
-        ctx.data_mut(|d| d.insert_temp(grown_id, content_w));
-        ctx.request_repaint();
-    }
-    if !popup_was_open
+    if !output.popup_was_open
         && settled
         && let Some(band) = title_bar
     {
-        title_bar_handle(&ctx, band, window_rect);
+        title_bar_handle(&ctx, band, output.window_rect);
     }
     settle_dialog(
         app,
@@ -709,11 +388,11 @@ fn shell(app: &mut LightcraftApp, host: &mut egui::Ui, blocked: bool) {
             close,
             raw_blocked,
             blocked,
-            window: window_rect,
+            window: output.window_rect,
             title_bar,
-            popup_was_open,
+            popup_was_open: output.popup_was_open,
             closed: output.closed,
-            picked: picked.get(),
+            picked: output.picked,
         },
     );
 }
@@ -739,10 +418,7 @@ struct Closing<'a> {
 /// leaves `app.ui.dialog` as it ends: closed, or the draft the body wrote. A dialog opened from
 /// inside this one keeps its place.
 fn settle_dialog(app: &mut LightcraftApp, ctx: &egui::Context, mut dlg: Dialog, closing: Closing<'_>) {
-    use craft::ui::runtime::overlay::CloseReason;
-
-    let Closing { at_start, informational, ok_at, mut confirm, mut close, raw_blocked, blocked, window, title_bar, popup_was_open, closed, picked } =
-        closing;
+    let Closing { at_start, informational, ok_at, confirm, close, raw_blocked, blocked, window, title_bar, popup_was_open, closed, picked } = closing;
     let import = matches!(dlg, Dialog::Import { .. });
     // The startup dialog is recorded once it was presented, not when the logic tick picked it: a host that runs
     // `logic` and quits before a visible frame does not burn the tour, and a crash while it is up still does not
@@ -752,36 +428,29 @@ fn settle_dialog(app: &mut LightcraftApp, ctx: &egui::Context, mut dlg: Dialog, 
         app.ui.record_startup_dialog_seen();
     }
     if raw_blocked {
-        confirm = false;
-        close = false;
         // A press made under the prompt or library window must not be remembered as a backdrop press for a release
         // that arrives after that covering window goes away.
-        ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("dialog-backdrop-press")));
-    } else {
-        // (the import review keeps its hand-picked photos however the click lands; the title bar is not the backdrop)
-        if app.ui.settings.close_dialogs_outside && !import && clicked_backdrop(ctx, window, title_bar, popup_was_open) {
-            close = true;
-        }
-        if escaped_field(ctx) && !popup_was_open {
-            close = true;
-        }
-        match closed {
-            // Escape that closed a popup in the dialog (a dropdown, a date picker's calendar), or a key the shortcuts
-            // editor took while recording, leaves the dialog open
-            Some(CloseReason::Escape) if popup_was_open || crate::widgets::escape_taken(ctx) => {}
-            // Return with nothing focused in a dialog whose confirm can't take it
-            Some(CloseReason::Enter) => confirm |= can_confirm(app, &dlg, informational),
-            Some(_) => close = true,
-            None => {}
-        }
-        match picked {
-            Some(at) if Some(at) == ok_at && !informational => confirm = true,
-            // Cancel, or the Close of a dialog that only shows something
-            Some(_) => close = true,
-            None => {}
-        }
+        ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(BACKDROP_PRESS)));
     }
-    if confirm {
+    // (the import review keeps its hand-picked photos however the click lands; the title bar is not the backdrop)
+    let outside = !raw_blocked && app.ui.settings.close_dialogs_outside && !import && clicked_backdrop(ctx, window, title_bar, popup_was_open);
+    let decision = lightcraft_workspace_ui::dialogs::shell::resolve_dismiss(DismissInput {
+        blocked: raw_blocked,
+        close_outside: app.ui.settings.close_dialogs_outside && !import,
+        backdrop: outside,
+        popup_was_open,
+        escaped_field: escaped_field(ctx),
+        escape_taken: crate::widgets::escape_taken(ctx),
+        closed,
+        can_confirm: can_confirm(app, &dlg, informational),
+        picked,
+        ok_at,
+        informational,
+        body_confirm: confirm,
+        body_close: close,
+    });
+    let mut close = decision.close;
+    if !raw_blocked && decision.confirm {
         close |= confirmed(app, ctx, &mut dlg);
     }
     // a dialog opened from inside this one (a button in Settings that shows a licence) takes its place
@@ -808,11 +477,6 @@ fn title_bar_band(app: &LightcraftApp) -> Option<egui::Rect> {
         return None;
     }
     app.widgets.iter().find(|(id, _)| id == "region:titlebar").map(|(_, r)| *r)
-}
-
-/// `screen` less the title bar band across its top.
-fn below_title_bar(screen: egui::Rect, band: Option<egui::Rect>) -> egui::Rect {
-    band.map_or(screen, |b| egui::Rect::from_min_max(egui::pos2(screen.min.x, b.max.y.clamp(screen.min.y, screen.max.y)), screen.max))
 }
 
 /// The bar's controls are disabled under a dialog, and the modal layer takes the hits of the layers
@@ -1020,7 +684,7 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
         Dialog::SyncSelection { .. } => "Synchronize",
         Dialog::CopySettings { .. } => "Copy",
         Dialog::PasteSettings { .. } => "Paste",
-        Dialog::TextPrompt { command, .. } => prompt_verb(command),
+        Dialog::TextPrompt { command, .. } => lightcraft_workspace_api::dialogs::common::prompt_verb(command),
         Dialog::MovePhotos { .. } => "Move",
         // (not "Merge": that is photo merging, HDR / panorama, in some languages)
         Dialog::MoveKeyword { .. } | Dialog::MergeKeywords { .. } => "Merge Keywords",
@@ -1068,11 +732,11 @@ fn sam_ok_label(dlg: &Dialog, sam: &SamState) -> &'static str {
 // including when automation changes only the active photo in a selection.
 fn transfer_warning(app: &LightcraftApp, dlg: &Dialog) -> Option<&'static str> {
     match dlg {
-        Dialog::SyncSelection { selection, generation, source, .. } => (!edit_adapter::sync_matches(&app.session, *generation, *source, selection))
-            .then_some("The selection changed. Reopen Synchronize Selected Photos."),
+        Dialog::SyncSelection { selection, generation, source, .. } => {
+            lightcraft_workspace_runtime::dialogs::confirm::sync_warning(&app.session, *generation, *source, selection)
+        }
         Dialog::PasteSettings { selection, generation, clipboard, .. } => {
-            (!edit_adapter::paste_matches(&app.session, *generation, *clipboard, selection))
-                .then_some("The selection or copied settings changed. Reopen Paste Selected Settings.")
+            lightcraft_workspace_runtime::dialogs::confirm::paste_warning(&app.session, *generation, *clipboard, selection)
         }
         _ => None,
     }
@@ -1203,23 +867,6 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
     closed
 }
 
-/// The last frame a dialog was drawn and stayed open, for [`clicked_backdrop`].
-const BACKDROP_SHOWN: &str = "dialog-backdrop-shown";
-
-/// What a one-field prompt's confirm button says, by the command it runs. A command that isn't
-/// listed (one opened by automation) has no verb to name and keeps "OK".
-fn prompt_verb(command: &str) -> &'static str {
-    match command {
-        "photo.renameCopy" | "album.rename" | "folder.rename" | "version.rename" | "preset.rename" | "mask.renameEffect" => "Rename",
-        "preset.renameGroup" => "Rename",
-        "folder.create" | "mask.setEffectGroup" | "app.newLibrary" | "preset.createGroup" => "Create",
-        "preset.move" => "Move",
-        "keyword.saveSet" | "filter.savePreset" | "curve.savePreset" | "metadata.savePreset" => "Save",
-        "photo.tagFromTracklog" => "Add Locations",
-        _ => "OK",
-    }
-}
-
 /// Whether a dialog stays open after its action succeeded (the SAM 3 dialog while the model
 /// downloads).
 pub fn keeps_open(app: &LightcraftApp, dlg: &Dialog) -> bool {
@@ -1261,162 +908,6 @@ fn cull_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut D
     cull::body(app, ui, t, dlg);
 }
 
-/// One block of the What's New text, as the dialog shows it.
-#[derive(Debug, PartialEq)]
-enum WhatsNewBlock {
-    /// `## ` (a release).
-    Release(String),
-    /// `### ` (a change).
-    Change(String),
-    /// `- ` and the indented lines that continue it.
-    Bullet(String),
-    /// Other lines up to a blank line.
-    Paragraph(String),
-}
-
-/// The blocks of `docs/whats-new.md`. Its paragraphs and bullets are wrapped across several lines
-/// in the file; a wrapped line continues the block above it instead of starting a new one, so a
-/// sentence isn't broken where the file wraps it (#4383). Each line is still translated on its
-/// own (`tr`), as the catalogs hold it, and the translations are joined with a space. The joined
-/// text then loses its Markdown ([`plain_markdown`]), so a link or emphasis that the file wraps
-/// over two lines is read whole.
-fn whats_new_blocks(text: &str, tr: impl Fn(&str) -> String) -> Vec<WhatsNewBlock> {
-    let mut blocks = Vec::new();
-    let mut open: Option<WhatsNewBlock> = None;
-    let flush = |open: &mut Option<WhatsNewBlock>, blocks: &mut Vec<WhatsNewBlock>| {
-        if let Some(block) = open.take() {
-            blocks.push(block);
-        }
-    };
-    for line in text.lines() {
-        let l = line.trim_end();
-        if let Some(h) = l.strip_prefix("### ") {
-            flush(&mut open, &mut blocks);
-            blocks.push(WhatsNewBlock::Change(plain_markdown(&tr(h))));
-        } else if let Some(h) = l.strip_prefix("## ") {
-            flush(&mut open, &mut blocks);
-            blocks.push(WhatsNewBlock::Release(plain_markdown(&tr(h))));
-        } else if l.starts_with("# ") || l.trim().is_empty() {
-            flush(&mut open, &mut blocks);
-        } else if let Some(b) = l.strip_prefix("- ") {
-            flush(&mut open, &mut blocks);
-            open = Some(WhatsNewBlock::Bullet(tr(b)));
-        } else {
-            let more = tr(l.trim());
-            match &mut open {
-                Some(WhatsNewBlock::Bullet(s) | WhatsNewBlock::Paragraph(s)) => {
-                    s.push(' ');
-                    s.push_str(&more);
-                }
-                _ => open = Some(WhatsNewBlock::Paragraph(more)),
-            }
-        }
-    }
-    flush(&mut open, &mut blocks);
-    for block in &mut blocks {
-        if let WhatsNewBlock::Bullet(s) | WhatsNewBlock::Paragraph(s) = block {
-            *s = plain_markdown(s);
-        }
-    }
-    blocks
-}
-
-/// `text` as it reads without its Markdown:
-/// - a code span keeps its text as written, without its ticks (so `*.jpg` stays);
-/// - a link `[label](target)` shows its label;
-/// - `**bold**` and `*emphasis*` show their text.
-///
-/// A `[` or `*` that doesn't open one of these stays.
-fn plain_markdown(text: &str) -> String {
-    plain_markdown_within(text, 0)
-}
-
-/// Spans nested deeper than this are shown as written; the text is ours, but recursion stays bounded.
-const MARKDOWN_DEPTH: usize = 4;
-
-fn plain_markdown_within(text: &str, depth: usize) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(['`', '[', '*']) {
-        let (before, from) = rest.split_at(at);
-        out.push_str(before);
-        let prev = out.chars().next_back();
-        let (shown, used) = markdown_span(from, prev, depth);
-        out.push_str(&shown);
-        rest = from.get(used..).unwrap_or_default();
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Where `marker` first occurs in `text` outside a code span: the `*` of `` `*.jpg` `` doesn't
-/// close emphasis around it.
-fn find_outside_code(text: &str, marker: &str) -> Option<usize> {
-    let mut at = 0;
-    loop {
-        let rest = text.get(at..)?;
-        let tick = rest.find('`');
-        match rest.find(marker) {
-            Some(m) if tick.is_none_or(|t| m < t) => return Some(at + m),
-            _ => {}
-        }
-        // Skip the code span the tick opens; an unclosed tick is just a character.
-        let t = tick?;
-        let after = at + t + 1;
-        at = match text.get(after..).and_then(|r| r.find('`')) {
-            Some(end) => after + end + 1,
-            None => after,
-        };
-    }
-}
-
-/// The span `from` starts (at a `` ` ``, `[` or `*`): what it shows and how many bytes it takes.
-/// `prev` is the character before it. Not a span: the character itself, shown as it is (a
-/// lone code tick is dropped, as before).
-fn markdown_span(from: &str, prev: Option<char>, depth: usize) -> (String, usize) {
-    let bytes = from.as_bytes();
-    let inner = |text: &str| if depth < MARKDOWN_DEPTH { plain_markdown_within(text, depth + 1) } else { text.to_string() };
-    match bytes.first() {
-        Some(b'`') => match from.get(1..).and_then(|s| s.find('`')) {
-            Some(end) => (from.get(1..end + 1).unwrap_or_default().to_string(), end + 2),
-            None => (String::new(), 1),
-        },
-        Some(b'[') => {
-            let link = from.find("](").and_then(|mid| {
-                let label = from.get(1..mid)?;
-                let close = from.get(mid + 2..)?.find(')')? + mid + 2;
-                (!label.contains(['[', ']'])).then_some((label, close))
-            });
-            match link {
-                Some((label, close)) => (inner(label), close + 1),
-                None => ("[".into(), 1),
-            }
-        }
-        Some(b'*') => {
-            let marker = if bytes.get(1) == Some(&b'*') { "**" } else { "*" };
-            let inner_start = marker.len();
-            // Emphasis opens at the start of a word and closes at the end of one, around text
-            // that neither starts nor ends with a space: `a * b` and `lightcraft*` aren't emphasis.
-            let opens = prev.is_none_or(|c| !c.is_alphanumeric() && c != '*')
-                && from.get(inner_start..).and_then(|s| s.chars().next()).is_some_and(|c| !c.is_whitespace() && c != '*');
-            let close = from.get(inner_start..).and_then(|s| find_outside_code(s, marker)).map(|i| i + inner_start);
-            match close {
-                Some(end) if opens && end > inner_start => {
-                    let text = from.get(inner_start..end).unwrap_or_default();
-                    let after = from.get(end + marker.len()..).and_then(|s| s.chars().next());
-                    if text.ends_with(char::is_whitespace) || after.is_some_and(char::is_alphanumeric) {
-                        (marker.into(), marker.len())
-                    } else {
-                        (inner(text), end + marker.len())
-                    }
-                }
-                _ => (marker.into(), marker.len()),
-            }
-        }
-        _ => (from.chars().next().map(String::from).unwrap_or_default(), from.chars().next().map_or(1, char::len_utf8)),
-    }
-}
-
 /// The What's New blocks in the current language, parsed once per language and reused on every
 /// redraw: the dialog repaints while it scrolls, and the whole history would be re-translated and
 /// re-parsed each frame.
@@ -1437,45 +928,16 @@ fn whats_new_cached() -> std::rc::Rc<[WhatsNewBlock]> {
 }
 
 /// The body of the WhatsNew dialog.
-fn whats_new_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn whats_new_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::WhatsNew = dlg else { return };
-    egui::ScrollArea::vertical().max_height(list_height(ui, 460.0)).auto_shrink([false, true]).show(ui, |ui| {
-        for block in whats_new_cached().iter() {
-            match block {
-                WhatsNewBlock::Change(h) => {
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(h.as_str()).font(t.semibold(12.5)).color(t.text));
-                }
-                WhatsNewBlock::Release(h) => {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(h.as_str()).font(t.semibold(14.0)).color(t.text));
-                }
-                WhatsNewBlock::Bullet(b) => {
-                    ui.label(egui::RichText::new(format!("•  {b}")).color(t.text_label));
-                }
-                WhatsNewBlock::Paragraph(p) => {
-                    ui.label(egui::RichText::new(p.as_str()).color(t.text_label));
-                }
-            }
-        }
-    });
+    lightcraft_workspace_ui::dialogs::whats_new::body(ui, &whats_new_cached());
 }
 
 /// The body of the LightroomResult dialog.
 fn lightroom_result_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
-    let Dialog::LightroomResult { summary, library, details, .. } = dlg else { return };
-    ui.label(summary.as_str());
-    ui.add_space(8.0);
-    if let Some(library) = library {
-        ui.label(crate::i18n::tr("Destination library"));
-        ui.add(egui::Label::new(library.as_str()).wrap().selectable(true));
-        ui.label(crate::i18n::tr("Lightroom catalogs import into the open library; no separate catalog folder is created."));
-    } else {
-        ui.label(crate::i18n::tr("These photos are only in memory. Open a library on disk and import the catalog again to save them."));
-    }
-    for detail in details.iter() {
-        ui.add(egui::Label::new(detail).wrap().selectable(true));
-    }
+    let Dialog::LightroomResult { summary, library, details, first } = dlg else { return };
+    let snapshot = LightroomResultSnapshot { summary: summary.clone(), library: library.clone(), details: details.clone(), first: *first };
+    small_dialogs::lightroom_result(ui, &snapshot, &HostText);
 }
 
 fn camera_body(ui: &mut egui::Ui, report: &lightcraft_engine::camera_check::Report) {
@@ -1517,124 +979,22 @@ fn camera_body(ui: &mut egui::Ui, report: &lightcraft_engine::camera_check::Repo
     });
 }
 
-/// The browser can confirm or reject a copy asynchronously and can offer the same paths as a file.
-fn kept_path_buttons(
-    app: &mut LightcraftApp,
-    ui: &mut egui::Ui,
-    paths: &[String],
-    copy_result: &mut Option<std::sync::Arc<std::sync::OnceLock<bool>>>,
-) {
-    if let Some(copied) = copy_result.as_ref().and_then(|result| result.get()).copied()
-        && !ui.is_sizing_pass()
-        && !craft::ui::runtime::measure::active(ui.ctx())
-    {
-        *copy_result = None;
-        if copied {
-            app.toast(ui.ctx(), crate::i18n::copied_file_paths(paths.len()));
-        } else {
-            app.toast_error(ui.ctx(), crate::i18n::tr("The browser could not copy the paths. Use Save Path List to keep a text file."));
-        }
-    }
-    if copy_result.is_some() {
-        ui.label(crate::i18n::tr("Waiting for clipboard access…"));
-    } else if dialog_button(ui, "button:copyKeptPaths", "Copy File Paths") {
-        if let Some(copy) = &app.services.copy_file_paths {
-            let result = std::sync::Arc::new(std::sync::OnceLock::new());
-            *copy_result = Some(result.clone());
-            let ctx = ui.ctx().clone();
-            copy(
-                paths,
-                Box::new(move |copied| {
-                    let _ = result.set(copied);
-                    ctx.request_repaint();
-                }),
-            );
-        } else {
-            ui.ctx().copy_text(paths.join("\n"));
-            let message = if paths.len() == 1 {
-                crate::i18n::tr("Copy requested for one file path").to_owned()
-            } else {
-                crate::i18n::tr_format!("Copy requested for {count} file paths", count = paths.len())
-            };
-            app.toast(ui.ctx(), message);
-        }
-    }
-    if app.services.copy_file_paths.is_some()
-        && let Some(write) = &mut app.services.write
-        && dialog_button(ui, "button:saveKeptPaths", "Save Path List")
-    {
-        match write("recently-deleted-paths.txt", paths.join("\n").as_bytes()) {
-            Ok(()) => app.toast(ui.ctx(), crate::i18n::tr("Path list sent for saving")),
-            Err(error) => app.toast_error(ui.ctx(), crate::i18n::tr_format!("Could not save the path list: {error}", error = error)),
-        }
-    }
-}
-
 /// The body of the SystemInfo dialog.
-fn system_info_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn system_info_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::SystemInfo { rows } = dlg else { return };
-    egui::Grid::new("sysinfo").num_columns(2).spacing([16.0, 4.0]).striped(true).show(ui, |ui| {
-        for (k, v) in rows.iter() {
-            ui.label(egui::RichText::new(crate::i18n::tr(k)).color(t.text_dim));
-            ui.add(egui::Label::new(egui::RichText::new(v).color(t.text_label)).wrap());
-            ui.end_row();
-        }
-    });
-    if dialog_button(ui, "button:systemInfoCopy", "Copy to Clipboard") {
-        let text: String = rows.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
-        ui.ctx().copy_text(text);
-    }
+    small_dialogs::system_info(ui, rows, &HostText);
 }
 
 /// The body of the AllMetadata dialog.
-fn all_metadata_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn all_metadata_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::AllMetadata { title, rows, search } = dlg else { return };
-    ui.label(egui::RichText::new(title.as_str()).color(t.text_label));
-    crate::text_field::TextField::singleline("field:metadataSearch", search)
-        .hint(crate::i18n::tr("Filter fields"))
-        .label(crate::i18n::tr("Filter fields"))
-        .width(f32::INFINITY)
-        .show(ui);
-    let q = search.trim().to_lowercase();
-    let keep = |n: &str, v: &str| q.is_empty() || n.to_lowercase().contains(&q) || v.to_lowercase().contains(&q);
-    let mut groups: Vec<(String, Vec<(String, String)>)> = Vec::new();
-    for row in rows["exif"].as_array().into_iter().flatten() {
-        let (g, n, v) = (row["group"].as_str().unwrap_or(""), row["name"].as_str().unwrap_or(""), row["value"].as_str().unwrap_or(""));
-        if !keep(n, v) {
-            continue;
-        }
-        match groups.iter_mut().find(|(x, _)| x == g) {
-            Some((_, list)) => list.push((n.into(), v.into())),
-            None => groups.push((g.into(), vec![(n.into(), v.into())])),
-        }
+    let mut snapshot = lightcraft_workspace_runtime::dialogs::confirm::all_metadata_snapshot(title, rows, search);
+    let ctx = ui.ctx().clone();
+    let options = crate::text_field::options(&ctx);
+    small_dialogs::all_metadata(ui, &mut snapshot, &HostText, options);
+    if !measuring(ui) {
+        search.clone_from(&snapshot.search);
     }
-    let xmp: Vec<(String, String)> = rows["xmp"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|r| (r["name"].as_str().unwrap_or("").to_string(), r["value"].as_str().unwrap_or("").to_string()))
-        .filter(|(n, v)| keep(n, v))
-        .collect();
-    if !xmp.is_empty() {
-        groups.push(("XMP".into(), xmp));
-    }
-    egui::ScrollArea::vertical().max_height(list_height(ui, 440.0)).auto_shrink([false, true]).show(ui, |ui| {
-        if groups.is_empty() {
-            ui.label(egui::RichText::new(crate::i18n::tr(rows["note"].as_str().unwrap_or("No metadata found"))).color(t.text_dim));
-        }
-        for (g, list) in &groups {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(g).font(t.semibold(12.5)).color(t.text));
-            egui::Grid::new(format!("meta-{g}")).num_columns(2).spacing([16.0, 3.0]).striped(true).show(ui, |ui| {
-                for (n, v) in list {
-                    ui.label(egui::RichText::new(n).color(t.text_dim));
-                    // values (serial numbers, lens names) are copied out of here; the field names are not
-                    ui.add(egui::Label::new(egui::RichText::new(v).color(t.text_label)).wrap().selectable(true));
-                    ui.end_row();
-                }
-            });
-        }
-    });
 }
 
 /// A saved view that matches nothing regardless of its stored criteria.
@@ -1749,210 +1109,40 @@ fn new_smart_album_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, 
     );
 }
 
-/// A framework number field over a whole number, `suffix` written after it (" d"), registered as `name`.
-fn whole_number(ui: &mut egui::Ui, name: &str, label: &str, value: &mut i32, range: std::ops::RangeInclusive<i32>, suffix: &str) {
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-    use craft::ui::text::NumberField;
-    let mut exact = Some(f64::from(*value));
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(72.0, 24.0), egui::Sense::hover());
-    let shown = NumberField::new(crate::i18n::tr(label).to_owned(), Bind::bound(&mut exact))
-        .id_salt(("lc-whole-number", name))
-        .range(f64::from(*range.start())..=f64::from(*range.end()))
-        .step(1.0)
-        .snap_typed(true)
-        .commit_decimals(0)
-        .fixed_decimals(0)
-        .show_at(ui, rect);
-    if !suffix.trim().is_empty() {
-        ui.label(suffix.trim());
-    }
-    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-        return;
-    }
-    crate::widgets::register_response(name, rect, &shown.response);
-    if let Some(v) = exact.filter(|v| v.is_finite()) {
-        *value = (v.round() as i64).clamp(i64::from(*range.start()), i64::from(*range.end())) as i32;
-    }
-}
-
-/// A framework number field over a decimal value with `decimals` places, stepping by `step`, registered as `name`.
-fn decimal_number(ui: &mut egui::Ui, name: &str, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f64>, step: f64, decimals: usize) {
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-    use craft::ui::text::NumberField;
-    let mut exact = Some(f64::from(*value));
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(80.0, 24.0), egui::Sense::hover());
-    let shown = NumberField::new(crate::i18n::tr(label).to_owned(), Bind::bound(&mut exact))
-        .id_salt(("lc-decimal-number", name))
-        .range(range)
-        .step(step)
-        .commit_decimals(decimals)
-        .fixed_decimals(decimals)
-        .show_at(ui, rect);
-    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-        return;
-    }
-    crate::widgets::register_response(name, rect, &shown.response);
-    if let Some(v) = exact.filter(|v| v.is_finite()) {
-        *value = v as f32;
-    }
-}
-
 /// The body of the CaptureTime dialog.
-fn capture_time_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn capture_time_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::CaptureTime { mode, time, days, hours, minutes, zone, each } = dlg else { return };
-    let n = app.session.selected().len();
-    field(ui, "Change", |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (i, (label, m)) in [("Set date & time", "set"), ("Shift by", "shift"), ("Time zone", "zone")].iter().enumerate() {
-            if crate::widgets::text_button(ui, &format!("captureMode-{i}"), label, mode == m).clicked() {
-                *mode = m.to_string();
-            }
-        }
-    });
-    let params = match mode.as_str() {
-        "set" => {
-            field(ui, "New time", |ui| {
-                crate::text_field::TextField::singleline("field:captureTime", time)
-                    .hint("2026-09-30 14:05:00")
-                    .label(crate::i18n::tr("New time"))
-                    .width(f32::INFINITY)
-                    .show(ui);
-            });
-            // several photos: give them all this time, rather than move them by the active photo's change
-            if n > 1 {
-                dialog_check(ui, "captureTimeEach", "Give every selected photo this time", each);
-            }
-            json!({"time": time, "each": *each})
-        }
-        "shift" => {
-            field(ui, "Shift", |ui| {
-                whole_number(ui, "field:captureDays", "Days", days, -36_500..=36_500, " d");
-                whole_number(ui, "field:captureHours", "Hours", hours, -100_000..=100_000, " h");
-                whole_number(ui, "field:captureMinutes", "Minutes", minutes, -1_000_000..=1_000_000, " min");
-            });
-            json!({"shift": *days as i64 * 86_400 + *hours as i64 * 3600 + *minutes as i64 * 60})
-        }
-        _ => {
-            field(ui, "Hours", |ui| decimal_number(ui, "field:captureZone", "Hours", zone, -26.0..=26.0, 0.25, 2));
-            json!({"hours": zone})
-        }
-    };
-    // preview on the active photo (the others move by the same amount)
-    let active = app.session.active().and_then(|id| app.session.catalog.photo(id)).map(|p| (p.file_name.clone(), p.date().to_string()));
-    if let Some((name, cur)) = active {
-        let delta = match mode.as_str() {
-            "set" => lightcraft_catalog::dates::normalize_iso(time)
-                .and_then(|t| Some(lightcraft_catalog::dates::iso_seconds(&t)? - lightcraft_catalog::dates::iso_seconds(&cur)?)),
-            "shift" => params["shift"].as_i64(),
-            _ => Some((*zone as f64 * 3600.0).round() as i64),
-        };
-        // the photo's own time is the problem (a Lightroom catalog's capture time
-        // is copied verbatim), not what was typed
-        let unreadable = lightcraft_catalog::dates::shift_iso(&cur, 0).is_none();
-        let after = match (mode.as_str(), unreadable && n == 1) {
-            // alone, it simply gets the time typed (photo.setCaptureTime repairs it)
-            ("set", true) => lightcraft_catalog::dates::normalize_iso(time),
-            _ => delta.and_then(|d| lightcraft_catalog::dates::shift_iso(&cur, d)),
-        };
-        ui.label(
-            egui::RichText::new(match after {
-                Some(a) => format!("{name}: {} → {}", cur.replace('T', " "), a.replace('T', " ")),
-                None if unreadable && !(mode == "set" && n == 1) => crate::i18n::tr("The active photo's capture time can't be read").to_string(),
-                None => "Enter a date as YYYY-MM-DD HH:MM:SS".into(),
-            })
-            .color(t.text_label),
-        );
-    }
-    if n > 1 {
-        let note = if mode == "set" && *each {
-            crate::i18n::tr_format!("All {n} selected photos get this time.", n = n)
-        } else {
-            crate::i18n::tr_format!("All {n} selected photos move by the same amount.", n = n)
-        };
-        ui.label(egui::RichText::new(note).color(t.text_dim));
+    let mut draft =
+        CaptureTimeDraft { mode: mode.clone(), time: time.clone(), days: *days, hours: *hours, minutes: *minutes, zone: *zone, each: *each };
+    let snapshot = lightcraft_workspace_runtime::dialogs::confirm::capture_time_snapshot(&app.session, &draft);
+    let ctx = ui.ctx().clone();
+    let options = crate::text_field::options(&ctx);
+    small_dialogs::capture_time(ui, &mut draft, &snapshot, &HostText, options);
+    if !measuring(ui) {
+        *mode = draft.mode;
+        *time = draft.time;
+        *days = draft.days;
+        *hours = draft.hours;
+        *minutes = draft.minutes;
+        *zone = draft.zone;
+        *each = draft.each;
     }
 }
 
 /// The body of the LabelNames dialog.
-fn label_names_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) -> bool {
+fn label_names_body(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, dlg: &mut Dialog) -> bool {
     let Dialog::LabelNames { names, save_as } = dlg else {
         return false;
     };
-    // Six local inputs only: speculative/disabled edits never publish to the actual draft.
-    let mut candidate_names = names.clone();
-    let mut candidate_save_as = save_as.clone();
-    candidate_names.resize(5, String::new());
-    let mut escaped = false;
-    let sets = lightcraft_engine::cmd::manage::label_sets_json(&app.session);
-    field(ui, "Set", |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let mut choices = |ui: &mut egui::Ui| {
-            for set in sets["sets"].as_array().into_iter().flatten() {
-                let name = set["name"].as_str().unwrap_or_default();
-                if crate::widgets::text_button(ui, &format!("labelSet-{name}"), name, false).clicked() {
-                    candidate_names = set["names"].as_array().into_iter().flatten().map(|n| n.as_str().unwrap_or_default().to_string()).collect();
-                }
-            }
-        };
-        if craft::ui::runtime::measure::active(ui.ctx()) && !ui.is_sizing_pass() {
-            // A context-side measuring run alone is not an egui sizing Ui. Use the
-            // supported sizing-only presentation so no live SDK press can begin.
-            let mut sizing =
-                ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).layout(*ui.layout()).sizing_pass().invisible());
-            choices(&mut sizing);
-            ui.advance_cursor_after_rect(sizing.min_rect());
-        } else {
-            // Actual enabled/disabled parents and an existing sizing Ui stay unchanged.
-            choices(ui);
-        }
-    });
-    for (i, l) in lightcraft_catalog::ColorLabel::ALL.iter().enumerate() {
-        let colour = format!("{l:?}");
-        field(ui, &colour, |ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-            ui.painter().circle_filled(r.center(), 6.0, crate::panels::grid::label_color(*l));
-            escaped |= label_name_field(ui, &format!("field:labelName-{}", colour.to_lowercase()), &colour, &mut candidate_names[i], &colour);
-        });
-    }
-    field(ui, "Save as set", |ui| {
-        escaped |= label_name_field(ui, "field:labelSetName", "Save as set", &mut candidate_save_as, crate::i18n::tr("Optional name"));
-    });
-    ui.label(
-        egui::RichText::new(crate::i18n::tr(
-            "Names appear in the label menu, the filter bar and the Info panel, and are written to XMP. Empty = the colour's name.",
-        ))
-        .color(t.text_dim),
-    );
-    if ui.is_enabled() && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-        *names = candidate_names;
-        *save_as = candidate_save_as;
+    let sets = lightcraft_workspace_runtime::dialogs::confirm::label_sets(&app.session);
+    let mut draft = LabelNamesDraft::new(names, save_as);
+    let escaped = small_dialogs::label_names(ui, &mut draft, &sets, &HostText);
+    if !measuring(ui) && ui.is_enabled() {
+        let (next_names, next_save_as) = draft.into_parts();
+        *names = next_names;
+        *save_as = next_save_as;
     }
     escaped
-}
-
-fn label_name_field(ui: &mut egui::Ui, alias: &str, label: &str, value: &mut String, hint: &str) -> bool {
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-    use craft::ui::text::TextField;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.0), 24.0), egui::Sense::hover());
-    let eligible = ui.is_enabled()
-        && ui.is_visible()
-        && ui.clip_rect().intersects(rect)
-        && !ui.is_sizing_pass()
-        && !craft::ui::runtime::measure::active(ui.ctx());
-    // Return belongs to this field, but LabelNames has never confirmed from a raw input.
-    // Deliberately do not forward submitted to the generic dialog's confirmation flag.
-    let shown = TextField::new(crate::i18n::tr(label).to_owned(), Bind::bound(value))
-        .id_salt(alias)
-        .placeholder(hint.to_owned())
-        .limit(None)
-        .submits()
-        .show_at(ui, rect);
-    if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-        crate::widgets::register_response(alias, shown.response.rect, &shown.response);
-    }
-    // Like the existing Smart Name consumer, this plain field has no programmatic
-    // revert or completion path. Preserve its observed one-Escape whole-dialog close.
-    eligible && shown.escaped
 }
 
 /// The body of the MergeKeywords dialog.
@@ -1989,69 +1179,51 @@ fn merge_keywords_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, c
 
 /// The body of the NewAlbum dialog.
 fn new_album_body(app: &mut LightcraftApp, ui: &mut egui::Ui, confirm: &mut bool, dlg: &mut Dialog) {
-    use craft::ui::choice::Checkbox;
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-    // Respect an explicit native presentation scope without changing the
-    // installed generic dialog's supported-SDK default.
-    let Dialog::NewAlbum { name, folder, include_selected, ids, .. } = dlg else {
+    let Dialog::NewAlbum { name, folder, parent, include_selected, ids } = dlg else {
         return;
     };
-    if new_album_name_field(ui, name) {
-        *confirm = true;
+    let mut draft = NewAlbumDraft {
+        name: name.clone(),
+        folder: *folder,
+        parent: *parent,
+        include_selected: *include_selected,
+        ids: ids.clone(),
+        selected: app.session.selected().len(),
+    };
+    let submitted = small_dialogs::new_album(ui, &mut draft, &HostText);
+    if !measuring(ui) {
+        *name = draft.name;
+        *include_selected = draft.include_selected;
     }
-    // a pin's photos replace the selection, so the checkbox would do nothing
-    if !*folder && ids.is_none() && !app.session.selected().is_empty() {
-        ui.add_space(6.0);
-        let mut candidate_include = *include_selected;
-        let shown = Checkbox::new(Bind::bound(&mut candidate_include))
-            .id_salt("albumIncludeSelected")
-            .label(crate::i18n::tr("Include selected photos").to_owned())
-            .show(ui);
-        if ui.is_enabled() && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-            *include_selected = candidate_include;
-        }
-        if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-            crate::widgets::register_response("check:albumIncludeSelected", shown.response.rect, &shown.response);
-        }
+    if submitted {
+        *confirm = true;
     }
 }
 
-fn local_mode(app: &mut LightcraftApp, ui: &mut egui::Ui, groups: &[String], action: Transfer) {
-    if !edit_adapter::local_groups(groups) {
-        app.ui.replace_local_edits = false;
-        return;
-    }
-    let response = crate::widgets::option_check(ui, &mut app.ui.replace_local_edits, crate::i18n::tr("Replace selected masks or repairs"));
-    crate::widgets::register(ui, "replaceLocalEdits", response.rect);
-    ui.label(crate::i18n::tr(if app.ui.replace_local_edits {
-        "An empty source clears the corresponding edits on the selected photos."
-    } else {
-        "Merge keeps existing edits and skips local changes to linked items."
-    }));
-    let review = crate::widgets::button::Button::new(crate::i18n::tr("Preview local changes")).small().widget("previewLocalEdits").show(ui);
-    let key = ui.make_persistent_id((
+fn local_preview_key(app: &LightcraftApp, ui: &egui::Ui, action: Transfer, groups: &[String], replace: bool) -> egui::Id {
+    ui.make_persistent_id((
         action,
         groups,
-        app.ui.replace_local_edits,
+        replace,
         app.session.catalog.revision,
         app.session.library_generation(),
         app.session.clipboard_generation(),
         app.selection_seen.1,
         app.session.active(),
-    ));
-    if review.clicked() {
-        let (command, params) = edit_adapter::settings(EditSettings { action, groups, replace: app.ui.replace_local_edits, preview: true });
-        let result = crate::transfer::command(app, command, &params, Some(key)).unwrap_or_else(|| app.run(command, params));
-        match result {
-            Ok(v) if v["pending"] == true => {}
-            Ok(v) => store_local_preview(ui.ctx(), key, &v["local"]),
-            Err(e) => app.toast_error(ui.ctx(), e),
-        }
-    }
-    if let Some((summary, photos)) = ui.data(|data| data.get_temp::<(String, std::sync::Arc<Vec<Destination>>)>(key)) {
-        let line = ui.label(summary);
-        ui.ctx().accesskit_node_builder(line.id, |node| node.set_live(egui::accesskit::Live::Polite));
-        ui.collapsing(crate::i18n::tr("By photo"), |ui| local_details(ui, key, groups, &photos));
+    ))
+}
+
+fn local_preview_data(ui: &egui::Ui, key: egui::Id) -> Option<(String, std::sync::Arc<Vec<Destination>>)> {
+    ui.data(|data| data.get_temp::<(String, std::sync::Arc<Vec<Destination>>)>(key))
+}
+
+fn run_local_preview(app: &mut LightcraftApp, ui: &mut egui::Ui, key: egui::Id, action: Transfer, groups: &[String], replace: bool) {
+    let (command, params) = edit_adapter::settings(EditSettings { action, groups, replace, preview: true });
+    let result = crate::transfer::command(app, command, &params, Some(key)).unwrap_or_else(|| app.run(command, params));
+    match result {
+        Ok(v) if v["pending"] == true => {}
+        Ok(v) => store_local_preview(ui.ctx(), key, &v["local"]),
+        Err(e) => app.toast_error(ui.ctx(), e),
     }
 }
 
@@ -2068,137 +1240,75 @@ pub(crate) fn store_local_preview(ctx: &egui::Context, key: egui::Id, v: &serde_
     ctx.data_mut(|data| data.insert_temp(key, (text, std::sync::Arc::new(preview.photos))));
 }
 
-fn local_details(ui: &mut egui::Ui, key: egui::Id, groups: &[String], photos: &[Destination]) {
-    let page = lightcraft_workspace_ui::saved::preview_page(ui, key, photos.len(), crate::i18n::tr("Previous"), crate::i18n::tr("Next"));
-    let start = page.start;
-    egui::ScrollArea::vertical().id_salt(("changes", start)).max_height(130.).show(ui, |ui| {
-        for entry in &photos[page] {
-            ui.label(crate::i18n::tr_format!("Photo {id}", id = entry.photo));
-            for (group, label) in [("masks", "Masks"), ("spots", "Repairs")] {
-                if !groups.iter().any(|g| g == group) {
-                    continue;
-                }
-                let c = if group == "masks" { entry.masks } else { entry.spots };
-                let text = crate::i18n::tr_format!(
-                    "{group} · Add {added} · Update {updated} · Remove {removed} · Unchanged {same} · Conflicts {conflicts} · Skip {skipped}",
-                    group = crate::i18n::tr(label),
-                    added = c.added,
-                    updated = c.updated,
-                    removed = c.removed,
-                    same = c.unchanged,
-                    conflicts = c.conflicts,
-                    skipped = c.skipped
-                );
-                ui.label(text);
-                for (field, label) in [
-                    (c.outside, "Repair path or manual source outside the photo."),
-                    (c.unavailable, "Could not load the destination for repair source selection."),
-                    (c.no_source, "No source fits the whole repair stroke."),
-                ] {
-                    if field {
-                        ui.label(crate::i18n::tr(label));
-                    }
-                }
-                if c.incompatible {
-                    ui.label(crate::i18n::tr("Smart masks skipped because the original or its decoded image differs."));
-                }
-            }
-        }
-    });
-}
-
-// Keep the established single-field dialog contract local to this workflow:
-// initial select-all, native/SDK Tab ownership, submit and refusal refocus.
-fn new_album_name_field(ui: &mut egui::Ui, value: &mut String) -> bool {
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-    use craft::ui::runtime::focus::{self, FocusTarget};
-    use craft::ui::text::TextField;
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.0), 24.0), egui::Sense::hover());
-    let shown = TextField::new(crate::i18n::tr("Name").to_owned(), Bind::bound(value))
-        .id_salt("field:albumName")
-        .placeholder(crate::i18n::tr("Name").to_owned())
-        .limit(None)
-        .select_on_focus()
-        .submits()
-        .show_at(ui, rect);
-    if real {
-        crate::widgets::register_response("field:albumName", shown.response.rect, &shown.response);
+fn create_preset_body(ui: &mut egui::Ui, confirm: &mut bool, dlg: &mut Dialog) {
+    let Dialog::CreatePreset { name, group, groups } = dlg else { return };
+    let mut draft = CreatePresetDraft { name: name.clone(), group: group.clone(), groups: groups.clone() };
+    let labels = export::labels(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let options = crate::text_field::options(&ctx);
+    let submitted = small_dialogs::create_preset(ui, &mut draft, &labels, &HostText, options);
+    if !measuring(ui) {
+        *name = draft.name;
+        *group = draft.group;
+        *groups = draft.groups;
     }
-    if real
-        && ui.is_enabled()
-        && (just_opened(ui, "field:albumName")
-            || (!shown.response.has_focus()
-                && !shown.submitted
-                && !shown.escaped
-                && shown.left_by_tab.is_none()
-                && ui.memory(|memory| memory.focused().is_none())))
-    {
-        focus::request(ui.ctx(), FocusTarget::Id(shown.response.id));
+    if submitted {
+        *confirm = true;
     }
-    real && ui.is_enabled() && shown.submitted
 }
 
 /// The body of the PasteSettings dialog.
-fn paste_settings_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn paste_settings_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::PasteSettings { groups, selection, .. } = dlg else { return };
-    let n = selection.len();
-    ui.label(
-        egui::RichText::new(crate::i18n::tr_format!(
-            "Paste into {n} photo{} — only settings that were copied are pasted",
-            if n == 1 { "" } else { "s" },
-            n = n
-        ))
-        .color(t.text_dim),
-    );
-    group_checklist(ui, "pasteGroup", groups);
-    local_mode(app, ui, groups, Transfer::Paste);
+    let labels = export::labels(ui.ctx());
+    let action = Transfer::Paste;
+    let key = local_preview_key(app, ui, action, groups, app.ui.replace_local_edits);
+    let preview = local_preview_data(ui, key);
+    let mut draft = SelectionSettingsDraft { groups: groups.clone(), selected: selection.len(), replace_local_edits: app.ui.replace_local_edits };
+    let view = preview.as_ref().map(|(summary, photos)| LocalPreview { key, summary: summary.as_str(), photos: photos.as_slice() });
+    let workspace = crate::workspace::in_workspace(ui.ctx());
+    let clicked = small_dialogs::paste_settings(ui, &mut draft, &labels, &HostText, workspace, view);
+    if !measuring(ui) {
+        *groups = draft.groups;
+        app.ui.replace_local_edits = draft.replace_local_edits;
+    }
+    if clicked {
+        run_local_preview(app, ui, key, action, groups, app.ui.replace_local_edits);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The body of the Synchronize dialog.
+fn sync_settings_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
+    let Dialog::SyncSelection { groups, source, selection, .. } = dlg else { return };
+    let labels = export::labels(ui.ctx());
+    let action = Transfer::Sync;
+    let key = local_preview_key(app, ui, action, groups, app.ui.replace_local_edits);
+    let preview = local_preview_data(ui, key);
+    let source_name = app.caches.photos.row(&app.session, app.selection_seen.1, *source).map(|photo| photo.name.to_owned());
+    let mut draft = SelectionSettingsDraft { groups: groups.clone(), selected: selection.len(), replace_local_edits: app.ui.replace_local_edits };
+    let view = preview.as_ref().map(|(summary, photos)| LocalPreview { key, summary: summary.as_str(), photos: photos.as_slice() });
+    let workspace = crate::workspace::in_workspace(ui.ctx());
+    let clicked = small_dialogs::sync_settings(ui, &mut draft, source_name.as_deref(), &labels, &HostText, workspace, view);
+    if !measuring(ui) {
+        *groups = draft.groups;
+        app.ui.replace_local_edits = draft.replace_local_edits;
+    }
+    if clicked {
+        run_local_preview(app, ui, key, action, groups, app.ui.replace_local_edits);
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The body of the ContactSheet dialog.
 fn contact_sheet_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::ContactSheet { options } = dlg else { return };
-    options.columns = options.columns.clamp(1, 8);
-    options.rows = options.rows.clamp(1, 10);
-    let n = app.session.selected().len();
-    let pages = n.div_ceil(options.columns * options.rows);
-    ui.label(contact_sheet_summary(n, pages));
-    field(ui, "Paper", |ui| {
-        let entries = [
-            craft::ui::contract::Entry::new("a4".to_owned(), "A4".to_owned()),
-            craft::ui::contract::Entry::new("letter".to_owned(), crate::i18n::tr("Letter").to_owned()),
-        ];
-        if let Some(paper) = crate::widgets::select(
-            ui,
-            "combo:contactSheetPaper",
-            crate::i18n::tr("Paper"),
-            options.paper.clone(),
-            &entries,
-            Some(options.paper.clone()),
-            None,
-        ) {
-            options.paper = paper;
-        }
-    });
-    dialog_check(ui, "check:contactSheetLandscape", "Landscape", &mut options.landscape);
-    field(ui, "Columns", |ui| {
-        let mut columns = options.columns as i32;
-        whole_number(ui, "field:contactSheetColumns", "Columns", &mut columns, 1..=8, "");
-        options.columns = columns.clamp(1, 8) as usize;
-    });
-    field(ui, "Rows", |ui| {
-        let mut rows = options.rows as i32;
-        whole_number(ui, "field:contactSheetRows", "Rows", &mut rows, 1..=10, "");
-        options.rows = rows.clamp(1, 10) as usize;
-    });
-    dialog_check(ui, "check:contactSheetCaptions", "Filename captions", &mut options.captions);
-    ui.label(crate::i18n::tr("150 dpi · sRGB · current edits · fit without cropping"));
-    ui.label(crate::i18n::tr("Choose a PDF destination after confirming. Print the PDF from your viewer."));
-}
-
-/// "N selected photos · M pages".
-fn contact_sheet_summary(n: usize, pages: usize) -> String {
-    crate::i18n::tr_format!("{n} selected photo{} · {pages} page{}", crate::i18n::plural_s(n), crate::i18n::plural_s(pages), n = n, pages = pages)
+    let mut draft = lightcraft_workspace_runtime::dialogs::confirm::contact_sheet_draft(options);
+    let selected = app.session.selected().len();
+    small_dialogs::contact_sheet(ui, &mut draft, selected, &HostText);
+    if !measuring(ui) {
+        *options = lightcraft_workspace_runtime::dialogs::confirm::contact_sheet_options(&draft);
+    }
 }
 
 /// Export keeps the established dialog chrome and confirmation authority.
@@ -2206,7 +1316,15 @@ fn export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut
     export::export_body(app, ui, t, dlg);
 }
 
-fn keyword_tag_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, confirm: &mut bool, dlg: &mut Dialog) {
+/// Recorded keyword option responses for the measured interaction flow tests.
+fn observe_keyword_option(ui: &egui::Ui, alias: &str, response: &egui::Response) {
+    #[cfg(test)]
+    keyword_tag_options_flow_tests::observe(ui, alias, response);
+    #[cfg(not(test))]
+    let _ = (ui, alias, response);
+}
+
+fn keyword_tag_body(app: &mut LightcraftApp, ui: &mut egui::Ui, confirm: &mut bool, dlg: &mut Dialog) {
     let Dialog::KeywordTag {
         editing,
         name,
@@ -2223,230 +1341,153 @@ fn keyword_tag_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, conf
     else {
         return;
     };
-
-    use craft::behavior::Proposal;
-    use craft::ui::choice::Checkbox;
-    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
-    use craft::ui::layout_components::Row;
-
-    // These are dialog drafts; only the existing parent confirmation dispatches a command.
-    fn field(ui: &mut egui::Ui, caller: (Option<&str>, Option<&str>), alias: &str, label: &str, hint: &str, value: &mut String, first: bool) -> bool {
-        use craft::ui::text::TextField;
-        let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-        // (a measuring copy has an id of its own: two live widgets under one id in a pass are an egui id clash)
-        let item = |measuring: bool| {
-            let field = TextField::new(crate::i18n::tr(label).to_owned(), Bind::given(value.clone()))
-                .id_salt(("keyword-tag-fields", caller, alias, measuring))
-                .placeholder(crate::i18n::tr(hint).to_owned())
-                .limit(None)
-                .submits();
-            if first { field.select_on_focus() } else { field }
-        };
-        if !real {
-            let child = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).sizing_pass().invisible());
-            let size = Row::new().measure_in(&child, Proposal::Ideal, |ui, _| item(true).show(ui));
-            ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.0), size.y), egui::Sense::hover());
-            return false;
-        }
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.0), 24.0), egui::Sense::hover());
-        let shown = item(false).show_at(ui, rect);
-        crate::widgets::register_response(alias, shown.response.rect, &shown.response);
-        if !ui.is_enabled() {
-            return false;
-        }
-        // Public landed events include typing and cancellation's restored draft, not just Return commits.
-        if let Some(next) = shown.events.landed() {
-            *value = next.clone();
-        }
-        if first && just_opened(ui, "keyword-tag") {
-            craft::ui::runtime::focus::request(ui.ctx(), craft::ui::runtime::focus::FocusTarget::Id(shown.response.id));
-        }
-        shown.submitted
-    }
-
-    fn option(ui: &mut egui::Ui, caller: (Option<&str>, Option<&str>), alias: &str, label: String, value: &mut bool, enabled: bool) {
-        let current = *value;
-        let enabled = enabled && ui.is_enabled();
-        let item = |measuring: bool| {
-            Checkbox::new(Bind::given(current))
-                .id_salt(("keyword-tag-options", caller, alias, measuring))
-                .label(label.clone())
-                .enabled(enabled)
-                .sizing(Sizing::FillWidth)
-        };
-        if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
-            // Use the public labelled flow's ideal size without creating a live control or publishing a target.
-            let child = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()).sizing_pass().invisible());
-            let size = Row::new().measure_in(&child, Proposal::Ideal, |ui, _| item(true).show(ui));
-            ui.allocate_exact_size(size, egui::Sense::hover());
-            return;
-        }
-        let out = item(false).show(ui);
-        crate::widgets::register_response(alias, out.response.rect, &out.response);
-        #[cfg(test)]
-        keyword_tag_options_flow_tests::observe(ui, alias, &out.response);
-        if let Some(&next) = out.events.committed()
-            && enabled
-            && next != current
-        {
-            *value = next;
-        }
-    }
-    // Only the actual edit target or creation parent identifies the caller; text, flags and selection are drafts.
-    let caller = (editing.as_deref(), parent.as_deref());
-
-    // (captions, not selectable text: a selectable label senses the pointer, and the dialog's measuring run of the body
-    // gave each one a second use of its id, which egui's debug build painted over the fields)
-    let caption = |ui: &mut egui::Ui, text: &str| {
-        ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(text)).color(t.text_dim)).selectable(false));
+    let mut draft = KeywordTagDraft {
+        editing: editing.clone(),
+        name: name.clone(),
+        parent: parent.clone(),
+        inside: *inside,
+        synonyms: synonyms.clone(),
+        include_on_export: *include_on_export,
+        export_containing: *export_containing,
+        export_synonyms: *export_synonyms,
+        person: *person,
+        add_to_selected: *add_to_selected,
+        has_selection: !app.session.selection.ids.is_empty(),
     };
-    caption(ui, "Keyword Name");
-    if field(ui, caller, "field:keywordTagName", "Keyword Name", "Keyword Name", name, true) {
+    let submitted = small_dialogs::keyword_tag(ui, &mut draft, &HostText, &mut observe_keyword_option);
+    if !measuring(ui) {
+        *name = draft.name;
+        *inside = draft.inside;
+        *synonyms = draft.synonyms;
+        *include_on_export = draft.include_on_export;
+        *export_containing = draft.export_containing;
+        *export_synonyms = draft.export_synonyms;
+        *person = draft.person;
+        *add_to_selected = draft.add_to_selected;
+    }
+    if submitted {
         *confirm = true;
-    }
-    ui.add_space(4.0);
-    caption(ui, "Synonyms");
-    if field(ui, caller, "field:keywordSynonyms", "Synonyms", "Separated by commas", synonyms, false) {
-        *confirm = true;
-    }
-    ui.add_space(6.0);
-
-    if editing.is_none() {
-        if let Some(p) = parent.as_ref() {
-            option(ui, caller, "check:keywordInside", crate::panels::keyword_list::put_inside_label(p), inside, true);
-        }
-        option(
-            ui,
-            caller,
-            "check:keywordAddToSelected",
-            crate::i18n::tr("Add to Selected Photos").to_owned(),
-            add_to_selected,
-            !app.session.selection.ids.is_empty(),
-        );
-        ui.add_space(4.0);
-    }
-    caption(ui, "Keyword Tag Options");
-    for (on, label, alias) in [
-        (include_on_export, "Include on Export", "check:keywordIncludeOnExport"),
-        (export_containing, "Export Containing Keywords", "check:keywordExportContaining"),
-        (export_synonyms, "Export Synonyms", "check:keywordExportSynonyms"),
-        (person, "Person", "check:keywordPerson"),
-    ] {
-        option(ui, caller, alias, crate::i18n::tr(label).to_owned(), on, true);
     }
 }
 
 /// The body of the MoveKeyword dialog.
-fn move_keyword_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn move_keyword_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::MoveKeyword { keyword, parent } = dlg else { return };
-    let name = keyword.rsplit('|').next().unwrap_or(keyword);
-    match parent {
-        Some(p) => {
-            ui.label(crate::i18n::tr_format!("“{parent}” has a “{name}” already. Merge the two?", parent = p.replace('|', " › "), name = name))
-        }
-        None => ui.label(crate::i18n::tr_format!("There is a “{name}” at the top level already. Merge the two?", name = name)),
-    };
-    ui.label(egui::RichText::new(crate::i18n::tr("Their photos and the keywords below them come together under one keyword.")).color(t.text_dim));
+    let snapshot = MoveKeywordSnapshot { keyword: keyword.clone(), parent: parent.clone() };
+    small_dialogs::move_keyword(ui, &snapshot, &HostText);
 }
 
 /// The body of the DeleteKeyword dialog.
-fn delete_keyword_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn delete_keyword_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::DeleteKeyword { keyword, count } = dlg else { return };
-    let name = keyword.replace('|', " › ");
-    ui.label(crate::i18n::tr_format!("Delete the keyword “{name}”?", name = name));
-    ui.label(
-        egui::RichText::new(if *count == 0 {
-            crate::i18n::tr("No photo has it; the keywords below it go too.").to_string()
-        } else {
-            crate::i18n::tr_format!(
-                "It is taken off {count} photo{}, with the keywords below it. Undo brings it back.",
-                if *count == 1 { "" } else { "s" },
-                count = count
-            )
-        })
-        .color(t.text_dim),
-    );
+    let snapshot = DeleteKeywordSnapshot { keyword: keyword.clone(), count: *count };
+    small_dialogs::delete_keyword(ui, &snapshot, &HostText);
 }
 
 /// The body of the DeleteEffects dialog.
-fn delete_effects_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn delete_effects_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::DeleteEffects { names } = dlg else { return };
-    let what = match names.as_slice() {
-        [one] => crate::i18n::tr_format!("Delete the effect preset “{name}”?", name = one),
-        _ => crate::i18n::tr_format!("Delete these {n} effect presets?", n = names.len()),
-    };
-    ui.label(what);
-    ui.label(egui::RichText::new(crate::i18n::tr("Masks keep their sliders. Export presets first to keep a copy.")).color(t.text_dim));
+    let snapshot = DeleteEffectsSnapshot { names: names.clone() };
+    small_dialogs::delete_effects(ui, &snapshot, &HostText);
 }
 
 /// The body of the DeletePresetGroup dialog. Presets have no undo.
-fn delete_preset_group_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn delete_preset_group_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::DeletePresetGroup { name, ids, .. } = dlg else { return };
-    let count = ids.len();
-    ui.label(if count == 1 {
-        crate::i18n::tr_format!("Delete the group “{name}” and its only preset?", name = name)
-    } else {
-        crate::i18n::tr_format!("Delete the group “{name}” and its {n} presets?", name = name, n = count)
-    });
-    ui.label(egui::RichText::new(crate::i18n::tr("This can't be undone. Export presets first to keep a copy.")).color(t.text_dim));
+    let snapshot = DeletePresetGroupSnapshot { name: name.clone(), count: ids.len() };
+    small_dialogs::delete_preset_group(ui, &snapshot, &HostText);
 }
 
 /// The body of the MovePhotos dialog.
-fn move_photos_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn move_photos_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::MovePhotos { name, files, dont_ask, .. } = dlg else { return };
-    let n = *files;
-    ui.label(crate::i18n::tr_format!("Move {n} file{} to “{}”?", if n == 1 { "" } else { "s" }, name, n = n));
-    ui.label(egui::RichText::new(crate::i18n::tr("Their files and XMP sidecars move on disk. Edit → Undo moves them back.")).color(t.text_dim));
-    ui.add_space(4.0);
-    use craft::ui::choice::Checkbox;
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    // A measuring or disabled run edits a copy only; the draft takes the real run's answer.
-    let mut candidate = *dont_ask;
-    let hint = crate::i18n::tr("Settings → Confirm before moving photos to another folder on disk turns it back on");
-    let shown = Checkbox::new(Bind::bound(&mut candidate))
-        .id_salt("moveDontAsk")
-        .label(crate::i18n::tr("Don't ask again").to_owned())
-        .tooltip(hint.to_owned())
-        .show(ui);
-    if real && ui.is_enabled() {
-        *dont_ask = candidate;
-    }
-    if real {
-        crate::widgets::register_response("check:moveDontAsk", shown.response.rect, &shown.response);
+    let mut draft = MovePhotosDraft { name: name.clone(), files: *files, dont_ask: *dont_ask };
+    small_dialogs::move_photos(ui, &mut draft, &HostText);
+    if !measuring(ui) {
+        *dont_ask = draft.dont_ask;
     }
 }
 
 /// The body of the LightroomCatalog dialog.
-fn lightroom_catalog_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn lightroom_catalog_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::LightroomCatalog { folder, catalog } = dlg else { return };
-    ui.label(crate::i18n::tr("This is a Lightroom catalog, not a Craftone library. Import it into a Craftone library instead?"));
-    ui.label(egui::RichText::new(catalog.as_deref().unwrap_or(folder.as_str())).color(t.text_dim));
-    // (the import then asks where the catalog goes, unless Settings says to merge, #2672)
-    let asks = app.ui.settings.lightroom_import == crate::state::LightroomImport::Ask && app.session.library.as_ref().is_some_and(|l| l.on_disk);
-    let what = if asks {
-        "The import reads the catalog without changing it. Next, choose whether its photos, edits, keywords and collections join the library open now or go into a new library."
-    } else {
-        "The import reads the catalog without changing it and adds its photos, edits, keywords and collections to the library open now."
+    let mode = match app.ui.settings.lightroom_import {
+        crate::state::LightroomImport::Ask => LightroomImportMode::Ask,
+        crate::state::LightroomImport::AlwaysMerge => LightroomImportMode::AlwaysMerge,
     };
-    ui.label(egui::RichText::new(crate::i18n::tr(what)).color(t.text_dim));
+    let on_disk = app.session.library.as_ref().is_some_and(|l| l.on_disk);
+    let snapshot = lightcraft_workspace_runtime::dialogs::confirm::lightroom_catalog_snapshot(folder, catalog.as_deref(), mode, on_disk);
+    small_dialogs::lightroom_catalog(ui, &snapshot, &HostText);
 }
 
 /// The body of the RemoveFolder dialog.
-fn remove_folder_body(ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+fn remove_folder_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::RemoveFolder { name, count, path, disk } = dlg else { return };
-    ui.label(crate::i18n::tr_format!(
-        "Remove “{name}” and its {count} photo{} from the library?",
-        if *count == 1 { "" } else { "s" },
-        name = name,
-        count = count
-    ));
-    ui.label(egui::RichText::new(path.as_str()).color(t.text_dim));
-    let scope = if *disk { "All the photos imported from this disk are included." } else { "That includes the photos in the folders inside it." };
-    ui.label(egui::RichText::new(crate::i18n::tr(scope)).color(t.text_dim));
-    ui.label(
-        egui::RichText::new(crate::i18n::tr("They move to Recently Deleted and can be restored; no file on disk is touched.")).color(t.text_dim),
-    );
+    let snapshot = RemoveFolderSnapshot { name: name.clone(), count: *count, path: path.clone(), disk: *disk };
+    small_dialogs::remove_folder(ui, &snapshot, &HostText);
+}
+
+fn confirm_rejected_body(ui: &mut egui::Ui, review: &serde_json::Value) {
+    let snapshot = lightcraft_workspace_runtime::dialogs::confirm::rejected_snapshot(review);
+    small_dialogs::confirm_rejected(ui, &snapshot, &HostText);
+}
+
+fn empty_recently_deleted_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
+    let Dialog::EmptyRecentlyDeleted { ids, files, paths, copy_result, .. } = dlg else { return };
+    let live = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
+    if live && let Some(copied) = copy_result.as_ref().and_then(|result| result.get()).copied() {
+        *copy_result = None;
+        if copied {
+            app.toast(ui.ctx(), crate::i18n::copied_file_paths(paths.len()));
+        } else {
+            app.toast_error(ui.ctx(), crate::i18n::tr("The browser could not copy the paths. Use Save Path List to keep a text file."));
+        }
+    }
+    let snapshot = EmptyRecentlyDeletedSnapshot { photos: ids.len(), files: *files, paths: paths.to_vec() };
+    let copy_pending = copy_result.is_some();
+    let can_save_paths = app.services.copy_file_paths.is_some() && app.services.write.is_some();
+    let intent = small_dialogs::empty_recently_deleted(ui, &snapshot, copy_pending, can_save_paths, &HostText);
+    if !live {
+        return;
+    }
+    match intent {
+        Some(EmptyDeletedIntent::CopyPaths) => {
+            if let Some(copy) = &app.services.copy_file_paths {
+                let result = std::sync::Arc::new(std::sync::OnceLock::new());
+                *copy_result = Some(result.clone());
+                let ctx = ui.ctx().clone();
+                copy(
+                    paths.as_ref(),
+                    Box::new(move |copied| {
+                        let _ = result.set(copied);
+                        ctx.request_repaint();
+                    }),
+                );
+            } else {
+                ui.ctx().copy_text(paths.join("\n"));
+                let message = if paths.len() == 1 {
+                    crate::i18n::tr("Copy requested for one file path").to_owned()
+                } else {
+                    crate::i18n::tr_format!("Copy requested for {count} file paths", count = paths.len())
+                };
+                app.toast(ui.ctx(), message);
+            }
+        }
+        Some(EmptyDeletedIntent::SavePaths) => {
+            if let Some(write) = &mut app.services.write {
+                match write("recently-deleted-paths.txt", paths.join("\n").as_bytes()) {
+                    Ok(()) => app.toast(ui.ctx(), crate::i18n::tr("Path list sent for saving")),
+                    Err(error) => app.toast_error(ui.ctx(), crate::i18n::tr_format!("Could not save the path list: {error}", error = error)),
+                }
+            }
+        }
+        None => {}
+    }
+}
+
+fn lens_database_body(ui: &mut egui::Ui) {
+    let snapshot = lightcraft_workspace_runtime::dialogs::confirm::lens_database_snapshot();
+    small_dialogs::lens_database(ui, snapshot, &HostText);
 }
 
 /// About owns its SDK layer. Never put it inside the legacy modal window.
@@ -2521,18 +1562,18 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
     match dlg {
         Dialog::AutoStack { .. } => auto_stack_body(app, ui, t, dlg),
         Dialog::Cull { .. } => cull_body(app, ui, t, dlg),
-        Dialog::WhatsNew => whats_new_body(ui, t, dlg),
-        Dialog::Welcome { page } => welcome_body(app, ui, t, page, close),
+        Dialog::WhatsNew => whats_new_body(ui, dlg),
+        Dialog::Welcome { page } => welcome_body(app, ui, page, close),
         Dialog::DenoiseModel { info, accepted } => crate::panels::denoise::model_dialog(app, ui, t, info, accepted),
         Dialog::FaceModel { info, accepted, .. } => crate::panels::faces::model_dialog(app, ui, t, info, accepted),
         Dialog::LightroomResult { .. } => lightroom_result_body(ui, dlg),
         Dialog::ExportHistory { records } => export::history(app, ui, records),
         Dialog::CameraReport { report } => camera_body(ui, report),
-        Dialog::SystemInfo { .. } => system_info_body(ui, t, dlg),
-        Dialog::AllMetadata { .. } => all_metadata_body(ui, t, dlg),
+        Dialog::SystemInfo { .. } => system_info_body(ui, dlg),
+        Dialog::AllMetadata { .. } => all_metadata_body(ui, dlg),
         Dialog::SmartRules { .. } => smart_rules_body(app, ui, t, close, dlg),
         Dialog::NewSmartAlbum { .. } => new_smart_album_body(app, ui, t, confirm, dlg),
-        Dialog::CaptureTime { .. } => capture_time_body(app, ui, t, dlg),
+        Dialog::CaptureTime { .. } => capture_time_body(app, ui, dlg),
         Dialog::LabelNames { .. } => {
             *close |= label_names_body(app, ui, t, dlg);
         }
@@ -2541,45 +1582,27 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
         Dialog::RenameKeyword { .. } => rename_keyword_body(app, ui, t, confirm, dlg),
         Dialog::MergeKeywords { .. } => merge_keywords_body(app, ui, t, confirm, dlg),
         Dialog::TextPrompt { value, hint, .. } => {
-            if dialog_field(ui, "field:prompt", value, hint) {
+            let ctx = ui.ctx().clone();
+            let options = crate::text_field::options(&ctx);
+            if small_dialogs::text_prompt(ui, value, hint, "field:prompt", &HostText, options) {
                 *confirm = true;
             }
         }
         Dialog::NewAlbum { .. } => new_album_body(app, ui, confirm, dlg),
         Dialog::RenameAlbum { name, .. } => {
-            if dialog_field(ui, "field:albumName", name, "Name") {
+            let ctx = ui.ctx().clone();
+            let options = crate::text_field::options(&ctx);
+            if small_dialogs::text_prompt(ui, name, "Name", "field:albumName", &HostText, options) {
                 *confirm = true;
             }
         }
-        Dialog::CreatePreset { name, group, groups } => {
-            if dialog_field(ui, "field:presetName", name, "Preset name") {
-                *confirm = true;
-            }
-            crate::text_field::TextField::singleline("field:presetGroup", group)
-                .hint(crate::i18n::tr("Group"))
-                .label(crate::i18n::tr("Group"))
-                .width(f32::INFINITY)
-                .show(ui);
-            ui.label(egui::RichText::new(crate::i18n::tr("Settings to include")).color(t.text_dim));
-            group_checklist(ui, "presetInclude", groups);
+        Dialog::CreatePreset { .. } => create_preset_body(ui, confirm, dlg),
+        Dialog::SyncSelection { .. } => sync_settings_body(app, ui, dlg),
+        Dialog::CopySettings { groups } => {
+            let labels = export::labels(ui.ctx());
+            small_dialogs::copy_settings(ui, groups, &labels);
         }
-        Dialog::SyncSelection { groups, source, selection, .. } => {
-            if let Some(photo) = app.caches.photos.row(&app.session, app.selection_seen.1, *source) {
-                let n = selection.len().saturating_sub(1);
-                let count = crate::i18n::tr_format!("{n} photo{}", crate::i18n::plural_s(n), n = n);
-                lightcraft_workspace_ui::saved::sync_source(
-                    ui,
-                    &crate::workspace::sheet::palette(ui, t),
-                    crate::i18n::tr("Source"),
-                    photo.name,
-                    &count,
-                );
-            }
-            group_checklist(ui, "syncGroup", groups);
-            local_mode(app, ui, groups, Transfer::Sync);
-        }
-        Dialog::CopySettings { groups } => group_checklist(ui, "copyGroup", groups),
-        Dialog::PasteSettings { .. } => paste_settings_body(app, ui, t, dlg),
+        Dialog::PasteSettings { .. } => paste_settings_body(app, ui, dlg),
         Dialog::SlideshowExport { settings } => slideshow_export_body(app, ui, settings),
         Dialog::ContactSheet { .. } => contact_sheet_body(app, ui, dlg),
         Dialog::ExportVariants { dir, variants, set_name } => export::variants(app, ui, dir, variants, set_name),
@@ -2591,11 +1614,11 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
         // scrolls: its tab bar stays put and its pages scroll by themselves)
         Dialog::Settings { tab } => crate::panels::settings::window(app, ui, tab, body_max),
         Dialog::SamModel { error, .. } => sam_model_body(app, ui, error.as_deref()),
-        Dialog::KeywordTag { .. } => keyword_tag_body(app, ui, t, confirm, dlg),
+        Dialog::KeywordTag { .. } => keyword_tag_body(app, ui, confirm, dlg),
         // Edit Keyword Set owns its framework dialog above, not this legacy body dispatcher.
         Dialog::KeywordSet { .. } => {}
-        Dialog::MoveKeyword { .. } => move_keyword_body(ui, t, dlg),
-        Dialog::DeleteKeyword { .. } => delete_keyword_body(ui, t, dlg),
+        Dialog::MoveKeyword { .. } => move_keyword_body(ui, dlg),
+        Dialog::DeleteKeyword { .. } => delete_keyword_body(ui, dlg),
         Dialog::SaveEffect { name, group, fields, amount, brush } => {
             if crate::panels::mask_effects::save_body(app, ui, name, group, fields, amount, brush) {
                 *confirm = true;
@@ -2604,75 +1627,17 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
         Dialog::ManageEffects { search, selected, rename, confirm_delete, new_group } => {
             crate::panels::mask_effects::manage_body(app, ui, search, selected, rename, confirm_delete, new_group)
         }
-        Dialog::DeleteEffects { .. } => delete_effects_body(ui, t, dlg),
-        Dialog::ConfirmRejected { review } => {
-            use crate::i18n::{tr, tr_format};
-            ui.label(tr_format!(
-                "Move {count} rejected photos in this view to Recently Deleted? {hidden} are inside collapsed stacks.",
-                count = review["count"],
-                hidden = review["hidden"]
-            ));
-            ui.label(tr("This removes the listed photos from the library, including photos in albums. Files stay on disk."));
-            if let Some(rows) = review["photos"].as_array() {
-                let height = ui.text_style_height(&egui::TextStyle::Body);
-                egui::ScrollArea::vertical().max_height(245.).show_rows(ui, height, rows.len(), |ui, range| {
-                    for row in &rows[range] {
-                        let mut name = row["fileName"].as_str().unwrap_or_default().to_string();
-                        if let Some(copy) = row["copyName"].as_str() {
-                            name.push_str(" · ");
-                            name.push_str(copy);
-                        }
-                        if row["collapsed"] == true {
-                            name.push_str(" · ");
-                            name.push_str(tr("Collapsed stack"));
-                        }
-                        ui.add(egui::Label::new(&name).truncate()).on_hover_text(name);
-                    }
-                });
-            }
-        }
-        Dialog::DeletePresetGroup { .. } => delete_preset_group_body(ui, t, dlg),
-        Dialog::ConfirmDelete { count } => {
-            let what =
-                if *count == 1 { crate::i18n::tr("this photo").to_string() } else { crate::i18n::tr_format!("these {count} photos", count = count) };
-            ui.label(crate::i18n::tr_format!("Move {what} to Recently Deleted?", what = what));
-            ui.label(egui::RichText::new(crate::i18n::tr("They can be restored from Recently Deleted until it is emptied.")).color(t.text_dim));
-        }
-        Dialog::EmptyRecentlyDeleted { ids, files, paths, copy_result, .. } => {
-            let what = if ids.len() == 1 {
-                crate::i18n::tr("this photo").to_string()
-            } else {
-                crate::i18n::tr_format!("these {count} photos", count = ids.len())
-            };
-            ui.label(crate::i18n::tr_format!("Remove {what} from the library?", what = what));
-            // Even distinct source paths can be aliases. A path count is never advice to erase a file.
-            let storage = if cfg!(target_arch = "wasm32") {
-                crate::i18n::tr("No files will be deleted from browser storage.")
-            } else {
-                crate::i18n::tr("No files will be deleted from disk.")
-            };
-            ui.label(egui::RichText::new(storage).color(t.text_dim));
-            match *files {
-                0 => {}
-                1 => {
-                    ui.label(egui::RichText::new(crate::i18n::tr("This library will stop using one source path.")).color(t.text_dim));
-                }
-                n => {
-                    let count = crate::i18n::tr_format!("This library will stop using {files} source paths.", files = n);
-                    ui.label(egui::RichText::new(count).color(t.text_dim));
-                }
-            }
-            if !paths.is_empty() {
-                kept_path_buttons(app, ui, paths, copy_result);
-            }
-            ui.label(egui::RichText::new(crate::i18n::tr("Undo returns the photos to Recently Deleted.")).color(t.text_dim));
-        }
-        Dialog::MovePhotos { .. } => move_photos_body(ui, t, dlg),
+        Dialog::DeleteEffects { .. } => delete_effects_body(ui, dlg),
+        Dialog::ConfirmRejected { review } => confirm_rejected_body(ui, review),
+        Dialog::DeletePresetGroup { .. } => delete_preset_group_body(ui, dlg),
+        Dialog::ConfirmDelete { count } => small_dialogs::confirm_delete(ui, *count, &HostText),
+        Dialog::EmptyRecentlyDeleted { .. } => empty_recently_deleted_body(app, ui, dlg),
+        Dialog::MovePhotos { .. } => move_photos_body(ui, dlg),
         d @ Dialog::SynchronizeFolder { .. } => crate::sync::body(app, ui, d),
-        Dialog::LightroomCatalog { .. } => lightroom_catalog_body(app, ui, t, dlg),
+        Dialog::LightroomCatalog { .. } => lightroom_catalog_body(app, ui, dlg),
         d @ Dialog::LightroomDestination { .. } => crate::lightroom_destination::body(app, ui, d),
-        Dialog::LensDatabase { .. } => crate::lens_db::offer(ui),
-        Dialog::RemoveFolder { .. } => remove_folder_body(ui, t, dlg),
+        Dialog::LensDatabase { .. } => lens_database_body(ui),
+        Dialog::RemoveFolder { .. } => remove_folder_body(ui, dlg),
         // About is mounted on the root UI, not here: the framework shell has no body for it.
         Dialog::About => {}
         Dialog::Shortcuts => crate::panels::keymap::body(app, ui, t),
@@ -2683,7 +1648,9 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
 
 #[cfg(test)]
 mod whats_new_tests {
-    use super::{WHATS_NEW, WhatsNewBlock as B, plain_markdown, whats_new_blocks, whats_new_cached};
+    use lightcraft_workspace_api::dialogs::common::plain_markdown;
+
+    use super::{WHATS_NEW, WhatsNewBlock as B, whats_new_blocks, whats_new_cached};
 
     #[test]
     fn wrapped_lines_continue_their_bullet_or_paragraph() {

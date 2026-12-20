@@ -8,7 +8,6 @@ use lightcraft_workspace_ui::labels::Labels;
 use crate::LightcraftApp;
 use crate::theme::Tokens;
 
-pub(super) use lightcraft_workspace_api::dialogs::export::LABEL_W;
 pub(crate) use lightcraft_workspace_api::dialogs::export::{TIFF_LZW_NOTE, TIFF_LZW_NOTE_16};
 
 /// How many watermark previews for `ctx` are still rendering on their worker threads. The headless
@@ -206,6 +205,7 @@ pub(crate) fn preset_lzw_note(params: &serde_json::Value) -> Option<&'static str
 }
 
 /// The Export dialog's choices as `app.export` params (without the folder).
+#[cfg(test)]
 pub(super) fn export_dialog_params(
     opts: &lightcraft_engine::export::ExportOptions,
     full_size: bool,
@@ -215,7 +215,7 @@ pub(super) fn export_dialog_params(
     lightcraft_workspace_runtime::dialogs::export::dialog_params(opts, full_size, resize, limit_kb)
 }
 
-fn labels(ctx: &egui::Context) -> Arc<Labels> {
+pub(super) fn labels(ctx: &egui::Context) -> Arc<Labels> {
     type Cached = (crate::i18n::Locale, Arc<Labels>);
     let language = crate::i18n::language();
     let key = egui::Id::unique("workspace-export-labels");
@@ -268,6 +268,7 @@ pub(super) fn field_edges(ui: &egui::Ui) -> Option<lightcraft_workspace_ui::text
 // ------------------------------------------------------------------------------------------ dialog widgets
 
 /// Two columns of settings-group checkboxes (Copy Settings, Create Preset) plus All / None.
+#[cfg(test)]
 pub(super) fn group_checklist(ui: &mut egui::Ui, tag: &str, groups: &mut Vec<String>) {
     view::group_checklist(ui, &labels(ui.ctx()), tag, groups);
 }

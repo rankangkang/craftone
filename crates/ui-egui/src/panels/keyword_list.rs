@@ -92,6 +92,7 @@ fn inside_said(inside: &[String]) -> Option<String> {
 }
 
 /// The Create Keyword Tag dialog's "Put inside …" tick box.
+#[cfg(test)]
 pub(crate) fn put_inside_label(parent: &str) -> String {
     crate::i18n::tr_format!("Put inside “{parent}”", parent = hover_path(parent))
 }

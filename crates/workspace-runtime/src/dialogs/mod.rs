@@ -1,5 +1,6 @@
 //! Engine-facing conversions, validation, and command payloads for core dialogs.
 
+pub mod confirm;
 pub mod credits;
 pub mod cull;
 pub mod export;

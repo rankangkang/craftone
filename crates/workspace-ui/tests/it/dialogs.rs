@@ -3187,3 +3187,525 @@ fn import_review_sizing_and_measurement_passes_stay_pure() {
     assert!(has_rect(&h.state().rects, "import:0"));
     assert!(has_rect(&h.state().rects, "button:importAll"));
 }
+
+mod p19d2_dialogs {
+    use super::*;
+    use craft::ui::runtime::overlay::CloseReason;
+    use lightcraft_workspace_api::dialogs::common::{
+        AllMetadataSnapshot, CapturePreview, CaptureTimeDraft, CaptureTimeSnapshot, ContactSheetDraft, KeywordTagDraft, LabelNamesDraft,
+        LabelSetSnapshot, MetadataRow, NewAlbumDraft, WhatsNewBlock, welcome_pages,
+    };
+    use lightcraft_workspace_api::dialogs::shell::BACKDROP_SHOWN;
+    use lightcraft_workspace_ui::dialogs::shell::{self, FooterSpec, ShellWidth};
+    use lightcraft_workspace_ui::dialogs::{small, welcome, whats_new};
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct ShellOutcome {
+        real: bool,
+        window: Rect,
+    }
+
+    impl Default for ShellOutcome {
+        fn default() -> Self {
+            Self { real: false, window: Rect::NOTHING }
+        }
+    }
+
+    struct ShellUi {
+        pass: Pass,
+        draft: String,
+        blocked: bool,
+        closes: usize,
+        confirms: usize,
+        last: ShellOutcome,
+        rects: Vec<(String, Rect)>,
+        bounds: Rect,
+    }
+
+    impl ShellUi {
+        fn new(blocked: bool) -> Self {
+            Self {
+                pass: Pass::Real,
+                draft: "Ready".into(),
+                blocked,
+                closes: 0,
+                confirms: 0,
+                last: ShellOutcome::default(),
+                rects: Vec::new(),
+                bounds: Rect::NOTHING,
+            }
+        }
+    }
+
+    impl HasRects for ShellUi {
+        fn rects(&self) -> &[(String, Rect)] {
+            &self.rects
+        }
+    }
+
+    impl P19cState for ShellUi {
+        fn pass_mut(&mut self) -> &mut Pass {
+            &mut self.pass
+        }
+        fn bounds(&self) -> Rect {
+            self.bounds
+        }
+        fn set_bounds(&mut self, bounds: Rect) {
+            self.bounds = bounds;
+        }
+        fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+            self.rects = rects;
+        }
+    }
+
+    fn draw_shell(ui: &mut egui::Ui, state: &mut ShellUi) {
+        let can_confirm = !state.draft.trim().is_empty();
+        let blocked = state.blocked;
+        let options = shell::ShellOptions {
+            id: egui::Id::unique("p19d2-shell-dialog"),
+            title: "Create Test",
+            width: ShellWidth::Auto { initial: 380.0 },
+            settings: false,
+            blocked,
+            footer: vec![
+                FooterSpec { label: "Cancel".into(), name: "button:dialogCancel".into(), enabled: true, primary: false },
+                FooterSpec { label: "Create".into(), name: "button:dialogOk".into(), enabled: true, primary: true },
+            ],
+            ok: Some(1),
+            primary: true,
+            close_on_enter: false,
+            fit_lists: false,
+            resizable: None,
+            dim: false,
+            title_bar: None,
+            keep_outside: true,
+        };
+        let output = shell::show(ui, options, |ui| {
+            let confirm = shell::dialog_button(ui, "button:shellBody", "Body action");
+            ui.label("Shell body");
+            shell::BodyOutcome { can_confirm: Some(can_confirm), confirm, close: false }
+        });
+        let Some(output) = output else {
+            state.last = ShellOutcome::default();
+            return;
+        };
+        let decision = shell::resolve_dismiss(shell::DismissInput {
+            blocked,
+            close_outside: true,
+            backdrop: false,
+            popup_was_open: output.popup_was_open,
+            escaped_field: false,
+            escape_taken: false,
+            closed: output.closed,
+            can_confirm,
+            picked: output.picked,
+            ok_at: Some(1),
+            informational: false,
+            body_confirm: output.body.confirm,
+            body_close: output.body.close,
+        });
+        if output.real {
+            state.confirms += usize::from(decision.confirm);
+            state.closes += usize::from(decision.close);
+        }
+        state.last = ShellOutcome { real: output.real, window: output.window_rect };
+    }
+
+    fn shell_snapshot(state: &ShellUi) -> String {
+        format!("{}|{}", state.draft, state.blocked)
+    }
+
+    #[test]
+    fn modal_shell_renders_controls_and_resolves_confirm_close_and_dismiss_policy() {
+        let mut h = p19c_harness(ShellUi::new(false), draw_shell, vec2(900.0, 700.0));
+        assert_p19c_passes_stable(
+            &mut h,
+            "modal shell",
+            &["dialog:window", "button:dialogCancel", "button:dialogOk", "button:shellBody"],
+            shell_snapshot,
+        );
+        let window = h.state().last.window;
+        assert!(window.is_finite() && window.width() > 0.0 && window.height() > 0.0);
+        assert!(h.state().last.real);
+
+        click_id(&mut h, "button:dialogOk");
+        assert_eq!(h.state().confirms, 1, "the footer OK resolves to confirm");
+        assert_eq!(h.state().closes, 0);
+        click_id(&mut h, "button:dialogCancel");
+        assert_eq!(h.state().closes, 1, "the footer Cancel resolves to close");
+        assert_eq!(h.state().confirms, 1);
+        click_id(&mut h, "button:shellBody");
+        assert_eq!(h.state().confirms, 2, "a body confirm contributes to confirmation");
+
+        h.state_mut().blocked = true;
+        h.run_steps(2);
+        click_id(&mut h, "button:dialogOk");
+        click_id(&mut h, "button:dialogCancel");
+        assert_eq!((h.state().confirms, h.state().closes), (2, 1), "a blocked shell ignores confirm and close");
+
+        let base = |blocked| shell::DismissInput {
+            blocked,
+            close_outside: false,
+            backdrop: false,
+            popup_was_open: false,
+            escaped_field: false,
+            escape_taken: false,
+            closed: None,
+            can_confirm: true,
+            picked: None,
+            ok_at: Some(1),
+            informational: false,
+            body_confirm: false,
+            body_close: false,
+        };
+        assert!(shell::resolve_dismiss(shell::DismissInput { closed: Some(CloseReason::Escape), ..base(false) }).close);
+        assert!(shell::resolve_dismiss(shell::DismissInput { closed: Some(CloseReason::Enter), ..base(false) }).confirm);
+        assert_eq!(
+            shell::resolve_dismiss(shell::DismissInput { closed: Some(CloseReason::Escape), popup_was_open: true, ..base(false) }),
+            shell::DismissDecision::default(),
+            "Escape closes a popup without closing the dialog"
+        );
+        assert_eq!(
+            shell::resolve_dismiss(shell::DismissInput { closed: Some(CloseReason::Escape), escape_taken: true, ..base(false) }),
+            shell::DismissDecision::default()
+        );
+        let informational = shell::resolve_dismiss(shell::DismissInput { picked: Some(0), ok_at: Some(0), informational: true, ..base(false) });
+        assert!(informational.close && !informational.confirm, "an informational dialog's Close closes and never confirms");
+        assert!(shell::resolve_dismiss(shell::DismissInput { close_outside: true, backdrop: true, ..base(false) }).close);
+        assert_eq!(
+            shell::resolve_dismiss(shell::DismissInput { close_outside: true, backdrop: true, blocked: true, ..base(false) }),
+            shell::DismissDecision::default(),
+            "blocking takes precedence over backdrop dismissal"
+        );
+    }
+
+    #[test]
+    fn backdrop_clicks_close_only_after_an_outside_press_on_a_shown_dialog() {
+        let ctx = egui::Context::default();
+        let window = Rect::from_min_size(egui::pos2(80.0, 80.0), vec2(400.0, 300.0));
+        let title_bar = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1000.0, 40.0));
+        let outside = egui::pos2(20.0, 20.0);
+        let below_title = egui::pos2(20.0, 200.0);
+        let inside = window.center();
+        let shown = egui::Id::unique(BACKDROP_SHOWN);
+        let raw = |events: Vec<Event>| egui::RawInput { events, ..Default::default() };
+        let press = |at| {
+            raw(vec![
+                Event::PointerMoved(at),
+                Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ])
+        };
+        let release = |at| {
+            raw(vec![
+                Event::PointerMoved(at),
+                Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ])
+        };
+        let pass = |input: egui::RawInput, popup: bool| -> bool {
+            let mut closed = false;
+            let mut output = ctx.run_pass(input, |ctx| {
+                closed = shell::clicked_backdrop(ctx, window, Some(title_bar), popup);
+                if !closed {
+                    let frame = ctx.cumulative_frame_nr();
+                    ctx.data_mut(|data| data.insert_temp(shown, frame));
+                }
+            });
+            output.textures_delta.clear();
+            closed
+        };
+
+        let first = raw(vec![
+            Event::PointerButton { pos: below_title, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            Event::PointerButton { pos: below_title, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ]);
+        assert!(!pass(first, false), "the frame a dialog opens cannot be closed by the click that opened it");
+
+        assert!(!pass(press(inside), false));
+        assert!(!pass(release(below_title), false), "a drag that starts inside the dialog does not close it");
+
+        assert!(!pass(press(outside), false));
+        assert!(!pass(release(outside), false), "a press in the title-bar band is a window drag");
+
+        assert!(!pass(press(below_title), true));
+        assert!(!pass(release(below_title), false), "an outside press while a popup is open belongs to the popup");
+
+        assert!(!pass(press(below_title), false));
+        assert!(pass(release(below_title), false), "press and release outside the window closes");
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SmallView {
+        NewAlbum,
+        CaptureTime,
+        LabelNames,
+        AllMetadata,
+        KeywordTag,
+        ContactSheet,
+        Welcome,
+        WhatsNew,
+    }
+
+    struct SmallUi {
+        view: SmallView,
+        pass: Pass,
+        album: NewAlbumDraft,
+        album_submitted: bool,
+        capture: CaptureTimeDraft,
+        capture_snapshot: CaptureTimeSnapshot,
+        labels: LabelNamesDraft,
+        label_sets: Vec<LabelSetSnapshot>,
+        label_escaped: bool,
+        metadata: AllMetadataSnapshot,
+        keyword: KeywordTagDraft,
+        keyword_submitted: bool,
+        keyword_observed: Vec<String>,
+        contact: ContactSheetDraft,
+        contact_selected: usize,
+        welcome_page: usize,
+        welcome_closed: bool,
+        whats_new: Vec<WhatsNewBlock>,
+        rects: Vec<(String, Rect)>,
+        bounds: Rect,
+    }
+
+    impl SmallUi {
+        fn new(view: SmallView) -> Self {
+            Self {
+                view,
+                pass: Pass::Real,
+                album: NewAlbumDraft { selected: 2, ..Default::default() },
+                album_submitted: false,
+                capture: CaptureTimeDraft { time: "2026-09-30 14:05:00".into(), ..Default::default() },
+                capture_snapshot: CaptureTimeSnapshot {
+                    selected: 2,
+                    preview: Some(CapturePreview {
+                        name: "LC1200.JPG".into(),
+                        current: "2026-09-28T09:30:00".into(),
+                        after: Some("2026-09-29T09:30:00".into()),
+                        unreadable: false,
+                    }),
+                },
+                labels: LabelNamesDraft::new(&[], ""),
+                label_sets: vec![
+                    LabelSetSnapshot { name: "Colors".into(), names: std::array::from_fn(|_| String::new()) },
+                    LabelSetSnapshot { name: "Review".into(), names: ["Reject", "Needs Work", "Approved", "Retouch", "Print"].map(str::to_owned) },
+                ],
+                label_escaped: false,
+                metadata: AllMetadataSnapshot {
+                    title: "All Metadata".into(),
+                    exif: vec![
+                        MetadataRow { group: "Camera".into(), name: "Model".into(), value: "X100".into() },
+                        MetadataRow { group: "Exposure".into(), name: "ISO".into(), value: "200".into() },
+                    ],
+                    xmp: vec![],
+                    note: "No metadata found".into(),
+                    search: String::new(),
+                },
+                keyword: KeywordTagDraft { name: "Travel".into(), parent: Some("Places".into()), has_selection: true, ..Default::default() },
+                keyword_submitted: false,
+                keyword_observed: Vec::new(),
+                contact: ContactSheetDraft::default(),
+                contact_selected: 5,
+                welcome_page: 0,
+                welcome_closed: false,
+                whats_new: vec![
+                    WhatsNewBlock::Release("Unreleased".into()),
+                    WhatsNewBlock::Change("First change".into()),
+                    WhatsNewBlock::Bullet("A note in the release list.".into()),
+                ],
+                rects: Vec::new(),
+                bounds: Rect::NOTHING,
+            }
+        }
+    }
+
+    impl HasRects for SmallUi {
+        fn rects(&self) -> &[(String, Rect)] {
+            &self.rects
+        }
+    }
+
+    impl P19cState for SmallUi {
+        fn pass_mut(&mut self) -> &mut Pass {
+            &mut self.pass
+        }
+        fn bounds(&self) -> Rect {
+            self.bounds
+        }
+        fn set_bounds(&mut self, bounds: Rect) {
+            self.bounds = bounds;
+        }
+        fn set_rects(&mut self, rects: Vec<(String, Rect)>) {
+            self.rects = rects;
+        }
+    }
+
+    fn draw_small(ui: &mut egui::Ui, state: &mut SmallUi) {
+        let labels = Labels::default();
+        let text = LabelsText(&labels);
+        let options = lightcraft_workspace_ui::text_field::Options::default();
+        match state.view {
+            SmallView::NewAlbum => {
+                let submitted = small::new_album(ui, &mut state.album, &text);
+                state.album_submitted |= submitted;
+            }
+            SmallView::CaptureTime => small::capture_time(ui, &mut state.capture, &state.capture_snapshot, &text, options),
+            SmallView::LabelNames => {
+                let sets = &state.label_sets;
+                let escaped = small::label_names(ui, &mut state.labels, sets, &text);
+                state.label_escaped |= escaped;
+            }
+            SmallView::AllMetadata => small::all_metadata(ui, &mut state.metadata, &text, options),
+            SmallView::KeywordTag => {
+                let draft = &mut state.keyword;
+                let observed = &mut state.keyword_observed;
+                let submitted = small::keyword_tag(ui, draft, &text, &mut |_ui, alias, _response| observed.push(alias.to_owned()));
+                state.keyword_submitted |= submitted;
+            }
+            SmallView::ContactSheet => small::contact_sheet(ui, &mut state.contact, state.contact_selected, &text),
+            SmallView::Welcome => {
+                let closed = welcome::body(
+                    ui,
+                    welcome_pages(false),
+                    &mut state.welcome_page,
+                    "File › Import Photos…",
+                    false,
+                    &text,
+                    welcome::Labels { next: "Next", start: "Get Started" },
+                );
+                state.welcome_closed |= closed;
+            }
+            SmallView::WhatsNew => whats_new::body(ui, &state.whats_new),
+        }
+    }
+
+    fn small_snapshot(state: &SmallUi) -> String {
+        format!(
+            "{:?}|{}|{:?}|{}|{:?}|{}|{:?}|{:?}|{:?}|{}|{:?}|{}|{}|{:?}",
+            state.album,
+            state.album_submitted,
+            state.capture,
+            state.capture_snapshot.selected,
+            state.labels,
+            state.label_escaped,
+            state.metadata,
+            state.keyword,
+            state.keyword_observed,
+            state.keyword_submitted,
+            state.contact,
+            state.welcome_page,
+            state.welcome_closed,
+            state.whats_new,
+        )
+    }
+
+    #[test]
+    fn small_dialog_views_render_and_edit_their_drafts() {
+        let mut album = p19c_harness(SmallUi::new(SmallView::NewAlbum), draw_small, vec2(900.0, 700.0));
+        album.run_steps(3);
+        let name = rect_at(&album.state().rects, "field:albumName").center();
+        replace_text_at(&mut album, name, "Trip");
+        album.run_steps(2);
+        assert_eq!(album.state().album.name, "Trip");
+        album.key_press(Key::Enter);
+        album.run_steps(3);
+        assert!(album.state().album_submitted, "Enter in the Name field confirms New Album");
+        click_id(&mut album, "check:albumIncludeSelected");
+        album.run_steps(2);
+        assert!(album.state().album.include_selected);
+        album.state_mut().album.folder = true;
+        album.run_steps(2);
+        assert!(!has_rect(&album.state().rects, "check:albumIncludeSelected"), "a folder cannot include selected photos");
+
+        let mut capture = p19c_harness(SmallUi::new(SmallView::CaptureTime), draw_small, vec2(900.0, 700.0));
+        capture.run_steps(3);
+        assert!(has_rect(&capture.state().rects, "field:captureTime"));
+        click_id(&mut capture, "captureTimeEach");
+        capture.run_steps(2);
+        assert!(capture.state().capture.each);
+        click_id(&mut capture, "button:captureMode-1");
+        capture.run_steps(2);
+        assert_eq!(capture.state().capture.mode, "shift");
+        for id in ["field:captureDays", "field:captureHours", "field:captureMinutes"] {
+            assert!(has_rect(&capture.state().rects, id), "shift mode must publish {id}");
+        }
+
+        let mut labels = p19c_harness(SmallUi::new(SmallView::LabelNames), draw_small, vec2(900.0, 900.0));
+        labels.run_steps(3);
+        click_id(&mut labels, "button:labelSet-Review");
+        labels.run_steps(2);
+        assert_eq!(labels.state().labels.names[0], "Reject");
+        assert_eq!(labels.state().labels.names[4], "Print");
+        let red = rect_at(&labels.state().rects, "field:labelName-red").center();
+        replace_text_at(&mut labels, red, "Keep");
+        labels.run_steps(2);
+        assert_eq!(labels.state().labels.names[0], "Keep");
+        let save_as = rect_at(&labels.state().rects, "field:labelSetName").center();
+        replace_text_at(&mut labels, save_as, "Studio");
+        labels.run_steps(2);
+        assert_eq!(labels.state().labels.save_as, "Studio");
+        labels.key_press(Key::Escape);
+        labels.run_steps(3);
+        assert!(labels.state().label_escaped, "Escape from a label field closes the dialog");
+
+        let mut metadata = p19c_harness(SmallUi::new(SmallView::AllMetadata), draw_small, vec2(900.0, 700.0));
+        metadata.run_steps(3);
+        let search = rect_at(&metadata.state().rects, "field:metadataSearch").center();
+        replace_text_at(&mut metadata, search, "x100");
+        metadata.run_steps(2);
+        assert_eq!(metadata.state().metadata.search, "x100");
+
+        let mut keyword = p19c_harness(SmallUi::new(SmallView::KeywordTag), draw_small, vec2(900.0, 900.0));
+        keyword.run_steps(3);
+        assert!(keyword.state().keyword_observed.iter().any(|alias| alias == "check:keywordIncludeOnExport"));
+        click_id(&mut keyword, "check:keywordIncludeOnExport");
+        keyword.run_steps(2);
+        assert!(keyword.state().keyword.include_on_export);
+
+        let mut tour = p19c_harness(SmallUi::new(SmallView::Welcome), draw_small, vec2(1000.0, 800.0));
+        tour.run_steps(3);
+        click_id(&mut tour, "button:welcomeNext");
+        tour.run_steps(2);
+        assert_eq!(tour.state().welcome_page, 1);
+        click_id(&mut tour, "button:welcomeBack");
+        tour.run_steps(2);
+        assert_eq!(tour.state().welcome_page, 0);
+        click_id(&mut tour, "button:welcomeSkip");
+        tour.run_steps(2);
+        assert!(tour.state().welcome_closed);
+    }
+
+    fn small_live_ids(view: SmallView) -> &'static [&'static str] {
+        match view {
+            SmallView::NewAlbum => &["field:albumName", "check:albumIncludeSelected"],
+            SmallView::CaptureTime => &["button:captureMode-0", "field:captureTime", "captureTimeEach"],
+            SmallView::LabelNames => &["button:labelSet-Review", "field:labelName-red", "field:labelSetName"],
+            SmallView::AllMetadata => &["field:metadataSearch"],
+            SmallView::KeywordTag => &["field:keywordTagName", "field:keywordSynonyms", "check:keywordIncludeOnExport"],
+            SmallView::ContactSheet => &["combo:contactSheetPaper", "check:contactSheetLandscape", "field:contactSheetColumns"],
+            SmallView::Welcome => &["button:welcomeBack", "button:welcomeSkip", "button:welcomeNext"],
+            SmallView::WhatsNew => &[],
+        }
+    }
+
+    #[test]
+    fn migrated_dialog_views_keep_sizing_and_measurement_passes_pure_and_stable() {
+        for view in [
+            SmallView::NewAlbum,
+            SmallView::CaptureTime,
+            SmallView::LabelNames,
+            SmallView::AllMetadata,
+            SmallView::KeywordTag,
+            SmallView::ContactSheet,
+            SmallView::Welcome,
+            SmallView::WhatsNew,
+        ] {
+            let mut h = p19c_harness(SmallUi::new(view), draw_small, vec2(1000.0, 1200.0));
+            assert_p19c_passes_stable(&mut h, &format!("{view:?}"), small_live_ids(view), small_snapshot);
+            assert!(h.state().bounds.height() > 0.0, "{view:?} must lay out a visible body");
+            if view == SmallView::WhatsNew {
+                h.get_by_label("First change");
+            }
+        }
+    }
+}

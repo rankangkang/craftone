@@ -1391,3 +1391,220 @@ fn import_runtime_groups_xmp_warnings_and_caps_lines_and_fields() {
     assert_eq!(summary.lines[3].warning.profile.as_deref(), Some("P0"), "first-seen group order survives the cap");
     assert_eq!(import_runtime::warning_summary(&[]), import_api::WarningSummary { total: 0, lines: Vec::new(), more: 0 });
 }
+
+mod confirm_dialog_planning {
+    use super::*;
+    use lightcraft_engine::catalog::{Album, AlbumId, Catalog, ColorLabel, Filter};
+    use lightcraft_engine::cmd::mask_effects::MaskEffect;
+    use lightcraft_engine::export::Resize;
+    use lightcraft_workspace_api::dialogs::common::{
+        ALBUM_CYCLE_REASON, ALBUM_EDITING_REASON, CaptureMode, CaptureTimeDraft, KeywordTagDraft, LightroomImportMode, NewAlbumDraft,
+    };
+    use lightcraft_workspace_api::edit::Transfer;
+    use lightcraft_workspace_runtime::dialogs::confirm::{self, ConfirmError, KeywordFollow, TextPromptRequest};
+
+    fn prompt<'a>(value: &'a str, command: &'a str, params: &'a Value, key: &'a str) -> TextPromptRequest<'a> {
+        TextPromptRequest { value, command, params, key, scope: None }
+    }
+
+    #[test]
+    fn album_and_prompt_plans_keep_unchanged_names_and_reject_stale_libraries() {
+        let session = Session::with_demo();
+        let generation = session.library_generation();
+
+        let album = confirm::new_album(&NewAlbumDraft {
+            name: "Trip".into(),
+            folder: false,
+            parent: Some(7),
+            include_selected: true,
+            ids: Some(vec![4, 5]),
+            selected: 2,
+        });
+        assert_eq!(album.commands.len(), 1);
+        assert_eq!(album.commands[0].0, "album.create");
+        assert_eq!(album.commands[0].1, json!({"name": "Trip", "folder": false, "addSelected": true, "parent": 7, "ids": [4, 5]}));
+        let folder_album = confirm::new_album(&NewAlbumDraft {
+            name: "Folder".into(),
+            folder: true,
+            include_selected: true,
+            ids: Some(vec![4]),
+            ..Default::default()
+        });
+        assert_eq!(folder_album.commands[0].1["addSelected"], false);
+        assert!(folder_album.commands[0].1.get("ids").is_none(), "a folder never binds pin photos as album members");
+        assert_eq!(confirm::rename_album(9, "Renamed").commands, [("album.rename".into(), json!({"id": 9, "name": "Renamed"}))]);
+
+        let folder_params = json!({"path": "/photos/Trip/"});
+        assert!(
+            confirm::text_prompt(&session, &prompt("Trip", "folder.rename", &folder_params, "name")).unwrap().commands.is_empty(),
+            "confirming a folder's own name renames nothing"
+        );
+        let renamed = confirm::text_prompt(&session, &prompt(" Holiday ", "folder.rename", &folder_params, "name")).unwrap();
+        assert_eq!(renamed.commands, [("folder.rename".into(), json!({"path": "/photos/Trip/", "name": "Holiday"}))]);
+
+        let current_group = json!({"name": "Old", "library": generation});
+        let stale_group = json!({"name": "Old", "library": generation.wrapping_add(1)});
+        assert!(
+            confirm::text_prompt(&session, &prompt("Old", "preset.renameGroup", &current_group, "to")).unwrap().commands.is_empty(),
+            "confirming a group's exact name renames nothing"
+        );
+        let stale = confirm::text_prompt(&session, &prompt("New", "preset.renameGroup", &stale_group, "to")).unwrap_err();
+        assert!(matches!(stale, ConfirmError::Key(message) if message.contains("Another library")), "{stale:?}");
+        let renamed_group = confirm::text_prompt(&session, &prompt(" New ", "preset.renameGroup", &current_group, "to")).unwrap();
+        assert_eq!(renamed_group.commands, [("preset.renameGroup".into(), json!({"name": "Old", "to": "New"}))]);
+
+        let options = engine_export::ExportOptions::default();
+        let resize = Resize::long_edge(1600);
+        let ids = [1_u64, 2];
+        let stale_export = confirm::export(&options, false, &resize, 0, "/out", Some((generation.wrapping_add(1), &ids)), generation).unwrap_err();
+        assert!(matches!(stale_export, ConfirmError::Key(message) if message.contains("Another library")), "{stale_export:?}");
+        let export = confirm::export(&options, false, &resize, 0, "/out", Some((generation, &ids)), generation).unwrap();
+        assert_eq!(export.commands[0].0, "app.export");
+        assert_eq!(export.commands[0].1["ids"], json!([1, 2]));
+        assert_eq!(export.commands[0].1["dir"], "/out");
+        assert_eq!(export.commands[0].1["background"], true);
+    }
+
+    fn capture_time_plans() {
+        let session = Session::with_demo();
+        let active = session.active().unwrap();
+
+        let set = CaptureTimeDraft { mode: "set".into(), time: "2026-09-30 14:05:00".into(), each: true, ..Default::default() };
+        assert_eq!(set.mode(), CaptureMode::Set);
+        assert_eq!(confirm::capture_time(&set).commands, [("photo.setCaptureTime".into(), json!({"time": "2026-09-30 14:05:00", "each": true}))]);
+        let shift = CaptureTimeDraft { mode: "shift".into(), days: 1, hours: -2, minutes: 15, ..Default::default() };
+        assert_eq!(shift.mode(), CaptureMode::Shift);
+        assert_eq!(confirm::capture_time(&shift).commands, [("photo.setCaptureTime".into(), json!({"shift": 80_100}))]);
+        let zone = CaptureTimeDraft { mode: "zone".into(), zone: -3.5, ..Default::default() };
+        assert_eq!(zone.mode(), CaptureMode::Zone);
+        assert_eq!(confirm::capture_time(&zone).commands, [("photo.setCaptureTime".into(), json!({"hours": -3.5}))]);
+
+        let snapshot = confirm::capture_time_snapshot(&session, &CaptureTimeDraft { mode: "shift".into(), days: 1, ..Default::default() });
+        assert_eq!(snapshot.selected, session.selected().len());
+        let preview = snapshot.preview.expect("the active demo photo has a preview");
+        assert_eq!(preview.name, session.catalog.photo(active).unwrap().file_name);
+        assert!(!preview.unreadable);
+        assert!(preview.after.is_some_and(|after| after != preview.current), "a one-day shift changes the shown capture time");
+    }
+
+    fn keyword_plans() {
+        let create = confirm::keyword_tag(
+            &KeywordTagDraft {
+                name: "Travel".into(),
+                parent: Some("Places".into()),
+                inside: true,
+                synonyms: " sun, , sea ".into(),
+                include_on_export: true,
+                add_to_selected: true,
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(create.plan.commands[0].0, "keyword.create");
+        assert_eq!(create.plan.commands[0].1["synonyms"], json!(["sun", "sea"]));
+        assert_eq!(create.plan.commands[0].1["parent"], json!("Places"));
+        assert!(create.plan.commands[0].1["addToSelected"].as_bool().unwrap());
+        assert!(create.reveal && create.follow.is_none());
+        let edit =
+            confirm::keyword_tag(&KeywordTagDraft { editing: Some("Places|Travel".into()), name: " Trip ".into(), ..Default::default() }, true);
+        assert_eq!(edit.plan.commands[0].0, "keyword.edit");
+        assert_eq!(edit.follow, Some(KeywordFollow { from: "Places|Travel".into(), to: "Places|Trip".into() }));
+        assert!(!edit.reveal);
+        assert_eq!(confirm::rename_keyword("old", "new").commands[0].0, "keyword.rename");
+        assert_eq!(confirm::delete_keyword("old").commands[0], ("keyword.delete".into(), json!({"keyword": "old"})));
+        assert_eq!(confirm::move_keyword("Places|Travel", Some("World")).follow.to, "World|Travel");
+    }
+
+    fn label_and_preset_plans() {
+        let mut session = Session::with_demo();
+        let names: Vec<String> = [" Keep ", "", "  ", "Approved", "Print"].map(str::to_owned).to_vec();
+        let labels = confirm::label_names(&names, " Studio ");
+        assert_eq!(labels.commands.len(), 2);
+        assert_eq!(labels.commands[0].0, "label.setNames");
+        assert_eq!(labels.commands[0].1["names"], json!({"red": "Keep", "yellow": null, "green": null, "blue": "Approved", "purple": "Print"}));
+        assert_eq!(labels.commands[1], ("label.saveSet".into(), json!({"name": "Studio"})));
+        assert_eq!(confirm::label_names(&names, "  ").commands.len(), 1, "an empty set name skips saving a set");
+        for (command, params) in &labels.commands {
+            session.execute(command, params).unwrap();
+        }
+        assert_eq!(session.catalog.custom_label_name(ColorLabel::Red), Some("Keep"));
+        assert!(session.label_sets.iter().any(|set| set.name == "Studio"));
+        assert!(confirm::label_sets(&session).iter().any(|set| set.name == "Colors"));
+
+        let preset = confirm::create_preset("  ", "  ", &["light".into()]);
+        assert_eq!(preset.commands[0].0, "preset.create");
+        assert_eq!(preset.commands[0].1["name"], "My Preset");
+        assert_eq!(preset.commands[0].1["group"], "User Presets");
+    }
+
+    fn transfer_plans() {
+        let copy = confirm::settings_transfer(Transfer::Copy, &["masks".into()], true);
+        assert_eq!(copy.commands, [("develop.copy".into(), json!({"groups": ["masks"]}))]);
+        let paste = confirm::settings_transfer(Transfer::Paste, &["masks".into()], true);
+        assert_eq!(paste.commands[0].0, "develop.paste");
+        assert_eq!(paste.commands[0].1["localMode"], "replace");
+        let sync = confirm::settings_transfer(Transfer::Sync, &["light".into()], false);
+        assert_eq!(sync.commands, [("develop.sync".into(), json!({"groups": ["light"]}))]);
+    }
+
+    #[test]
+    fn capture_keyword_label_preset_and_transfer_plans_build_engine_commands() {
+        capture_time_plans();
+        keyword_plans();
+        label_and_preset_plans();
+        transfer_plans();
+    }
+
+    #[test]
+    fn album_entries_block_editing_and_cycles_and_snapshots_follow_live_state() {
+        let mut session = Session::with_demo();
+        // Saved libraries can hold smart albums that test each other; the picker must still block a loop.
+        let mut catalog = Catalog::new();
+        let beta_rules: Filter = serde_json::from_value(json!({"ruleSet": {"rules": [{"field": "album", "op": "is", "value": 2}]}})).unwrap();
+        catalog.apply(Op::AddAlbum { album: Album { folder: true, ..Album::new(AlbumId(1), "Folder") } }).unwrap();
+        catalog.apply(Op::AddAlbum { album: Album { smart: Some(Box::new(Filter::default())), ..Album::new(AlbumId(2), "Alpha") } }).unwrap();
+        catalog.apply(Op::AddAlbum { album: Album { smart: Some(Box::new(beta_rules)), ..Album::new(AlbumId(3), "Beta") } }).unwrap();
+        let entries = confirm::album_entries(&catalog, Some(2));
+        let editing = entries.iter().find(|entry| entry.id == 2).unwrap();
+        assert_eq!(editing.blocked.as_deref(), Some(ALBUM_EDITING_REASON));
+        let cycling = entries.iter().find(|entry| entry.id == 3).unwrap();
+        assert_eq!(cycling.blocked.as_deref(), Some(ALBUM_CYCLE_REASON));
+        let folder = entries.iter().find(|entry| entry.folder).unwrap();
+        assert!(folder.blocked.is_none(), "a folder is not an album-rule target");
+        assert!(confirm::album_entries(&catalog, None).iter().all(|entry| entry.blocked.is_none()));
+
+        let rows = json!({
+            "exif": [
+                {"group": "Camera", "name": "Model", "value": "X100"},
+                {"group": "Exposure", "name": "ISO", "value": "200"}
+            ],
+            "xmp": [{"name": "Creator", "value": "Ada"}],
+            "note": "No metadata"
+        });
+        let metadata = confirm::all_metadata_snapshot("All Metadata", &rows, "x100");
+        assert_eq!(metadata.title, "All Metadata");
+        assert_eq!(metadata.search, "x100");
+        assert_eq!((metadata.exif.len(), metadata.xmp.len()), (2, 1));
+        assert_eq!(metadata.groups("x100").len(), 1);
+        assert_eq!(metadata.groups("x100")[0].rows, [("Model".into(), "X100".into())]);
+        let empty = confirm::all_metadata_snapshot("All Metadata", &json!({}), "");
+        assert_eq!(empty.note, "No metadata found");
+        assert!(empty.exif.is_empty() && empty.xmp.is_empty());
+
+        assert!(confirm::lens_database_snapshot().size_mb >= 1);
+        let catalog = confirm::lightroom_catalog_snapshot("/photos", Some("/photos/cat.lrcat"), LightroomImportMode::Ask, true);
+        assert_eq!(catalog.catalog.as_deref(), Some("/photos/cat.lrcat"));
+        assert!(catalog.asks_destination);
+        assert!(!confirm::lightroom_catalog_snapshot("/photos", None, LightroomImportMode::Ask, false).asks_destination);
+        assert!(!confirm::lightroom_catalog_snapshot("/photos", None, LightroomImportMode::AlwaysMerge, true).asks_destination);
+
+        session.mask_effects.push(MaskEffect { name: "Glow".into(), group: "Looks".into(), favorite: true, ..Default::default() });
+        let effects = confirm::manage_effects_snapshot(&session, true);
+        assert_eq!(effects.total, 1);
+        assert!(effects.export_enabled);
+        let glow = effects.entry("Glow").expect("the live effect appears in the snapshot");
+        assert_eq!(glow.group, "Looks");
+        assert!(glow.favorite);
+        assert!(effects.contains("Glow"));
+    }
+}

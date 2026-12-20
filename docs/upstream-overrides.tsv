@@ -277,6 +277,7 @@ M	panel	crates/ui-egui/src/dialogs/rules_editor/controls.rs
 M	panel	crates/ui-egui/src/dialogs/rules_editor/rules_move.rs
 M	panel	crates/ui-egui/src/dialogs/rules_editor/rules_reorder.rs
 M	panel	crates/ui-egui/src/dialogs/sam_model.rs
+M	panel	crates/ui-egui/src/dialogs/save_effect.rs
 M	panel	crates/ui-egui/src/dialogs/settings.rs
 M	panel	crates/ui-egui/src/dialogs/settings/agents.rs
 M	panel	crates/ui-egui/src/dialogs/settings/appearance.rs
