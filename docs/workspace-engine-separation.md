@@ -1457,3 +1457,44 @@ P18 分三段完成监测器与 Settings 窗口的分离：P18a（`ba9468680`）
 
 - 未验证：Windows/Linux 原生构建与交互、浏览器 Worker 实机、物理 HDR 显示、VoiceOver 人工读屏、200% 系统字号、高对比度主题、真实 ONNX 模型下载/推理、语料库 RAW 与私人图库流程；本轮未生成 P18 的桌面/移动截图或 AccessKit 树矩阵，也未运行全量 `cargo xtask ci`（只运行上述定向、分层、根属性、上游、WASM、clippy 与测试检查）。既有条件性跳过保持原状，未计入通过。
 - **P19 交接（Core Dialogs）**：下一批按 Core Dialogs 继续，把 `dialogs.rs` 的统一模态窗口框架与 Export/Merge/Keymap/Rules/Rename/Cull/SAM/Updates/SlideshowExport 等核心对话框，以及 `dialogs/faces.rs::settings_tab`，按同一路径迁移：`workspace-api` 只放展示模型、稳定标识与类型化动作；`workspace-runtime` 负责参数校验、跨库/过期目标拒绝与注册命令映射；`workspace-ui` 负责无引擎窗口/表单/焦点/AccessKit 与草稿状态；`ui-egui` 只保留宿主服务、OS 文件选择器、任务/路径等待、提示与命令执行。保留单一 `LightcraftApp`/`Session` 所有权与单一撤销历史、真实焦点与 AccessKit 语义、测量 pass 无副作用、路径复制/导出等待与取消规则、全部既有公开导出和保护性测试；不要回退 P18 已迁移的监测器、Settings 外壳与八个设置页、`docs/upstream-overrides.tsv` 条目或本批新增集成测试。
+
+## 28. 第二十批（P19）：核心对话框与统一模态外壳
+
+P19 分五段完成全部核心对话框、Settings ▸ Faces 最后遗留设置页签及统一模态窗口外壳的独立工作区迁移：P19a（`79513774e`）迁移 Export、Slideshow Export、Batch Rename 与 Auto-Cull；P19b（`9bb9ed126`）迁移 Photo Merge（含 Source Brush 与 100% 对比视图）与 Smart-Album Rules Editor（含纯移动/深度限制引擎与拖拽/键盘重排）；P19c（`6d73251ca`）迁移 Faces（含 P18 遗留的最后一个设置页 `Settings ▸ Faces`）、SAM 3 Model、Software Updates、Keyboard Shortcuts、Credits、Keyword Set 与 Lightroom Destination；P19d1（`955c1918b`）迁移 Import Review 对话框；P19d2（`e67c84c92`）迁移 `dialogs.rs` 统一模态外壳、`frame.rs` 布局/backdrop 规则、`confirm.rs` 确认命令规划、`save_effect.rs` 壳层及剩余小对话框。五段改动均已在本地 `codex/egui-workspace` 分批提交，尚未推送；本批未修改 `Cargo.toml`、`Cargo.lock`、`.github/workflows/`、Phosdeck 或任何受保护测试文件，未新增 `#[allow]`，未删除、弱化或忽略任何既有测试（受改宿主文件的全部内联测试 100% 保留）。
+
+### 已接入的模块
+
+- **P19a · `79513774e` · Export / Slideshow Export / Rename / Cull**：新增 `workspace-api/src/dialogs/{mod,export,slideshow_export,rename,cull}.rs`、`workspace-runtime/src/dialogs/{mod,export,slideshow_export,rename,cull}.rs` 与 `workspace-ui/src/dialogs/{mod,controls,export,slideshow_export,rename,cull}.rs`，承接导出预设/格式/尺寸/色彩空间/水印/冲突与子文件夹预览、幻灯片 PDF/JPEG/Video 导出草稿与校验、批量重命名模板与预览、辅助选片阈值/连拍间隔解析与格式化。`ui-egui/src/dialogs/{export,export/core,slideshow_export,rename,cull}.rs` 与 `workspace/export.rs` 收薄为宿主适配层，保留 OS 文件/目录选择器、后台导出任务与既有导出签名；`docs/upstream-overrides.tsv` 登记 `cull.rs`、`rename.rs`、`slideshow_export.rs`。
+- **P19b · `9bb9ed126` · Photo Merge & Smart-Album Rules Editor**：新增 `workspace-api/src/dialogs/{merge,rules_editor,rules_editor/rules_move}.rs`、`workspace-runtime/src/dialogs/{merge,rules_editor}.rs`、`workspace-ui/src/text.rs`（`Text` 翻译注入接口）及 `workspace-ui/src/dialogs/{merge,merge/inspection,merge/source_brush,rules_editor,rules_editor/controls,rules_editor/rules_reorder}.rs`。Merge 视图通过轻量 `TextureId + [usize; 2]` 接入预览和 100% 联动对比，保留笔触画布与全部模式选项；Rules Editor 将规则树移动/深度裁决（`judge`/`move_node`/`key_dest`）下沉到 L0 API，拖拽与键盘重排共用同一引擎，DatePicker/AlbumPicker 通过宿主回调注入。`ui-egui` 侧保留后台合并线程/retiring、纹理上传与 `app.renderer.display()` 色彩配置转换，以及 `merge_parent_flow_tests`、`merge_sdk155_tests`、`smart_rules_flow_tests` 零改动通过；`docs/upstream-overrides.tsv` 登记 4 个 `rules_editor` 路径。
+- **P19c · `6d73251ca` · Faces（关闭最后 Settings 页签）/ SAM 3 / Updates / Keymap / Credits / Keyword Set / Lightroom Destination**：在三层 `dialogs/` 下新增同名 7 组模块。`faces` 接管纯 `pace_for` 节流策略、模型列表/许可弹窗与 `Settings ▸ Faces` 页签（至此 Settings 全部页签 100% 迁移至独立工作区）；`sam_model`、`updates`、`keymap`、`credits`、`keyword_set`、`lightroom_destination` 分别承接模型下载/手装状态视图、native/wasm 共用更新弹窗模型、快捷键搜索/录制/Mac 键位显示格式化、贡献者/模型排序展示、9 槽位关键词集草稿、以及 `Request::parse`/`decide` 决策逻辑。`ui-egui` 侧保留 OS 文件夹/文件选择器、浏览器与文件管理器派发、`std::fs::create_dir_all`（SAM 模型目录）、原生 `craft_update::Updater` 生命周期与 Nightly 护栏、`build.rs` 生成的 `credits.rs` 静态表及 `Session` 执行；全部 6 个受保护测试文件原样通过，`docs/upstream-overrides.tsv` 同步补齐。
+- **P19d1 · `955c1918b` · Import Review 对话框**：在既有 `workspace-api::files`、`workspace-runtime::{intake,scan}`、`workspace-ui::{import,files}` 基础上新增三层 `dialogs/import.rs`，接管候选快照、勾选/Shift-click 范围选择、重复/回收站统计、缩略图与网格高度几何（`thumb_size`/`thumb_edge`/`grid_height`）、扫描提示与来源摘要、XMP 警告聚合摘要、完整缩略图网格与表单视图以及 `note_body_room`/`note_dialog_bottom` 协同布局。缩略图经轻量 `Host` trait 回调，测量 pass 使用 `NoHost` + 克隆草稿保证无副作用；`ui-egui/src/dialogs/import*` 收薄为扫描/导入后台线程、纹理缓存、`cards_seen` 热插拔与目录选择器适配，`import/sdk_tests.rs` 零改动通过。
+- **P19d2 · `e67c84c92` · 统一模态外壳、Confirm 规划与剩余小对话框**：新增 `workspace-api/src/dialogs/{shell,common}.rs`、`workspace-runtime/src/dialogs/confirm.rs` 与 `workspace-ui/src/dialogs/{shell,small,welcome,whats_new}.rs`，承接 `FrameworkDialog` 统一外壳、视口边界与列表缩减（`list_height`/`fit_lists`）、backdrop 外部点击策略、Escape/Return 规则、确认命令与 JSON 参数规划（含 `folder.rename`/`preset.renameGroup` 不变名与 `library_generation` 拒绝、`album_entries` 智能相册循环检测），以及 Welcome 导览、What's New、NewAlbum、RenameAlbum、TextPrompt、CaptureTime、KeywordTag、LabelNames、AllMetadata、LensDatabase、LightroomCatalog/Result、ManageEffects、Copy/CreatePreset 与 SaveEffect 外壳。`ui-egui/src/dialogs.rs`、`confirm.rs`、`frame.rs`、`save_effect.rs` 收薄为薄宿主适配器，`docs/upstream-overrides.tsv` 补齐 `save_effect.rs`。
+
+### 架构现状与全仓审计结论
+
+P19 完成后，`workspace-api`（67 文件 / 16,925 行）、`workspace-runtime`（83 文件 / 19,506 行）、`workspace-ui`（147 文件 / 48,484 行）已完整覆盖主编辑面板（Edit 全区段 + Histogram/Scopes/Pixel Values）、完整蒙版与效果预设工作台、裁剪/去污/红眼工具控制面板、图库辅助面板与完整左侧栏、Settings 全部页签以及全部核心对话框与模态外壳。
+
+全仓边界审计确认：
+- **依赖边界严格成立**：`cargo tree` 与 `cargo xtask layers` 确认 `lightcraft-workspace-api` 零依赖（纯标准库，L0 standalone）；`lightcraft-workspace-ui` 在 workspace 内仅依赖 `lightcraft-workspace-api` 且全目录零 `std::fs`；`lightcraft-workspace-runtime` 零 UI/egui/Craft 依赖；`lightcraft-engine` 零反向 workspace 依赖；`lightcraft-cli --no-default-features` 零 UI 依赖。
+- **仍保留在 `ui-egui` 与 `apps/` 的耦合（P20 范围）**：
+  1. **Detail 画布交互工具与叠加层**：`panels/detail/{masks.rs, crop.rs, info.rs, retouch.rs, point_pick.rs, lens_blur.rs, redeye.rs}` 等照片画布上的实时笔刷、几何手柄、裁剪/蒙版/去污叠加与渲染纹理合成。
+  2. **图库主视图与外围栏残余**：`panels/map.rs`（含 `map/search.rs`）、`panels/bottombar.rs`、`panels/topbar.rs`、`panels/strip.rs` 等与宿主渲染/菜单紧密耦合的部分。
+  3. **`LightcraftApp` / `Session` 所有权与三宿主入口**：桌面（`apps/lightcraft`）、Web（`apps/lightcraft-web`）与 CLI（`apps/lightcraft-cli`）仍通过 `LightcraftApp` 过渡组装并持有 `Session`、服务回调、窗口/菜单/快捷键、GPU/预览资源与后台任务队列。
+
+### 依赖边界与全仓验证记录
+
+- **结构与静态门禁（全仓通过）**：
+  - `cargo fmt --all -- --check` 与 `git diff --check ae5567bd7..HEAD`：通过（exit 0）。
+  - `cargo xtask layers`：`OK: 36 crates, no layering violations.`；`cargo xtask roots`：`OK: 37 crate roots carry both #![forbid(unsafe_code)] and the deny list.`；`cargo xtask assets`：全部素材归属校验通过；`cargo xtask parity`：通过；`cargo xtask upstream`：通过（`532 upstream paths (210 UI), 492 additions`，0 错误）；`cargo xtask wasm`：通过（仅保留既有无关 warning，P19 新增文件在 WASM 下零 warning）。
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`：全工作区 36 个 crate 全部通过（exit 0，无新增 `#[allow]`）。
+- **全量测试套件（合计 7,713 项通过，0 失败）**：
+  - 独立工作区三 crate（`cargo test --locked -p lightcraft-workspace-api -p lightcraft-workspace-runtime -p lightcraft-workspace-ui`）：**506 passed / 0 failed / 0 ignored**（API 48、runtime 10 unit + 227 it、UI 27 unit + 194 it；doc-tests 各 0 项；相对 P18 净增 110 项测试）。
+  - 完整 `lightcraft-ui-egui`（`--lib --tests`）：**3,916 passed / 0 failed**（lib 3,858 passed + 7 原有忽略；`display_names` 3、`flatpak_updates` 1、`it` 53、`shutdown` 1）。
+  - 完整 `lightcraft` 桌面宿主（`--bins --tests`）：**167 passed / 0 failed / 0 ignored**。
+  - 完整 `lightcraft-cli` 默认与无 UI 特性：`--bins --tests` **17 unit + 46 it = 63 passed / 0 failed**；`--no-default-features --bins --tests` **17 unit + 33 it = 50 passed / 0 failed**。
+  - 完整 `lightcraft-engine`（`--lib --tests`）：**3,005 lib + 6 it = 3,011 passed / 0 failed**（保留 17 项原有条件/系统忽略）。注：首次无线程上限并发跑 `lightcraft-engine --lib` 时，`tests::import::smart_previews_of_raws_from_an_older_decode_are_refreshed` 出现一次并发时序失败；`crates/engine` 在 P19 零改动，单独复跑（0.13s）及随后整库复跑 3,005 项均 0 失败通过，按实记录。
+- **未验证项**：Windows/Linux 原生构建与 CI 腿、浏览器 Worker 实机、物理 HDR 显示、VoiceOver 人工读屏、200% 系统字号、高对比度主题、真实 ONNX 模型下载/推理、外部 RAW 语料库与私人图库流程；本轮未采集桌面截图/AccessKit 像素对比矩阵，也未在超大候选集（数万张）上对 Import Review 每帧快照克隆做基准测试。
+
+### P20 交接
+
+- **P20 方向**：按架构路线推进 Detail 画布交互工具/叠加层与外围图库视图（`map`/`topbar`/`bottombar`/`strip`）收尾，再评估三宿主（Desktop / Web / CLI）向 `workspace-runtime` 移交 `Session` 所有权的最终边界。继续保持零新增外部依赖、严格分层、单一 `Session`/撤销历史、测量 pass 无副作用与受保护测试零退化。
