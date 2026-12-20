@@ -18,6 +18,16 @@ use serde_json::{Value, json};
 
 pub type Command = (&'static str, Value);
 
+pub mod import;
+pub mod map;
+pub mod performance;
+pub mod slideshow;
+
+pub use import::*;
+pub use map::*;
+pub use performance::*;
+pub use slideshow::*;
+
 /// The cached sections of every Settings tab, rebuilt when the language, library or display
 /// profile changes.
 #[derive(Clone, Default)]

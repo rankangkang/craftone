@@ -229,6 +229,7 @@ mod general_library_launch_flow_tests;
 // -------------------------------------------------------------------------------------- Import
 
 /// A preset picker: `None` = `none_label`. Returns the new choice when it changed.
+#[cfg(test)]
 pub(super) fn preset_combo(
     app: &LightcraftApp,
     ui: &mut egui::Ui,
@@ -294,18 +295,3 @@ pub(super) fn preset_combo(
 #[cfg(test)]
 #[path = "import_default_preset_flow_tests.rs"]
 mod import_default_preset_flow_tests;
-
-/// Cameras of the raws in the library plus those with a stored default, sorted.
-pub(super) fn cameras(app: &LightcraftApp) -> Vec<String> {
-    let mut v: Vec<String> = app
-        .session
-        .catalog
-        .photos()
-        .filter(|p| p.kind == lightcraft_catalog::MediaKind::Raw && !p.meta.camera.is_empty())
-        .map(|p| p.meta.camera.clone())
-        .chain(app.session.import_defaults.cameras.iter().map(|c| c.camera.clone()))
-        .collect();
-    v.sort_by_key(|c| c.to_lowercase());
-    v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    v
-}

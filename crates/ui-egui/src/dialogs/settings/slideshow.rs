@@ -1,7 +1,16 @@
-use super::display::duration_slider;
-use super::widgets::{check, choices, heading, hint, row};
-use super::{LightcraftApp, Tokens, Value, json};
-use crate::widgets::register;
+//! Settings › Slideshow: the tab composition plus the Playback and Export sections, adapted to
+//! the workspace views in `lightcraft_workspace_ui::settings::slideshow`.
+
+use lightcraft_workspace_api::settings::{PlaybackAction, PlaybackKey, PlaybackSettings};
+use lightcraft_workspace_runtime::settings as runtime_settings;
+use lightcraft_workspace_ui::settings::controls as shared_controls;
+use lightcraft_workspace_ui::settings::slideshow as view;
+
+use crate::LightcraftApp;
+use crate::theme::Tokens;
+
+#[cfg(test)]
+use serde_json::{Value, json};
 
 /// The Slideshow tab: the slide preview, then the settings, in one column the width of the page
 /// (the page scrolls; a column beside the preview would be wider than the window). Without
@@ -24,146 +33,87 @@ pub(super) fn slideshow_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Toke
     export_section(app, ui, t);
 }
 
+fn gesture_key(key: PlaybackKey) -> &'static str {
+    match key {
+        PlaybackKey::SlideDuration => "slideshowSlide",
+        PlaybackKey::FadeDuration => "slideshowFade",
+        PlaybackKey::PanAndZoomAmount => "slideshowPanAndZoom",
+    }
+}
+
 /// Export: PDF, JPEG sequence or video of the slideshow (View ▸ Slideshow ▸ Export Slideshow…).
 fn export_section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    use craft::ui::buttons::Button as FrameworkButton;
-    use craft::ui::contract::{Props as _, Show as _};
-    heading(ui, t, "Export");
-    let running = app.session.slideshow_export.as_ref().is_some_and(|r| r.running());
+    let labels = super::labels(ui.ctx());
+    let running = app.session.slideshow_export.as_ref().is_some_and(|run| run.running());
     #[cfg(test)]
     let mut controls = Vec::new();
-    ui.horizontal_wrapped(|ui| {
-        // Both routes draw normally during a speculative pass, but neither may dispatch.
-        let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-        let enabled = real && ui.is_enabled() && !running;
-        for (id, label, format) in [
-            ("slideshowExportPdf", "Export PDF…", "pdf"),
-            ("slideshowExportJpeg", "Export JPEG…", "jpeg"),
-            ("slideshowExportVideo", "Export Video…", "video"),
-        ] {
-            let (response, clicked) = {
-                let output =
-                    FrameworkButton::new(crate::i18n::tr(label).to_owned()).id_salt(("slideshow-export-launcher", id)).enabled(enabled).show(ui);
-                let clicked = output.clicked();
-                (output.response, clicked)
-            };
-            if real {
-                crate::widgets::register_response(format!("button:{id}"), response.rect, &response);
-            }
-            #[cfg(test)]
-            controls.push(json!({"alias":format!("button:{id}"),"format":format,"real":real,"enabled":enabled,
-                "responseId":format!("{:?}",response.id),"rect":format!("{:?}",response.rect),"clicked":clicked}));
-            if enabled && clicked {
-                let _ = app.run("dialog.slideshowExport", json!({"format": format}));
-            }
-        }
+    let formats = view::export_section(ui, t, &labels, super::chrome(ui.ctx()), running, |response, launch| {
+        #[cfg(test)]
+        controls.push(serde_json::json!({
+            "alias": launch.alias,
+            "format": launch.format.id(),
+            "real": launch.real,
+            "enabled": launch.enabled,
+            "responseId": format!("{:?}", response.id),
+            "rect": format!("{:?}", response.rect),
+            "clicked": launch.clicked,
+        }));
+        #[cfg(not(test))]
+        let _ = (response, launch);
     });
     #[cfg(test)]
     {
-        let receipt = json!({"frame":ui.ctx().cumulative_frame_nr(),"pass":ui.ctx().cumulative_pass_nr(),"controls":controls});
+        let receipt = serde_json::json!({
+            "frame": ui.ctx().cumulative_frame_nr(),
+            "pass": ui.ctx().cumulative_pass_nr(),
+            "controls": controls,
+        });
         ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("slideshow-launcher-current-controls"), receipt));
     }
-    hint(ui, t, crate::i18n::tr("The photos in view as slides, with the settings above. Progress shows in the activity stack."));
+    for format in formats {
+        let (id, params) = runtime_settings::export_command(format);
+        let _ = app.run(id, params);
+    }
 }
 
 fn playback_section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
-    use lightcraft_engine::slideshow::{FADE_MAX, SLIDE_MAX, SLIDE_MIN};
-    heading(ui, t, "Playback");
-    let s = app.session.slideshow.clone();
-    let mut v = s.manual;
-    if check(ui, "settings.slideshowManual", &mut v, "Manual slideshow") {
-        let _ = app.run("slideshow.playback", json!({"manual": v}));
-    }
-    hint(ui, t, crate::i18n::tr("A manual slideshow shows each slide until → or ← changes it. Exports still use the slide duration."));
-    row(ui, t, crate::i18n::tr("Slide duration"), |ui| {
-        duration_slider(app, ui, "slideshowSlide", "Slide duration", "slideDuration", s.slide_duration, SLIDE_MIN..=SLIDE_MAX)
-    });
-    row(ui, t, crate::i18n::tr("Fade duration"), |ui| {
-        duration_slider(app, ui, "slideshowFade", "Fade duration", "fadeDuration", s.fade_duration, 0.0..=FADE_MAX.min(s.slide_duration))
-    });
-    hint(ui, t, crate::i18n::tr("A slide stays up for its duration, its fade in included. A fade of 0 cuts."));
-    row(ui, t, crate::i18n::tr("Fade"), |ui| {
-        #[derive(Clone, Copy, PartialEq)]
-        enum Fade {
-            Cross,
-            Black,
-            White,
-            Color,
-        }
-        let mut f = match s.fade_color {
-            None => Fade::Cross,
-            Some([0, 0, 0]) => Fade::Black,
-            Some([255, 255, 255]) => Fade::White,
-            Some(_) => Fade::Color,
-        };
-        let opts = [(Fade::Cross, "Crossfade"), (Fade::Black, "Through black"), (Fade::White, "Through white"), (Fade::Color, "Through a colour")];
-        if choices(ui, "settingsSlideshowFade", &opts, &mut f) {
-            let c = match f {
-                Fade::Cross => Value::Null,
-                Fade::Black => json!("#000000"),
-                Fade::White => json!("#ffffff"),
-                Fade::Color => json!([64, 64, 64]),
-            };
-            let _ = app.run("slideshow.playback", json!({"fadeColor": c}));
-        }
-        if f == Fade::Color
-            && let Some(c) = s.fade_color
-            && let Some(c) = super::controls::colour(ui, super::controls::owner("slideshowFadeColor"), "slideshowFadeColor", "Fade colour", c)
-        {
-            let _ = app.run("slideshow.playback", json!({"fadeColor": c}));
-        }
-    });
-    let mut v = s.pan_and_zoom;
-    if check(ui, "settings.slideshowPanAndZoom", &mut v, "Pan and zoom") {
-        let _ = app.run("slideshow.playback", json!({"panAndZoom": v}));
-    }
-    row(ui, t, crate::i18n::tr("Amount"), |ui| {
-        ui.add_enabled_ui(s.pan_and_zoom, |ui| {
-            ui.label(crate::i18n::tr("Low"));
-            let mut a = s.pan_and_zoom_amount;
-            let r = ui.add(egui::Slider::new(&mut a, 0.0..=1.0).show_value(false));
-            register(ui, "slider:slideshowPanAndZoom", r.rect);
-            ui.label(crate::i18n::tr("High"));
-            if r.changed()
-                && let Ok(next) = app.session.slideshow.merged(&json!({"panAndZoomAmount": a}))
-            {
-                app.session.slideshow = next;
-            }
-            if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                let _ = app.run("slideshow.playback", json!({"panAndZoomAmount": a}));
-                // the live value above already holds the amount, so the command finds no change
-                // to save: save it here
-                if let Err(e) = app.session.save_prefs() {
-                    log::warn!("slideshow: {e}");
+    let labels = super::labels(ui.ctx());
+    let mut state = runtime_settings::playback_from_engine(&app.session.slideshow);
+    let actions = view::playback(ui, t, &labels, super::chrome(ui.ctx()), &mut state);
+    for action in actions {
+        match &action {
+            PlaybackAction::Slider { key, step } => {
+                let start_key = shared_controls::owner(gesture_key(*key)).with("gesture-start");
+                let mut start: Option<PlaybackSettings> = ui.data(|data| data.get_temp::<PlaybackSettings>(start_key));
+                match runtime_settings::apply_playback_step(&mut app.session, *key, *step, &mut start) {
+                    Ok(Some((id, params))) => {
+                        let needs_save = runtime_settings::playback_step_needs_save(*key, *step);
+                        let result = app.run(id, params);
+                        if needs_save
+                            && result.is_ok()
+                            && let Err(error) = app.session.save_prefs()
+                        {
+                            log::warn!("slideshow: {error}");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => log::warn!("settings: {error}"),
+                }
+                if let Some(start) = start {
+                    ui.data_mut(|data| data.insert_temp(start_key, start));
+                } else {
+                    ui.data_mut(|data| data.remove::<PlaybackSettings>(start_key));
                 }
             }
-        });
-    });
-    hint(ui, t, crate::i18n::tr("Each photo moves and zooms slowly while it is up, on a path of its own. Exports show the photos still."));
-    let mut v = s.random_order;
-    if check(ui, "settings.slideshowRandom", &mut v, "Random order") {
-        let _ = app.run("slideshow.playback", json!({"randomOrder": v}));
+            _ => match runtime_settings::playback_command(&state, &action) {
+                Ok(Some((id, params))) => {
+                    let _ = app.run(id, params);
+                }
+                Ok(None) => {}
+                Err(error) => log::warn!("settings: {error}"),
+            },
+        }
     }
-    let mut v = s.repeat;
-    if check(ui, "settings.slideshowRepeat", &mut v, "Repeat (off: the slideshow ends after the last photo)") {
-        let _ = app.run("slideshow.playback", json!({"repeat": v}));
-    }
-    let mut v = s.prepare_previews;
-    if check(ui, "settings.slideshowPrepare", &mut v, "Prepare previews in advance") {
-        let _ = app.run("slideshow.playback", json!({"preparePreviews": v}));
-    }
-    hint(
-        ui,
-        t,
-        crate::i18n::tr(
-            "Renders the next slides while the current one is up, so fades never wait. Off: each slide renders when it is due (less memory and work).",
-        ),
-    );
-    hint(
-        ui,
-        t,
-        crate::i18n::tr("Slideshow in the View menu plays the photos in view from the selected one. These settings are saved with the library."),
-    );
 }
 
 #[cfg(test)]

@@ -16,7 +16,6 @@
 
 use std::sync::Arc;
 
-use egui::RichText;
 use lightcraft_workspace_api::settings::Section;
 use lightcraft_workspace_runtime::settings::{self as runtime_settings, SectionIndex};
 use lightcraft_workspace_ui::labels::Labels;
@@ -26,9 +25,7 @@ use lightcraft_workspace_ui::settings::Filter;
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
-use crate::state::{HOT_PIXEL_LIMIT_DEFAULT, HOT_PIXEL_LIMITS, PREVIEW_LIMITS};
 use crate::theme::Tokens;
-use crate::widgets::register;
 
 mod agents;
 mod appearance;
@@ -53,7 +50,9 @@ pub use libraries::{forget_library, library_name, new_library, open_library, ope
 use map::map_tab;
 use performance::performance_tab;
 use slideshow::slideshow_tab;
-pub(crate) use widgets::{check, choices, heading, hint, row};
+#[cfg(test)]
+pub(crate) use widgets::choices;
+pub(crate) use widgets::{check, heading, hint};
 
 pub mod slide_layout;
 pub mod slide_overlays;
@@ -61,11 +60,6 @@ pub mod slide_templates;
 pub mod slide_titles;
 
 pub use lightcraft_workspace_api::settings::TABS;
-
-/// Preview cache sizes offered (MB; 0 = automatic: room for every photo of the library).
-const CACHE_SIZES: [u32; 8] = [512, 1024, 2048, 4096, 8192, 51_200, 204_800, 0];
-
-pub(crate) use lightcraft_workspace_ui::settings::controls::LABEL_W;
 
 /// The page of `tab` (the tab bar in [`window`] switches `tab`).
 pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, tab: &str) {
@@ -116,14 +110,29 @@ pub(super) fn labels(ctx: &egui::Context) -> Arc<Labels> {
     if let Some((_, labels)) = ctx.data(|data| data.get_temp::<Cached>(id)).filter(|(old, _)| *old == language) {
         return labels;
     }
-    let formats = [
+    let mut entries: Vec<(&'static str, String)> = view::keys().map(|key| (key, crate::i18n::tr(key).to_owned())).collect();
+    entries.extend([
         ("{title}: {line}", crate::i18n::tr_format!("{title}: {line}", title = "{title}", line = "{line}")),
         ("Agents can connect on 127.0.0.1:{port}.", crate::i18n::tr_format!("Agents can connect on 127.0.0.1:{port}.", port = "{port}")),
         ("When {app} is closed", crate::i18n::tr_format!("When {app} is closed", app = "{app}")),
         ("Open {app}", crate::i18n::tr_format!("Open {app}", app = "{app}")),
         ("Ask to open {app}", crate::i18n::tr_format!("Ask to open {app}", app = "{app}")),
-    ];
-    let labels = Arc::new(Labels::new(view::keys().map(|key| (key, crate::i18n::tr(key).to_owned())).chain(formats)));
+        ("Automatic ({} MB)", crate::i18n::tr_format!("Automatic ({} MB)", "{}")),
+        ("{pid} (missing)", crate::i18n::tr_format!("{pid} (missing)", pid = "{pid}")),
+        ("Can't read this folder: {}", crate::i18n::tr_format!("Can't read this folder: {}", "{}")),
+        ("{size} MB, {n} tiles", crate::i18n::tr_format!("{size} MB, {n} tiles", size = "{size}", n = "{n}")),
+        ("Delete “{name}”?", crate::i18n::tr_format!("Delete “{name}”?", name = "{name}")),
+        ("Skipped {problem}", crate::i18n::tr_format!("Skipped {problem}", problem = "{problem}")),
+        ("…and {more} more", crate::i18n::tr_format!("…and {more} more", more = "{more}")),
+    ]);
+    let mut labels = Labels::new(entries);
+    for preset in lightcraft_engine::presets::builtin() {
+        for name in [preset.name, preset.group] {
+            let value = crate::i18n::builtin_label(&name, true).to_owned();
+            labels.set(name, value);
+        }
+    }
+    let labels = Arc::new(labels);
     ctx.data_mut(|data| data.insert_temp(id, (language, Arc::clone(&labels))));
     labels
 }

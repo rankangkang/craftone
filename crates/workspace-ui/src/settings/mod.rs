@@ -13,8 +13,16 @@ pub mod appearance;
 pub mod controls;
 pub mod display;
 pub mod general;
+pub mod import;
 pub mod libraries;
+pub mod map;
+pub mod performance;
 pub mod shell;
+pub mod slide_layout;
+pub mod slide_overlays;
+pub mod slide_templates;
+pub mod slide_titles;
+pub mod slideshow;
 
 pub use shell::{Filter, FilterPages, PAGE_MIN_HEIGHT, PAGE_SIZE, Pages, Shell, read_pages, results, window};
 
@@ -37,6 +45,14 @@ pub fn keys() -> impl Iterator<Item = &'static str> {
         .chain(display::KEYS)
         .chain(libraries::KEYS)
         .chain(agents::KEYS)
+        .chain(import::KEYS)
+        .chain(map::KEYS)
+        .chain(performance::KEYS)
+        .chain(slideshow::KEYS)
+        .chain(slide_layout::KEYS)
+        .chain(slide_overlays::KEYS)
+        .chain(slide_templates::KEYS)
+        .chain(slide_titles::KEYS)
         .copied()
 }
 

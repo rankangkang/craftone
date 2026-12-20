@@ -71,7 +71,27 @@ fn announce_selected(response: &egui::Response, name: &str, selected: bool) {
 
 /// A checkbox addressable as `check:{id}`; true when toggled on a live, enabled pass.
 pub fn check(ui: &mut Ui, id: &str, value: &mut bool, shown: &str) -> bool {
-    check_response(ui, id, value, shown).0
+    check_enabled(ui, id, value, shown, true)
+}
+
+/// [`check`] with an explicit enabled state, keeping the same owner id.
+pub fn check_enabled(ui: &mut Ui, id: &str, value: &mut bool, shown: &str, enabled: bool) -> bool {
+    use craft::ui::choice::Checkbox;
+
+    let out = Checkbox::new(Bind::given(*value)).id_salt(("settings-check", id)).label(shown.to_owned()).enabled(enabled).show(ui);
+    if !live(ui) {
+        return false;
+    }
+    registry::register_response(format!("check:{id}"), out.response.rect, &out.response);
+    if let Some(&on) = out.events.committed()
+        && ui.is_enabled()
+        && enabled
+        && on != *value
+    {
+        *value = on;
+        return true;
+    }
+    false
 }
 
 /// [`check`] with its real response, for tooltips and accessibility hints.
@@ -189,6 +209,15 @@ pub enum Step {
     Preview(f64),
     Save(f64),
     End,
+}
+
+pub fn value_step(step: Step) -> lightcraft_workspace_api::settings::ValueStep {
+    match step {
+        Step::Begin(before) => lightcraft_workspace_api::settings::ValueStep::Begin(before),
+        Step::Preview(value) => lightcraft_workspace_api::settings::ValueStep::Preview(value),
+        Step::Save(value) => lightcraft_workspace_api::settings::ValueStep::Save(value),
+        Step::End => lightcraft_workspace_api::settings::ValueStep::End,
+    }
 }
 
 /// A slider with its number field in one line (`slider:{name}`, `sliderValue:{name}`).
@@ -348,15 +377,16 @@ pub fn colour(ui: &mut Ui, owner: egui::Id, name: &str, label: &str, channels: [
 fn hex_field(ui: &mut Ui, owner: egui::Id, name: &str, hex_label: &str, rgb: [u8; 3]) -> Option<[u8; 3]> {
     use craft::ui::text::TextField;
     let key = owner.with("colour-hex");
+    let field_id = key.with("field");
     let mut text: String = ui.data(|data| data.get_temp(key)).unwrap_or_else(|| format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]));
     let (rect, _) = ui.allocate_exact_size(vec2(96.0, 24.0), Sense::hover());
     if !live(ui) {
         return None;
     }
-    let out = TextField::new(hex_label.to_owned(), Bind::bound(&mut text)).id(key.with("field")).submits().show_at(ui, rect);
+    let out = TextField::new(hex_label.to_owned(), Bind::bound(&mut text)).id(field_id).submits().show_at(ui, rect);
     registry::register_response(format!("field:{name}Hex"), out.response.rect, &out.response);
     let committed = out.events.committed().cloned();
-    if out.response.has_focus() && committed.is_none() {
+    if (out.response.has_focus() || crate::text_field::has_focus_id(ui.ctx(), field_id)) && committed.is_none() {
         ui.data_mut(|data| data.insert_temp(key, text));
     } else {
         ui.data_mut(|data| data.remove::<String>(key));

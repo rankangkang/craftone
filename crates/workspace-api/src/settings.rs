@@ -4,6 +4,16 @@
 //! those actions into host preferences or registered commands; filesystem access and service
 //! callbacks stay in the host.
 
+pub mod import;
+pub mod map;
+pub mod performance;
+pub mod slideshow;
+
+pub use import::*;
+pub use map::*;
+pub use performance::*;
+pub use slideshow::*;
+
 /// (id, English label) of the Settings tabs, in order.
 pub const TABS: &[(&str, &str)] = &[
     ("general", "General"),

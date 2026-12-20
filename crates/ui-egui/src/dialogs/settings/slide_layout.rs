@@ -1,195 +1,78 @@
-//! Settings ▸ Slideshow: the slide's Layout, Options and Backdrop sections (Lightroom Classic's
-//! Slideshow panels of the same names) and a small live preview of the composed slide (with the
-//! overlays of [`super::slide_overlays`]).
+//! Settings ▸ Slideshow: the slide's Layout, Options and Backdrop sections plus the live slide
+//! preview.
 //!
-//! Every control goes through `slideshow.layout` (validated there, saved with the library).
-//! Sliders change the layout in memory while dragged (the preview follows) and save it when let
-//! go. The preview is the active photo's slide rendered off the UI thread ([`Slot::SlidePreview`])
-//! by the same composer playback uses; it is requested once the layout has been still for
-//! [`DEBOUNCE`] seconds, so a drag doesn't queue a render per frame.
+//! The controls and drawing live in `lightcraft_workspace_ui::settings::slide_layout`; this host
+//! adapter owns the engine look, debounce, slide jobs, title composition and texture uploads.
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
-use lightcraft_engine::slide::{Aspect, SlideSettings};
+#[cfg(test)]
+use egui::Rect;
+use egui::vec2;
+use lightcraft_engine::slide::SlideSettings;
 use lightcraft_engine::slide_template::SlideLook;
-use lightcraft_slideshow::{MARGIN_MAX, SHADOW_OFFSET_MAX, SHADOW_RADIUS_MAX, STROKE_MAX};
-use serde_json::{Value, json};
+use lightcraft_workspace_api::settings::{LayoutAction, SlideshowLook};
+use lightcraft_workspace_runtime::settings as runtime_settings;
+use lightcraft_workspace_ui::settings::slide_layout as view;
 
 use crate::LightcraftApp;
-use crate::panels::settings::{check, choices, heading, hint, row};
 use crate::render::Slot;
 use crate::theme::Tokens;
-use crate::widgets::register;
+
+#[cfg(test)]
+use serde_json::{Value, json};
 
 /// Seconds the layout must stay unchanged before the preview is rendered again.
-pub const DEBOUNCE: f64 = 0.15;
+pub const DEBOUNCE: f64 = view::DEBOUNCE;
 /// The preview's greatest width in points (less where the room is narrower).
-pub const PREVIEW_W: f32 = 300.0;
+pub const PREVIEW_W: f32 = view::PREVIEW_W;
 /// The least tall the preview is drawn.
-pub const PREVIEW_MIN_H: f32 = 80.0;
+pub const PREVIEW_MIN_H: f32 = view::PREVIEW_MIN_H;
 
-#[derive(Clone, Copy)]
-enum Unit {
-    /// A fraction shown as a percentage (of the slide's shorter side, or an opacity).
-    Percent,
-    Degrees,
-}
-
-fn set(app: &mut LightcraftApp, p: Value) {
-    let _ = app.run("slideshow.layout", p);
-}
-
-/// A layout slider (`slider:{id}`): `key`'s value, 0–`max` (percent) or −180–180° (degrees).
-#[allow(clippy::too_many_arguments)]
-fn slider(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, label: &str, key: &str, value: f64, max: f64, unit: Unit) {
-    use super::controls::{self, Shape, Step};
-    let (k, lo, hi, suffix) = match unit {
-        Unit::Percent => (100.0, 0.0, max * 100.0, "%"),
-        Unit::Degrees => (1.0, -180.0, 180.0, "°"),
-    };
-    let shape = Shape { label, lo, hi, unit: suffix, step: 0.1, log: false };
-    for step in controls::slider(ui, controls::owner(id), id, &shape, value * k) {
-        match step {
-            Step::Begin(_) | Step::End => {}
-            Step::Preview(v) => {
-                if let Ok(next) = app.session.slide_layout.merged(&json!({ key: v / k })) {
-                    app.session.slide_layout = next;
-                }
+fn apply_layout_actions(app: &mut LightcraftApp, state: &lightcraft_workspace_api::settings::SlideSettings, actions: Vec<LayoutAction>) {
+    for action in actions {
+        if let LayoutAction::Preview(key, value) = action {
+            if let Err(error) = runtime_settings::apply_layout_preview(&mut app.session, key, value) {
+                log::warn!("settings: {error}");
             }
-            Step::Save(v) => set(app, json!({ key: v / k })),
+            continue;
+        }
+        match runtime_settings::layout_command(state, &action) {
+            Ok(Some((id, params))) => {
+                let _ = app.run(id, params);
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!("settings: {error}"),
         }
     }
 }
 
-/// A colour well (`button:{id}`) for `key`.
-fn colour(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, label: &str, key: &str, value: [u8; 3]) {
-    use super::controls;
-    if let Some(c) = controls::colour(ui, controls::owner(id), id, label, value) {
-        set(app, json!({ key: c }));
-    }
-}
-
-/// A checkbox (`check:settings.{id}`) for `key`; true when it is on.
-fn toggle(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, key: &str, value: bool, label: &str) -> bool {
-    let mut v = value;
-    if check(ui, &format!("settings.{id}"), &mut v, label) {
-        set(app, json!({ key: v }));
-    }
-    v
+fn background_name(app: &LightcraftApp, background_image: Option<u64>) -> Option<String> {
+    background_image.and_then(|bid| app.session.catalog.photo(lightcraft_catalog::PhotoId(bid)).map(|photo| photo.file_name.clone()))
 }
 
 /// The Layout, Options and Backdrop sections.
 pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    let labels = super::labels(ui.ctx());
     let s = app.session.slide_layout.clone();
-
-    heading(ui, t, "Layout");
-    let linked = toggle(app, ui, "slideshowLinkMargins", "linkMargins", s.link_margins, "Link all margins");
-    if linked {
-        row(ui, t, "Margins", |ui| slider(app, ui, "slideshowMargins", "Margins", "marginLeft", s.margin_left, MARGIN_MAX, Unit::Percent));
-    } else {
-        for (id, key, label, v) in [
-            ("slideshowMarginLeft", "marginLeft", "Left", s.margin_left),
-            ("slideshowMarginRight", "marginRight", "Right", s.margin_right),
-            ("slideshowMarginTop", "marginTop", "Top", s.margin_top),
-            ("slideshowMarginBottom", "marginBottom", "Bottom", s.margin_bottom),
-        ] {
-            row(ui, t, label, |ui| slider(app, ui, id, label, key, v, MARGIN_MAX, Unit::Percent));
-        }
-    }
-    hint(ui, t, "Margins are a share of the slide's shorter side, so slides look the same on any screen.");
-    toggle(app, ui, "slideshowGuides", "showGuides", s.show_guides, "Show guides");
-    row(ui, t, "Aspect preview", |ui| {
-        let mut a = s.aspect;
-        let opts = [(Aspect::Screen, "Screen"), (Aspect::Wide, "16:9"), (Aspect::Standard, "4:3")];
-        if choices(ui, "settingsSlideshowAspect", &opts, &mut a) {
-            set(app, json!({"aspect": a.id()}));
-        }
-    });
-
-    ui.add_space(6.0);
-    heading(ui, t, "Options");
-    toggle(app, ui, "slideshowZoomToFill", "zoomToFill", s.zoom_to_fill, "Zoom to fill frame");
-    if toggle(app, ui, "slideshowStroke", "strokeBorder", s.stroke_border, "Stroke border") {
-        row(ui, t, "Colour", |ui| colour(app, ui, "slideshowStrokeColor", "Colour", "strokeColor", s.stroke_color));
-        row(ui, t, "Width", |ui| slider(app, ui, "slideshowStrokeWidth", "Width", "strokeWidth", s.stroke_width, STROKE_MAX, Unit::Percent));
-    }
-    if toggle(app, ui, "slideshowShadow", "castShadow", s.cast_shadow, "Cast shadow") {
-        row(ui, t, "Opacity", |ui| slider(app, ui, "slideshowShadowOpacity", "Opacity", "shadowOpacity", s.shadow_opacity, 1.0, Unit::Percent));
-        row(ui, t, "Offset", |ui| {
-            slider(app, ui, "slideshowShadowOffset", "Offset", "shadowOffset", s.shadow_offset, SHADOW_OFFSET_MAX, Unit::Percent)
-        });
-        row(ui, t, "Radius", |ui| {
-            slider(app, ui, "slideshowShadowRadius", "Radius", "shadowRadius", s.shadow_radius, SHADOW_RADIUS_MAX, Unit::Percent)
-        });
-        row(ui, t, "Angle", |ui| slider(app, ui, "slideshowShadowAngle", "Angle", "shadowAngle", s.shadow_angle, 180.0, Unit::Degrees));
-    }
-
-    ui.add_space(6.0);
-    heading(ui, t, "Backdrop");
-    row(ui, t, "Background colour", |ui| colour(app, ui, "slideshowBackdropColor", "Background colour", "backdropColor", s.backdrop_color));
-    if toggle(app, ui, "slideshowWash", "colorWash", s.color_wash, "Colour wash") {
-        row(ui, t, "Colour", |ui| colour(app, ui, "slideshowWashColor", "Colour", "washColor", s.wash_color));
-        row(ui, t, "Opacity", |ui| slider(app, ui, "slideshowWashOpacity", "Opacity", "washOpacity", s.wash_opacity, 1.0, Unit::Percent));
-        row(ui, t, "Angle", |ui| slider(app, ui, "slideshowWashAngle", "Angle", "washAngle", s.wash_angle, 180.0, Unit::Degrees));
-    }
-    background_photo_controls(app, ui, t, &s);
-    reset_layout_button(app, ui);
+    let mut state = runtime_settings::layout_from_engine(&s);
+    let host = view::LayoutHost { active_photo: app.session.active().map(|id| id.0), background_name: background_name(app, s.background_image) };
+    let actions = view::sections(ui, t, &labels, super::chrome(ui.ctx()), &mut state, &host);
+    apply_layout_actions(app, &state, actions);
 }
 
 /// The existing background-photo workflow, kept local to the slideshow layout owner.
+#[cfg(test)]
 fn background_photo_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, s: &SlideSettings) {
-    use craft::ui::choice::Checkbox;
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-
-    let active = app.session.active();
-    let on = s.background_image.is_some();
-    let enabled = on || active.is_some();
-    let interactive = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    let next = {
-        let out = Checkbox::new(Bind::given(on))
-            .id_salt(("settings-check", "settings.slideshowBackgroundImage"))
-            .label(crate::i18n::tr("Background image").to_owned())
-            .enabled(enabled)
-            .show(ui);
-        if interactive {
-            crate::widgets::register_response("check:settings.slideshowBackgroundImage", out.response.rect, &out.response);
-        }
-        out.events.committed().copied()
-    };
-    if interactive
-        && ui.is_enabled()
-        && enabled
-        && let Some(next) = next.filter(|next| *next != on)
-    {
-        set(app, json!({"backgroundImage": if next { active.map(|a| a.0) } else { None }}));
-    }
-    if let Some(bid) = s.background_image {
-        let name = app.session.catalog.photo(lightcraft_catalog::PhotoId(bid)).map(|p| p.file_name.clone());
-        row(ui, t, "Photo", |ui| {
-            let text = name.unwrap_or_else(|| crate::i18n::tr("(not in the library)").to_string());
-            ui.label(egui::RichText::new(text).color(t.text));
-            if let Some(a) = active.filter(|a| a.0 != bid)
-                && crate::widgets::text_button(ui, "slideshowUseSelected", "Use selected photo", false).clicked()
-                && interactive
-                && ui.is_enabled()
-            {
-                set(app, json!({"backgroundImage": a.0}));
-            }
-        });
-        row(ui, t, "Opacity", |ui| {
-            slider(app, ui, "slideshowBackgroundOpacity", "Opacity", "backgroundOpacity", s.background_opacity, 1.0, Unit::Percent)
-        });
-    } else {
-        hint(ui, t, "Select a photo, then turn this on to fill the slide behind every photo with it.");
-    }
+    let labels = super::labels(ui.ctx());
+    let state = runtime_settings::layout_from_engine(s);
+    let host = view::LayoutHost { active_photo: app.session.active().map(|id| id.0), background_name: background_name(app, s.background_image) };
+    let actions = view::background_photo_controls(ui, t, &labels, &state, &host);
+    apply_layout_actions(app, &state, actions);
 }
 
+#[cfg(test)]
 fn reset_layout_button(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    ui.add_space(4.0);
-    if crate::widgets::text_button(ui, "slideshowResetLayout", "Reset layout", false).clicked()
-        && ui.is_enabled()
-        && !ui.is_sizing_pass()
-        && !craft::ui::runtime::measure::active(ui.ctx())
-    {
+    let labels = super::labels(ui.ctx());
+    if view::reset_layout_button(ui, &labels) {
         reset(app);
     }
 }
@@ -201,166 +84,98 @@ fn screen_aspect(ctx: &egui::Context) -> f64 {
     if r.y > 0.0 { (r.x / r.y) as f64 } else { 1.6 }
 }
 
+fn preview_frame(tex: &crate::render::Tex) -> Option<view::PreviewFrame> {
+    Some(view::PreviewFrame { id: tex.id(), size: vec2(tex.size[0] as f32, tex.size[1] as f32) })
+}
+
 /// The small composed slide of the active photo, with the margin guides when they are on. It is
 /// at most `max_h` tall (but for [`PREVIEW_MIN_H`], and without counting its heading).
 pub fn preview(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, max_h: f32) {
-    heading(ui, t, "Preview");
+    let labels = super::labels(ui.ctx());
+    let ctx = ui.ctx().clone();
     // the template the pointer is over in the Template Browser, else the settings
-    let template = crate::panels::slide_templates::hovered(ui.ctx()).and_then(|id| app.session.slide_template(&id).ok());
-    let look = template.as_ref().map_or_else(|| SlideLook::of(&app.session), |t| t.look.clone());
-    let s = look.layout.clone();
-    let overlays = look.overlays.clone();
-    // The room for the preview is the settings' own shape, whichever template is pointed at: the
-    // page below it must not move as the pointer goes over the templates (it would leave the
-    // row it is over). A template of another shape is drawn as large as fits in that room.
-    let ratio = s.aspect.ratio(screen_aspect(ui.ctx())) as f32;
-    let own = SlideLook::of(&app.session).layout.aspect.ratio(screen_aspect(ui.ctx())) as f32;
-    let w = ui.available_width().clamp(1.0, PREVIEW_W);
-    let room_h = (w / own).clamp(PREVIEW_MIN_H, 320.0).min(max_h.max(PREVIEW_MIN_H));
-    let (room, _) = ui.allocate_exact_size(vec2(w, room_h), Sense::hover());
-    let (fit_w, fit_h) = if ratio >= w / room_h { (w, w / ratio) } else { (room_h * ratio, room_h) };
-    let rect = Rect::from_center_size(room.center(), vec2(fit_w, fit_h));
-    let h = rect.height();
-    let w = rect.width();
-    register(ui, "slideshow:preview", rect);
-    let p = ui.painter_at(room.expand(1.0));
-    p.rect_stroke(rect, 0.0, Stroke::new(1.0, t.text_dim.gamma_multiply(0.5)), egui::StrokeKind::Outside);
-    crate::panels::slide_titles::preview_choice(ui);
-    if let Some(tpl) = &template {
-        // (said over the bottom of the preview and not below it, which would move the page)
+    let template = super::slide_templates::hovered(&ctx).and_then(|id| app.session.slide_template(&id).ok());
+    let engine_look = template.as_ref().map_or_else(|| SlideLook::of(&app.session), |template| template.look.clone());
+    let api_look: SlideshowLook = match &template {
+        Some(template) => runtime_settings::template_preview(template, String::new()).look,
+        None => runtime_settings::look_from_session(&app.session),
+    };
+    let session_layout = runtime_settings::layout_from_engine(&app.session.slide_layout);
+    let own_aspect = session_layout.aspect;
+    let screen = screen_aspect(&ctx);
+    let active_photo = app.session.active().map(|id| id.0);
+    let template_note = template.as_ref().map(|tpl| {
         let name = if tpl.builtin { crate::i18n::tr(&tpl.name).to_string() } else { tpl.name.clone() };
         let mut said = crate::i18n::tr_format!("Template preview: {name}", name = name).to_string();
         if !tpl.description.is_empty() {
             said = format!("{said}\n{}", tpl.description);
         }
-        let galley = ui.painter().layout(said, t.font(11.0), Color32::WHITE, (room.width() - 8.0).max(1.0));
-        let band = Rect::from_min_size(
-            pos2(room.left(), (room.bottom() - galley.size().y - 6.0).max(room.top())),
-            vec2(room.width(), galley.size().y + 6.0),
-        );
-        let paint = ui
-            .ctx()
-            .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("settingsSlideshowTemplateSaid")))
-            .with_clip_rect(room.intersect(ui.clip_rect()));
-        paint.rect_filled(band, 0.0, Color32::from_black_alpha(190));
-        paint.galley(pos2(band.left() + 4.0, band.top() + 3.0), galley, Color32::WHITE);
-    }
-    if let Some(title) = crate::panels::slide_titles::preview_shows(ui.ctx()) {
-        title_preview(app, ui, t, rect, title, &look);
-        return;
-    }
-    let Some(id) = app.session.active() else {
-        p.rect_filled(rect, 0.0, Color32::from_rgb(s.backdrop_color[0], s.backdrop_color[1], s.backdrop_color[2]));
-        p.text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr("Select a photo to preview its slide"), t.font(11.5), Color32::from_gray(200));
-        return;
-    };
-    let ppp = ui.ctx().pixels_per_point();
-    let (pw, ph) = (((w * ppp).round() as usize).max(16), ((h * ppp).round() as usize).max(16));
-    // the overlays and what they show of the photo (its rating, its metadata) change it too
-    let shown = app.session.catalog.photo(id).filter(|_| overlays.any()).map_or(0, |p| {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        p.rating.hash(&mut h);
-        serde_json::to_string(&p.meta).unwrap_or_default().hash(&mut h);
-        h.finish()
+        said
     });
-    let overlay_key = if overlays.any() { overlays.pixel_key() ^ shown.rotate_left(5) } else { 0 };
-    let key = s.pixel_key() ^ id.0.rotate_left(17) ^ ((pw as u64) << 32 | ph as u64) ^ overlay_key.rotate_left(29);
-    let now = ui.input(|i| i.time);
-    let mem = egui::Id::unique("settingsSlideshowPreviewKey");
-    let (last, since) = ui.ctx().data(|d| d.get_temp::<(u64, f64)>(mem)).unwrap_or((0, f64::NEG_INFINITY));
-    let current = app.renderer.textures.get(&Slot::SlidePreview).filter(|tex| tex.photo == id);
-    if last != key {
-        ui.ctx().data_mut(|d| d.insert_temp(mem, (key, now)));
-    }
-    let still = if last == key { now - since } else { 0.0 };
-    // the first preview (or another photo's) at once, a changing layout once it has settled (none while the
-    // Settings filter only reads the page for its text: nothing of it is shown)
-    let reading = super::reading_for_filter(ui.ctx());
-    if !reading && (current.is_none() || still >= DEBOUNCE) {
-        let side = crate::panels::detail::texture_side(ui.ctx());
-        let edge = app.ui.settings.loupe_edge(pw.max(ph) as f32, usize::MAX, side);
-        if let Some(job) = app.session.slide_job_look(&s, &overlays, id, pw, ph, Some(edge), false) {
-            app.renderer.request(Slot::SlidePreview, job, 90);
+    let mut render = |request: view::PreviewRender| -> Option<view::PreviewFrame> {
+        let reading = super::reading_for_filter(&ctx);
+        let now = ctx.input(|i| i.time);
+        if let Some(title) = request.title {
+            let compose = std::sync::Arc::new(lightcraft_engine::slide_title::TitleCompose::new(
+                &engine_look.titles,
+                &engine_look.overlays,
+                runtime_settings::title_from_api(title),
+                request.width,
+                request.height,
+            ));
+            let key = compose.key();
+            let mem = egui::Id::unique("settingsSlideshowTitlePreviewKey");
+            let (last, since) = ctx.data(|d| d.get_temp::<(u64, f64)>(mem)).unwrap_or((0, f64::NEG_INFINITY));
+            if last != key {
+                ctx.data_mut(|d| d.insert_temp(mem, (key, now)));
+            }
+            let still = if last == key { now - since } else { 0.0 };
+            let has_current = app.renderer.textures.get(&Slot::SlidePreview).is_some_and(|tex| tex.photo == lightcraft_catalog::PhotoId(0));
+            if !reading && (!has_current || still >= DEBOUNCE) {
+                app.renderer.request_title(Slot::SlidePreview, compose, 90);
+            } else if !reading {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64((DEBOUNCE - still).clamp(0.01, DEBOUNCE)));
+            }
+            return app.renderer.textures.get(&Slot::SlidePreview).filter(|tex| tex.photo == lightcraft_catalog::PhotoId(0)).and_then(preview_frame);
         }
-    } else if !reading {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((DEBOUNCE - still).clamp(0.01, DEBOUNCE)));
-    }
-    let say =
-        |ui: &mut egui::Ui| hint(ui, t, "The selected photo as a slide. Playback fills the screen; the aspect preview only changes this preview.");
-    let Some(tex) = app.renderer.textures.get(&Slot::SlidePreview).filter(|tex| tex.photo == id) else {
-        p.rect_filled(rect, 0.0, Color32::from_rgb(s.backdrop_color[0], s.backdrop_color[1], s.backdrop_color[2]));
-        p.text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr("Rendering…"), t.font(11.5), Color32::from_gray(200));
-        // (the hint too: the render lands on a frame nobody can name, and a line that came with it would push
-        // the pinned preview's block, and the page under it, down while a control is being clicked)
-        say(ui);
-        return;
+        let id = app.session.active()?;
+        let s = &engine_look.layout;
+        let overlays = &engine_look.overlays;
+        let shown = app.session.catalog.photo(id).filter(|_| overlays.any()).map_or(0, |photo| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            photo.rating.hash(&mut hasher);
+            serde_json::to_string(&photo.meta).unwrap_or_default().hash(&mut hasher);
+            hasher.finish()
+        });
+        let overlay_key = if overlays.any() { overlays.pixel_key() ^ shown.rotate_left(5) } else { 0 };
+        let key = s.pixel_key() ^ id.0.rotate_left(17) ^ ((request.width as u64) << 32 | request.height as u64) ^ overlay_key.rotate_left(29);
+        let mem = egui::Id::unique("settingsSlideshowPreviewKey");
+        let (last, since) = ctx.data(|d| d.get_temp::<(u64, f64)>(mem)).unwrap_or((0, f64::NEG_INFINITY));
+        let has_current = app.renderer.textures.get(&Slot::SlidePreview).is_some_and(|tex| tex.photo == id);
+        if last != key {
+            ctx.data_mut(|d| d.insert_temp(mem, (key, now)));
+        }
+        let still = if last == key { now - since } else { 0.0 };
+        if !reading && (!has_current || still >= DEBOUNCE) {
+            let side = crate::panels::detail::texture_side(&ctx);
+            let edge = app.ui.settings.loupe_edge(request.width.max(request.height) as f32, usize::MAX, side);
+            if let Some(job) = app.session.slide_job_look(s, overlays, id, request.width, request.height, Some(edge), false) {
+                app.renderer.request(Slot::SlidePreview, job, 90);
+            }
+        } else if !reading {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((DEBOUNCE - still).clamp(0.01, DEBOUNCE)));
+        }
+        app.renderer.textures.get(&Slot::SlidePreview).filter(|tex| tex.photo == id).and_then(preview_frame)
     };
-    let drawn = crate::panels::detail::fit_texture_rect(rect, tex.size);
-    p.image(tex.id(), drawn, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    if s.show_guides {
-        // the margins, as lines across the slide (where the image cell's edges are)
-        let aspect = app.session.slide_photo_aspect(id).unwrap_or(1.5);
-        let l = lightcraft_slideshow::layout(&s, aspect, tex.size[0], tex.size[1]);
-        let (kx, ky) = (drawn.width() / tex.size[0].max(1) as f32, drawn.height() / tex.size[1].max(1) as f32);
-        let stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 170, 255, 200));
-        let x = |v: f64| drawn.left() + v as f32 * kx;
-        let y = |v: f64| drawn.top() + v as f32 * ky;
-        for gx in [x(l.cell.x0), x(l.cell.x1)] {
-            p.line_segment([pos2(gx, drawn.top()), pos2(gx, drawn.bottom())], stroke);
-        }
-        for gy in [y(l.cell.y0), y(l.cell.y1)] {
-            p.line_segment([pos2(drawn.left(), gy), pos2(drawn.right(), gy)], stroke);
-        }
-    }
-    say(ui);
-}
-
-/// The preview showing title screen `title` (composed off the UI thread like the photo's slide,
-/// once its settings have been still for [`DEBOUNCE`] seconds).
-fn title_preview(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, rect: Rect, title: lightcraft_engine::slideshow::Title, look: &SlideLook) {
-    let ppp = ui.ctx().pixels_per_point();
-    let (pw, ph) = (((rect.width() * ppp).round() as usize).max(16), ((rect.height() * ppp).round() as usize).max(16));
-    let compose = std::sync::Arc::new(lightcraft_engine::slide_title::TitleCompose::new(&look.titles, &look.overlays, title, pw, ph));
-    let key = compose.key();
-    let now = ui.input(|i| i.time);
-    let mem = egui::Id::unique("settingsSlideshowTitlePreviewKey");
-    let (last, since) = ui.ctx().data(|d| d.get_temp::<(u64, f64)>(mem)).unwrap_or((0, f64::NEG_INFINITY));
-    if last != key {
-        ui.ctx().data_mut(|d| d.insert_temp(mem, (key, now)));
-    }
-    let still = if last == key { now - since } else { 0.0 };
-    // a title render in the slot (a photo's has its id): shown until the new one lands
-    let current = app.renderer.textures.get(&Slot::SlidePreview).filter(|tex| tex.photo == lightcraft_catalog::PhotoId(0));
-    if current.is_none() || still >= DEBOUNCE {
-        app.renderer.request_title(Slot::SlidePreview, compose, 90);
-    } else {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((DEBOUNCE - still).clamp(0.01, DEBOUNCE)));
-    }
-    let p = ui.painter_at(rect.expand(1.0));
-    match app.renderer.textures.get(&Slot::SlidePreview).filter(|tex| tex.photo == lightcraft_catalog::PhotoId(0)) {
-        Some(tex) => {
-            let drawn = crate::panels::detail::fit_texture_rect(rect, tex.size);
-            p.image(tex.id(), drawn, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-        None => {
-            let c = look.titles.screen(title).color;
-            p.rect_filled(rect, 0.0, Color32::from_rgb(c[0], c[1], c[2]));
-            p.text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr("Rendering…"), t.font(11.5), Color32::from_gray(200));
-        }
-    }
-    let hint_text = match (title, look.titles.screen(title).enabled) {
-        (_, false) => "This screen is off: turn it on under Titles to play it.",
-        (lightcraft_engine::slideshow::Title::Intro, true) => "The intro screen, before the first photo.",
-        (lightcraft_engine::slideshow::Title::Ending, true) => "The ending screen, after the last photo.",
-    };
-    hint(ui, t, hint_text);
+    let mut host = view::PreviewHost { look: &api_look, own_aspect, screen_aspect: screen, active_photo, template_note, render: &mut render };
+    view::preview(ui, t, &labels, super::chrome(ui.ctx()), max_h, &mut host);
 }
 
 /// The default layout (for the Reset button).
 pub fn reset(app: &mut LightcraftApp) {
     let d = SlideSettings::default().to_json();
-    set(app, d);
+    let _ = app.run("slideshow.layout", d);
 }
 
 #[cfg(test)]

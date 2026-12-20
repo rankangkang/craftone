@@ -279,6 +279,11 @@ M	test	crates/ui-egui/src/dialogs/settings/import_default_preset_flow_tests.rs
 M	panel	crates/ui-egui/src/dialogs/settings/libraries.rs
 M	panel	crates/ui-egui/src/dialogs/settings/map.rs
 M	panel	crates/ui-egui/src/dialogs/settings/performance.rs
+M	panel	crates/ui-egui/src/dialogs/settings/slide_layout.rs
+M	panel	crates/ui-egui/src/dialogs/settings/slide_overlays.rs
+M	panel	crates/ui-egui/src/dialogs/settings/slide_templates.rs
+M	panel	crates/ui-egui/src/dialogs/settings/slide_titles.rs
+M	panel	crates/ui-egui/src/dialogs/settings/slideshow.rs
 M	panel	crates/ui-egui/src/dialogs/settings/widgets.rs
 M	test	crates/ui-egui/src/dialogs/settings_group_checklist_flow_tests.rs
 M	panel	crates/ui-egui/src/dialogs/updates_ui.rs
