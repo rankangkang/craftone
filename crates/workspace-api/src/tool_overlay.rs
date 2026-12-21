@@ -43,6 +43,17 @@ impl Mode {
             Self::Never => Self::Auto,
         }
     }
+
+    /// Whether a pin shows: `selected` is its spot or mask, `live` is the pointer over the
+    /// photo (or a pin being dragged), which is what Auto waits for.
+    pub const fn shows(self, selected: bool, live: bool) -> bool {
+        match self {
+            Self::Auto => live,
+            Self::Always => true,
+            Self::Selected => selected,
+            Self::Never => false,
+        }
+    }
 }
 
 /// The overlay preference and whether its parent currently permits a change.

@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::LightcraftApp;
 use crate::render::Slot;
-use crate::state::{BeforeAfter, RightPanel, ToolOverlay, Zoom};
+use crate::state::{BeforeAfter, RightPanel, Zoom};
 use crate::theme::Tokens;
 use crate::widgets::register;
 
@@ -164,6 +164,10 @@ pub enum Gesture {
     /// Red Eye: an ellipse being dragged from corner `a` (normalized).
     Eye {
         a: Point,
+    },
+    /// Red Eye: moving correction `index` by its centre pin.
+    EyeMove {
+        index: usize,
     },
     Targeted(target::Drag),
     /// A drag of one of the histogram's tonal zones (see [`super::histogram`]): the control the
@@ -594,14 +598,18 @@ fn face_boxes(
     d: &DevelopSettings,
 ) {
     let id = photo.id;
-    // a name box left open on another photo is dropped
-    if app.ui.name_edit.as_ref().is_some_and(|e| e.photo != id.0) {
-        app.ui.name_edit = None;
+    let measuring = lightcraft_workspace_ui::form::measuring(ui);
+    if !measuring {
+        // a name box left open on another photo is dropped
+        if app.ui.name_edit.as_ref().is_some_and(|e| e.photo != id.0) {
+            app.ui.name_edit = None;
+        }
+        host::remember_library(ui.ctx(), app.session.library_generation());
     }
-    let hints = super::faces::hints_for(app, id.0);
-    let people = if app.ui.name_edit.is_some() { app.caches.person_names(&app.session.catalog) } else { Default::default() };
+    let hints = if measuring { None } else { super::faces::hints_for(app, id.0) };
+    let people = if !measuring && app.ui.name_edit.is_some() { app.caches.person_names(&app.session.catalog) } else { Default::default() };
     // while the name box is open and recognition is not set up, the box offers the next step
-    let setup = if app.ui.name_edit.is_some() { super::faces::setup(app, ui.ctx()) } else { super::faces::Setup::Running };
+    let setup = if !measuring && app.ui.name_edit.is_some() { super::faces::setup(app, ui.ctx()) } else { super::faces::Setup::Running };
     let movable = !matches!(app.ui.right, RightPanel::Crop | RightPanel::Masking | RightPanel::Remove | RightPanel::RedEye);
     let regions = RegionContext { photo, orient: d.orientation, hints: hints.as_deref(), people: &people, setup, movable };
     match region_overlay(ui, p, map, &regions, &mut app.ui.name_edit) {
@@ -609,16 +617,11 @@ fn face_boxes(
             app.ui.name_edit = None;
             super::faces::take_step(app, ui.ctx(), setup);
         }
-        Some(RegionEdit::Remove(index)) => {
-            let _ = app.run("photo.removeRegion", json!({"id": id.0, "index": index}));
-        }
         Some(RegionEdit::Name(index, name)) => {
             app.ui.name_edit = None;
-            let _ = app.run("faces.setName", json!({"id": id.0, "index": index, "name": name}));
+            masks::apply_region_edit(app, id, &RegionEdit::Name(index, name));
         }
-        Some(RegionEdit::Resize(index, r)) => {
-            let _ = app.run("photo.setRegion", json!({"id": id.0, "index": index, "rect": {"x0": r.x0, "y0": r.y0, "x1": r.x1, "y1": r.y1}}));
-        }
+        Some(edit) => masks::apply_region_edit(app, id, &edit),
         None => {}
     }
 }

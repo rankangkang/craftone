@@ -200,11 +200,6 @@ pub(crate) fn wheel_hovered(ctx: &egui::Context, resp: &egui::Response) -> bool 
     resp.hovered() || toast_passes_wheel(ctx, resp)
 }
 
-/// The pointer over `resp`, even where the toast covers it.
-pub(crate) fn wheel_hover_pos(ctx: &egui::Context, resp: &egui::Response) -> Option<egui::Pos2> {
-    resp.hover_pos().or_else(|| toast_passes_wheel(ctx, resp).then(|| ctx.input(|i| i.pointer.hover_pos())).flatten())
-}
-
 fn toast_passes_wheel(ctx: &egui::Context, resp: &egui::Response) -> bool {
     ctx.read_response(toast_surface_id()).is_some_and(|toast| toast.contains_pointer())
         && ctx.input(|i| i.pointer.hover_pos()).is_some_and(|pos| resp.rect.contains(pos))

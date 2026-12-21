@@ -37,6 +37,7 @@ impl CanvasMap {
         self.on_photo && self.warp.is_some()
     }
     /// [`Self::for_mask`] for the mask `id` of `d` (none, or a new mask: on the photo).
+    #[cfg(test)]
     pub(crate) fn for_mask_id(&self, d: &lightcraft_develop::DevelopSettings, id: Option<u32>) -> CanvasMap {
         self.for_mask(id.and_then(|id| d.masks.iter().find(|m| m.id == id)).is_none_or(|m| m.on_photo))
     }
@@ -117,6 +118,26 @@ impl Projection for MapProjection<'_> {
     fn mask_point(&self, at: Pos2) -> ApiPoint {
         api_point(self.map.for_mask(true).norm(at))
     }
+
+    fn try_screen(&self, point: ApiPoint) -> Option<Pos2> {
+        self.map.try_screen(engine_point(point))
+    }
+
+    fn warped(&self) -> bool {
+        self.map.warped()
+    }
+
+    fn mask_screen(&self, point: ApiPoint) -> Pos2 {
+        self.map.for_mask(true).screen(engine_point(point))
+    }
+
+    fn try_mask_screen(&self, point: ApiPoint) -> Option<Pos2> {
+        self.map.for_mask(true).try_screen(engine_point(point))
+    }
+
+    fn mask_warped(&self) -> bool {
+        self.map.for_mask(true).warped()
+    }
 }
 
 /// Crop and Guided Upright coordinates over a [`CanvasMap`] and its render [`Frame`].
@@ -150,6 +171,26 @@ impl Projection for CropMapProjection<'_> {
 
     fn mask_point(&self, at: Pos2) -> ApiPoint {
         self.base.mask_point(at)
+    }
+
+    fn try_screen(&self, point: ApiPoint) -> Option<Pos2> {
+        self.base.try_screen(point)
+    }
+
+    fn warped(&self) -> bool {
+        self.base.warped()
+    }
+
+    fn mask_screen(&self, point: ApiPoint) -> Pos2 {
+        self.base.mask_screen(point)
+    }
+
+    fn try_mask_screen(&self, point: ApiPoint) -> Option<Pos2> {
+        self.base.try_mask_screen(point)
+    }
+
+    fn mask_warped(&self) -> bool {
+        self.base.mask_warped()
     }
 }
 

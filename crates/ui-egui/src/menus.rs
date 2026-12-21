@@ -24,7 +24,7 @@ mod ui_commands;
 
 pub(crate) use files::partial_reveal_text;
 pub use files::{confirm_delete, delete_in_album, reveal_label, reveal_path, show_in_folders_enabled};
-pub(crate) use run::{export_previous_present, find_missing_done, find_missing_for_control, resize_brush, run_ui_typed};
+pub(crate) use run::{export_previous_present, find_missing_done, find_missing_for_control, run_ui_typed};
 pub use run::{parse_rgb, run_ui_command};
 pub use ui_commands::{LANGUAGE_COMMANDS, UI_COMMANDS, language_from_command, ui_commands};
 

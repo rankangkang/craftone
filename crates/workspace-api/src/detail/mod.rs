@@ -5,9 +5,13 @@
 
 use crate::PhotoRef;
 
+pub mod brush;
 pub mod crop;
 pub mod info;
+pub mod lens_blur;
+pub mod masks;
 pub mod point_pick;
+pub mod retouch;
 
 /// A normalized point or vector (fractions of the photo frame).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -43,6 +47,34 @@ impl ScreenPoint {
     pub fn finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
     }
+
+    pub fn distance(self, other: Self) -> f32 {
+        (self.x - other.x).hypot(self.y - other.y)
+    }
+
+    pub fn scale(self, by: f32) -> Self {
+        Self::new(self.x * by, self.y * by)
+    }
+
+    pub fn length(self) -> f32 {
+        self.x.hypot(self.y)
+    }
+}
+
+impl std::ops::Add for ScreenPoint {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self::new(self.x + other.x, self.y + other.y)
+    }
+}
+
+impl std::ops::Sub for ScreenPoint {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self::new(self.x - other.x, self.y - other.y)
+    }
 }
 
 /// A normalized rectangle in image coordinates.
@@ -75,6 +107,16 @@ impl Bounds {
 
     pub fn contains(self, p: Point) -> bool {
         p.x >= self.x0 && p.x <= self.x1 && p.y >= self.y0 && p.y <= self.y1
+    }
+
+    pub fn finite(self) -> bool {
+        [self.x0, self.y0, self.x1, self.y1].iter().all(|v| v.is_finite())
+    }
+
+    pub fn clamped_unit(self) -> Self {
+        let (x0, x1) = (self.x0.min(self.x1).clamp(0.0, 1.0), self.x0.max(self.x1).clamp(0.0, 1.0));
+        let (y0, y1) = (self.y0.min(self.y1).clamp(0.0, 1.0), self.y0.max(self.y1).clamp(0.0, 1.0));
+        Self { x0, y0, x1, y1 }
     }
 }
 

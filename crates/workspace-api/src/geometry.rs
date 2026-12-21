@@ -59,6 +59,10 @@ impl Rect {
         self.max_y - self.min_y
     }
 
+    pub fn area(&self) -> f32 {
+        self.width() * self.height()
+    }
+
     pub fn center_x(&self) -> f32 {
         (self.min_x + self.max_x) / 2.0
     }

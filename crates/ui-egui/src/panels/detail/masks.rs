@@ -1,9 +1,45 @@
-use super::geometry::CanvasMap;
-use super::{
-    Color32, DevelopSettings, Gesture, LightcraftApp, MaskShape, Point, Pos2, Rect, Stroke, StrokeKind, Tokens, ToolOverlay, adjusting, json,
-    overlay_shown, pos2, register, vec2,
+//! Host adapter for face/pet/focus regions and Masking canvas overlays.
+//!
+//! Layout, drawing and gesture policy live in `lightcraft-workspace-ui`; snapshot reads and
+//! registered-command adaptation live in `lightcraft-workspace-runtime`.
+
+#[cfg(test)]
+use egui::Vec2;
+use egui::{Id, Painter, Pos2, Rect, Ui};
+use lightcraft_develop::DevelopSettings;
+use lightcraft_workspace_api::{
+    PhotoRef,
+    detail::{
+        Point,
+        masks::{EditableShape, Intent as MaskIntent, MaskBrush, MaskDrag, MaskView, RegionSnapshot},
+    },
 };
-use crate::panels::masking::controls::Hit;
+use lightcraft_workspace_runtime::detail::masks as runtime;
+use lightcraft_workspace_ui::detail::{
+    BrushPainter, BrushPreview, CanvasKeys, KeyInput,
+    masks::{self as view, Applied, Canvas, Host, NameEdit as ViewNameEdit, NameEditorHost, NameEditorRequest, RegionView},
+};
+
+use super::geometry::{CanvasMap, MapProjection};
+use super::host::{self, GestureKind, GestureMeta};
+use super::{Gesture, LightcraftApp};
+use crate::panels::workspace_text::HostText;
+
+#[cfg(test)]
+pub(crate) use lightcraft_workspace_api::detail::brush::record_pressure;
+pub(crate) use lightcraft_workspace_api::detail::masks::gradient_tool;
+#[cfg(test)]
+pub(crate) use lightcraft_workspace_ui::detail::pen_force;
+
+fn api_point(p: lightcraft_geom::Point) -> Point {
+    Point::new(p.x, p.y)
+}
+
+fn engine_point(p: Point) -> lightcraft_geom::Point {
+    lightcraft_geom::Point::new(p.x, p.y)
+}
+
+// ------------------------------------------------------------------------ regions
 
 /// What the user did to a face box this frame.
 pub(super) enum RegionEdit {
@@ -17,27 +53,6 @@ pub(super) enum RegionEdit {
     SetUp,
 }
 
-/// The side of a handle's square as drawn (its keyline outside it); the area that grabs it is wider.
-const HANDLE_SQUARE: f32 = 7.0;
-
-/// Handles of a box: (x, y) as fractions of its width and height, and the cursor they show.
-const REGION_HANDLES: [(f32, f32, egui::CursorIcon); 8] = [
-    (0.0, 0.0, egui::CursorIcon::ResizeNwSe),
-    (0.5, 0.0, egui::CursorIcon::ResizeVertical),
-    (1.0, 0.0, egui::CursorIcon::ResizeNeSw),
-    (1.0, 0.5, egui::CursorIcon::ResizeHorizontal),
-    (1.0, 1.0, egui::CursorIcon::ResizeNwSe),
-    (0.5, 1.0, egui::CursorIcon::ResizeVertical),
-    (0.0, 1.0, egui::CursorIcon::ResizeNeSw),
-    (0.0, 0.5, egui::CursorIcon::ResizeHorizontal),
-];
-
-/// Face/pet/focus regions read from XMP (MWG-RS), drawn as boxes over the photo. Hovering a box shows
-/// a × in its corner and eight resize handles, and dragging its body moves it (not under a tool that
-/// draws on the photo). A drag previews the new box live and is reported once,
-/// on release (one undo step); the × reports the region to remove. Both are catalog-only edits:
-/// LightCraft doesn't write regions to XMP. Regions are stored on the upright (EXIF-oriented) photo;
-/// `orient` is the user's Rotate / Flip on top of it, which the loupe's normalized frame includes.
 /// What the face/pet/focus regions of a photo are drawn from.
 pub(super) struct RegionContext<'a> {
     pub photo: &'a lightcraft_catalog::Photo,
@@ -51,1651 +66,405 @@ pub(super) struct RegionContext<'a> {
     pub movable: bool,
 }
 
-/// A face box being dragged: the photo, the region's index and its box so far (normalized, upright frame). The photo
-/// is kept with it, so a drag left over from another photo never moves a box of this one.
-#[derive(Clone, Copy, Default)]
-struct Drag {
-    photo: u64,
-    index: usize,
-    rect: lightcraft_geom::Rect,
+fn region_snapshot(regions: &RegionContext, library: u64) -> RegionSnapshot {
+    runtime::regions_snapshot(library, 0, regions.photo, regions.orient, regions.movable)
 }
 
-/// Dragging the body of a box moves it. It is laid out before the handles and the × so they win an
-/// overlapping press. The press point and the box at press time are remembered, so the box follows the
-/// pointer from where it was grabbed. The move is reported on release, unless the box ends where it began.
-fn region_body_drag(
-    ui: &mut egui::Ui,
-    map: &CanvasMap,
-    rect: Rect,
-    (photo, index, norm): (u64, usize, lightcraft_geom::Rect),
-    orient: lightcraft_geom::Orientation,
-    drag_key: egui::Id,
-) -> Option<RegionEdit> {
-    let body_key = egui::Id::unique(("region-body", index));
-    // the box's body: the pointer drags it (no keyboard stop), the framework owns the press
-    let body_resp = Hit::new(&format!("regionBody:{index}"), crate::i18n::tr("Move region")).drag(true).pointer_only(true).show_at(ui, rect);
-    if body_resp.drag_started() {
-        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(body_resp.interact_pointer_pos().unwrap_or(rect.center()));
-        let start = map.norm(press);
-        ui.data_mut(|d| d.insert_temp(body_key, (start, norm)));
+struct RegionNames;
+
+impl NameEditorHost for RegionNames {
+    fn edit(&mut self, ctx: &egui::Context, request: NameEditorRequest<'_>) -> lightcraft_workspace_api::dialogs::faces::Editor {
+        let mut edit =
+            crate::state::NameEdit { photo: request.photo, index: request.index, text: std::mem::take(request.text), fresh: *request.fresh };
+        let outcome = crate::panels::faces::name_editor(ctx, request.at, &mut edit, request.candidates, request.people, request.setup);
+        *request.text = edit.text;
+        *request.fresh = edit.fresh;
+        outcome
     }
-    // (the release frame reports `dragged()` too, so the last position is taken before the stop)
-    if body_resp.dragged() || body_resp.drag_ended() {
-        let pp = body_resp.drag_pos();
-        let shown = ui.data(|d| d.get_temp::<(Point, lightcraft_geom::Rect)>(body_key));
-        if let (Some(pp), Some((start, shown))) = (pp, shown) {
-            let now = map.norm(pp);
-            let (w, h) = (shown.x1 - shown.x0, shown.y1 - shown.y0);
-            let (x0, y0) = ((shown.x0 + now.x - start.x).clamp(0.0, (1.0 - w).max(0.0)), (shown.y0 + now.y - start.y).clamp(0.0, (1.0 - h).max(0.0)));
-            let moved = lightcraft_geom::Rect { x0, y0, x1: x0 + w, y1: y0 + h };
-            if moved == shown {
-                ui.data_mut(|d| d.remove_temp::<Drag>(drag_key));
-            } else {
-                ui.data_mut(|d| d.insert_temp(drag_key, Drag { photo, index, rect: orient.inverse().map_norm_rect(moved) }));
-            }
-            ui.ctx().request_repaint();
-        }
-    }
-    if !body_resp.drag_ended() {
-        return None;
-    }
-    let edit = ui.data(|d| d.get_temp::<Drag>(drag_key)).map(|d| RegionEdit::Resize(d.index, d.rect));
-    ui.data_mut(|d| d.remove_temp::<Drag>(drag_key));
-    ui.data_mut(|d| d.remove_temp::<(Point, lightcraft_geom::Rect)>(body_key));
-    edit
 }
 
-/// Where a box's × goes: in its top-right corner, clear of the handles, when the box has room for it there, else
-/// just outside its right edge (its left edge, when the right one is at the edge of the view), so a small box can
-/// still be removed without first making it larger. When neither side has room, it goes inside the box, left of the
-/// right-edge handles. Wherever that is, the × is then moved into view, so a box whose corner is scrolled out of view
-/// can still be removed, and stepped off any handle that move put it on.
-fn remove_button(rect: Rect, clip: Rect) -> Rect {
-    let size = vec2(16.0, 16.0);
-    let c = if rect.width() >= 66.0 && rect.height() >= 66.0 {
-        pos2(rect.right() - 17.0, rect.top() + 17.0)
-    } else if rect.right() + 24.0 <= clip.right() {
-        pos2(rect.right() + 16.0, rect.top() + 8.0)
-    } else if rect.left() - 24.0 >= clip.left() {
-        pos2(rect.left() - 16.0, rect.top() + 8.0)
-    } else {
-        pos2(rect.right() - 17.0, rect.top() + 8.0)
-    };
-    // (2 px from the view's edge; a view too small for it keeps it at its top left)
-    let inset = size / 2.0 + vec2(2.0, 2.0);
-    let (lo, hi) = (clip.min + inset, (clip.max - inset).max(clip.min + inset));
-    let c = c.clamp(lo, hi);
-    // kept in view, it can land on a handle of a box running past the view's edge: it then steps just past that
-    // handle, to the first side that keeps it in view and clear of every handle
-    let handles: Vec<Rect> = handle_rects(rect).collect();
-    let clear = |c: Pos2| !handles.iter().any(|h| h.intersects(Rect::from_center_size(c, size)));
-    if clear(c) {
-        return Rect::from_center_size(c, size);
-    }
-    let fits = |c: Pos2| c.x >= lo.x && c.x <= hi.x && c.y >= lo.y && c.y <= hi.y;
-    let stepped = handles.iter().filter(|h| h.intersects(Rect::from_center_size(c, size))).find_map(|h| {
-        [pos2(h.left() - inset.x, c.y), pos2(h.right() + inset.x, c.y), pos2(c.x, h.top() - inset.y), pos2(c.x, h.bottom() + inset.y)]
-            .into_iter()
-            .find(|&c| fits(c) && clear(c))
-    });
-    Rect::from_center_size(stepped.unwrap_or(c), size)
-}
-
-/// Where a box's resize handles are hit.
-fn handle_rects(rect: Rect) -> impl Iterator<Item = Rect> {
-    REGION_HANDLES
-        .iter()
-        .map(move |(fx, fy, _)| Rect::from_center_size(pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height()), vec2(14.0, 14.0)))
-}
-
-/// Where a box's label of `size` goes: centred above the box, below it when there is no room above or another
-/// label is there, and else under the labels in the way (or over them, when under would leave the view), so no name
-/// covers another. When there is no free place in view, it goes in view over the others. With the label against the
-/// box, its caret's (tip, base) y.
-pub(super) fn place_label(rect: Rect, size: egui::Vec2, clip: Rect, placed: &[Rect], caret: f32) -> (Rect, Option<(f32, f32)>) {
-    let left = (rect.center().x - size.x / 2.0).clamp(clip.left(), (clip.right() - size.x).max(clip.left()));
-    let above = Rect::from_min_size(pos2(left, rect.top() - caret - size.y), size);
-    let below = Rect::from_min_size(pos2(left, rect.bottom() + caret), size);
-    // a box outside the view keeps its label above it, out of view too: it is not moved in, and takes no room
-    if !rect.intersects(clip) {
-        return (above, Some((rect.top() - 1.0, rect.top() - caret - 1.0)));
-    }
-    let free = |l: &Rect| !placed.iter().any(|o| o.intersects(*l));
-    let fits_above = above.top() >= clip.top();
-    if fits_above && free(&above) {
-        return (above, Some((rect.top() - 1.0, rect.top() - caret - 1.0)));
-    }
-    if free(&below) && below.bottom() <= clip.bottom() {
-        return (below, Some((rect.bottom() + 1.0, rect.bottom() + caret + 1.0)));
-    }
-    // (moved into view first, so the labels in its way are the ones where it will be)
-    let into_view = |l: Rect| l.translate(vec2(0.0, l.top().clamp(clip.top(), (clip.bottom() - size.y).max(clip.top())) - l.top()));
-    let start = into_view(if fits_above { above } else { below });
-    // step past the labels in the way, down (or up) until it is clear of them
-    let shift = |down: bool| {
-        let mut label = start;
-        for _ in 0..placed.len() {
-            let hit = placed.iter().filter(|o| o.intersects(label));
-            let by = if down {
-                hit.map(|o| o.bottom()).reduce(f32::max).map(|b| b + 2.0 - label.top())
-            } else {
-                hit.map(|o| o.top()).reduce(f32::min).map(|t| t - 2.0 - label.bottom())
-            };
-            match by {
-                Some(by) => label = label.translate(vec2(0.0, by)),
-                None => break,
-            }
-        }
-        label
-    };
-    let inside = |l: &Rect| l.top() >= clip.top() && l.bottom() <= clip.bottom();
-    let down = shift(true);
-    if inside(&down) && free(&down) {
-        return (down, None);
-    }
-    let up = shift(false);
-    if inside(&up) && free(&up) {
-        return (up, None);
-    }
-    // no free place in view: in view anyway, over the others
-    (into_view(down), None)
-}
-
-/// A box's label, laid out: what it says, where, and whether it is the invitation to name the face.
-#[derive(Clone)]
-struct Label {
-    galley: std::sync::Arc<egui::Galley>,
-    color: Color32,
-    fill_alpha: u8,
-    invitation: bool,
-    rect: Rect,
-    caret: Option<(f32, f32)>,
-}
-
-/// The box whose controls show: the one being dragged, else the one the pointer is in (the smallest, when boxes
-/// overlap), else the one it is near. The box whose controls show keeps them while the pointer is on one, even where
-/// it is also near another. A box the pointer is in wins over one it is only near, so a small box beside or inside a
-/// big one doesn't take the big one's controls from a pointer on the big one. The one exception is a handle where it
-/// is drawn: a pointer on a handle's square (not the wider area that grabs it) gives that handle's box its controls,
-/// whichever box it lies in, so the outer half of a small box's handle can be reached from the big box around it, and
-/// a big box's corner that lies in a smaller box can be reached too (where squares overlap, the smaller box's wins).
-/// While a button is down the box keeps its controls wherever the pointer goes: a handle not drawn for a pass loses
-/// its press, and a quick pull leaves the box before the press has become a drag.
-fn hot_box(ui: &egui::Ui, boxes: &[(lightcraft_geom::Rect, Rect)], dragged: Option<usize>, pointer: Option<Pos2>, clip: Rect) -> Option<usize> {
-    let key = egui::Id::unique("region-hot");
-    // (the × and the strip between it and the box, so a × beside the box can be reached across the gap)
-    let on_controls = |i: usize, h: Pos2| {
-        let rect = boxes[i].1;
-        let button = remove_button(rect, clip).expand(2.0);
-        let (left, right) = if button.center().x > rect.right() {
-            (rect.right().min(button.left()), button.right())
-        } else if button.center().x < rect.left() {
-            (button.left(), rect.left().max(button.right()))
-        } else {
-            (button.left(), button.right())
-        };
-        Rect::from_min_max(pos2(left, button.top()), pos2(right, button.bottom())).contains(h) || handle_rects(rect).any(|r| r.contains(h))
-    };
-    // a handle's square as drawn, its keyline included
-    let on_square = |i: usize, h: Pos2| {
-        handle_rects(boxes[i].1).any(|r| Rect::from_center_size(r.center(), vec2(HANDLE_SQUARE + 2.0, HANDLE_SQUARE + 2.0)).contains(h))
-    };
-    let near = |i: usize, h: Pos2| boxes[i].1.expand(8.0).contains(h) || on_controls(i, h);
-    let smallest = |of: &dyn Fn(usize) -> bool| (0..boxes.len()).filter(|&i| of(i)).min_by(|&a, &b| boxes[a].1.area().total_cmp(&boxes[b].1.area()));
-    let shown: Option<usize> = ui.data(|d| d.get_temp(key));
-    let pressed = ui.input(|i| i.pointer.any_down());
-    let hot = dragged.or_else(|| shown.filter(|&i| pressed && i < boxes.len())).or_else(|| {
-        let h = pointer?;
-        shown
-            .filter(|&i| i < boxes.len() && on_controls(i, h))
-            .or_else(|| smallest(&|i| on_square(i, h)))
-            .or_else(|| smallest(&|i| boxes[i].1.contains(h)))
-            .or_else(|| smallest(&|i| near(i, h)))
-    });
-    ui.data_mut(|d| match hot {
-        Some(i) => {
-            d.insert_temp(key, i);
-        }
-        None => {
-            d.remove_temp::<usize>(key);
-        }
-    });
-    hot
-}
-
-/// Whether the "Add name" invitation `label` of the box `rect` shows with the pointer there: while it is on the box *or
-/// on the label* (and the gap between), so the label can be reached.
-fn invitation_shown(rect: Rect, label: Rect, pointer: Option<Pos2>) -> bool {
-    pointer.is_some_and(|h| rect.union(label).expand(3.0).contains(h))
-}
-
-/// Each box's label: its name, a guess or (on hover) the invitation to name it, placed in the regions' order (so
-/// they don't move with the pointer), each clear of those before it.
-fn layout_labels(
-    p: &egui::Painter,
-    regions: &RegionContext,
-    boxes: &[(lightcraft_geom::Rect, Rect)],
-    (dragging, pointer): (bool, Option<Pos2>),
-    clip: Rect,
-    (pad, caret): (egui::Vec2, f32),
-) -> Vec<Option<Label>> {
-    let t = Tokens::get(p.ctx());
-    // the labels, placed in the regions' order (so they don't move with the pointer), each clear of those before it
-    // and of every box's × (so a click on a label or its ✓ never reaches another box's ×)
-    let mut placed: Vec<Rect> = boxes.iter().filter(|(_, b)| b.intersects(clip)).map(|(_, b)| remove_button(*b, clip).expand(2.0)).collect();
-    let mut labels: Vec<Option<Label>> = regions
-        .photo
-        .meta
-        .regions
-        .iter()
-        .enumerate()
-        .map(|(index, r)| {
-            // what the label says: the name, a guess to confirm ("Jane Doe?"), or on hover an invitation to name the face
-            let is_face = r.kind == lightcraft_meta::RegionKind::Face;
-            let hint = regions.hints.and_then(|h| h.by_index.get(&index));
-            let (text, color, fill_alpha, invitation) = match (&r.name, hint.and_then(|h| h.suggestion.as_ref())) {
-                (Some(n), _) => (n.clone(), Color32::from_gray(225), 235, false),
-                (None, Some((n, _))) if is_face => (format!("{n}?"), Color32::from_gray(185), 200, false),
-                (None, None) if is_face && !dragging => (crate::i18n::tr("Add name").to_string(), Color32::from_gray(150), 190, true),
-                _ => return None,
-            };
-            let galley = p.layout_no_wrap(text, t.font(13.0), color);
-            // an invitation comes and goes with the pointer: it is placed after the names, clear of them all, and
-            // never moves one
-            if invitation {
-                return Some(Label { galley, color, fill_alpha, invitation, rect: Rect::NOTHING, caret: None });
-            }
-            let (rect, caret) = place_label(boxes[index].1, galley.size() + pad * 2.0, clip, &placed, caret);
-            if boxes[index].1.intersects(clip) {
-                placed.push(rect);
-            }
-            Some(Label { galley, color, fill_alpha, invitation, rect, caret })
-        })
-        .collect();
-    // An invitation shows only on hover, so a hidden one takes no room: each is clear of the names, and of the
-    // invitations before it that show with it (the pointer on the box or on the label: [`invitation_shown`]).
-    for (index, label) in labels.iter_mut().enumerate() {
-        if let Some(l) = label.as_mut().filter(|l| l.invitation) {
-            (l.rect, l.caret) = place_label(boxes[index].1, l.galley.size() + pad * 2.0, clip, &placed, caret);
-            if boxes[index].1.intersects(clip) && invitation_shown(boxes[index].1, l.rect, pointer) {
-                placed.push(l.rect);
-            }
-        }
-    }
-    labels
-}
-
+/// Face/pet/focus boxes over the photo, with body dragging, eight resize handles, the remove
+/// button and the inline name editor.
 pub(super) fn region_overlay(
-    ui: &mut egui::Ui,
-    p: &egui::Painter,
+    ui: &mut Ui,
+    p: &Painter,
     map: &CanvasMap,
     regions: &RegionContext,
     editing: &mut Option<crate::state::NameEdit>,
 ) -> Option<RegionEdit> {
-    let RegionContext { photo, orient, hints, people, setup, movable } = *regions;
-    let clip = p.clip_rect();
-    let pointer = ui.input(|i| i.pointer.hover_pos());
-    // the box being dragged: (region index, its box so far)
-    let drag_key = egui::Id::unique("region-drag");
-    let all = &photo.meta.regions;
-    // (a drag left over from another photo is dropped)
-    let live: Option<Drag> = ui.data(|d| d.get_temp(drag_key));
-    let live = live.filter(|d| d.photo == photo.id.0 && d.index < all.len()).map(|d| (d.index, d.rect));
-    if live.is_none() {
-        ui.data_mut(|d| d.remove_temp::<Drag>(drag_key));
+    let library = host::library(ui.ctx());
+    let is_measuring = lightcraft_workspace_ui::form::measuring(ui);
+    let snapshot = region_snapshot(regions, library);
+    let projection = MapProjection { map };
+    let view = RegionView { snapshot: &snapshot, hints: regions.hints, people: regions.people, setup: regions.setup };
+    let mut edit = if is_measuring {
+        editing.as_ref().map(|e| ViewNameEdit { photo: e.photo, index: e.index, text: e.text.clone(), fresh: e.fresh })
+    } else {
+        editing.take().map(|e| ViewNameEdit { photo: e.photo, index: e.index, text: e.text, fresh: e.fresh })
+    };
+    let mut names = RegionNames;
+    let outcome = view::region_overlay(ui, p, &projection, &view, &mut edit, &mut names, &HostText);
+    if !is_measuring {
+        *editing = edit.map(|e| crate::state::NameEdit { photo: e.photo, index: e.index, text: e.text, fresh: e.fresh });
     }
-    // each box as shown (normalized, and on screen)
-    let boxes: Vec<(lightcraft_geom::Rect, Rect)> = all
-        .iter()
-        .enumerate()
-        .map(|(index, r)| {
-            let norm = orient.map_norm_rect(live.filter(|(i, _)| *i == index).map_or(r.rect, |(_, n)| n));
-            (norm, Rect::from_two_pos(map.screen(Point::new(norm.x0, norm.y0)), map.screen(Point::new(norm.x1, norm.y1))))
-        })
-        .collect();
-    // the box the pointer is on, or the one being dragged: it is drawn and laid out last, so its handles, × and
-    // label are on top of a box it overlaps
-    let hot = hot_box(ui, &boxes, live.map(|(i, _)| i), pointer, clip);
-    let (pad, caret) = (vec2(14.0, 7.0), 5.0);
-    let labels = layout_labels(p, regions, &boxes, (live.is_some(), pointer), clip, (pad, caret));
-    let mut edit = None;
-    for index in (0..all.len()).filter(|i| Some(*i) != hot).chain(hot) {
-        let r = &all[index];
-        let dragging = live.filter(|(i, _)| *i == index);
-        let (norm, rect) = boxes[index];
-        let on_top = hot == Some(index);
-        // white with a black keyline just outside it, so the box shows on any background
-        p.rect_stroke(rect.expand(1.0), 0.0, Stroke::new(1.0, Color32::from_black_alpha(190)), StrokeKind::Outside);
-        p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
-        if movable && let Some(moved) = region_body_drag(ui, map, rect, (photo.id.0, index, norm), orient, drag_key) {
-            edit = Some(moved);
+    match outcome {
+        Some(view::RegionEdit::Remove(index)) => Some(RegionEdit::Remove(index)),
+        Some(view::RegionEdit::Resize(index, rect)) => {
+            Some(RegionEdit::Resize(index, lightcraft_geom::Rect { x0: rect.x0, y0: rect.y0, x1: rect.x1, y1: rect.y1 }))
         }
-        if dragging.is_some() || (live.is_none() && on_top) {
-            for (h, (fx, fy, cursor)) in REGION_HANDLES.iter().enumerate() {
-                let c = pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height());
-                let resp = Hit::new(&format!("regionHandle:{index}:{h}"), crate::i18n::tr("Resize region"))
-                    .drag(true)
-                    .pointer_only(true)
-                    .show_at(ui, Rect::from_center_size(c, vec2(14.0, 14.0)));
-                if resp.hovered() || resp.dragged() {
-                    ui.ctx().set_cursor_icon(*cursor);
-                }
-                let sq = Rect::from_center_size(c, vec2(HANDLE_SQUARE, HANDLE_SQUARE));
-                p.rect_filled(sq, 0.0, if resp.hovered() || resp.dragged() { Color32::from_rgb(120, 190, 255) } else { Color32::WHITE });
-                p.rect_stroke(sq, 0.0, Stroke::new(1.0, Color32::from_black_alpha(220)), StrokeKind::Outside);
-                if resp.dragged()
-                    && let Some(pp) = resp.drag_pos()
-                {
-                    // move the dragged edge(s) to the pointer, never closer than 12 px to the opposite one
-                    let mut n = rect;
-                    if *fx == 0.0 {
-                        n.min.x = pp.x.min(n.max.x - 12.0);
-                    } else if *fx == 1.0 {
-                        n.max.x = pp.x.max(n.min.x + 12.0);
-                    }
-                    if *fy == 0.0 {
-                        n.min.y = pp.y.min(n.max.y - 12.0);
-                    } else if *fy == 1.0 {
-                        n.max.y = pp.y.max(n.min.y + 12.0);
-                    }
-                    let (a, b) = (map.norm(n.min), map.norm(n.max));
-                    let shown = lightcraft_geom::Rect {
-                        x0: a.x.min(b.x).clamp(0.0, 1.0),
-                        y0: a.y.min(b.y).clamp(0.0, 1.0),
-                        x1: a.x.max(b.x).clamp(0.0, 1.0),
-                        y1: a.y.max(b.y).clamp(0.0, 1.0),
-                    };
-                    // back to the upright frame the region is stored in
-                    let new = orient.inverse().map_norm_rect(shown);
-                    ui.data_mut(|d| d.insert_temp(drag_key, Drag { photo: photo.id.0, index, rect: new }));
-                    ui.ctx().request_repaint();
-                }
-                if resp.drag_ended() {
-                    if let Some(d) = ui.data(|d| d.get_temp::<Drag>(drag_key)) {
-                        edit = Some(RegionEdit::Resize(d.index, d.rect));
-                    }
-                    ui.data_mut(|d| d.remove_temp::<Drag>(drag_key));
-                }
-            }
-        }
-        if dragging.is_none() && live.is_none() && on_top {
-            let xr = remove_button(rect, clip);
-            // the framework owns this button's press, focus and activation; the cross is painted over it
-            let resp = Hit::new(&format!("regionRemove:{index}"), crate::i18n::tr("Remove region")).show_at(ui, xr);
-            let fill = Color32::from_black_alpha(if resp.hovered() { 235 } else { 190 });
-            p.rect_filled(xr, 2.0, fill);
-            p.rect_stroke(xr, 2.0, Stroke::new(1.0, Color32::from_white_alpha(120)), StrokeKind::Inside);
-            let (c, m) = (xr.center(), 3.5);
-            let cross = Stroke::new(1.4, if resp.hovered() { Color32::WHITE } else { Color32::from_gray(210) });
-            p.line_segment([c - vec2(m, m), c + vec2(m, m)], cross);
-            p.line_segment([c - vec2(m, -m), c + vec2(m, -m)], cross);
-            if resp.on_hover_text(crate::i18n::tr("Remove this face box (undo with Edit → Undo)")).clicked() {
-                edit = Some(RegionEdit::Remove(index));
-            }
-        }
-        let Some(Label { galley, color, fill_alpha, invitation, rect: label, caret: tip }) = labels[index].clone() else { continue };
-        let is_face = r.kind == lightcraft_meta::RegionKind::Face;
-        let hint = hints.and_then(|h| h.by_index.get(&index));
-        let editing_this = editing.as_ref().is_some_and(|e| e.photo == photo.id.0 && e.index == index);
-        if invitation && !(editing_this || invitation_shown(rect, label, pointer)) {
-            continue;
-        }
-        let fill = Color32::from_rgba_unmultiplied(56, 56, 56, fill_alpha);
-        p.rect_filled(label, 3.0, fill);
-        p.rect_stroke(label, 3.0, Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
-        if let Some((tip, base)) = tip {
-            let cx = rect.center().x.clamp(label.left() + caret + 4.0, label.right() - caret - 4.0);
-            p.add(egui::Shape::convex_polygon(vec![pos2(cx - caret, base), pos2(cx + caret, base), pos2(cx, tip)], fill, Stroke::NONE));
-        }
-        p.galley(label.min + pad, galley, color);
-        if is_face && live.is_none() {
-            // a click on the label opens the name box, filled with the name or the guess
-            let resp = Hit::new(&format!("regionLabel:{index}"), crate::i18n::tr("Click to name this face")).show_at(ui, label);
-            if resp.on_hover_text(crate::i18n::tr("Click to name this face")).clicked() {
-                let start = r.name.clone().or_else(|| hint.and_then(|h| h.suggestion.as_ref().map(|(n, _)| n.clone()))).unwrap_or_default();
-                *editing = Some(crate::state::NameEdit { photo: photo.id.0, index, text: start, fresh: true });
-            }
-        }
-        if editing_this && let Some(e) = editing.as_mut() {
-            let candidates = hint.map(|h| h.candidates.as_slice()).unwrap_or(&[]);
-            match crate::panels::faces::name_editor(
-                ui.ctx(),
-                pos2(label.left(), label.bottom().max(rect.bottom()) + 8.0),
-                e,
-                candidates,
-                people,
-                setup,
-            ) {
-                crate::panels::faces::Editor::Submit(name) => edit = Some(RegionEdit::Name(index, name)),
-                crate::panels::faces::Editor::Setup => edit = Some(RegionEdit::SetUp),
-                crate::panels::faces::Editor::Cancel => *editing = None,
-                crate::panels::faces::Editor::Open => {}
-            }
-        }
+        Some(view::RegionEdit::Name(index, name)) => Some(RegionEdit::Name(index, name)),
+        Some(view::RegionEdit::SetUp) => Some(RegionEdit::SetUp),
+        None => None,
     }
-    edit
+}
+
+/// Validate a region edit against the active photo and run its registered command.
+pub(super) fn apply_region_edit(app: &mut LightcraftApp, id: lightcraft_catalog::PhotoId, edit: &RegionEdit) {
+    let photo = host::photo_ref(app, id);
+    let intent = match edit {
+        RegionEdit::Remove(index) => lightcraft_workspace_api::detail::masks::RegionIntent::Remove { photo, index: *index },
+        RegionEdit::Resize(index, rect) => lightcraft_workspace_api::detail::masks::RegionIntent::Resize {
+            photo,
+            index: *index,
+            rect: lightcraft_workspace_api::detail::Bounds::new(rect.x0, rect.y0, rect.x1, rect.y1),
+        },
+        RegionEdit::Name(index, name) => lightcraft_workspace_api::detail::masks::RegionIntent::Name { photo, index: *index, name: name.clone() },
+        RegionEdit::SetUp => return,
+    };
+    if let Ok(commands) = runtime::region_commands(&app.session, &intent) {
+        let _ = host::run_commands(app, commands);
+    }
 }
 
 // ------------------------------------------------------------------------ masks
 
-/// Where a mask component's pin sits (normalized), for shapes that have a place on the photo: an
-/// Object at its first click, a Describe mask on what its segmentation found (issue #3049).
-pub(crate) fn component_pin(shape: &MaskShape) -> Option<Point> {
-    match shape {
-        MaskShape::Radial { center, .. } => Some(*center),
-        MaskShape::Linear { start, end } => Some(Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0)),
-        MaskShape::Brush { strokes } => strokes.iter().find(|s| !s.erase).and_then(|s| s.points.first()).copied(),
-        MaskShape::Object { hint, seg, .. } => hint.first().copied().or_else(|| seg.as_ref().and_then(seg_center)),
-        MaskShape::Prompt { seg, .. } | MaskShape::People { seg, .. } => seg.as_ref().and_then(seg_center),
-        _ => None,
+/// Where a mask component's pin sits (normalized), for shapes that have a place on the photo.
+#[cfg(test)]
+pub(crate) fn component_pin(shape: &lightcraft_develop::MaskShape) -> Option<lightcraft_geom::Point> {
+    let pin = lightcraft_workspace_api::detail::masks::component_pin(&runtime::api_shape(shape))?;
+    Some(engine_point(pin))
+}
+
+struct HostKeys;
+
+impl CanvasKeys for HostKeys {
+    fn id(&self, key: &str) -> Id {
+        crate::canvas_keys::id(key)
+    }
+
+    fn has_focus(&self, ctx: &egui::Context) -> bool {
+        crate::canvas_keys::has_focus(ctx)
+    }
+
+    fn position_text(&self, x: f64, y: f64) -> String {
+        crate::canvas_keys::position_text(x, y)
+    }
+
+    fn handle(&mut self, ui: &mut Ui, key: &str, name: &str, value: String, at: Pos2) -> KeyInput {
+        let keys = crate::canvas_keys::handle(ui, key, name, value, at);
+        KeyInput { delta: keys.delta, activated: keys.activated }
     }
 }
 
-/// The middle of what a segmentation selects (the mean of its cells inside the mask), else of the
-/// part of the image it covers; `None` when it is damaged.
-fn seg_center(seg: &lightcraft_develop::SegMask) -> Option<Point> {
-    let [x0, y0, x1, y1] = seg.bounds()?;
-    let logits = seg.logits()?;
-    let side = seg.side as usize;
-    let (mut sx, mut sy, mut n) = (0.0, 0.0, 0usize);
-    for (i, _) in logits.iter().enumerate().filter(|(_, l)| **l > 0.0) {
-        sx += (i % side) as f64 + 0.5;
-        sy += (i / side) as f64 + 0.5;
-        n += 1;
-    }
-    let cells = n as f64 * side as f64;
-    let (u, v) = if n == 0 { (0.5, 0.5) } else { (sx / cells, sy / cells) };
-    Some(Point::new(x0 + u * (x1 - x0), y0 + v * (y1 - y0)))
+struct MaskHost<'a> {
+    app: &'a mut LightcraftApp,
+    ctx: egui::Context,
 }
 
-/// The gradient a drag on the photo draws while the Linear or Radial Gradient tool is picked: its
-/// kind, and the operation when it is a component of the selected mask (`tool` = `draw:linear`,
-/// `draw:radial`, `draw:linear:subtract`, …).
-pub(crate) fn gradient_tool(tool: &str) -> Option<(&str, Option<&str>)> {
-    let tool = tool.strip_prefix("draw:")?;
-    let (kind, op) = match tool.split_once(':') {
-        Some((kind, op)) => (kind, Some(op)),
-        None => (tool, None),
-    };
-    matches!(kind, "linear" | "radial").then_some((kind, op))
-}
-
-/// `shape` moved by `dn` (normalized); `handle` 1/2 = a linear gradient's start/end set to `at`.
-fn moved_shape(shape: &MaskShape, handle: u8, dn: Point, at: Point, map: &CanvasMap, alt: bool, shift: bool) -> MaskShape {
-    let mv = |p: Point| Point::new(p.x + dn.x, p.y + dn.y);
-    match shape.clone() {
-        MaskShape::Radial { center, rx, ry, angle, feather, invert } => match handle {
-            1 | 3 => {
-                let l = frame_long_norm(map);
-                let dx = (at.x - center.x) / l.0;
-                let dy = (at.y - center.y) / l.1;
-                let (s, co) = angle.to_radians().sin_cos();
-                let new_rx = (dx * co + dy * s).abs().max(0.01);
-                let mut new_ry = ry;
-                if alt {
-                    new_ry = ry * (new_rx / rx.max(0.01));
-                }
-                if (new_rx - new_ry).abs() / new_rx.max(new_ry) < 0.05 {
-                    new_ry = new_rx;
-                }
-                MaskShape::Radial { center, rx: new_rx, ry: new_ry, angle, feather, invert }
+impl MaskHost<'_> {
+    fn apply_object(&mut self, intent: &MaskIntent) -> Applied {
+        let commands = match runtime::commands(&self.app.session, intent) {
+            Ok(commands) => commands,
+            Err(error) => {
+                self.app.ai_error(&self.ctx, error, Some(("object", "new")));
+                return Applied::Done;
             }
-            2 | 4 => {
-                let l = frame_long_norm(map);
-                let dx = (at.x - center.x) / l.0;
-                let dy = (at.y - center.y) / l.1;
-                let (s, co) = angle.to_radians().sin_cos();
-                let new_ry = (dx * (-s) + dy * co).abs().max(0.01);
-                let mut new_rx = rx;
-                if alt {
-                    new_rx = rx * (new_ry / ry.max(0.01));
-                }
-                if (new_rx - new_ry).abs() / new_rx.max(new_ry) < 0.05 {
-                    new_rx = new_ry;
-                }
-                MaskShape::Radial { center, rx: new_rx, ry: new_ry, angle, feather, invert }
-            }
-            5 => {
-                let l = frame_long_norm(map);
-                let dx = (at.x - center.x) / l.0;
-                let dy = (at.y - center.y) / l.1;
-                let new_angle = dy.atan2(dx).to_degrees();
-                MaskShape::Radial { center, rx, ry, angle: new_angle, feather, invert }
-            }
-            PLACE_GRADIENT => {
-                // being drawn, from where the drag began to the pointer
-                let (center, rx, ry) = drawn_radial(Point::new(at.x - dn.x, at.y - dn.y), at, map, alt, shift);
-                MaskShape::Radial { center, rx, ry, angle, feather, invert }
-            }
-            _ => MaskShape::Radial { center: mv(center), rx, ry, angle, feather, invert },
-        },
-        MaskShape::Linear { start, end } => match handle {
-            PLACE_GRADIENT => MaskShape::Linear { start: Point::new(at.x - dn.x, at.y - dn.y), end: at },
-            1 => MaskShape::Linear { start: at, end },
-            2 => MaskShape::Linear { start, end: at },
-            7 => {
-                // being drawn, from where the drag began to the pointer
-                let (start, end) = drawn_linear(Point::new(at.x - dn.x, at.y - dn.y), at, map, alt, shift);
-                MaskShape::Linear { start, end }
-            }
-            _ => MaskShape::Linear { start: mv(start), end: mv(end) },
-        },
-        MaskShape::Brush { mut strokes } => {
-            for st in &mut strokes {
-                st.points.iter_mut().for_each(|p| *p = mv(*p));
-            }
-            MaskShape::Brush { strokes }
-        }
-        s => s,
-    }
-}
-
-/// Hit the geometric ellipse, independently of feather/inversion. Radii use long-edge units,
-/// so undo the same scaling and rotation used to draw its outline before testing containment.
-fn radial_body_contains(shape: &MaskShape, at: Point, map: &CanvasMap) -> bool {
-    let MaskShape::Radial { center, rx, ry, angle, .. } = shape else { return false };
-    if !rx.is_finite() || !ry.is_finite() || *rx <= 0.0 || *ry <= 0.0 {
-        return false;
-    }
-    let l = frame_long_norm(map);
-    let dx = (at.x - center.x) / l.0;
-    let dy = (at.y - center.y) / l.1;
-    let (s, co) = angle.to_radians().sin_cos();
-    let x = (dx * co + dy * s) / rx;
-    let y = (-dx * s + dy * co) / ry;
-    x * x + y * y <= 1.0
-}
-
-/// Colour Range eyedropper: a click samples the colour under it for the selected mask's
-/// colour range, at normalized frame coordinates (crop, rotation and zoom aware);
-/// ⇧-click adds a sample (up to 5).
-pub(super) fn color_range_pick(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, map: &CanvasMap) {
-    if resp.clicked()
-        && let Some(q) = resp.interact_pointer_pos()
-    {
-        let n = map.norm(q);
-        let add = ui.input(|i| i.modifiers.shift);
-        let mut params = json!({"x": n.x, "y": n.y, "add": add});
-        if let Some(i) = crate::panels::masking::focused(app) {
-            params["component"] = json!(i);
-        }
-        if let Err(e) = app.run("mask.sampleColor", params) {
-            app.toast(ui.ctx(), e);
-        }
-    }
-}
-
-// A newly chosen gradient can be drawn anywhere. Existing pins, rotation and
-// resize handles always win hit testing. Later drags translate the placed shape.
-const PLACE_GRADIENT: u8 = 6;
-
-fn brush_stroke(app: &mut LightcraftApp, mut params: serde_json::Value) -> Result<serde_json::Value, String> {
-    if let Some(i) = crate::panels::masking::focused(app) {
-        params["component"] = json!(i);
-    }
-    app.run("mask.brushStroke", params)
-}
-
-/// The Masking tool on the photo: outlines and handles of the selected mask, a pin per mask
-/// component (click selects its mask, drag moves the component), and brush painting. The mask
-/// itself shows as a rendered overlay ([`view_overlay`]).
-///
-/// `clip` is the pane the photo shows in: side by side, only the After pane, so nothing is drawn
-/// or grabbable on the Before pane.
-pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings, clip: Rect) {
-    let active = app.session.active_mask;
-    let mut painter = ui.painter_at(clip);
-    // a slider at work: no lines, handles or pins over the effect
-    if adjusting(app) {
-        painter.set_invisible();
-    }
-    let p = &painter;
-    // every handle and pin of the masks shown, on the pane or not
-    let mut handles: Vec<MaskHandle> = Vec::new();
-    // pins follow Show Pins and the Tool Overlay mode (Shift+H); Auto hides them while brushing
-    let (mode, live) = (app.ui.tool_overlay, pins_live(app, resp, map));
-    let mut pins = p.clone();
-    if mode == ToolOverlay::Auto && matches!(app.gesture, Some(Gesture::Brush { .. })) {
-        pins.set_invisible();
-    }
-    for m in &d.masks {
-        let sel = Some(m.id) == active;
-        // (its coordinates on the photo, or an old mask's on the corrected frame)
-        let map = &map.for_mask(m.on_photo);
-        // Ctrl+Shift+O (`mask_overlay_all`) shows every visible mask's region; outline each one
-        // too, not just the selected mask. Handles and the rotation grip stay on the selected
-        // mask so nothing else becomes draggable. The component check keeps this in step with the
-        // painted region (`view_overlay` at detail.rs:1354 only covers masks with components).
-        let show_outline = sel || (app.ui.mask_overlay_all && m.visible && !m.components.is_empty());
-        let preview = app.ui.component_preview.as_ref().filter(|(_, mid, _, _)| *mid == m.id).map(|(_, _, i, _)| *i);
-        let focus = preview.or_else(|| crate::panels::masking::focused(app)).filter(|i| sel && *i < m.components.len());
-        for (ci, c) in m.components.iter().enumerate() {
-            if focus.is_some_and(|i| i != ci) {
-                continue;
-            }
-            if show_outline {
-                component_outline(ui, p, map, (m.id, ci), &c.shape, sel, &mut handles);
-            }
-            if app.ui.mask_pins
-                && mode.shows(sel, live)
-                && let Some(at) = component_pin(&c.shape)
-            {
-                let q = map.screen(at);
-                pin(&pins, q, sel);
-                // a pin outside the pane is invisible, so it must not stay grabbable either
-                let on_pane = clip.contains(q).then_some(q);
-                if let Some(q) = on_pane {
-                    register(ui, format!("maskPin:{}:{ci}", m.id), Rect::from_center_size(q, vec2(14.0, 14.0)));
-                }
-                handles.push(MaskHandle { mask: m.id, comp: ci, handle: 0, at, on_pane });
+        };
+        for (id, params) in commands {
+            if let Err(error) = self.app.run_typed(id, params) {
+                self.app.ai_error(&self.ctx, error, Some(("object", "new")));
+                return Applied::Done;
             }
         }
-    }
-    // (mask, component, handle, screen position) of everything that can be grabbed: what is on the pane
-    let grips: Vec<(u32, usize, u8, Pos2)> = handles.iter().filter_map(|h| Some((h.mask, h.comp, h.handle, h.on_pane?))).collect();
-    // the pointer on a pin shows that mask's overlay (as Lightroom Classic); of pins on top of each other, the
-    // selected mask's, then the nearest: the one a drag there would move ([`grip_gestures`])
-    if let Some(h) = resp.hover_pos()
-        && let Some((mid, ..)) = grips.iter().filter(|(_, _, handle, q)| *handle == 0 && q.distance(h) < 9.0).min_by(|a, b| {
-            (Some(a.0) != active, a.3.distance(h)).partial_cmp(&(Some(b.0) != active, b.3.distance(h))).unwrap_or(std::cmp::Ordering::Equal)
-        })
-    {
-        app.ui.mask_hover = app.session.active().map(|photo| (photo, *mid));
-    }
-    // Linear / Radial Gradient picked: the arrows don't move another mask's handle meanwhile (a focused one keeps
-    // the focus, and with it the arrows, which would otherwise go on to the app)
-    let armed = gradient_tool(&app.ui.tool).map(|(kind, op)| (kind.to_string(), op.map(str::to_string)));
-    mask_keys(app, ui, map, d, &handles, clip, armed.is_some());
-    object_marks(app, p, map, d, active);
-    // …and a drag on the photo draws it
-    if let Some((kind, op)) = armed {
-        draw_gradient(app, ui, resp, map, clip, &kind, op.as_deref());
-        return;
-    }
-    // Colour Range "Pick": the Masking panel owns the loupe's clicks (general_interaction
-    // never runs while it is open), so the eyedropper is handled here too.
-    if app.ui.tool == "colorRange" {
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        }
-        color_range_pick(app, ui, resp, map);
-        return;
-    }
-    if app.ui.tool == "object" {
-        object_tool(app, ui, resp, map, d, &grips, clip);
-        return;
-    }
-    if app.ui.tool == "brush" {
-        brush_tool(app, ui, resp, map, p, clip, d);
-        return;
-    }
-    grip_gestures(app, ui, resp, map, d, &grips, clip);
-}
-
-/// A mask's handle or pin: `handle` as in [`mask_handle_name`], `at` its place in the mask's
-/// coordinates, and `on_pane` where it is drawn, `None` when it is not on the pane (outside it, or
-/// where the warp can't place it): then it is neither drawn nor grabbable.
-#[derive(Clone, Copy, Debug)]
-struct MaskHandle {
-    mask: u32,
-    comp: usize,
-    handle: u8,
-    at: Point,
-    on_pane: Option<Pos2>,
-}
-
-/// The outline of one mask component, and (on the selected mask) its handles: those on the pane
-/// drawn and registered, and all of them collected into `handles`.
-fn component_outline(
-    ui: &egui::Ui,
-    p: &egui::Painter,
-    map: &CanvasMap,
-    at: (u32, usize),
-    shape: &MaskShape,
-    sel: bool,
-    handles: &mut Vec<MaskHandle>,
-) {
-    let (mask, ci) = at;
-    let stroke_a: u8 = if sel { 230 } else { 170 };
-    match shape {
-        MaskShape::Radial { center, rx, ry, angle, .. } => {
-            for run in radial_outline(map, *center, *rx, *ry, *angle) {
-                p.add(egui::Shape::line(run, Stroke::new(1.5, Color32::from_white_alpha(stroke_a))));
-            }
-
-            if sel {
-                // a grip the warp can't place, or that falls outside the pane, is not drawn or grabbable
-                let on_pane = |n: Point| map.try_screen(n).filter(|q| p.clip_rect().contains(*q));
-                for (i, a_deg) in [0.0_f64, 90.0_f64, 180.0_f64, 270.0_f64].into_iter().enumerate() {
-                    let n = ellipse_point(map, *center, *rx, *ry, *angle, a_deg.to_radians());
-                    let q = on_pane(n);
-                    if let Some(q) = q {
-                        p.circle_stroke(q, 5.0, Stroke::new(1.5, Color32::WHITE));
-                        register(ui, format!("maskHandle:{}:{ci}:{}", mask, i + 1), Rect::from_center_size(q, vec2(14.0, 14.0)));
-                    }
-                    handles.push(MaskHandle { mask, comp: ci, handle: i as u8 + 1, at: n, on_pane: q });
-                }
-
-                let l = frame_long_norm(map);
-                let (s, co) = angle.to_radians().sin_cos();
-                let rot_r = rx + 0.08;
-                let rot_n = Point::new(center.x + (rot_r * co) * l.0, center.y + (rot_r * s) * l.1);
-                let rot_q = on_pane(rot_n);
-                let h1_q = on_pane(Point::new(center.x + (rx * co) * l.0, center.y + (rx * s) * l.1));
-                if let Some(rot_q) = rot_q {
-                    if let Some(h1_q) = h1_q {
-                        p.line_segment([h1_q, rot_q], Stroke::new(1.0, Color32::from_white_alpha(200)));
-                    }
-                    p.circle_stroke(rot_q, 4.0, Stroke::new(1.5, Color32::WHITE));
-                    register(ui, format!("maskHandle:{}:{ci}:5", mask), Rect::from_center_size(rot_q, vec2(14.0, 14.0)));
-                }
-                handles.push(MaskHandle { mask, comp: ci, handle: 5, at: rot_n, on_pane: rot_q });
-            }
-        }
-        MaskShape::Linear { start, end } => {
-            let (a, b) = (map.screen(*start), map.screen(*end));
-            let (a1, a2): (u8, u8) = if sel { (230, 110) } else { (170, 80) };
-            for (at, alpha) in [(*start, a1), (*end, a2)] {
-                for run in linear_guide(map, *start, *end, at) {
-                    let guide = p.with_clip_rect(map.rect);
-                    guide.add(egui::Shape::line(run.clone(), Stroke::new(2.5, Color32::from_black_alpha(alpha / 2))));
-                    guide.add(egui::Shape::line(run, Stroke::new(1.0, Color32::from_white_alpha(alpha))));
-                }
-            }
-            if sel {
-                for (i, (n, q)) in [(*start, a), (*end, b)].into_iter().enumerate() {
-                    let q = p.clip_rect().contains(q).then_some(q);
-                    if let Some(q) = q {
-                        p.circle_stroke(q, 5.0, Stroke::new(1.5, Color32::WHITE));
-                        register(ui, format!("maskHandle:{}:{ci}:{i}", mask), Rect::from_center_size(q, vec2(14.0, 14.0)));
-                    }
-                    handles.push(MaskHandle { mask, comp: ci, handle: i as u8 + 1, at: n, on_pane: q });
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The point of a radial's ellipse at parameter `a` (radians), in normalized coordinates: the
-/// radii are in long-edge units and the ellipse is turned by `angle` degrees.
-fn ellipse_point(map: &CanvasMap, center: Point, rx: f64, ry: f64, angle: f64, a: f64) -> Point {
-    let (s, co) = angle.to_radians().sin_cos();
-    let (x, y) = (rx * a.cos(), ry * a.sin());
-    let l = frame_long_norm(map);
-    Point::new(center.x + (x * co - y * s) * l.0, center.y + (x * s + y * co) * l.1)
-}
-
-/// A radial gradient's ellipse as screen points. Under a lens or perspective warp the inverse can
-/// fail (or fold) for samples far off the photo, so the loop is cut there, and at chords across a
-/// fold, instead of joined by a stray line. An unbroken loop closes (last sample = first).
-pub(super) fn radial_outline(map: &CanvasMap, center: Point, rx: f64, ry: f64, angle: f64) -> Vec<Vec<Pos2>> {
-    loop_runs(96, |a| map.try_screen(ellipse_point(map, center, rx, ry, angle, a)))
-}
-
-/// A closed curve `at` (parameter 0..τ, `None` where it can't be placed) sampled in `steps` steps,
-/// as the screen runs to draw. Each step is checked on its own ([`unbroken_step`]), so a step that
-/// jumps across a fold is cut even in a run of two or three samples, where [`split_jumps`] has no
-/// usual step to compare it with.
-pub(super) fn loop_runs(steps: usize, at: impl Fn(f64) -> Option<Pos2>) -> Vec<Vec<Pos2>> {
-    let param = |i: usize| i as f64 / steps.max(1) as f64 * std::f64::consts::TAU;
-    let mut samples: Vec<Option<Pos2>> = Vec::with_capacity(steps + 2);
-    let mut prev: Option<(f64, Pos2)> = None;
-    for i in 0..=steps {
-        let a = param(i);
-        let q = at(a);
-        if let (Some(from), Some(to)) = (prev, q)
-            && !unbroken_step(&at, from, (a, to))
+        if matches!(intent, MaskIntent::ObjectPoint { .. })
+            && let Some(mid) = self.app.session.active_mask
         {
-            samples.push(None);
+            self.app.ui.detail_due = Some((self.app.tick_now() + 1.0, mid));
         }
-        samples.push(q);
-        prev = q.map(|q| (a, q));
-    }
-    split_jumps(runs(samples))
-}
-
-/// Whether the curve `at` runs unbroken on screen from `from` to `to` (parameter, screen point).
-/// Halving the step and following its longer half again and again, an unbroken curve's piece
-/// shrinks with the parameter, while a jump (the warp's inverse landing on another branch) stays
-/// about as long as the whole step. A point in between that can't be placed breaks it too.
-fn unbroken_step(at: impl Fn(f64) -> Option<Pos2>, from: (f64, Pos2), to: (f64, Pos2)) -> bool {
-    let len = from.1.distance(to.1);
-    // (a step this short can't show as a stray line)
-    if !len.is_finite() || len <= 2.0 {
-        return len.is_finite();
-    }
-    let (mut lo, mut hi) = (from, to);
-    for _ in 0..10 {
-        let m = (lo.0 + hi.0) / 2.0;
-        let Some(q) = at(m) else { return false };
-        if lo.1.distance(q) >= q.distance(hi.1) {
-            hi = (m, q);
-        } else {
-            lo = (m, q);
-        }
-    }
-    // an unbroken step's piece is now well under a tenth of it (a 1024th when evenly spaced)
-    lo.1.distance(hi.1) < len / 4.0
-}
-
-/// A linear gradient's guide through `at` (its start or end): the line at right angles to it, as
-/// screen points. In a mask's coordinates on the photo, a lens or perspective warp bends and
-/// turns it on screen, so it is drawn through the warp in steps; else it is a straight line.
-pub(super) fn linear_guide(map: &CanvasMap, start: Point, end: Point, at: Point) -> Vec<Vec<Pos2>> {
-    let (a, b) = (map.screen(start), map.screen(end));
-    if !map.warped() {
-        let dir = (b - a).normalized();
-        let perp = vec2(-dir.y, dir.x) * 3000.0;
-        let q = map.screen(at);
-        return vec![vec![q - perp, q + perp]];
-    }
-    // in long-edge units the perpendicular is a right angle; it spans the whole photo
-    let l = frame_long_norm(map);
-    let d = ((end.x - start.x) / l.0, (end.y - start.y) / l.1);
-    let n = d.0.hypot(d.1);
-    if !(n.is_finite() && n > 1e-12) {
-        return Vec::new();
-    }
-    let perp = (-d.1 / n * l.0, d.0 / n * l.1);
-    // from where the line enters the photo to where it leaves it (with a margin), measured from
-    // `at`, so a guide whose end lies off the photo still reaches it
-    let pp = perp.0 * perp.0 + perp.1 * perp.1;
-    let ts = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(x, y)| ((x - at.x) * perp.0 + (y - at.y) * perp.1) / pp);
-    let (lo, hi) = ts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| (lo.min(*t), hi.max(*t)));
-    let pad = 0.1 * (hi - lo);
-    let (lo, hi) = (lo - pad, hi + pad);
-    if !(lo.is_finite() && hi.is_finite() && hi > lo) {
-        return Vec::new();
-    }
-    // 48 steps across about a photo's width, at most 256
-    let steps = ((hi - lo) * 16.0).ceil().clamp(48.0, 256.0) as usize;
-    split_jumps(runs((0..=steps).map(|i| {
-        let t = lo + (hi - lo) * i as f64 / steps as f64;
-        map.try_screen(Point::new(at.x + perp.0 * t, at.y + perp.1 * t))
-    })))
-}
-
-/// `runs` cut again where a step is far longer than the run's usual one: a strong warp can fold
-/// the line, and a chord across the fold isn't part of it.
-pub(super) fn split_jumps(runs: Vec<Vec<Pos2>>) -> Vec<Vec<Pos2>> {
-    let mut out = Vec::new();
-    for run in runs {
-        let mut steps: Vec<f32> = run.windows(2).filter_map(|w| Some(w.first()?.distance(*w.get(1)?))).collect();
-        steps.sort_by(f32::total_cmp);
-        let usual = steps.get(steps.len() / 2).copied().unwrap_or(0.0);
-        let limit = (8.0 * usual).max(2.0);
-        let mut cur: Vec<Pos2> = Vec::new();
-        for q in run {
-            if cur.last().is_some_and(|p: &Pos2| p.distance(q) > limit) {
-                if cur.len() >= 2 {
-                    out.push(std::mem::take(&mut cur));
-                }
-                cur.clear();
-            }
-            cur.push(q);
-        }
-        if cur.len() >= 2 {
-            out.push(cur);
-        }
-    }
-    out
-}
-
-/// The unbroken runs (two points or more) of a sampled line whose missing samples (`None`) cut it.
-pub(super) fn runs(samples: impl IntoIterator<Item = Option<Pos2>>) -> Vec<Vec<Pos2>> {
-    let mut out: Vec<Vec<Pos2>> = Vec::new();
-    let mut cur: Vec<Pos2> = Vec::new();
-    for s in samples {
-        match s {
-            Some(q) => cur.push(q),
-            None => {
-                if cur.len() >= 2 {
-                    out.push(std::mem::take(&mut cur));
-                }
-                cur.clear();
-            }
-        }
-    }
-    if cur.len() >= 2 {
-        out.push(cur);
-    }
-    out
-}
-
-/// Object selections (SAM 3) of the selected mask: each click, green to include, red to exclude
-/// (clicks still on their way to the model included).
-fn object_marks(app: &LightcraftApp, p: &egui::Painter, map: &CanvasMap, d: &DevelopSettings, active: Option<u32>) {
-    let pending = app.session.segmenter.pending_clicks().cloned();
-    for m in d.masks.iter().filter(|m| Some(m.id) == active) {
-        let map = &map.for_mask(m.on_photo);
-        for (k, c) in m.components.iter().enumerate() {
-            if let MaskShape::Object { hint, exclude, .. } = &c.shape {
-                let (hint, exclude) = match pending.as_ref().filter(|q| (q.mask, q.comp) == (m.id, k)) {
-                    Some(q) => (&q.hint, &q.exclude),
-                    None => (hint, exclude),
-                };
-                for (pts, col) in [(hint, Color32::from_rgb(40, 200, 90)), (exclude, Color32::from_rgb(230, 60, 60))] {
-                    for q in pts {
-                        let q = map.screen(*q);
-                        p.circle_filled(q, 5.0, col);
-                        handle_dot(p, q);
-                    }
-                }
-            }
-        }
+        Applied::Done
     }
 }
 
-/// The mask whose pin is under `q` (within the 10 px [`grip_gestures`] grabs at), not counting
-/// the `active` mask's own pins.
-fn other_pin_at(grips: &[(u32, usize, u8, Pos2)], active: Option<u32>, q: Pos2) -> Option<u32> {
-    grips
-        .iter()
-        .filter(|g| Some(g.0) != active && g.2 == 0 && g.3.distance(q) < 10.0)
-        .min_by(|a, b| a.3.distance(q).total_cmp(&b.3.distance(q)))
-        .map(|g| g.0)
-}
-
-/// Whether `q` is on one of the `active` mask's own pins (within the same 10 px).
-fn own_pin_at(grips: &[(u32, usize, u8, Pos2)], active: Option<u32>, q: Pos2) -> bool {
-    active.is_some_and(|a| grips.iter().any(|g| g.0 == a && g.2 == 0 && g.3.distance(q) < 10.0))
-}
-
-// The displayed drag can cross a perspective or lens warp. Enclose the
-// mapped edges in the model's original-photo coordinates.
-fn box_on_photo(map: &CanvasMap, r: Rect) -> Option<[f64; 4]> {
-    let map = map.for_mask(true);
-    let mut b = [1_f64, 1., 0., 0.];
-    for i in 0..=16 {
-        let t = i as f32 / 16.;
-        let x = r.left() + t * r.width();
-        let y = r.top() + t * r.height();
-        for q in [pos2(x, r.top()), pos2(x, r.bottom()), pos2(r.left(), y), pos2(r.right(), y)] {
-            let n = map.norm(q);
-            if n.x.is_finite() && n.y.is_finite() {
-                b = [b[0].min(n.x), b[1].min(n.y), b[2].max(n.x), b[3].max(n.y)];
-            }
+impl Host for MaskHost<'_> {
+    fn apply(&mut self, intent: &MaskIntent) -> Result<Applied, String> {
+        if matches!(intent, MaskIntent::ObjectPoint { .. } | MaskIntent::ObjectBox { .. }) {
+            return Ok(self.apply_object(intent));
         }
+        let commands = runtime::commands(&self.app.session, intent)?;
+        let result = host::run_commands(self.app, commands)?;
+        Ok(match intent {
+            MaskIntent::BeginInteraction { .. } => Applied::Interaction(host::interaction_owner(self.app, intent.photo(), &result)),
+            _ => Applied::Done,
+        })
     }
-    let b = b.map(|v| v.clamp(0., 1.));
-    (b[0] < b[2] && b[1] < b[3]).then_some(b)
-}
 
-#[test]
-fn object_rectangle_tracks_the_same_photo_region_across_zoom_and_pan() {
-    let f = lightcraft_pipeline::geometry::Frame::new(640, 320, &DevelopSettings::default(), true);
-    let select = |r: Rect| {
-        let map = CanvasMap::new(&f, r);
-        let a = map.screen(Point::new(0.3, 0.2));
-        let b = map.screen(Point::new(0.6, 0.7));
-        box_on_photo(&map, Rect::from_two_pos(b, a)).unwrap()
-    };
-    let a = select(Rect::from_min_size(pos2(10., 20.), vec2(320., 160.)));
-    let b = select(Rect::from_min_size(pos2(-250., -100.), vec2(1280., 640.)));
-    assert!(a.iter().zip(b).all(|(v, w)| (v - w).abs() < 1e-6));
-    assert!(a[0] < a[2] && a[1] < a[3]);
-}
+    fn current_shape(&self, photo: PhotoRef, mask: u32, component: usize) -> Option<EditableShape> {
+        runtime::current_shape(&self.app.session, photo, mask, component)
+    }
 
-fn object_drag(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap) {
-    let id = resp.id.with(("object-box", app.session.active(), app.session.active_mask));
-    if resp.drag_started_by(egui::PointerButton::Primary)
-        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-    {
-        ui.data_mut(|d| d.insert_temp(id, origin));
+    fn current_on_photo(&self, photo: PhotoRef, mask: u32) -> Option<bool> {
+        runtime::mask_on_photo(&self.app.session, photo, mask)
     }
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        ui.data_mut(|d| d.remove::<Pos2>(id));
-        return;
+
+    fn created_component(&self, photo: PhotoRef) -> Option<(u32, usize, EditableShape)> {
+        runtime::created_component(&self.app.session, photo)
     }
-    let end = resp.drag_stopped_by(egui::PointerButton::Primary);
-    let Some(origin) = ui.data_mut(|d| if end { d.remove_temp::<Pos2>(id) } else { d.get_temp::<Pos2>(id) }) else { return };
-    if !end && !resp.dragged_by(egui::PointerButton::Primary) {
-        return;
+
+    fn focus_component(&mut self, mask: u32, component: usize) {
+        self.app.ui.mask_focus = self.app.session.active().map(|id| (id, mask, component));
     }
-    let Some(q) = resp.interact_pointer_pos() else { return };
-    let r = Rect::from_two_pos(origin, q).intersect(map.rect);
-    if r.width() < 2. || r.height() < 2. {
-        return;
+
+    fn hover_mask(&mut self, mask: Option<u32>) {
+        self.app.ui.mask_hover = mask.and_then(|mid| self.app.session.active().map(|id| (id, mid)));
     }
-    let t = Tokens::get(ui.ctx());
-    ui.painter().rect_stroke(r, 0., Stroke::new(3., t.inset), StrokeKind::Inside);
-    ui.painter().rect_stroke(r, 0., Stroke::new(1.5, t.accent), StrokeKind::Inside);
-    if end
-        && let Some(bounds) = box_on_photo(map, r)
-        && let Err(e) = app.run_typed("mask.objectBox", json!({"bounds":bounds}))
-    {
-        app.ai_error(ui.ctx(), e, Some(("object", "new")));
+
+    fn clear_tool(&mut self) {
+        self.app.ui.tool.clear();
+    }
+
+    fn toast(&mut self, ctx: &egui::Context, message: &str) {
+        self.app.toast(ctx, message);
+    }
+
+    fn toast_error(&mut self, ctx: &egui::Context, message: &str) {
+        self.app.toast_error(ctx, message);
     }
 }
 
-/// Object tool: a click includes what's under it, ⌥-click leaves it out. A click on another
-/// mask's pin selects that mask instead of adding a click to the selected one (issue #3049);
-/// the tool then stays on only if the newly selected mask has an Object selection to refine. A
-/// click on the selected mask's own pin does nothing: its first click is already there, and a
-/// near-copy of it would use up one of the mask's limited Object clicks.
-fn object_tool(
-    app: &mut LightcraftApp,
-    ui: &mut egui::Ui,
-    resp: &egui::Response,
-    map: &CanvasMap,
-    d: &DevelopSettings,
-    grips: &[(u32, usize, u8, Pos2)],
-    clip: Rect,
-) {
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-    }
-    object_drag(app, ui, resp, map);
+struct LivePainter<'a> {
+    live: &'a mut Option<crate::brush_live::LiveStroke>,
+    per_radius: bool,
+    by_stroke: bool,
+}
 
-    let press = click_press_origin(ui, resp.id);
-    if resp.clicked()
-        && let Some(q) = resp.interact_pointer_pos()
-        && press_in_clip(clip, press)
-    {
-        if let Some(mid) = other_pin_at(grips, app.session.active_mask, q) {
-            let _ = app.run("mask.select", json!({"id": mid}));
-            let has_object =
-                d.masks.iter().find(|m| m.id == mid).is_some_and(|m| m.components.iter().any(|c| matches!(c.shape, MaskShape::Object { .. })));
-            if !has_object {
-                app.ui.tool.clear();
-            }
-            return;
-        }
-        if own_pin_at(grips, app.session.active_mask, q) {
-            return;
-        }
-        // (a click goes into the selected mask, or a new one: in its coordinates)
-        let n = map.for_mask_id(d, app.session.active_mask).norm(q);
-        let exclude = ui.input(|i| i.modifiers.alt);
-        match app.run_typed("mask.objectPoint", json!({"x": n.x, "y": n.y, "exclude": exclude})) {
-            Ok(_) => {
-                if let Some(mid) = app.session.active_mask {
-                    app.ui.detail_due = Some((app.tick_now() + 1.0, mid));
-                }
-            }
-            Err(e) => app.ai_error(ui.ctx(), e, Some(("object", "new"))),
-        }
+impl BrushPainter for LivePainter<'_> {
+    fn paint(&mut self, ui: &Ui, painter: &Painter, preview: BrushPreview<'_>) {
+        let params = crate::brush_live::LiveParams {
+            clip: preview.clip,
+            scale: ui.ctx().pixels_per_point(),
+            r: preview.radius,
+            hard: preview.hard,
+            flow: preview.flow,
+            density: preview.density,
+            per_radius: self.per_radius,
+            by_stroke: self.by_stroke,
+            color: preview.color,
+            opacity: preview.opacity,
+        };
+        crate::brush_live::paint(self.live, ui.ctx(), painter, params, preview.points, preview.pressure);
+    }
+
+    fn clear(&mut self) {
+        *self.live = None;
     }
 }
 
-/// Brush tool: the cursor, the stroke being painted and its commit.
-fn brush_tool(
-    app: &mut LightcraftApp,
-    ui: &mut egui::Ui,
-    resp: &egui::Response,
-    map: &CanvasMap,
-    p: &egui::Painter,
-    clip: Rect,
-    d: &DevelopSettings,
-) {
-    // a live stroke cut short (no release seen): what went to the photo stays, in one step
-    if matches!(app.gesture, Some(Gesture::Brush { live: Some(_), .. }))
-        && !resp.drag_stopped()
-        && !resp.clicked()
-        && !ui.input(|i| i.pointer.any_down())
-    {
-        app.gesture = None;
-        let _ = app.run("develop.endInteraction", json!({}));
-    }
-    let active = app.session.active_mask;
-    // (`ui.set` takes any number: a stroke at density 0 would paint nothing)
-    let density = app.ui.brush_density.clamp(1.0, 100.0);
-    // the stroke goes into the selected mask (or a new one): in its coordinates
-    let map = &map.for_mask_id(d, active);
-    let long = (map.rect.width().max(map.rect.height())) as f64;
-    let r = (app.ui.brush_size as f64 * long) as f32;
-    if let Some(h) = resp.hover_pos() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-        // (the whole canvas, not the After pane: the cursor must stay visible over the Before pane)
-        let mut canvas = ui.painter_at(resp.rect);
-        if adjusting(app) {
-            canvas.set_invisible();
-        }
-        let p = &canvas;
-        p.circle_stroke(h, r, Stroke::new(1.0, Color32::WHITE));
-        p.circle_stroke(h, r * (1.0 - app.ui.brush_feather / 100.0).max(0.05), Stroke::new(1.0, Color32::from_white_alpha(120)));
-    }
-    if let Some(q) = resp.interact_pointer_pos()
-        && (resp.drag_started() || resp.dragged() || resp.clicked())
-    {
-        let n = map.norm(q);
-        let force = if app.ui.brush_pressure { ui.input(pen_force) } else { None };
-        match &mut app.gesture {
-            // a held, unmoving pointer records nothing: coverage builds by passes, not time (#518)
-            Some(Gesture::Brush { points, .. }) if points.last() == Some(&n) => {}
-            Some(Gesture::Brush { points, pressure, .. }) => {
-                record_pressure(pressure, points.len(), force);
-                points.push(n);
-            }
-            // a stroke starts with a press, not part-way through a drag: one ended for picking another mask
-            // or photo ([`LightcraftApp::cancel_brush_gesture`]) paints nothing more until the button is let go
-            _ if !(resp.drag_started() || resp.clicked()) => {}
-            _ => {
-                let mut pressure = Vec::new();
-                record_pressure(&mut pressure, 0, force);
-                app.gesture = Some(Gesture::Brush { points: vec![n], pressure, live: None });
-            }
-        }
-    }
-    // the overlay rule: a mask with settings shows its effect while painted (the stroke goes to the photo live),
-    // never tinted; the stroke is tinted only when the overlay will show it (O, or a mask without settings yet).
-    // With the all-masks overlay it follows the mask's visibility, and a colour overlay at opacity 0 tints nothing,
-    // so dodging and burning is judged on the photo (issue #2549). The tinted stroke has the committed stroke's dab
-    // spacing, feather and flow (issue #517); the render shows it once it's committed.
-    use lightcraft_pipeline::MaskView;
-    let colored = matches!(MaskView::parse(&app.ui.mask_overlay_mode).unwrap_or_default(), MaskView::Color | MaskView::ColorOnBw);
-    // the all-masks overlay ([`view_overlay`]) shows only visible masks, and gives way to the
-    // selected mask's when none has anything in it (a stroke goes into the selected mask, or a new one)
-    let mask = active.and_then(|id| d.masks.iter().find(|m| m.id == id));
+/// Colour Range eyedropper: sample the displayed photo at the clicked point.
+pub(super) fn color_range_pick(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, map: &CanvasMap) {
+    let Some(photo) = host::active_photo(app) else { return };
+    let Some(id) = app.session.active() else { return };
+    let Some(d) = app.session.develop_of(id) else { return };
+    let Some(snapshot) = runtime::read_masks_for(&app.session, photo, &d) else { return };
+    let projection = MapProjection { map };
+    let focused = crate::panels::masking::focused(app);
+    let mut host = MaskHost { app, ctx: ui.ctx().clone() };
+    view::color_range_pick(ui, resp, &projection, &snapshot, focused, &mut host);
+}
+
+/// The Masking tool on the photo: outlines, pins, handles, drawing tools and brush strokes.
+pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings, clip: Rect) {
+    let Some(photo) = host::active_photo(app) else { return };
+    let is_measuring = lightcraft_workspace_ui::form::measuring(ui);
+    let Some(snapshot) = runtime::read_masks_for(&app.session, photo, d) else { return };
+    let projection = MapProjection { map };
+    let tool = app.ui.tool.clone();
+    let adjusting = super::adjusting(app);
+    let pins_live = pins_live(app, resp, map);
+    let focused = crate::panels::masking::focused(app);
+    let preview = app.ui.component_preview.as_ref().map(|(_, mid, index, _)| (*mid, *index));
+    let colored = matches!(
+        lightcraft_pipeline::MaskView::parse(&app.ui.mask_overlay_mode).unwrap_or_default(),
+        lightcraft_pipeline::MaskView::Color | lightcraft_pipeline::MaskView::ColorOnBw
+    );
+    let mask = app.session.active_mask.and_then(|id| d.masks.iter().find(|m| m.id == id));
     let visible = mask.is_none_or(|m| m.visible);
     let all = app.ui.mask_overlay_all && (visible || d.masks.iter().any(|m| m.visible && !m.components.is_empty()));
-    let red = if all { visible } else { mask.is_none_or(|m| overlay_shown(app, m)) } && !(colored && app.ui.mask_overlay_opacity <= 0.0);
-    if !red {
-        live_stroke(app, ui);
-    }
-    if let Some(Gesture::Brush { points, pressure, live: None }) = &app.gesture
-        && red
-    {
-        let screen: Vec<Pos2> = points.iter().map(|q| map.screen(*q)).collect();
-        // opacity 0 only gets here in the image views, which ignore it: a fixed tint there
-        let opacity = if app.ui.mask_overlay_opacity > 0.0 { app.ui.mask_overlay_opacity / 100.0 } else { 110.0 / 255.0 };
-        let params = crate::brush_live::LiveParams {
-            clip,
-            scale: ui.ctx().pixels_per_point(),
-            r,
-            hard: r * (1.0 - (app.ui.brush_feather / 100.0).clamp(0.0, 1.0)),
-            flow: (app.ui.brush_flow / 100.0).clamp(0.0, 1.0),
-            density: density / 100.0,
-            per_radius: lightcraft_pipeline::masks::flow_per_radius(d),
-            // (an Auto Mask stroke keeps V15's accumulation, as the committed one does)
-            by_stroke: lightcraft_pipeline::masks::stroke_feather(d) && !app.ui.brush_auto_mask,
-            color: app.ui.mask_overlay_color,
-            opacity: opacity.clamp(0.0, 1.0),
-        };
-        crate::brush_live::paint(&mut app.brush_live, ui.ctx(), p, params, &screen, pressure);
-    } else {
-        app.brush_live = None;
-    }
-    if (resp.drag_stopped() || resp.clicked())
-        && let Some(Gesture::Brush { points, pressure, live }) = app.gesture.take()
-    {
-        app.brush_live = None;
-        let pts: Vec<[f64; 2]> = points.iter().map(|q| [q.x, q.y]).collect();
-        // holding ⌥ (Alt) paints with the other mode: Erase while adding, Add while erasing
-        let (alt, shift) = resp.ctx.input(|i| (i.modifiers.alt, i.modifiers.shift));
-        let erase = app.ui.brush_erase != alt;
-        // a ⇧-click draws a straight line from where the last stroke ended, as in Lightroom
-        let connect = shift && resp.clicked() && pts.len() == 1;
-        if let Err(e) = brush_stroke(
-            app,
-            json!({"points": pts, "size": app.ui.brush_size, "feather": app.ui.brush_feather, "flow": app.ui.brush_flow, "density": density,
-                   "erase": erase, "autoMask": app.ui.brush_auto_mask, "pressure": pressure, "connect": connect && live.is_none(),
-                   "continue": live.is_some()}),
-        ) {
-            app.toast_error(ui.ctx(), e);
-        }
-        if live.is_some() {
-            let _ = app.run("develop.endInteraction", json!({}));
-        }
-    }
-}
-
-/// A stroke on a mask with settings goes to the photo every moment while painting, so its effect
-/// shows live (one undo step for the whole stroke).
-fn live_stroke(app: &mut LightcraftApp, ui: &egui::Ui) {
-    let now = ui.input(|i| i.time);
-    let Some(Gesture::Brush { points, pressure, live }) = &app.gesture else { return };
-    if !live_due(*live, points.len(), now) {
-        return;
-    }
-    let (pts, pressure, first) = (points.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>(), pressure.clone(), live.is_none());
-    if first {
-        let _ = app.run("develop.beginInteraction", json!({"label": "Brush"}));
-    }
-    let erase = app.ui.brush_erase != ui.input(|i| i.modifiers.alt);
-    let density = app.ui.brush_density.clamp(1.0, 100.0);
-    let sent = brush_stroke(
-        app,
-        json!({"points": pts, "size": app.ui.brush_size, "feather": app.ui.brush_feather, "flow": app.ui.brush_flow, "density": density,
-               "erase": erase, "autoMask": app.ui.brush_auto_mask, "pressure": pressure, "continue": !first}),
-    );
-    // only a stroke that reached the photo is live: else the release would replace the mask's
-    // previous stroke instead of adding this one
-    if sent.is_ok() {
-        if let Some(Gesture::Brush { live, .. }) = &mut app.gesture {
-            *live = Some((now, pts.len()));
-        }
-    } else if first {
-        let _ = app.run("develop.endInteraction", json!({}));
-    }
-    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(LIVE_STROKE_EVERY));
-}
-
-/// How often (seconds) a stroke whose effect shows while painting goes to the photo.
-const LIVE_STROKE_EVERY: f64 = 0.12;
-
-/// Whether the stroke of `len` points should go to the photo now: the first time once it has two
-/// points, then every [`LIVE_STROKE_EVERY`] when it grew.
-fn live_due(live: Option<(f64, usize)>, len: usize, now: f64) -> bool {
-    match live {
-        None => len >= 2,
-        Some((at, sent)) => len > sent && (now - at >= LIVE_STROKE_EVERY || now < at || now.is_nan()),
-    }
-}
-
-/// Whether a press at `at` lands on the pane the photo shows in. Side by side the canvas response also covers the
-/// Before pane, where nothing is drawn, so a press there must not select or grab anything.
-fn press_in_clip(clip: Rect, at: Option<Pos2>) -> bool {
-    at.is_some_and(|q| clip.contains(q))
-}
-
-/// Where the primary press that ended in a click began. egui clears `press_origin` on release, so it is stored on
-/// the press frame; call this every frame. `None` when no press was seen: a click then does not count.
-fn click_press_origin(ui: &egui::Ui, id: egui::Id) -> Option<Pos2> {
-    let key = id.with("press-origin");
-    if ui.input(|i| i.pointer.primary_pressed()) {
-        // (a tap can press and release in one frame, when `press_origin` is already cleared: read the event)
-        let at = ui
-            .input(|i| {
-                i.events.iter().rev().find_map(|e| match e {
-                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
-                    _ => None,
+    let red = if all { visible } else { mask.is_none_or(|m| super::overlay_shown(app, m)) } && !(colored && app.ui.mask_overlay_opacity <= 0.0);
+    let opacity = if app.ui.mask_overlay_opacity > 0.0 { app.ui.mask_overlay_opacity / 100.0 } else { 110.0 / 255.0 };
+    let view_state = MaskView {
+        tool: &tool,
+        mask_pins: app.ui.mask_pins,
+        mask_overlay_all: app.ui.mask_overlay_all,
+        tool_overlay: host::overlay_mode(app.ui.tool_overlay),
+        pins_live,
+        adjusting,
+        workflow_active: app.ui.workflow.is_some(),
+        component_preview: preview,
+        focused_component: focused,
+        tint: red.then_some((app.ui.mask_overlay_color, opacity.clamp(0.0, 1.0))),
+        brush: MaskBrush {
+            size: f64::from(app.ui.brush_size),
+            feather: f64::from(app.ui.brush_feather),
+            flow: f64::from(app.ui.brush_flow),
+            density: f64::from(app.ui.brush_density),
+            erase: app.ui.brush_erase,
+            auto_mask: app.ui.brush_auto_mask,
+            pressure: app.ui.brush_pressure,
+        },
+    };
+    let previous = app.gesture.clone();
+    let mut gesture = match &previous {
+        Some(Gesture::MaskHandle { mask, comp, handle, original_shape }) => {
+            let meta = host::gesture_meta(ui.ctx(), GestureKind::MaskHandle);
+            runtime::editable_shape(original_shape).map(|original| {
+                view::Gesture::Handle(MaskDrag {
+                    photo: meta.map_or(photo, |m| m.photo),
+                    mask: *mask,
+                    component: *comp,
+                    handle: *handle,
+                    original,
+                    owner: meta.and_then(|m| m.owner),
                 })
             })
-            .or_else(|| ui.input(|i| i.pointer.press_origin()));
-        ui.data_mut(|d| match at {
-            Some(p) => {
-                d.insert_temp(key, p);
-            }
-            None => d.remove::<Pos2>(key),
-        });
-    }
-    ui.data(|d| d.get_temp::<Pos2>(key))
-}
-
-/// Grabbing mask grips and component bodies: select, drag, release. A press outside `clip` is ignored.
-fn grip_gestures(
-    app: &mut LightcraftApp,
-    ui: &egui::Ui,
-    resp: &egui::Response,
-    map: &CanvasMap,
-    d: &DevelopSettings,
-    grips: &[(u32, usize, u8, Pos2)],
-    clip: Rect,
-) {
-    let active = app.session.active_mask;
-    let placing = app.ui.workflow.is_some() && matches!(app.ui.tool.as_str(), "radial" | "linear");
-    if placing && resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-    }
-    // the grip under the pointer: the selected mask's first, then the nearest
-    let hit = |q: Pos2| {
-        grips
-            .iter()
-            .filter(|g| g.3.distance(q) < 10.0)
-            .min_by(|a, b| {
-                (Some(a.0) != active, a.3.distance(q)).partial_cmp(&(Some(b.0) != active, b.3.distance(q))).unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .copied()
+        }
+        Some(Gesture::Brush { points, pressure, live }) => {
+            let meta = host::gesture_meta(ui.ctx(), GestureKind::Brush);
+            Some(view::Gesture::Brush(view::BrushState {
+                photo: meta.map_or(photo, |m| m.photo),
+                points: points.iter().copied().map(api_point).collect(),
+                pressure: pressure.clone(),
+                live: *live,
+                owner: meta.and_then(|m| m.owner),
+            }))
+        }
+        _ => None,
     };
-    let press = click_press_origin(ui, resp.id);
-    if resp.clicked()
-        && let Some(q) = resp.interact_pointer_pos()
-        && press_in_clip(clip, press)
-        && let Some((mid, ci, ..)) = hit(q)
+    let per_radius = lightcraft_pipeline::masks::flow_per_radius(d);
+    let by_stroke = lightcraft_pipeline::masks::stroke_feather(d) && !app.ui.brush_auto_mask;
+    let mut live = if is_measuring { None } else { app.brush_live.take() };
+    let mut host = MaskHost { app, ctx: ui.ctx().clone() };
+    let mut painter = LivePainter { live: &mut live, per_radius, by_stroke };
+    let mut keys = HostKeys;
     {
-        if Some(mid) != active {
-            let _ = app.run("mask.select", json!({"id":mid}));
-        }
-        if app.ui.workflow.is_some() && d.masks.iter().any(|m| m.id == mid && m.components.len() > 1) {
-            app.ui.mask_focus = app.session.active().map(|id| (id, mid, ci));
-        }
+        let mut canvas = Canvas {
+            ui,
+            resp,
+            projection: &projection,
+            snapshot: &snapshot,
+            view: &view_state,
+            clip,
+            gesture: &mut gesture,
+            painter: &mut painter,
+            host: &mut host,
+            keys: &mut keys,
+            words: &HostText,
+        };
+        view::mask_overlay(&mut canvas);
     }
-    if resp.drag_started()
-        && let Some(q) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
-        && press_in_clip(clip, Some(q))
-    {
-        let grip = hit(q).map(|(m, c, h, _)| (m, c, h)).or_else(|| {
-            let m = d.masks.iter().find(|m| Some(m.id) == active)?;
-            // Handles take precedence; otherwise grab the selected radial component under
-            // the press, including components after the first in compound masks.
-            let map = &map.for_mask(m.on_photo);
-            let at = map.norm(q);
-            if placing {
-                let ci = crate::panels::masking::focused(app).unwrap_or(0);
-                let shape = &m.components.get(ci)?.shape;
-                if matches!((app.ui.tool.as_str(), shape), ("linear", MaskShape::Linear { .. }) | ("radial", MaskShape::Radial { .. })) {
-                    return Some((m.id, ci, PLACE_GRADIENT));
-                }
-            }
-            if let Some(ci) = crate::panels::masking::focused(app)
-                && let Some(c) = m.components.get(ci)
-            {
-                return (radial_body_contains(&c.shape, at, map) || matches!(c.shape, MaskShape::Linear { .. })).then_some((m.id, ci, 0));
-            }
-            if let Some(ci) = m.components.iter().position(|c| radial_body_contains(&c.shape, at, map)) {
-                return Some((m.id, ci, 0));
-            }
-            // anywhere on the photo drags the selected linear gradient
-            matches!(m.components.first()?.shape, MaskShape::Linear { .. }).then_some((m.id, 0, 0))
-        });
-        if let Some((mask, comp, handle)) = grip
-            && d.masks.iter().find(|m| m.id == mask).and_then(|m| m.components.get(comp)).is_some()
-        {
-            if placing {
-                app.ui.tool.clear();
-            }
-            if Some(mask) != active {
-                let _ = app.run("mask.select", json!({"id": mask}));
-            }
-            let _ = app.run("develop.beginInteraction", json!({"label": crate::region::SHARP_DRAG}));
-            // (read after it begins: an old mask is on the photo from then on, in its coordinates)
-            if let Some(original_shape) = current_shape(app, mask, comp)
-                .or_else(|| d.masks.iter().find(|m| m.id == mask).and_then(|m| m.components.get(comp)).map(|c| c.shape.clone()))
-            {
-                app.gesture = Some(Gesture::MaskHandle { mask, comp, handle, original_shape });
+    let app = host.app;
+    if is_measuring {
+        return;
+    }
+    app.brush_live = live;
+    match gesture {
+        Some(view::Gesture::Handle(drag)) => {
+            app.gesture = Some(Gesture::MaskHandle {
+                mask: drag.mask,
+                comp: drag.component,
+                handle: drag.handle,
+                original_shape: runtime::engine_shape(&drag.original),
+            });
+            host::remember_gesture(ui.ctx(), Some(GestureMeta { kind: GestureKind::MaskHandle, photo: drag.photo, owner: drag.owner }));
+        }
+        Some(view::Gesture::Brush(brush)) => {
+            app.gesture =
+                Some(Gesture::Brush { points: brush.points.into_iter().map(engine_point).collect(), pressure: brush.pressure, live: brush.live });
+            host::remember_gesture(ui.ctx(), Some(GestureMeta { kind: GestureKind::Brush, photo: brush.photo, owner: brush.owner }));
+        }
+        None => {
+            if matches!(previous, Some(Gesture::MaskHandle { .. } | Gesture::Brush { .. })) {
+                app.gesture = None;
+                host::remember_gesture(ui.ctx(), None);
             }
         }
-    }
-    // (the frame of the release moves it too: the pointer can move on before it lets go, in that same frame)
-    let stopped = resp.drag_stopped() && matches!(app.gesture, Some(Gesture::MaskHandle { .. }));
-    if (resp.dragged() || stopped)
-        && let (Some(Gesture::MaskHandle { mask, comp, handle, original_shape }), Some(q)) = (app.gesture.clone(), resp.interact_pointer_pos())
-    {
-        // (the live flag: the drag's first frame began the interaction, which put an old mask on the photo)
-        let map = &current_on_photo(app, mask).map_or_else(|| map.for_mask_id(d, Some(mask)), |on| map.for_mask(on));
-        let n = map.norm(q);
-        // (egui forgets the press in the frame of its release: the one kept from the press frame)
-        let press_origin = ui.input(|i| i.pointer.press_origin()).or(press).unwrap_or(q);
-        let n0 = map.norm(press_origin);
-        let dn = Point::new(n.x - n0.x, n.y - n0.y);
-        let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
-        let new_shape = moved_shape(&original_shape, handle, dn, n, map, alt, shift);
-        let _ = app.run("mask.update", json!({"id": mask, "component": comp, "shape": new_shape}));
-    }
-    if stopped {
-        app.gesture = None;
-        let _ = app.run("develop.endInteraction", json!({}));
     }
 }
 
-/// Where a primary release among this frame's events let go.
-fn released_at(ui: &egui::Ui) -> Option<egui::Pos2> {
-    ui.input(|i| {
-        i.events.iter().find_map(|e| match e {
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(*pos),
-            _ => None,
-        })
-    })
-}
+// ------------------------------------------------------------------------ geometry and persistence helpers
 
 /// Memory key: a gradient tool was picked while a press was down, so that press draws nothing.
-pub(crate) fn gradient_wait_release() -> egui::Id {
-    egui::Id::unique("lc-gradient-wait-release")
+pub(crate) fn gradient_wait_release() -> Id {
+    view::gradient_wait_release_id()
 }
 
-/// Memory key: where the press the photo took began while a gradient tool is picked, kept for the frame of its
-/// release, where egui no longer has it. Picking the tool forgets an older one.
-pub(crate) fn gradient_press() -> egui::Id {
-    egui::Id::unique("lc-gradient-press")
+/// Memory key: where the press the photo took began while a gradient tool is picked.
+pub(crate) fn gradient_press() -> Id {
+    view::gradient_press_id()
 }
 
-/// The press [`gradient_press`] keeps: a primary press on the photo itself is kept, and any other press (on a menu
-/// or a popup over the photo, or off it) forgets it. Called every frame the tool is picked.
-fn photo_press(ui: &egui::Ui, resp: &egui::Response) -> Option<egui::Pos2> {
-    let key = gradient_press();
-    if ui.input(|i| i.pointer.primary_pressed()) {
-        let at = ui.input(|i| i.pointer.press_origin()).filter(|_| resp.is_pointer_button_down_on());
-        ui.data_mut(|d| {
-            if let Some(p) = at {
-                d.insert_temp(key, p);
-            } else {
-                d.remove::<egui::Pos2>(key);
-            }
-        });
-    }
-    ui.data(|d| d.get_temp::<egui::Pos2>(key))
-}
-
-/// The Linear or Radial Gradient tool, picked and not drawn yet (#2311): over the photo the pointer
-/// is a crosshair, and a drag makes the gradient once the pointer has moved, as [`drawn_linear`] and
-/// [`drawn_radial`] place it, with ⇧ and ⌥ / Alt as in Lightroom Classic. The rest of the drag goes
-/// on drawing it, all one undo step, and the tool is put down. `op` makes it a component of the
-/// selected mask. A drag that begins outside `clip` (side by side, on the Before pane) draws nothing.
-/// For the keyboard, a stand-in at the photo's centre: Return places the gradient where `mask.add`
-/// puts one by default.
-fn draw_gradient(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, clip: Rect, kind: &str, op: Option<&str>) {
-    let name = if kind == "linear" { "New linear gradient (Return adds it)" } else { "New radial gradient (Return adds it)" };
-    let keys = crate::canvas_keys::handle(
-        ui,
-        "mask:new",
-        crate::i18n::tr(name),
-        crate::canvas_keys::position_text(0.5, 0.5),
-        map.screen(Point::new(0.5, 0.5)),
-    );
-    let mut params = serde_json::Map::new();
-    params.insert("kind".into(), json!(kind));
-    if let Some(op) = op {
-        params.insert("op".into(), json!(op));
-    }
-    let command = if op.is_some() { "mask.addComponent" } else { "mask.add" };
-    let press = photo_press(ui, resp);
-    // (and the one the drag goes on from once it has drawn the gradient, for the frame of its release)
-    let _ = click_press_origin(ui, resp.id);
-    if keys.activated {
-        app.ui.tool.clear();
-        if let Err(e) = app.run(command, params.into()) {
-            app.toast(ui.ctx(), e);
-        }
-        return;
-    }
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-    }
-    // the tool was picked with a press already down: that press draws nothing, the next one does
-    let wait = gradient_wait_release();
-    if ui.ctx().data(|d| d.get_temp::<bool>(wait)).unwrap_or(false) {
-        if ui.input(|i| i.pointer.any_down()) {
-            return;
-        }
-        ui.ctx().data_mut(|d| d.remove::<bool>(wait));
-        return;
-    }
-    // a click that never moved makes nothing either: say again how to draw one
-    if resp.clicked() {
-        app.toast(ui.ctx(), crate::i18n::tr("Drag on the photo to draw the gradient · Esc cancels"));
-        return;
-    }
-    // a press held still makes nothing until the pointer moves. A drag that moves only in the frame of its release
-    // (a fast flick: the framework never hands a press and its release to one frame) is drawn whole, from the
-    // press to the release, and ends there
-    let let_go = released_at(ui).and_then(|b| {
-        ui.data_mut(|d| d.remove::<egui::Pos2>(gradient_press()));
-        Some((press?, b))
-    });
-    let (a, b, stopped) = match let_go {
-        Some((a, b)) => (a, b, true),
-        None => {
-            let (Some(a), Some(b)) = (ui.input(|i| i.pointer.press_origin()), resp.interact_pointer_pos()) else { return };
-            if !resp.dragged() {
-                return;
-            }
-            (a, b, false)
-        }
-    };
-    if !press_in_clip(clip, Some(a)) {
-        return;
-    }
-    if a.distance(b) < 2.0 {
-        // let go where it began after a press held too long for a click: a tap all the same, so say it again
-        if stopped {
-            app.toast(ui.ctx(), crate::i18n::tr("Drag on the photo to draw the gradient · Esc cancels"));
-        }
-        return;
-    }
-    app.ui.tool.clear();
-    let _ = app.run("develop.beginInteraction", json!({"label": if op.is_some() { "Edit Mask" } else { "Add Mask" }}));
-    // in the mask's coordinates: a new mask's are on the photo, before lens and perspective
-    // corrections (and a component's mask is on the photo once the interaction began)
-    let on_photo = op.is_none() || app.session.active_mask.and_then(|m| current_on_photo(app, m)).unwrap_or(true);
-    let map = &map.for_mask(on_photo);
-    let (a, b) = (map.norm(a), map.norm(b));
-    let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
-    let handle = if kind == "linear" {
-        let (start, end) = drawn_linear(a, b, map, alt, shift);
-        params.insert("start".into(), json!([start.x, start.y]));
-        params.insert("end".into(), json!([end.x, end.y]));
-        7
-    } else {
-        let (center, rx, ry) = drawn_radial(a, b, map, alt, shift);
-        params.insert("center".into(), json!([center.x, center.y]));
-        params.insert("rx".into(), json!(rx));
-        params.insert("ry".into(), json!(ry));
-        6
-    };
-    if let Err(e) = app.run(command, params.into()) {
-        let _ = app.run("develop.endInteraction", json!({}));
-        app.toast(ui.ctx(), e);
-        return;
-    }
-    // the rest of the drag moves what was just made: the selected mask's last component
-    let made = app.session.active_mask.and_then(|mid| {
-        let d = app.session.develop_of(app.session.active()?)?;
-        let m = d.masks.iter().find(|m| m.id == mid)?;
-        Some((mid, m.components.len().checked_sub(1)?, m.components.last()?.shape.clone()))
-    });
-    match made {
-        Some((mask, comp, original_shape)) if !stopped => app.gesture = Some(Gesture::MaskHandle { mask, comp, handle, original_shape }),
-        _ => {
-            let _ = app.run("develop.endInteraction", json!({}));
-        }
-    }
-}
-
-/// The start and end of a linear gradient drawn from `a`, where the drag began, to the pointer `b`,
-/// as Lightroom Classic draws one: from `a` (full effect) to `b`. ⇧ keeps it horizontal or vertical,
-/// whichever the drag is nearer, and ⌥ / Alt draws it out from `a` both ways.
-fn drawn_linear(a: Point, b: Point, map: &CanvasMap, alt: bool, shift: bool) -> (Point, Point) {
-    let mut end = b;
-    if shift {
-        // compared in long-edge units, which are as long across the photo as down it
-        let l = frame_long_norm(map);
-        if ((b.x - a.x) / l.0).abs() >= ((b.y - a.y) / l.1).abs() {
-            end.y = a.y;
-        } else {
-            end.x = a.x;
-        }
-    }
-    let start = if alt { Point::new(2.0 * a.x - end.x, 2.0 * a.y - end.y) } else { a };
-    (start, end)
-}
-
-/// The centre and radii (long-edge units, at least 0.01) of an upright ellipse drawn from `a`, where
-/// the drag began, to the pointer `b`, as Lightroom Classic draws one: centred on `a` with a corner of
-/// its bounding box at `b`. ⌥ / Alt puts `a` and `b` at opposite corners instead, and ⇧ makes it a
-/// circle.
-fn drawn_radial(a: Point, b: Point, map: &CanvasMap, alt: bool, shift: bool) -> (Point, f64, f64) {
-    let l = frame_long_norm(map);
-    let (mut dx, mut dy) = ((b.x - a.x) / l.0, (b.y - a.y) / l.1);
-    if shift {
-        let side = dx.abs().max(dy.abs());
-        (dx, dy) = (side.copysign(dx), side.copysign(dy));
-    }
-    if alt {
-        (Point::new(a.x + dx / 2.0 * l.0, a.y + dy / 2.0 * l.1), (dx / 2.0).abs().max(0.01), (dy / 2.0).abs().max(0.01))
-    } else {
-        (a, dx.abs().max(0.01), dy.abs().max(0.01))
-    }
-}
-
-/// A mask handle's name for screen readers: `handle` 0 is the component's pin, 1..5 a radial
-/// gradient's right / bottom / left / top edge and rotation, 1..2 a linear gradient's start and end.
-fn mask_handle_name(mask: &str, shape: &MaskShape, handle: u8) -> String {
-    let part = match (shape, handle) {
-        (_, 0) => "pin",
-        (MaskShape::Radial { .. }, 1) => "right edge",
-        (MaskShape::Radial { .. }, 2) => "bottom edge",
-        (MaskShape::Radial { .. }, 3) => "left edge",
-        (MaskShape::Radial { .. }, 4) => "top edge",
-        (MaskShape::Radial { .. }, _) => "rotation",
-        (MaskShape::Linear { .. }, 1) => "start",
-        (MaskShape::Linear { .. }, _) => "end",
-        _ => "handle",
-    };
-    format!("{mask} {}", crate::i18n::tr(part))
-}
-
-/// Keyboard stand-ins for the mask handles and pins: an arrow press moves the focused one by a
-/// step (one undo step), as dragging it would; Return on a pin selects its mask.
-///
-/// A handle off the pane (`clip`) has a stand-in only while it holds the focus, as when the arrows
-/// moved it off: it stays the same control, focused, kept at the pane's edge, so the arrows can
-/// bring it back. Tab doesn't reach it otherwise, and the stand-in never takes the pointer.
-///
-/// While a gradient is `armed` for drawing, the stand-ins stay (a focused one keeps the focus and the keys it takes)
-/// but move and select nothing.
-fn mask_keys(app: &mut LightcraftApp, ui: &mut egui::Ui, map: &CanvasMap, d: &DevelopSettings, handles: &[MaskHandle], clip: Rect, armed: bool) {
-    for &MaskHandle { mask: mid, comp: ci, handle, at, on_pane } in handles {
-        let Some(m) = d.masks.iter().find(|m| m.id == mid) else { continue };
-        let Some(shape) = m.components.get(ci).map(|c| &c.shape) else { continue };
-        let map = &map.for_mask(m.on_photo);
-        let key = format!("mask:{mid}:{ci}:{handle}");
-        let q = match on_pane {
-            Some(q) => q,
-            None if ui.ctx().memory(|mem| mem.has_focus(crate::canvas_keys::id(&key))) => clip.clamp(map.screen(at)),
-            None => continue,
-        };
-        let mask_name = if m.name.trim().is_empty() { format!("{} {mid}", crate::i18n::tr("Mask")) } else { m.name.clone() };
-        let name = mask_handle_name(&mask_name, shape, handle);
-        let keys = crate::canvas_keys::handle(ui, &key, &name, crate::canvas_keys::position_text(at.x, at.y), q);
-        if armed {
-            continue;
-        }
-        if keys.activated && app.session.active_mask != Some(mid) {
-            let _ = app.run("mask.select", json!({"id": mid}));
-        }
-        let Some((dx, dy)) = keys.delta else { continue };
-        if app.session.active_mask != Some(mid) {
-            let _ = app.run("mask.select", json!({"id": mid}));
-        }
-        let _ = app.run("develop.beginInteraction", json!({"label": crate::region::SHARP_DRAG}));
-        // (read after it begins: an old mask is on the photo from then on, in its coordinates)
-        let (shape, now) = match (current_shape(app, mid, ci), current_on_photo(app, mid)) {
-            (Some(s), Some(on)) => (s, map.for_mask(on)),
-            _ => (shape.clone(), map.clone()),
-        };
-        // the handle's place in the coordinates the mask has now
-        let at = if now.warped() == map.warped() { at } else { now.norm(map.screen(at)) };
-        let to = Point::new(at.x + dx, at.y + dy);
-        let new_shape = moved_shape(&shape, handle, Point::new(dx, dy), to, &now, false, false);
-        let _ = app.run("mask.update", json!({"id": mid, "component": ci, "shape": new_shape}));
-        let _ = app.run("develop.endInteraction", json!({}));
-    }
-}
-
-/// The shape of component `comp` of mask `mask` of the active photo as the session has it now.
-fn current_shape(app: &LightcraftApp, mask: u32, comp: usize) -> Option<MaskShape> {
-    let d = app.session.develop_of(app.session.active()?)?;
-    d.masks.iter().find(|m| m.id == mask)?.components.get(comp).map(|c| c.shape.clone())
-}
-
-/// Whether mask `mask` of the active photo is on the photo now (`Mask::on_photo`).
-fn current_on_photo(app: &LightcraftApp, mask: u32) -> Option<bool> {
-    let d = app.session.develop_of(app.session.active()?)?;
-    d.masks.iter().find(|m| m.id == mask).map(|m| m.on_photo)
-}
-
-/// Long-edge units → normalized units for x and y.
+/// Long-edge units → normalized units for x and y from the displayed frame.
+#[cfg(test)]
 pub(super) fn frame_long_norm(map: &CanvasMap) -> (f64, f64) {
-    // derive from the mapping: 1 normalized unit in x and y in screen points (of the frame's
-    // proportions, which a lens or perspective warp doesn't change)
-    let map = map.for_mask(false);
-    let o = map.screen(Point::new(0.0, 0.0));
-    let x = map.screen(Point::new(1.0, 0.0)).distance(o) as f64;
-    let y = map.screen(Point::new(0.0, 1.0)).distance(o) as f64;
-    let l = x.max(y);
-    (l / x.max(1e-9), l / y.max(1e-9))
+    let base = map.for_mask(false);
+    let projection = MapProjection { map: &base };
+    view::frame_long_norm(&projection)
+}
+
+/// A radial gradient's ellipse as screen runs, cut where the warp cannot place a sample.
+#[cfg(test)]
+pub(super) fn radial_outline(map: &CanvasMap, center: lightcraft_geom::Point, rx: f64, ry: f64, angle: f64) -> Vec<Vec<Pos2>> {
+    let base = map.for_mask(false);
+    let base_projection = MapProjection { map: &base };
+    let projection = lightcraft_workspace_ui::detail::mask_projection(&base_projection, map.warped());
+    view::radial_outline(&projection, api_point(center), rx, ry, angle)
+}
+
+/// A closed curve sampled in `steps` steps, cut wherever a step jumps or cannot be placed.
+#[cfg(test)]
+pub(super) fn loop_runs(steps: usize, at: impl Fn(f64) -> Option<Pos2>) -> Vec<Vec<Pos2>> {
+    view::loop_runs(steps, at)
+}
+
+/// A linear gradient's perpendicular guide through `at`, following a warp in steps when needed.
+#[cfg(test)]
+pub(super) fn linear_guide(
+    map: &CanvasMap,
+    start: lightcraft_geom::Point,
+    end: lightcraft_geom::Point,
+    at: lightcraft_geom::Point,
+) -> Vec<Vec<Pos2>> {
+    let base = map.for_mask(false);
+    let base_projection = MapProjection { map: &base };
+    let projection = lightcraft_workspace_ui::detail::mask_projection(&base_projection, map.warped());
+    view::linear_guide(&projection, api_point(start), api_point(end), api_point(at))
+}
+
+/// Cut screen runs where a step is far longer than the run's usual step.
+#[cfg(test)]
+pub(super) fn split_jumps(runs: Vec<Vec<Pos2>>) -> Vec<Vec<Pos2>> {
+    view::split_jumps(runs)
+}
+
+/// The unbroken runs (two points or more) of a sampled line whose missing samples cut it.
+#[cfg(test)]
+pub(super) fn runs(samples: impl IntoIterator<Item = Option<Pos2>>) -> Vec<Vec<Pos2>> {
+    view::runs(samples)
+}
+
+/// Where a box's label goes, avoiding `placed` and the pane edges.
+#[cfg(test)]
+pub(super) fn place_label(rect: Rect, size: Vec2, clip: Rect, placed: &[Rect], caret: f32) -> (Rect, Option<(f32, f32)>) {
+    view::place_label(rect, size, clip, placed, caret)
 }
 
 /// Auto's condition for the Tool Overlay (Shift+H): the pointer is over the photo, or a pin is
@@ -1703,52 +472,88 @@ pub(super) fn frame_long_norm(map: &CanvasMap) -> (f64, f64) {
 pub(super) fn pins_live(app: &LightcraftApp, resp: &egui::Response, map: &CanvasMap) -> bool {
     resp.hover_pos().is_some_and(|q| map.rect.contains(q))
         || matches!(app.gesture, Some(Gesture::SpotMove { .. } | Gesture::MaskHandle { .. }))
-        // a handle moved with the keyboard stays shown while it has the focus
         || crate::canvas_keys::has_focus(&resp.ctx)
 }
 
-pub(super) fn pin(p: &egui::Painter, c: Pos2, sel: bool) {
-    p.circle_filled(c, 7.5, Color32::from_black_alpha(185));
-    p.circle_filled(c, 3., if sel { crate::theme::Tokens::get(p.ctx()).accent } else { Color32::WHITE });
-    p.circle_stroke(c, 6.0, Stroke::new(1.5, Color32::WHITE));
+#[cfg(test)]
+pub(super) fn pin(p: &Painter, c: Pos2, sel: bool) {
+    lightcraft_workspace_ui::detail::pin(p, c, sel);
 }
 
-/// The pen pressure (0..1) reported this frame: the force of the latest touch or pen event that carries one (winit
-/// reports a pen's pressure as a touch force, on the platforms that give it), `None` for a mouse.
-pub(crate) fn pen_force(i: &egui::InputState) -> Option<f32> {
-    i.events.iter().rev().find_map(|e| match e {
-        egui::Event::Touch { force: Some(f), .. } if f.is_finite() => Some(f.clamp(0.0, 1.0)),
-        _ => None,
-    })
+#[cfg(test)]
+use lightcraft_workspace_api::detail::Bounds as ApiBounds;
+
+#[cfg(test)]
+fn remove_button(rect: Rect, clip: Rect) -> Rect {
+    view::remove_button(rect, clip)
 }
 
-/// Record the pressure of the stroke's point `index`: `force` when the pen reported one this frame, else the last
-/// known one. Points before the first reported force take it too; a stroke without any keeps no pressure list.
-pub(crate) fn record_pressure(pressure: &mut Vec<f32>, index: usize, force: Option<f32>) {
-    match (force, pressure.last().copied()) {
-        (Some(f), _) if pressure.is_empty() => pressure.extend(std::iter::repeat_n(f, index + 1)),
-        (Some(f), _) => pressure.push(f),
-        (None, Some(last)) => pressure.push(last),
-        (None, None) => {}
-    }
+#[cfg(test)]
+fn handle_rects(rect: Rect) -> impl Iterator<Item = Rect> {
+    view::handle_rects(rect)
+}
+
+#[cfg(test)]
+fn hot_box(ui: &Ui, boxes: &[(lightcraft_geom::Rect, Rect)], dragged: Option<usize>, pointer: Option<Pos2>, clip: Rect) -> Option<usize> {
+    let boxes: Vec<(ApiBounds, Rect)> = boxes.iter().map(|(r, b)| (ApiBounds::new(r.x0, r.y0, r.x1, r.y1), *b)).collect();
+    view::hot_box(ui, &boxes, dragged, pointer, clip)
+}
+
+#[cfg(test)]
+fn layout_labels(
+    p: &Painter,
+    regions: &RegionContext,
+    boxes: &[(lightcraft_geom::Rect, Rect)],
+    (dragging, pointer): (bool, Option<Pos2>),
+    clip: Rect,
+    (pad, caret): (Vec2, f32),
+) -> Vec<Option<view::RegionLabel>> {
+    let snapshot = region_snapshot(regions, 0);
+    let view = RegionView { snapshot: &snapshot, hints: regions.hints, people: regions.people, setup: regions.setup };
+    let boxes: Vec<(ApiBounds, Rect)> = boxes.iter().map(|(r, b)| (ApiBounds::new(r.x0, r.y0, r.x1, r.y1), *b)).collect();
+    view::layout_labels(p, &view, &boxes, (dragging, pointer), clip, (pad, caret), &HostText)
+}
+
+#[cfg(test)]
+fn box_on_photo(map: &CanvasMap, r: Rect) -> Option<[f64; 4]> {
+    let projection = MapProjection { map };
+    let b = view::box_on_photo(r, &projection)?;
+    Some([b.x0, b.y0, b.x1, b.y1])
+}
+
+#[cfg(test)]
+#[test]
+fn object_rectangle_tracks_the_same_photo_region_across_zoom_and_pan() {
+    let f = lightcraft_pipeline::geometry::Frame::new(640, 320, &DevelopSettings::default(), true);
+    let select = |r: Rect| {
+        let map = CanvasMap::new(&f, r);
+        let a = map.screen(lightcraft_geom::Point::new(0.3, 0.2));
+        let b = map.screen(lightcraft_geom::Point::new(0.6, 0.7));
+        box_on_photo(&map, Rect::from_two_pos(b, a)).unwrap()
+    };
+    let a = select(Rect::from_min_size(egui::pos2(10., 20.), egui::vec2(320., 160.)));
+    let b = select(Rect::from_min_size(egui::pos2(-250., -100.), egui::vec2(1280., 640.)));
+    assert!(a.iter().zip(b).all(|(v, w)| (v - w).abs() < 1e-6));
+    assert!(a[0] < a[2] && a[1] < a[3]);
 }
 
 #[cfg(test)]
 mod press_clip_tests {
     use super::*;
+    use lightcraft_workspace_ui::detail::masks::{click_press_origin, press_in_clip};
 
     #[test]
     fn a_press_outside_the_pane_is_not_a_mask_gesture() {
-        let after = Rect::from_min_size(pos2(200.0, 0.0), vec2(200.0, 400.0));
-        assert!(press_in_clip(after, Some(pos2(300.0, 100.0))));
-        assert!(!press_in_clip(after, Some(pos2(100.0, 100.0))), "the Before pane");
+        let after = Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(200.0, 400.0));
+        assert!(press_in_clip(after, Some(egui::pos2(300.0, 100.0))));
+        assert!(!press_in_clip(after, Some(egui::pos2(100.0, 100.0))), "the Before pane");
         assert!(!press_in_clip(after, None));
     }
 
     #[test]
     fn a_click_keeps_the_press_position_not_the_release_position() {
         let ctx = egui::Context::default();
-        let after = Rect::from_min_size(pos2(200.0, 0.0), vec2(200.0, 400.0));
+        let after = Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(200.0, 400.0));
         let id = egui::Id::unique("canvas");
         let frame = |events: Vec<egui::Event>| {
             let mut seen = None;
@@ -1758,15 +563,15 @@ mod press_clip_tests {
         let button =
             |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         assert_eq!(frame(vec![]), None, "no press seen: the click does not count");
-        let before = pos2(100.0, 100.0);
+        let before = egui::pos2(100.0, 100.0);
         frame(vec![egui::Event::PointerMoved(before), button(before, true)]);
-        let release = pos2(210.0, 100.0);
+        let release = egui::pos2(210.0, 100.0);
         let seen = frame(vec![egui::Event::PointerMoved(release), button(release, false)]);
         assert!(!press_in_clip(after, seen), "pressed in Before, released in After");
         // press and release in one frame (a tap)
         let tap = frame(vec![egui::Event::PointerMoved(before), button(before, true), button(release, false)]);
         assert!(!press_in_clip(after, tap), "one-frame press in Before, release in After");
-        let inside = pos2(300.0, 100.0);
+        let inside = egui::pos2(300.0, 100.0);
         let tap = frame(vec![egui::Event::PointerMoved(inside), button(inside, true), button(inside, false)]);
         assert!(press_in_clip(after, tap), "one-frame tap inside After counts");
     }
@@ -1807,6 +612,8 @@ mod pen_tests {
 #[cfg(test)]
 mod region_drag_tests {
     use super::*;
+    use lightcraft_workspace_api::detail::masks::HANDLE_SQUARE;
+    use lightcraft_workspace_ui::detail::masks::RegionDrag;
 
     /// A 400 × 400 px loupe showing a 100 × 100 photo with these face boxes (so 0.01 is 4 px): its context, and a
     /// frame runner.
@@ -1815,7 +622,7 @@ mod region_drag_tests {
         crate::theme::install_fonts(&ctx);
         crate::theme::apply(&ctx);
         crate::LightcraftApp::new(lightcraft_engine::Session::with_demo(), crate::Services::default()).install_framework(&ctx);
-        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
+        let canvas = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 400.0));
         let frame = lightcraft_pipeline::geometry::Frame::new(100, 100, &DevelopSettings::default(), true);
         let map = CanvasMap::new(&frame, canvas);
         let mut photo = lightcraft_catalog::Photo::new(
@@ -1868,11 +675,11 @@ mod region_drag_tests {
         let big = lightcraft_geom::Rect { x0: 0.2, y0: 0.2, x1: 0.6, y1: 0.6 };
         let small = lightcraft_geom::Rect { x0: 0.52, y0: 0.2, x1: 0.6, y1: 0.26 };
         let (_, mut frame) = loupe(vec![big, small]);
-        frame(&[egui::Event::PointerMoved(pos2(150.0, 180.0))]);
+        frame(&[egui::Event::PointerMoved(egui::pos2(150.0, 180.0))]);
         frame(&[]);
-        frame(&[egui::Event::PointerMoved(pos2(223.0, 97.0))]);
+        frame(&[egui::Event::PointerMoved(egui::pos2(223.0, 97.0))]);
         frame(&[]);
-        let [down, up] = click(pos2(223.0, 97.0));
+        let [down, up] = click(egui::pos2(223.0, 97.0));
         let edits = [frame(&[down]), frame(&[up]), frame(&[])];
         assert!(edits.iter().any(|e| matches!(e, Some(RegionEdit::Remove(0)))), "the big box's × removes it");
     }
@@ -1882,18 +689,18 @@ mod region_drag_tests {
     /// box it is clear of the handles.
     #[test]
     fn a_face_box_remove_button_stays_in_view() {
-        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 400.0));
+        let clip = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 400.0));
         for b in [
-            Rect::from_min_max(pos2(100.0, 100.0), pos2(120.0, 120.0)),
-            Rect::from_min_max(pos2(370.0, 100.0), pos2(398.0, 120.0)),
-            Rect::from_min_max(pos2(0.0, 100.0), pos2(390.0, 120.0)),
-            Rect::from_min_max(pos2(100.0, 100.0), pos2(166.0, 166.0)),
-            Rect::from_min_max(pos2(200.0, -100.0), pos2(700.0, 300.0)),
-            Rect::from_min_max(pos2(-300.0, -300.0), pos2(700.0, 700.0)),
+            Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(120.0, 120.0)),
+            Rect::from_min_max(egui::pos2(370.0, 100.0), egui::pos2(398.0, 120.0)),
+            Rect::from_min_max(egui::pos2(0.0, 100.0), egui::pos2(390.0, 120.0)),
+            Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(166.0, 166.0)),
+            Rect::from_min_max(egui::pos2(200.0, -100.0), egui::pos2(700.0, 300.0)),
+            Rect::from_min_max(egui::pos2(-300.0, -300.0), egui::pos2(700.0, 700.0)),
             // its top edge near the view's bottom and its middle near the view's right: kept in view, the corner's ×
             // would land on the top-middle handle
-            Rect::from_min_max(pos2(-100.0, 390.0), pos2(890.0, 1000.0)),
-            Rect::from_min_max(pos2(-100.0, -600.0), pos2(890.0, 8.0)),
+            Rect::from_min_max(egui::pos2(-100.0, 390.0), egui::pos2(890.0, 1000.0)),
+            Rect::from_min_max(egui::pos2(-100.0, -600.0), egui::pos2(890.0, 8.0)),
         ] {
             let x = remove_button(b, clip);
             assert!(clip.contains_rect(x), "{b:?}");
@@ -1906,14 +713,16 @@ mod region_drag_tests {
     #[test]
     fn a_pointer_on_a_big_face_box_keeps_its_controls_beside_a_small_one() {
         let ctx = egui::Context::default();
-        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 400.0));
+        let clip = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 400.0));
         let norm = lightcraft_geom::Rect { x0: 0.0, y0: 0.0, x1: 0.1, y1: 0.1 };
-        let boxes =
-            [(norm, Rect::from_min_max(pos2(80.0, 80.0), pos2(240.0, 240.0))), (norm, Rect::from_min_max(pos2(150.0, 150.0), pos2(166.0, 166.0)))];
+        let boxes = [
+            (norm, Rect::from_min_max(egui::pos2(80.0, 80.0), egui::pos2(240.0, 240.0))),
+            (norm, Rect::from_min_max(egui::pos2(150.0, 150.0), egui::pos2(166.0, 166.0))),
+        ];
         let mut hot = Vec::new();
         let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(clip), ..Default::default() }, |ui| {
-            hot.push(hot_box(ui, &boxes, None, Some(pos2(145.0, 158.0)), clip));
-            hot.push(hot_box(ui, &boxes, None, Some(pos2(158.0, 158.0)), clip));
+            hot.push(hot_box(ui, &boxes, None, Some(egui::pos2(145.0, 158.0)), clip));
+            hot.push(hot_box(ui, &boxes, None, Some(egui::pos2(158.0, 158.0)), clip));
         });
         output.textures_delta.clear();
         assert_eq!(hot, [Some(0), Some(1)]);
@@ -1924,16 +733,19 @@ mod region_drag_tests {
     #[test]
     fn a_pointer_from_a_big_face_box_reaches_a_small_boxs_handle() {
         let ctx = egui::Context::default();
-        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 400.0));
+        let clip = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 400.0));
         let norm = lightcraft_geom::Rect { x0: 0.0, y0: 0.0, x1: 0.1, y1: 0.1 };
-        let (big, small) = (Rect::from_min_max(pos2(80.0, 80.0), pos2(240.0, 240.0)), Rect::from_min_max(pos2(150.0, 150.0), pos2(166.0, 166.0)));
+        let (big, small) = (
+            Rect::from_min_max(egui::pos2(80.0, 80.0), egui::pos2(240.0, 240.0)),
+            Rect::from_min_max(egui::pos2(150.0, 150.0), egui::pos2(166.0, 166.0)),
+        );
         let boxes = [(norm, big), (norm, small)];
         // on the big box, then just outside the small box's top-left corner, on that corner's square
-        let outside_corner = small.min - vec2(HANDLE_SQUARE / 2.0 - 1.0, HANDLE_SQUARE / 2.0 - 1.0);
+        let outside_corner = small.min - egui::vec2(HANDLE_SQUARE / 2.0 - 1.0, HANDLE_SQUARE / 2.0 - 1.0);
         assert!(big.contains(outside_corner) && !small.contains(outside_corner));
         let mut hot = Vec::new();
         let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(clip), ..Default::default() }, |ui| {
-            hot.push(hot_box(ui, &boxes, None, Some(pos2(120.0, 120.0)), clip));
+            hot.push(hot_box(ui, &boxes, None, Some(egui::pos2(120.0, 120.0)), clip));
             hot.push(hot_box(ui, &boxes, None, Some(outside_corner), clip));
         });
         output.textures_delta.clear();
@@ -1945,15 +757,18 @@ mod region_drag_tests {
     #[test]
     fn a_big_face_boxs_corner_inside_a_small_box_can_be_reached() {
         let ctx = egui::Context::default();
-        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 400.0));
+        let clip = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 400.0));
         let norm = lightcraft_geom::Rect { x0: 0.0, y0: 0.0, x1: 0.1, y1: 0.1 };
-        let (big, small) = (Rect::from_min_max(pos2(80.0, 80.0), pos2(240.0, 240.0)), Rect::from_min_max(pos2(220.0, 220.0), pos2(280.0, 280.0)));
+        let (big, small) = (
+            Rect::from_min_max(egui::pos2(80.0, 80.0), egui::pos2(240.0, 240.0)),
+            Rect::from_min_max(egui::pos2(220.0, 220.0), egui::pos2(280.0, 280.0)),
+        );
         let boxes = [(norm, big), (norm, small)];
-        let corner = big.max - vec2(1.0, 1.0);
+        let corner = big.max - egui::vec2(1.0, 1.0);
         assert!(small.contains(corner));
         let mut hot = Vec::new();
         let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(clip), ..Default::default() }, |ui| {
-            for at in [pos2(260.0, 260.0), corner, pos2(260.0, 260.0)] {
+            for at in [egui::pos2(260.0, 260.0), corner, egui::pos2(260.0, 260.0)] {
                 hot.push(hot_box(ui, &boxes, None, Some(at), clip));
             }
         });
@@ -1964,13 +779,13 @@ mod region_drag_tests {
     /// A small box inside a bigger one keeps its controls while the pointer crosses the gap between it and its ×.
     #[test]
     fn a_small_face_box_keeps_its_controls_on_the_way_to_its_remove_button() {
-        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 400.0));
+        let clip = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 400.0));
         let norm = lightcraft_geom::Rect { x0: 0.0, y0: 0.0, x1: 0.1, y1: 0.1 };
         for size in [40.0_f32, 48.0, 56.0, 64.0] {
             for step in [2.0_f32, 5.0] {
                 for small_first in [false, true] {
-                    let big = (norm, Rect::from_min_max(pos2(20.0, 20.0), pos2(380.0, 380.0)));
-                    let small = (norm, Rect::from_min_size(pos2(100.0, 100.0), vec2(size, size)));
+                    let big = (norm, Rect::from_min_max(egui::pos2(20.0, 20.0), egui::pos2(380.0, 380.0)));
+                    let small = (norm, Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(size, size)));
                     let (boxes, small_i) = if small_first { ([small, big], 0) } else { ([big, small], 1) };
                     let x = remove_button(small.1, clip).center();
                     let ctx = egui::Context::default();
@@ -2001,11 +816,11 @@ mod region_drag_tests {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         crate::theme::apply(&ctx);
-        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
+        let canvas = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 400.0));
         // ten 24 px boxes side by side, 4 px apart: each invitation is wider than a box and its gap
         let boxes: Vec<(lightcraft_geom::Rect, Rect)> = (0..10u8)
             .map(|i| {
-                let s = Rect::from_min_size(pos2(20.0 + f32::from(i) * 28.0, 200.0), vec2(24.0, 24.0));
+                let s = Rect::from_min_size(egui::pos2(20.0 + f32::from(i) * 28.0, 200.0), egui::vec2(24.0, 24.0));
                 let n = |v: f32| f64::from(v) / 400.0;
                 (lightcraft_geom::Rect { x0: n(s.left()), y0: n(s.top()), x1: n(s.right()), y1: n(s.bottom()) }, s)
             })
@@ -2033,7 +848,8 @@ mod region_drag_tests {
                 setup: crate::panels::faces::Setup::Running,
                 movable: true,
             };
-            let labels = layout_labels(&ui.painter_at(canvas), &regions, &boxes, (false, Some(boxes[8].1.center())), canvas, (vec2(14.0, 7.0), 5.0));
+            let labels =
+                layout_labels(&ui.painter_at(canvas), &regions, &boxes, (false, Some(boxes[8].1.center())), canvas, (egui::vec2(14.0, 7.0), 5.0));
             against = labels[8].as_ref().map(|l| l.invitation && l.caret.is_some());
         });
         output.textures_delta.clear();
@@ -2046,7 +862,7 @@ mod region_drag_tests {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         crate::theme::apply(&ctx);
-        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
+        let canvas = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 400.0));
         // the labels of these screen boxes, with the pointer where it is (nameless faces on a 100 × 100 photo)
         let labels_of = |screen: &[Rect], pointer: Option<Pos2>| -> Vec<Rect> {
             let boxes: Vec<(lightcraft_geom::Rect, Rect)> = screen
@@ -2079,19 +895,19 @@ mod region_drag_tests {
                     setup: crate::panels::faces::Setup::Running,
                     movable: true,
                 };
-                let labels = layout_labels(&ui.painter_at(canvas), &regions, &boxes, (false, pointer), canvas, (vec2(14.0, 7.0), 5.0));
+                let labels = layout_labels(&ui.painter_at(canvas), &regions, &boxes, (false, pointer), canvas, (egui::vec2(14.0, 7.0), 5.0));
                 rects = labels.iter().filter_map(|l| l.as_ref().map(|l| l.rect)).collect();
             });
             output.textures_delta.clear();
             rects
         };
         // a small box A, and where its invitation goes
-        let a = Rect::from_min_max(pos2(100.0, 200.0), pos2(124.0, 224.0));
+        let a = Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(124.0, 224.0));
         let label_a = labels_of(&[a], None)[0];
         // a large box B that starts just above A's label's bottom edge, so the pointer on the foot of A's label is in
         // B (and not near A), and whose own invitation, above it, would lie over A's label
-        let b = Rect::from_min_max(pos2(a.center().x - 50.0, label_a.bottom() - 6.0), pos2(a.center().x + 50.0, label_a.bottom() + 64.0));
-        let pointer = pos2(label_a.center().x, label_a.bottom() - 2.0);
+        let b = Rect::from_min_max(egui::pos2(a.center().x - 50.0, label_a.bottom() - 6.0), egui::pos2(a.center().x + 50.0, label_a.bottom() + 64.0));
+        let pointer = egui::pos2(label_a.center().x, label_a.bottom() - 2.0);
         assert!(b.contains(pointer) && !a.expand(3.0).contains(pointer), "the pointer is on A's label, in B and not near A");
         let shown = labels_of(&[a, b], Some(pointer));
         assert_eq!(shown[0], label_a, "A's invitation is where it was");
@@ -2105,7 +921,7 @@ mod region_drag_tests {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         crate::theme::apply(&ctx);
-        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
+        let canvas = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 400.0));
         let labels_of = |screen: &[Rect]| -> Vec<Rect> {
             let boxes: Vec<(lightcraft_geom::Rect, Rect)> = screen
                 .iter()
@@ -2142,23 +958,23 @@ mod region_drag_tests {
                     setup: crate::panels::faces::Setup::Running,
                     movable: true,
                 };
-                let labels = layout_labels(&ui.painter_at(canvas), &regions, &boxes, (false, None), canvas, (vec2(14.0, 7.0), 5.0));
+                let labels = layout_labels(&ui.painter_at(canvas), &regions, &boxes, (false, None), canvas, (egui::vec2(14.0, 7.0), 5.0));
                 rects = labels.iter().map(|l| l.as_ref().map_or(Rect::NOTHING, |l| l.rect)).collect();
             });
             output.textures_delta.clear();
             rects
         };
-        let seen = Rect::from_min_max(pos2(150.0, 300.0), pos2(190.0, 340.0));
+        let seen = Rect::from_min_max(egui::pos2(150.0, 300.0), egui::pos2(190.0, 340.0));
         let alone = labels_of(&[seen])[0];
         let off = [
             // two overlapping boxes straight below the view
-            Rect::from_min_max(pos2(150.0, 500.0), pos2(210.0, 560.0)),
-            Rect::from_min_max(pos2(170.0, 510.0), pos2(230.0, 570.0)),
+            Rect::from_min_max(egui::pos2(150.0, 500.0), egui::pos2(210.0, 560.0)),
+            Rect::from_min_max(egui::pos2(170.0, 510.0), egui::pos2(230.0, 570.0)),
             // a row of them above and to the left, and another below and to the right
-            Rect::from_min_max(pos2(-300.0, -200.0), pos2(-250.0, -150.0)),
-            Rect::from_min_max(pos2(-280.0, -190.0), pos2(-230.0, -140.0)),
-            Rect::from_min_max(pos2(600.0, 500.0), pos2(650.0, 550.0)),
-            Rect::from_min_max(pos2(620.0, 510.0), pos2(670.0, 560.0)),
+            Rect::from_min_max(egui::pos2(-300.0, -200.0), egui::pos2(-250.0, -150.0)),
+            Rect::from_min_max(egui::pos2(-280.0, -190.0), egui::pos2(-230.0, -140.0)),
+            Rect::from_min_max(egui::pos2(600.0, 500.0), egui::pos2(650.0, 550.0)),
+            Rect::from_min_max(egui::pos2(620.0, 510.0), egui::pos2(670.0, 560.0)),
         ];
         let mut screen = off.to_vec();
         screen.push(seen);
@@ -2177,11 +993,12 @@ mod region_drag_tests {
             let (ctx, mut frame) = loupe(vec![lightcraft_geom::Rect { x0: 0.2, y0: 0.2, x1: 0.4, y1: 0.4 }]);
             frame(&[]);
             // the overlay keeps its drag in the context's data; this one is from photo 2, and the loupe shows photo 1
-            let stale = Drag { photo: 2, index, rect: lightcraft_geom::Rect { x0: 0.1, y0: 0.1, x1: 0.2, y1: 0.2 } };
+            let stale =
+                RegionDrag { photo: lightcraft_workspace_api::PhotoRef { library: 0, id: 2 }, index, rect: ApiBounds::new(0.1, 0.1, 0.2, 0.2) };
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique("region-drag"), stale));
-            frame(&[egui::Event::PointerMoved(pos2(120.0, 120.0))]);
+            frame(&[egui::Event::PointerMoved(egui::pos2(120.0, 120.0))]);
             frame(&[]);
-            assert!(ctx.data(|d| d.get_temp::<Drag>(egui::Id::unique("region-drag"))).is_none(), "the stale drag at {index} is dropped");
+            assert!(ctx.data(|d| d.get_temp::<RegionDrag>(egui::Id::unique("region-drag"))).is_none(), "the stale drag at {index} is dropped");
         }
     }
 
@@ -2194,8 +1011,8 @@ mod region_drag_tests {
         let (primary, secondary) = (egui::PointerButton::Primary, egui::PointerButton::Secondary);
         let mut failed = Vec::new();
         // the box is at 80..160 px on screen: its bottom-right corner, then its body
-        for start in [pos2(160.0, 160.0), pos2(120.0, 120.0)] {
-            let at = |by: f32| start + vec2(by, by);
+        for start in [egui::pos2(160.0, 160.0), egui::pos2(120.0, 120.0)] {
+            let at = |by: f32| start + egui::vec2(by, by);
             let click = vec![button(at(20.0), secondary, true), button(at(20.0), secondary, false)];
             for (what, interruption) in [("nothing", vec![]), ("secondary click", click), ("pointer gone", vec![egui::Event::PointerGone])] {
                 let (_, mut frame) = loupe(vec![lightcraft_geom::Rect { x0: 0.2, y0: 0.2, x1: 0.4, y1: 0.4 }]);
@@ -2229,7 +1046,7 @@ mod region_drag_tests {
         crate::theme::apply(&ctx);
         // the face box's × is a framework control: its runtime is installed before the first pass
         crate::LightcraftApp::new(lightcraft_engine::Session::with_demo(), crate::Services::default()).install_framework(&ctx);
-        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 400.0));
+        let canvas = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 400.0));
         let frame = lightcraft_pipeline::geometry::Frame::new(100, 100, &DevelopSettings::default(), true);
         let map = CanvasMap::new(&frame, canvas);
         let mut photo = lightcraft_catalog::Photo::new(
@@ -2270,11 +1087,11 @@ mod region_drag_tests {
         // the box is at 80..160 px on screen; drag its centre (120, 120) by 40 x 20 px
         let press =
             |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        run_frame(&[egui::Event::PointerMoved(pos2(120.0, 120.0))]);
-        run_frame(&[press(pos2(120.0, 120.0), true)]);
-        run_frame(&[egui::Event::PointerMoved(pos2(140.0, 130.0))]);
-        run_frame(&[egui::Event::PointerMoved(pos2(160.0, 140.0))]);
-        let edit = run_frame(&[press(pos2(160.0, 140.0), false)]);
+        run_frame(&[egui::Event::PointerMoved(egui::pos2(120.0, 120.0))]);
+        run_frame(&[press(egui::pos2(120.0, 120.0), true)]);
+        run_frame(&[egui::Event::PointerMoved(egui::pos2(140.0, 130.0))]);
+        run_frame(&[egui::Event::PointerMoved(egui::pos2(160.0, 140.0))]);
+        let edit = run_frame(&[press(egui::pos2(160.0, 140.0), false)]);
         assert!(matches!(edit, Some(RegionEdit::Resize(0, _))), "dragging the face box body reports the moved box");
         let Some(RegionEdit::Resize(index, moved)) = edit else { return };
         assert_eq!(index, 0);
@@ -2285,8 +1102,19 @@ mod region_drag_tests {
     }
 }
 
-fn handle_dot(p: &egui::Painter, q: Pos2) {
-    p.circle_filled(q, 5., Color32::from_black_alpha(160));
-    p.circle_stroke(q, 5., Stroke::new(1., Color32::from_black_alpha(135)));
-    p.circle_stroke(q, 4., Stroke::new(1.25, Color32::WHITE));
+#[cfg(test)]
+mod host_compat_tests {
+    use super::*;
+
+    #[test]
+    fn host_compat_mask_exports_keep_linear_pin_and_painter_geometry() {
+        let shape =
+            lightcraft_develop::MaskShape::Linear { start: lightcraft_geom::Point::new(0.2, 0.3), end: lightcraft_geom::Point::new(0.6, 0.7) };
+        let at = component_pin(&shape).expect("linear gradient pin");
+        assert!((at.x - 0.4).abs() < 1e-12 && (at.y - 0.5).abs() < 1e-12);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| pin(ui.painter(), Pos2::new(20.0, 20.0), true));
+        assert!(!output.shapes.is_empty(), "the pin painted its circles");
+        output.textures_delta.clear();
+    }
 }
