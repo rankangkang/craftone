@@ -590,37 +590,6 @@ pub(crate) fn announce(resp: &egui::Response, name: impl Into<String>) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), name.clone()));
 }
 
-/// What a window with its own title and buttons is, to a screen reader.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Modal {
-    /// One that interrupts to say something that needs an answer (the quit prompt, a library that
-    /// couldn't be opened) and stops the rest of the application: an alert dialog (AT-SPI and
-    /// Windows tell it from a dialog; macOS reads both alike).
-    Alert,
-    /// A dialog that leaves the rest of the application reachable (the update check's answer).
-    Window,
-}
-
-/// Announces the window `response` drew as a dialog (an alert dialog for [`Modal::Alert`]), and for
-/// [`Modal::Alert`] as modal, instead of as a group that carries the title: the platform's
-/// accessibility layer then sees a dialog and that the rest of the application is blocked while it
-/// is open. [`Modal::Window`] leaves the rest reachable, so it is a dialog that is not modal.
-pub(crate) fn announce_dialog(ctx: &egui::Context, response: &Response, kind: Modal) {
-    ctx.accesskit_node_builder(response.id, |node| {
-        node.set_role(if kind == Modal::Alert { egui::accesskit::Role::AlertDialog } else { egui::accesskit::Role::Dialog });
-        if kind != Modal::Window {
-            node.set_modal();
-        }
-    });
-}
-
-/// Gives the dialog `response` drew the words it says as its accessible description, for an alert
-/// whose content (the task names, the error) is drawn as separate labels: a screen reader then
-/// has what the alert is about when it announces the alert, not only its title.
-pub(crate) fn describe_dialog(ctx: &egui::Context, response: &Response, text: &str) {
-    ctx.accesskit_node_builder(response.id, |node| node.set_description(text));
-}
-
 /// Makes the text `resp` shows a polite live region, for a status that changes away from focus (a
 /// background job's state): screen readers read the new text when it changes, and the focus stays
 /// where it is. The platform adapters compare each frame's tree with the one before, so text that

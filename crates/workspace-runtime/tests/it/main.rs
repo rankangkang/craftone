@@ -6,6 +6,7 @@ mod files;
 mod panels;
 mod presets_keyword;
 mod runtime;
+mod shell;
 mod sidebar;
 mod surfaces;
 use lightcraft_engine::Session;

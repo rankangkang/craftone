@@ -77,8 +77,13 @@ pub enum DisplayPixels<'a> {
 mod photos;
 pub use photos::*;
 pub mod bottombar;
+pub mod chips;
 pub mod edit;
+pub mod empty_library;
+pub mod filterbar;
 pub mod geometry;
+pub mod library_problem;
+pub mod notices;
 pub mod saved;
 pub mod strip;
 pub mod tools;

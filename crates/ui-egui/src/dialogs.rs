@@ -40,7 +40,7 @@ pub(crate) use frame::field_escape_closes;
 pub use frame::{ConfirmStyle, confirm_style, list_height, prompt};
 use frame::{DIALOG_CHROME_GUESS, DIALOG_MIN_BODY, clicked_backdrop, dialog_field, escaped_field, only_shows, return_confirms};
 pub(crate) use lightcraft_workspace_api::dialogs::shell::{BACKDROP_PRESS, BACKDROP_SHOWN, FooterSpec};
-pub(crate) use lightcraft_workspace_ui::dialogs::shell::{footer_button_responses, footer_buttons, framework_dialog_layer, host_ui, popup_open};
+pub(crate) use lightcraft_workspace_ui::dialogs::shell::{footer_buttons, framework_dialog_layer, host_ui, popup_open};
 // The host namespace keeps the legacy footer helper reachable even when dialogs use the shell directly.
 const _: fn(&mut egui::Ui, &'static str, &[FooterSpec]) -> Option<usize> = |ui, salt, buttons| footer_buttons(ui, salt, buttons);
 use rename::{person_rename_plan, rename_body, rename_keyword_body, rename_person_body};

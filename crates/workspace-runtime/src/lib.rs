@@ -148,12 +148,17 @@ pub mod editor;
 
 pub mod bottombar;
 pub mod bursts;
+pub mod chips;
 pub mod crop;
 pub mod detail;
+pub mod empty_library;
+pub mod filterbar;
 pub mod histogram;
 pub mod keywords;
+pub mod library_problem;
 pub mod mask_effects;
 pub mod masking;
+pub mod notices;
 pub mod pixel_values;
 pub mod red_eye;
 pub mod remove;

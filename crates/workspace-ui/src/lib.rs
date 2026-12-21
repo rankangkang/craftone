@@ -102,18 +102,23 @@ pub fn quick_filters<'a>(
 
 pub mod bar;
 pub mod bottombar;
+pub mod chips;
 pub mod compare;
 pub mod decisions;
 pub mod develop;
 pub mod edges;
+pub mod empty_library;
 pub mod files;
 pub mod film;
+pub mod filterbar;
 pub mod grading;
 pub mod grid;
 pub mod layout;
+pub mod library_problem;
 pub mod mask_hit;
 pub mod masking;
 pub mod material;
+pub mod notices;
 pub mod preview;
 pub mod settings;
 pub mod sheet;

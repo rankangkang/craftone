@@ -2,6 +2,18 @@
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, Visuals};
 use std::sync::Arc;
 pub const FONT_SEMIBOLD: &str = "semibold";
+
+/// Shared colour-label palette for badges, swatches and feedback.
+pub fn label_color(label: lightcraft_workspace_api::filterbar::ColorLabel) -> Color32 {
+    use lightcraft_workspace_api::filterbar::ColorLabel;
+    match label {
+        ColorLabel::Red => Color32::from_rgb(222, 72, 72),
+        ColorLabel::Yellow => Color32::from_rgb(232, 196, 58),
+        ColorLabel::Green => Color32::from_rgb(88, 176, 92),
+        ColorLabel::Blue => Color32::from_rgb(72, 130, 222),
+        ColorLabel::Purple => Color32::from_rgb(158, 100, 210),
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
     /// Top bar, side panels, bottom bar, tool strip.

@@ -17,14 +17,14 @@ const WEB_CHINESE_FONT: &str = "web Noto Sans CJK SC";
 
 /// Shared colour-label palette for badges, thumbnail surrounds and feedback.
 pub fn label_color(label: lightcraft_catalog::ColorLabel) -> Color32 {
-    use lightcraft_catalog::ColorLabel;
-    match label {
-        ColorLabel::Red => Color32::from_rgb(222, 72, 72),
-        ColorLabel::Yellow => Color32::from_rgb(232, 196, 58),
-        ColorLabel::Green => Color32::from_rgb(88, 176, 92),
-        ColorLabel::Blue => Color32::from_rgb(72, 130, 222),
-        ColorLabel::Purple => Color32::from_rgb(158, 100, 210),
-    }
+    use lightcraft_workspace_api::filterbar::ColorLabel;
+    lightcraft_workspace_ui::theme::label_color(match label {
+        lightcraft_catalog::ColorLabel::Red => ColorLabel::Red,
+        lightcraft_catalog::ColorLabel::Yellow => ColorLabel::Yellow,
+        lightcraft_catalog::ColorLabel::Green => ColorLabel::Green,
+        lightcraft_catalog::ColorLabel::Blue => ColorLabel::Blue,
+        lightcraft_catalog::ColorLabel::Purple => ColorLabel::Purple,
+    })
 }
 
 /// A translucent label colour over thumbnail chrome; selection remains brighter.

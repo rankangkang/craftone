@@ -64,6 +64,9 @@ impl LightcraftApp {
     pub(crate) fn open_library_id(&self) -> Option<u64> {
         self.session.open_library_id()
     }
+    pub(crate) fn workspace_runtime(&self) -> &lightcraft_workspace_runtime::WorkspaceRuntime {
+        &self.session
+    }
     pub(crate) fn current_library_id(&self) -> u64 {
         self.session.library_generation()
     }
@@ -110,13 +113,13 @@ impl LightcraftApp {
         self.session.accept_precision(frame, key)
     }
     pub(crate) fn take_workspace_notices(&mut self) -> Notices {
-        self.session.take_notices(self.disk_space_notice, self.gpu_notice && self.gpu_applied == Some(true))
+        lightcraft_workspace_runtime::notices::take(&mut self.session, self.disk_space_notice, self.gpu_notice && self.gpu_applied == Some(true))
     }
     pub(crate) fn check_workspace_close(&mut self) -> Close {
         let unlisted = self.import.as_ref().is_some_and(|t| !t.listed()) || !self.waiting_import.files.is_empty();
-        self.session.check_close(unlisted)
+        lightcraft_workspace_runtime::notices::check_close(&mut self.session, unlisted)
     }
     pub(crate) fn cancel_workspace_tasks(&mut self) -> Result<(), String> {
-        self.session.cancel_for_close()
+        lightcraft_workspace_runtime::notices::cancel_for_close(&mut self.session)
     }
 }

@@ -43,6 +43,51 @@ impl Text for HostText {
                 let ratio = positional(args, 0).and_then(count).unwrap_or(0);
                 crate::i18n::tr_format!("Click {}:1", ratio)
             }
+            "{matching} of {t} photos" => {
+                let matching = named(args, "matching").and_then(count).unwrap_or(0);
+                let t = named(args, "t").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("{matching} of {t} photos", matching = matching, t = t)
+            }
+            "{matching} photos" => {
+                let matching = named(args, "matching").and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("{matching} photos", matching = matching)
+            }
+            "+{} more" => {
+                let n = positional(args, 0).and_then(count).unwrap_or(0);
+                crate::i18n::tr_format!("+{} more", n)
+            }
+            "{} label (click more labels to show any of them)" => {
+                let label = positional(args, 0).and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("{} label (click more labels to show any of them)", label)
+            }
+            "1 task is still running: {names}. Quitting stops it." => {
+                let names = named(args, "names").and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("1 task is still running: {names}. Quitting stops it.", names = names)
+            }
+            "{n} tasks are still running: {names}. Quitting stops them." => {
+                let n = named(args, "n").and_then(count).unwrap_or(0);
+                let names = named(args, "names").and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("{n} tasks are still running: {names}. Quitting stops them.", n = n, names = names)
+            }
+            "{n} change{} couldn't be written to disk: {e}\nIf you quit now, {} lost." => {
+                let n = named(args, "n").and_then(count).unwrap_or(0);
+                let error = named(args, "e").and_then(text).unwrap_or("");
+                let plural = positional(args, 0).and_then(text).unwrap_or("");
+                let lost = positional(args, 1).and_then(text).unwrap_or("");
+                crate::i18n::tr_format!("{n} change{} couldn't be written to disk: {e}\nIf you quit now, {} lost.", plural, lost, n = n, e = error)
+            }
+            "The drive with this library's previews is almost full: {free} free of {total}. The preview cache takes {cache} and grows as the library does. To keep it smaller, set a size limit in Settings → Performance." =>
+            {
+                let free = named(args, "free").and_then(text).unwrap_or("");
+                let total = named(args, "total").and_then(text).unwrap_or("");
+                let cache = named(args, "cache").and_then(text).unwrap_or("");
+                crate::i18n::tr_format!(
+                    "The drive with this library's previews is almost full: {free} free of {total}. The preview cache takes {cache} and grows as the library does. To keep it smaller, set a size limit in Settings → Performance.",
+                    free = free,
+                    total = total,
+                    cache = cache
+                )
+            }
             "{n} change{} saved in memory but not written to disk: {e}\nCraftone retries automatically; quitting now would lose {}." => {
                 let n = named(args, "n").and_then(count).unwrap_or(0);
                 let error = named(args, "e").and_then(text).unwrap_or("");

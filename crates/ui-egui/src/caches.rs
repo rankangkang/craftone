@@ -35,12 +35,7 @@ pub(crate) struct AlbumRecount {
 }
 
 /// The values the filter bar's pickers offer.
-#[derive(Clone, Debug, Default)]
-pub struct FilterValues {
-    pub cameras: Vec<String>,
-    pub lenses: Vec<String>,
-    pub keywords: Vec<String>,
-}
+pub use lightcraft_workspace_runtime::filterbar::FilterValues;
 
 /// What the smart-album rule dialog shows besides the rules themselves: their problems (each row
 /// marks its own), how many photos they match and the albums an Album rule picks from.
@@ -256,18 +251,7 @@ impl Caches {
         match &self.filter_values {
             Some((r, v)) if *r == cat.revision => v.clone(),
             _ => {
-                let distinct = |mut v: Vec<String>| {
-                    v.retain(|s| !s.trim().is_empty());
-                    v.sort_by_key(|s| s.to_lowercase());
-                    v.dedup();
-                    v
-                };
-                let lib = || cat.photos().filter(|p| p.in_library());
-                let v = std::sync::Arc::new(FilterValues {
-                    cameras: distinct(lib().map(|p| p.meta.camera.clone()).collect()),
-                    lenses: distinct(lib().map(|p| p.meta.lens.clone()).collect()),
-                    keywords: cat.keywords().into_iter().map(|(k, _)| k).collect(),
-                });
+                let v = std::sync::Arc::new(lightcraft_workspace_runtime::filterbar::filter_values(cat));
                 self.filter_values = Some((cat.revision, v.clone()));
                 v
             }

@@ -6,9 +6,10 @@
 
 use std::ops::Deref;
 
-use craft::behavior::Metrics;
-use craft::ui::contract::{Access, Common, Component, Cx, NoValue, Outcome, Props as _, Role, Show as _};
+use craft::behavior::{Metrics, MoveMods, NavMove, Sense};
+use craft::ui::contract::{Access, Common, Component, Cx, Focus as _, NoValue, Outcome, Props as _, Role, Show as _};
 use craft::ui::primitives::PaintSlot;
+use craft::ui::runtime::focus::{KeepKeys, KeyUse};
 use craft::ui::style::{ComponentStyle, FocusLook, StyleCx};
 use egui::{Color32, Rect, Response, Stroke, Ui};
 
@@ -28,6 +29,12 @@ struct AreaLeaf {
     common: Common,
     #[style_key]
     focus: Color32,
+    /// Whether this area is a Tab stop. A pointer-only cell keeps clicks but leaves the roving
+    /// stop with the row.
+    focusable: bool,
+    /// Keep plain left/right arrows for the caller (a horizontal value row) instead of moving focus.
+    inline_arrows: bool,
+    inline_move: Option<InlineMove>,
     /// A disclosure: whether what it folds is open.
     expanded: Option<bool>,
     /// What it is to a screen reader when not a plain button.
@@ -59,9 +66,43 @@ impl Component for AreaLeaf {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> HitAreaOutput {
-        HitAreaOutput { response: cx.response.clone(), ring: None }
+    fn sense(&self) -> Sense {
+        if self.focusable { Sense::CLICK | Sense::FOCUS } else { Sense::CLICK }
     }
+
+    fn keys(&self) -> KeyUse {
+        let keys = <Self as Component>::KEYS;
+        if self.inline_arrows { keys.with_moves().with_keep(KeepKeys::InlineArrows) } else { keys }
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.inline_arrows {
+            return;
+        }
+        while let Some((movement, mods)) = cx.intents().take_move() {
+            if mods != MoveMods::PLAIN {
+                continue;
+            }
+            self.inline_move = match movement {
+                NavMove::Back => Some(InlineMove::Back),
+                NavMove::Forward => Some(InlineMove::Forward),
+                _ => None,
+            };
+            if self.inline_move.is_some() {
+                break;
+            }
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> HitAreaOutput {
+        HitAreaOutput { response: cx.response.clone(), ring: None, inline_move: self.inline_move }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InlineMove {
+    Back,
+    Forward,
 }
 
 /// What a [`HitArea`] reports: egui's geometry and hover response, and the framework's activation.
@@ -71,6 +112,7 @@ impl Component for AreaLeaf {
 #[derive(Clone, Debug)]
 pub struct HitAreaOutput {
     pub response: Response,
+    pub(crate) inline_move: Option<InlineMove>,
     /// The places in the paint list before and after the leaf's own paint (its keyboard focus ring), for
     /// [`HitAreaOutput::face_under_ring`].
     ring: Option<(PaintSlot, PaintSlot)>,
@@ -123,12 +165,24 @@ pub struct HitArea {
     expanded: Option<bool>,
     role: Option<Role>,
     enabled: bool,
+    focusable: bool,
+    inline_arrows: bool,
 }
 
 impl HitArea {
     /// An area named `label` for a screen reader, under the egui id `id`.
     pub fn new(label: impl Into<String>, id: egui::Id) -> Self {
-        Self { widget: None, label: label.into(), id, selected: None, expanded: None, role: None, enabled: true }
+        Self {
+            widget: None,
+            label: label.into(),
+            id,
+            selected: None,
+            expanded: None,
+            role: None,
+            enabled: true,
+            focusable: true,
+            inline_arrows: false,
+        }
     }
 
     /// Registered for automation (scripts, tests, `ui.clickWidget`) as `widget`.
@@ -161,16 +215,36 @@ impl HitArea {
         self
     }
 
+    /// Only the member that owns a roving Tab stop is focusable; the other cells stay clickable.
+    pub fn focusable(mut self, on: bool) -> Self {
+        self.focusable = on;
+        self
+    }
+
+    /// Keep plain left/right arrows for the caller instead of moving keyboard focus.
+    pub fn inline_arrows(mut self) -> Self {
+        self.inline_arrows = true;
+        self
+    }
+
     /// Show it in `rect`. A measuring run publishes no automation name.
     pub fn show_at(self, ui: &mut Ui, rect: Rect) -> HitAreaOutput {
         if crate::form::measuring(ui) {
-            return HitAreaOutput { response: ui.response(), ring: None };
+            return HitAreaOutput { response: ui.response(), ring: None, inline_move: None };
         }
         let t = Tokens::get(ui.ctx());
-        let mut leaf = AreaLeaf { common: Common::new(), focus: t.focus, expanded: self.expanded, role: self.role }
-            .id(self.id)
-            .label(self.label)
-            .enabled(self.enabled && ui.is_enabled());
+        let mut leaf = AreaLeaf {
+            common: Common::new(),
+            focus: t.focus,
+            focusable: self.focusable,
+            inline_arrows: self.inline_arrows,
+            inline_move: None,
+            expanded: self.expanded,
+            role: self.role,
+        }
+        .id(self.id)
+        .label(self.label)
+        .enabled(self.enabled && ui.is_enabled());
         if let Some(selected) = self.selected {
             leaf = leaf.selected(selected);
         }

@@ -2,34 +2,22 @@
 //! date, keyword…), "+N more" for what does not fit, and "Clear all". The count next to them says
 //! how many of the source's photos match, so an empty grid never looks like an empty folder.
 
-use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Props as _, Show as _};
-use craft::ui::primitives::{Glyph, IconSpec};
-use egui::{Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+#[cfg(test)]
+use egui::{Rect, pos2, vec2};
 use lightcraft_engine::FilterChip;
+#[cfg(test)]
 use serde_json::json;
 
+use super::workspace_text::HostText;
 use crate::LightcraftApp;
+#[cfg(test)]
 use crate::theme::Tokens;
-use crate::widgets::register;
 
-pub const HEIGHT: f32 = 32.0;
-const GAP: f32 = 6.0;
-/// Room kept for "+N more" and "Clear all".
-const TAIL: f32 = 170.0;
+pub const HEIGHT: f32 = lightcraft_workspace_api::chips::HEIGHT;
 
 /// "14 of 120 photos" when a filter narrows the source, else "14 photos".
 pub fn count_text(matching: usize, total: Option<usize>, filtering: bool) -> String {
-    match total {
-        // (a held view can show more than now match its source: no "3 of 2")
-        Some(t) if filtering && t > matching => crate::i18n::tr_format!("{matching} of {t} photos", matching = matching, t = t),
-        _ => crate::i18n::tr_format!("{matching} photos", matching = matching),
-    }
-}
-
-/// Width of a chip with `label` (text + the × button).
-fn chip_width(ui: &egui::Ui, label: &str, font: egui::FontId) -> f32 {
-    ui.painter().layout_no_wrap(label.to_string(), font, egui::Color32::WHITE).size().x + 12.0 + 22.0
+    lightcraft_workspace_ui::chips::count_text(matching, total, filtering, &HostText)
 }
 
 /// The colour labels a label chip names, in words ("Red or Blue").
@@ -107,96 +95,15 @@ pub(crate) fn display_label(chip: &FilterChip, filter: &lightcraft_catalog::Filt
     tr(&chip.label).to_string()
 }
 
-/// The existing seven-point cross, painted by the public SDK icon-button lifecycle.
-#[derive(craft::ui::contract::MemoProps)]
-struct ChipClose;
-
-impl Glyph for ChipClose {
-    fn paint(&self, painter: &egui::Painter, _: &craft::ui::style::UiTokens, rect: Rect, color: egui::Color32, _: bool) {
-        let (a, b) = (rect.center() - vec2(3.5, 3.5), rect.center() + vec2(3.5, 3.5));
-        painter.line_segment([a, b], Stroke::new(1.3, color));
-        painter.line_segment([pos2(a.x, b.y), pos2(b.x, a.y)], Stroke::new(1.3, color));
-    }
-}
-
 /// Draws the strip; does nothing without chips.
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, chips: &[FilterChip]) {
-    if chips.is_empty() {
-        return;
-    }
-    let t = Tokens::get(ui.ctx());
-    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-    ui.painter().rect_filled(bar, 0.0, t.canvas);
-    register(ui, "filterchips", bar);
-    let font = t.font(12.0);
-    let right = bar.right() - 16.0;
-    let mut x = bar.left() + 20.0;
-    let mut shown = 0;
-    for (i, c) in chips.iter().enumerate() {
-        let label = display_label(c, &app.session.filter, &app.session.catalog);
-        let w = chip_width(ui, &label, font.clone());
-        // always show the first chip; keep room for the tail unless this is the last one that fits
-        let room = right - x - if i + 1 == chips.len() { 90.0 } else { TAIL };
-        if i > 0 && w > room {
-            break;
-        }
-        let r = Rect::from_min_size(pos2(x, bar.center().y - 11.0), vec2(w.min(right - x), 22.0));
-        ui.painter().rect(r, 11.0, t.field, Stroke::new(1.0, t.accent.gamma_multiply(0.6)), StrokeKind::Inside);
-        let text_r = Rect::from_min_max(r.min, pos2(r.right() - 22.0, r.max.y));
-        ui.painter().with_clip_rect(text_r).text(pos2(r.left() + 10.0, r.center().y), egui::Align2::LEFT_CENTER, &label, font.clone(), t.text);
-        let xr = Rect::from_center_size(pos2(r.right() - 12.0, r.center().y), vec2(18.0, 18.0));
-        let remove = IconButton::new(IconSpec::glyph(&ChipClose))
-            .id(egui::Id::unique(("filter-chip-x", i)))
-            .label(format!("{}: {label}", crate::i18n::tr("Remove this filter")))
-            .tooltip(crate::i18n::tr("Remove this filter"))
-            .show_at(ui, xr);
-        let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
-        if !measuring {
-            crate::widgets::register_response(format!("chip:{i}"), xr, &remove.response);
-        }
-        if !measuring && remove.clicked() {
-            let _ = app.run("library.filter", c.clear.clone());
-            if c.clear.get("text").is_some() {
-                app.ui.search.clear();
-            }
-        }
-        x = r.right() + GAP;
-        shown = i + 1;
-    }
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(pos2(x, bar.top() + 4.0), pos2(right, bar.bottom() - 4.0)))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    child.spacing_mut().item_spacing.x = 8.0;
-    let hidden = &chips[shown..];
-    if !hidden.is_empty() {
-        let more_label = crate::i18n::tr_format!("+{} more", hidden.len());
-        let more = crate::widgets::text_button_outlined(&mut child, "chipsMore", &more_label, false);
-        // The framework menu the button opens by its own activation (pointer, long press, keyboard); a pick closes it.
-        if !child.is_sizing_pass() && !craft::ui::runtime::measure::active(child.ctx()) {
-            use craft::ui::contract::{ShowContainer as _, Trigger};
-            use craft::ui::menu::{Menu, MenuItem};
-            Menu::new(more_label.clone()).id_salt("lc-chips-more").opened_by(&more.response, Trigger::Click).show(&mut child, |ui, _| {
-                for (i, c) in hidden.iter().enumerate() {
-                    let label = display_label(c, &app.session.filter, &app.session.catalog).replace('&', "&&");
-                    let item = MenuItem::new(format!("{label}  ×"))
-                        .id_salt(("lc-chips-more-item", i))
-                        .tooltip(crate::i18n::tr("Remove this filter").to_owned())
-                        .show(ui);
-                    if item.ran {
-                        let _ = app.run("library.filter", c.clear.clone());
-                        if c.clear.get("text").is_some() {
-                            app.ui.search.clear();
-                        }
-                    }
-                }
-            });
-        }
-    }
-    if crate::widgets::text_button_quiet(&mut child, "chipsClearAll", crate::i18n::tr("Clear all"), false).clicked() {
+    let snapshot = lightcraft_workspace_runtime::chips::snapshot_from(&app.session, chips, display_label);
+    let Some(intent) = lightcraft_workspace_ui::chips::show(ui, &snapshot, &HostText) else { return };
+    if lightcraft_workspace_runtime::chips::clears_text(&snapshot, &intent) {
         app.ui.search.clear();
-        let _ = app.run("library.clearFilter", json!({}));
+    }
+    if let Ok((command, params)) = lightcraft_workspace_runtime::chips::command(&app.session, &snapshot, &intent) {
+        let _ = app.run(command, params);
     }
 }
 
