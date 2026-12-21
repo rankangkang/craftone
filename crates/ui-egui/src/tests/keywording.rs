@@ -1107,7 +1107,7 @@ fn enter_keywords_gives_up_an_edit_when_another_library_opens() {
         enter(&mut h, "beach, Weddings*, pier");
         ask(&mut h, "ui.set", json!({"right": "info"}));
         h.step();
-        h.app.session = lightcraft_engine::Session::with_demo();
+        h.app.session = lightcraft_workspace_runtime::WorkspaceRuntime::new(lightcraft_engine::Session::with_demo());
         ask(&mut h, "engine.execute", json!({"command": "library.select", "params": {"ids": ids}}));
         let before: Vec<Vec<String>> = ids.iter().map(|id| keywords_of(&h, *id)).collect();
         if folded {

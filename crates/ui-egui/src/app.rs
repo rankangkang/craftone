@@ -11,6 +11,7 @@ use super::{
 #[cfg(test)]
 use craft::host::target::Caps;
 use craft::host::target::ShellInfo;
+use lightcraft_workspace_runtime::WorkspaceRuntime;
 
 mod completion;
 mod control;
@@ -68,13 +69,16 @@ impl LightcraftApp {
         Ok(())
     }
 
-    /// Build the app with default UI, renderer, cache and control state, and move AI segmentation
-    /// to a worker so frames apply results instead of waiting.
-    pub fn new(mut session: Session, services: Services) -> Self {
-        // AI mask requests run on the model's worker; frames apply their results (never wait)
-        session.segmenter.background = true;
+    /// Build the app with default UI, renderer, cache and control state around a new desktop
+    /// [`WorkspaceRuntime`].
+    pub fn new(session: Session, services: Services) -> Self {
+        Self::from_runtime(WorkspaceRuntime::new(session), services)
+    }
+
+    /// Build the app around an existing workspace runtime, preserving its host profile and session.
+    pub fn from_runtime(runtime: WorkspaceRuntime, services: Services) -> Self {
         Self {
-            session,
+            session: runtime,
             ui: UiState::default(),
             services,
             renderer: render::Renderer::default(),
@@ -214,6 +218,16 @@ impl LightcraftApp {
             recent_checks: Default::default(),
             activity_expanded: false,
         }
+    }
+
+    /// The workspace runtime owning this app's engine session.
+    pub fn runtime(&self) -> &WorkspaceRuntime {
+        &self.session
+    }
+
+    /// Mutable access to the workspace runtime owning this app's engine session.
+    pub fn runtime_mut(&mut self) -> &mut WorkspaceRuntime {
+        &mut self.session
     }
 
     /// Supply the browser's separately downloaded Simplified Chinese font before the first frame.
@@ -500,7 +514,8 @@ impl LightcraftApp {
         }
         let params = self.crop_command_params(id, params);
         let previous = (self.session.active(), self.session.active_mask);
-        let r = self.session.execute(id, &params).map_err(CommandError::from);
+        // Keep EngineError::kind for UI classification; WorkspaceRuntime::execute is string-facing.
+        let r = self.session.session_mut().execute(id, &params).map_err(CommandError::from);
         if r.is_ok() && self.ui.presentation().workspace_controls {
             self.sync_mask_target(previous, id, &params);
         }

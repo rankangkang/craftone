@@ -3133,7 +3133,7 @@ fn browser_storage(app: &mut LightcraftApp, command: &str) -> Result<Value, Stri
     match command {
         "file.backupLibrary" => {
             let backup = app.services.backup_library.as_mut().ok_or("No library backup service is available")?;
-            let started = backup(lightcraft_workspace_runtime::host::backup_request(&app.session))?;
+            let started = backup(app.session.backup_request())?;
             let mut result = json!({"started":true});
             if let Some(n) = started.photos {
                 result["photos"] = json!(n)

@@ -163,7 +163,7 @@ pub struct LightcraftApp {
     /// Per-catalog-revision caches of library-wide results the panels show every frame
     /// (expensive on big libraries).
     pub caches: Caches,
-    pub session: Session,
+    pub session: lightcraft_workspace_runtime::WorkspaceRuntime,
     pub ui: UiState,
     pub services: Services,
     pub renderer: render::Renderer,

@@ -2,6 +2,7 @@
 //! workspaces exchange panel arrangements around the same engine session.
 mod host;
 pub use host::Host;
+pub use lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime};
 mod actions;
 pub(crate) mod auxiliary;
 mod layout;
@@ -172,7 +173,11 @@ impl Workflow {
 
 impl LightcraftApp {
     pub fn new_workspace(session: Session, services: Services) -> Self {
-        let mut app = Self::new(session, services);
+        Self::new_workspace_runtime(WorkspaceRuntime::new(session), services)
+    }
+
+    pub fn new_workspace_runtime(runtime: WorkspaceRuntime, services: Services) -> Self {
+        let mut app = Self::from_runtime(runtime, services);
         Arrangement::initial(Mode::Library).exchange(&mut app.ui);
         app.ui.filter_bar = true;
         app.ui.right_width = 340.0;

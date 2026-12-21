@@ -429,6 +429,7 @@ M	test	crates/ui-egui/src/tests/dialog_tab.rs
 M	test	crates/ui-egui/src/tests/drop_import.rs
 M	test	crates/ui-egui/src/tests/import_thumbnails.rs
 M	test	crates/ui-egui/src/tests/keymap.rs
+M	test	crates/ui-egui/src/tests/keywording.rs
 M	test	crates/ui-egui/src/tests/launch_library.rs
 M	test	crates/ui-egui/src/tests/library_problem.rs
 M	test	crates/ui-egui/src/tests/masking.rs
@@ -437,6 +438,7 @@ M	test	crates/ui-egui/src/tests/negative.rs
 M	test	crates/ui-egui/src/tests/preset_groups.rs
 M	test	crates/ui-egui/src/tests/progress.rs
 M	test	crates/ui-egui/src/tests/switch_library.rs
+M	test	crates/ui-egui/src/tests/tallies.rs
 M	test	crates/ui-egui/src/tests/text_prompt.rs
 M	test	crates/ui-egui/src/tests/welcome.rs
 M	panel	crates/ui-egui/src/theme.rs

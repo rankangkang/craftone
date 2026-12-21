@@ -13,6 +13,9 @@ use lightcraft_workspace_api::{
 };
 use serde_json::{Value, json};
 
+pub mod runtime;
+pub use runtime::{HostProfile, WorkspaceRuntime};
+
 pub fn task(info: TaskInfo) -> Task {
     use lightcraft_engine::activity::Unit as EngineUnit;
     let unit = match info.unit {

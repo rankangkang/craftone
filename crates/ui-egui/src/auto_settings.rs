@@ -81,7 +81,7 @@ mod tests {
         assert!(done.finish(&mut app.session).is_err());
         assert_eq!(app.session.commits(), before);
         let done = auto::prepare(&mut app.session, &json!({})).unwrap().run(None).unwrap();
-        app.session = lightcraft_engine::Session::with_demo();
+        app.session = lightcraft_workspace_runtime::WorkspaceRuntime::new(lightcraft_engine::Session::with_demo());
         assert!(done.finish(&mut app.session).is_err());
     }
 
@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(status(&app).unwrap()["ok"], false);
         assert_eq!(app.session.catalog.to_snapshot(), before);
         app.run(auto::COMMAND, json!({})).unwrap();
-        app.session = lightcraft_engine::Session::with_demo();
+        app.session = lightcraft_workspace_runtime::WorkspaceRuntime::new(lightcraft_engine::Session::with_demo());
         let replacement = app.session.catalog.to_snapshot();
         assert!(status(&app).is_none());
         assert!(crate::tasks::wait_for(&mut app, &ctx, LABEL, Duration::from_secs(30)));

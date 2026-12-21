@@ -1422,7 +1422,7 @@ fn library_reset_rejects_old_job_even_when_photo_id_and_key_are_reused() {
     let old_result = old.run();
     app.renderer.forget_all();
     let photo = app.session.catalog.photo(PhotoId(1)).unwrap().as_ref().clone();
-    app.session = lightcraft_engine::Session::new();
+    app.session = lightcraft_workspace_runtime::WorkspaceRuntime::new(lightcraft_engine::Session::new());
     app.session.catalog.apply(Op::AddPhoto { photo: Box::new(photo) }).unwrap();
     app.session.media.file_loader = Some(Arc::new(|_, _, _| {
         let mut image = lightcraft_raster::Rgb32f::new(8, 8);
