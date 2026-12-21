@@ -1498,3 +1498,36 @@ P19 完成后，`workspace-api`（67 文件 / 16,925 行）、`workspace-runtime
 ### P20 交接
 
 - **P20 方向**：按架构路线推进 Detail 画布交互工具/叠加层与外围图库视图（`map`/`topbar`/`bottombar`/`strip`）收尾，再评估三宿主（Desktop / Web / CLI）向 `workspace-runtime` 移交 `Session` 所有权的最终边界。继续保持零新增外部依赖、严格分层、单一 `Session`/撤销历史、测量 pass 无副作用与受保护测试零退化。
+
+## 29. 第二十一批（P20）：外围主栏、Map 视图与 Detail 画布交互叠加层
+
+P20 分四段完成经典顶底栏/右侧工具条、Map 视图与搜索、以及 Detail 画布全部核心交互叠加层向独立工作区三层 crate 的迁移：P20a1（`a1f4620b9`）迁移 Topbar、Bottombar 与 Tool Strip；P20a2（`61d59b262`）迁移 Map 视图与 Map 搜索收尾；P20b1（`b3b17d292`）迁移 Detail 画布 Crop/Guided Upright、Info/Focus Point 与 Point Pick 叠加层；P20b2（`44e367f4a`）迁移 Detail 画布 Masks/Regions、Retouch/Red Eye、Lens Blur 与 Brush Wheel 叠加层。四段改动均已在本地 `codex/egui-workspace` 分批提交，尚未推送；本批未修改 `Cargo.toml`、`Cargo.lock`、`.github/workflows/`、`crates/engine/`、Phosdeck 或任何受保护测试文件，未新增 `#[allow]`，未删除、弱化或忽略任何既有测试（受改宿主文件的全部内联测试 100% 保留）。
+
+### 已接入的模块
+
+- **P20a1 · `a1f4620b9` · Topbar / Bottombar / Tool Strip**：新增 `workspace-api/{topbar,bottombar,strip,geometry}.rs`、`workspace-runtime/{topbar,bottombar,strip}.rs`、`workspace-ui/{topbar,bottombar,strip,geometry}.rs` 与宿主翻译适配器 `ui-egui/src/panels/workspace_text.rs`。承接顶栏居中搜索宽度/窄窗回退与导航/筛选/外观区、底栏视图模式/窄窗菜单/排序菜单/星标旗标胶囊（`PILL_W` 响应式显隐）/复制粘贴/缩放下拉与滑杆（1600% 上限）、工具条顶部与底部按钮组/短窗自动滚动与焦点揭示（`reveal_focused_button`）。宿主 `panels/{topbar,bottombar,strip}.rs` 收薄为窗口标题栏、floating 面板判断、docking 与 `app.run` 适配器；`copy_paste_flow_tests.rs`、`pick_flow_tests.rs`、`sort_popup_external_20261119.rs` 零改动通过（其中 `button:copySettings` 与 `icon:copyGear` 按受保护测试锁定保留了既有测量期自动化登记兼容行为）；`docs/upstream-overrides.tsv` 登记 `strip.rs`。
+- **P20a2 · `61d59b262` · Map 视图与 Map 搜索收尾**：在既有 `workspace-api::map`、`workspace-runtime::{map_view,places}`、`workspace-ui::{map,map_view}` 基础上新增 `workspace-api/src/map/search.rs` 并补齐搜索栏/结果列表/离线地名提示与下载按钮、搜索图钉、画布图钉与聚合簇交互、拖拽落点/移动图钉、图钉右键菜单、悬浮缩略图卡片（纹理经宿主轻量回调 `Option<(TextureId, [usize; 2])>` 传入）与位置筛选栏协同。宿主 `panels/map.rs` 与 `panels/map/search.rs` 收薄为 `MapUi` 状态、`app.map_points`/`map_tracks`/`map_drawn` 缓存、瓦片/缩略图查询与 `Session` 执行适配；`docs/upstream-overrides.tsv` 登记 `panels/map/search.rs`。
+- **P20b1 · `b3b17d292` · Detail Crop / Info / Point Pick 叠加层**：新增 `workspace-api/src/detail/{mod,crop,info,point_pick}.rs`、`workspace-runtime/src/detail/{mod,crop,info,point_pick}.rs` 与 `workspace-ui/src/detail/{mod,crop,crop/cursor,info,point_pick}.rs`。引入轻量 `Projection` / `CropProjection` 坐标投影接口，在不把 `lightcraft_pipeline::optics::Warp` 或引擎引入 `workspace-ui` 的前提下，完整迁移 Lightroom/Photoshop 双风格裁剪遮罩、4×4 拉直网格、拉直线、旋转位图光标、Guided Upright 辅助线、画布文件名/拍摄参数条/Loupe 信息/AF 对焦点绿框，以及五类定点取样器（`wbPicker`/`mixerPicker`/`pointColor`/`negBase`/`negGray`）的键盘游标与焦点恢复语义；runtime 统一校验 `library_generation`、`PhotoId` 与 live interaction serial 拒绝跨图库/跨照片旧手势。
+- **P20b2 · `44e367f4a` · Detail Masks / Retouch / Lens Blur / Brush 叠加层**：在三层 `detail/` 下新增 `{masks,retouch,lens_blur,brush}.rs`，并扩展 `Projection` 的 `photo_point`/`mask_point`/`try_screen`/`warped` 能力以支持镜头/透视 warp 后的蒙版绘制。承接 XMP 人脸/宠物/对焦区域框（主体拖动、8 向缩放手柄、`remove_button` 智能定位、`place_label` 防重叠标签、名称编辑器回调）、蒙版图钉/线性与径向渐变/画笔/SAM 点框/Color Range 采样、Remove 斑点轮廓/源目标箭头与图钉/`SpotBodies` 命中、Red Eye 圆与图钉、Lens Blur 焦点椭圆与画笔、以及滚轮实时缩放/羽化画笔与悬停斑点。宿主 `panels/detail/{masks,retouch,lens_blur,brush}.rs` 收薄为 `CanvasMap`/`Gesture`/`canvas_keys` 与命令执行适配；`docs/upstream-overrides.tsv` 补齐 `detail/{brush,lens_blur,retouch}.rs`。
+
+### 架构现状与 P21 收口边界
+
+P20 完成后，独立工作区三 crate 规模达到 `workspace-api`（80 文件 / 22,000 行）、`workspace-runtime`（94 文件 / 22,105 行）、`workspace-ui`（160 文件 / 54,021 行），覆盖了全部主面板、左侧导航栏、监测器、Settings 全页签、全部核心对话框与模态外壳、外围主栏与 Map 视图，以及 Detail 画布全部核心交互工具与叠加层。`ui-egui/src/panels/detail/*` 与 `ui-egui/src/dialogs/*` 均已收薄为宿主适配层。
+
+下一阶段（**P21**）的核心聚焦点已收口为最终宿主壳层与所有权决策：
+1. **三宿主入口与 `LightcraftApp` / `Session` 所有权收口**：Desktop（`apps/lightcraft`）、Web（`apps/lightcraft-web`）与 CLI（`apps/lightcraft-cli`）仍通过 `LightcraftApp` 过渡组装 `Session`、渲染资源与窗口/菜单/快捷键事件循环。
+2. **宿主视觉与体验验收**：在移交 `Session` 所有权前，可按需开展固定体验版（`Craftone Preview.app`）打包、截图/AccessKit 矩阵比对与性能回归基线复核。
+
+### 全仓验证记录
+
+- **分支与红线审计（`144ef7d4f..44e367f4a`）**：79 files changed（+21,683 / -5,600）；零禁改/受保护测试文件改动、零新增 `#[allow]`、`workspace-ui` 零 `std::fs`、`crates/engine` 零改动。
+- **结构与静态门禁（全仓通过）**：
+  - `cargo fmt --all -- --check`、`git diff --check 144ef7d4f..HEAD`：通过。
+  - `cargo xtask layers`（36 crates 无越层）、`cargo xtask roots`（37 crate roots 合规）、`cargo xtask assets`、`cargo xtask parity`、`cargo xtask upstream`（`540 upstream paths (218 UI), 534 additions`，0 错误）、`cargo xtask wasm`：全部通过。
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`：全工作区 36 crate 零警告通过。
+- **全量测试套件（合计 4,822 项通过，0 失败）**：
+  - 独立工作区三 crate（`cargo test --locked -p lightcraft-workspace-api -p lightcraft-workspace-runtime -p lightcraft-workspace-ui`）：**624 passed / 0 failed / 0 ignored**（API 87、runtime 20 unit + 260 it、UI 27 unit + 230 it；doc-tests 各 0 项；相对 P19 净增 118 项测试）。
+  - 完整 `lightcraft-ui-egui`（`--lib --tests`）：**3,918 passed / 0 failed**（lib 3,860 + 7 原有忽略；`display_names` 3、`flatpak_updates` 1、`it` 53、`shutdown` 1）。
+  - 完整 `lightcraft` 桌面宿主（`--bins --tests`）：**167 passed / 0 failed / 0 ignored**。
+  - 完整 `lightcraft-cli` 默认与无 UI 特性：默认 **17 unit + 46 it = 63 passed**；`--no-default-features` **17 unit + 33 it = 50 passed**（0 failed）。
+- **未验证项**：本轮未重跑 `crates/engine`（P20 零改动，已在 P19 全量通过 3,011 项）、Windows/Linux 原生构建与 CI 腿、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号/高对比模式、固定体验版实机与截图像素对比矩阵。
