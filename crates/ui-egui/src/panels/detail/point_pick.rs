@@ -54,7 +54,7 @@ impl FocusHost for HostFocus<'_> {
 }
 
 fn active_photo(app: &LightcraftApp) -> Option<PhotoRef> {
-    Some(PhotoRef { library: app.session.library_generation(), id: app.session.active()?.0 })
+    Some(PhotoRef { library: app.runtime().library_generation(), id: app.runtime().active_photo_id()?.0 })
 }
 
 /// The keyboard cursor of the armed picker on the visible photo.
@@ -69,10 +69,10 @@ pub(super) fn cursor(app: &mut LightcraftApp, ui: &mut egui::Ui, map: &CanvasMap
     match intent {
         Intent::Confirm { photo, picker, point } => pick_at_point(app, ui, photo, picker, point),
         Intent::Move { .. } => {
-            let _ = runtime::commands(&app.session, &intent);
+            let _ = runtime::commands(app.runtime().session(), &intent);
         }
         Intent::Cancel { .. } => {
-            let _ = runtime::commands(&app.session, &intent);
+            let _ = runtime::commands(app.runtime().session(), &intent);
             app.ui.tool.clear();
         }
     }
@@ -100,7 +100,7 @@ pub(super) fn pick_at(app: &mut LightcraftApp, ui: &egui::Ui, map: &CanvasMap, q
 
 fn pick_at_point(app: &mut LightcraftApp, ui: &egui::Ui, photo: PhotoRef, picker: Picker, point: Point) {
     let intent = Intent::Confirm { photo, picker, point };
-    let commands = match runtime::commands(&app.session, &intent) {
+    let commands = match runtime::commands(app.runtime().session(), &intent) {
         Ok(commands) => commands,
         Err(error) => {
             app.toast_error(ui.ctx(), error);

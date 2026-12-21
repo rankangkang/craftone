@@ -255,6 +255,26 @@ impl LightcraftApp {
         (self.session.runtime_mut(), &mut self.scans_stopping)
     }
 
+    /// Borrow the runtime and map pin projection separately while the map refreshes its points.
+    pub(crate) fn split_runtime_map_points(&mut self) -> (&mut WorkspaceRuntime, &mut panels::map::Points) {
+        (self.session.runtime_mut(), &mut self.map_points)
+    }
+
+    /// Borrow the runtime, map pins and caches separately while clustering the visible pins.
+    pub(crate) fn split_runtime_map_points_caches(&mut self) -> (&mut WorkspaceRuntime, &mut panels::map::Points, &mut Caches) {
+        (self.session.runtime_mut(), &mut self.map_points, &mut self.caches)
+    }
+
+    /// Borrow the runtime and track state separately while polling or drawing a track log.
+    pub(crate) fn split_runtime_map_tracks(&mut self) -> (&mut WorkspaceRuntime, &mut panels::map::tracks::TrackState) {
+        (self.session.runtime_mut(), &mut self.map_tracks)
+    }
+
+    /// Borrow the runtime, cache container and UI state separately for list views that read all three.
+    pub(crate) fn split_runtime_caches_ui(&mut self) -> (&WorkspaceRuntime, &mut Caches, &UiState) {
+        (self.session.runtime(), &mut self.caches, &self.ui)
+    }
+
     /// Supply the browser's separately downloaded Simplified Chinese font before the first frame.
     pub fn with_chinese_font(mut self, bytes: Vec<u8>) -> Self {
         if !bytes.is_empty() {

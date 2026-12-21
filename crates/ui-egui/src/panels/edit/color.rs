@@ -17,8 +17,12 @@ fn words(ctx: &egui::Context) -> Arc<Labels> {
 }
 
 pub(super) fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let photo = photos::key(&app.session, id);
-    let Some(model) = app.caches.color.read(&app.session, photo) else { return };
+    let photo = photos::key(app.runtime().session(), id);
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.color.read(runtime.session(), photo)
+    };
+    let Some(model) = model else { return };
     let ctx = ui.ctx().clone();
     let text = words(&ctx);
     let scope = crate::workspace::parameter_scope(ui, egui::Id::unique(photo));

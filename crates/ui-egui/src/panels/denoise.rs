@@ -86,7 +86,8 @@ pub fn pump_ui_input(app: &mut LightcraftApp, ctx: &egui::Context, now: f64) {
 pub fn pump_background(app: &mut LightcraftApp, ctx: &egui::Context, now: f64) {
     let watching = matches!(&app.ui.dialog, Some(crate::state::Dialog::Settings { tab }) if tab == "denoise");
     let pace = window_pace(app, ctx, now, watching);
-    let outcome = app.caches.denoise.cache.pump(&mut app.session, now, pace);
+    let (runtime, caches) = app.split_runtime_caches();
+    let outcome = caches.denoise.cache.pump(runtime.session_mut(), now, pace);
     if outcome.changed {
         ctx.request_repaint();
     }
@@ -202,7 +203,7 @@ fn pace_for(focused: bool, minimized: bool, worked: f64, moved: f64, watching: b
 }
 
 fn run_detail_action(app: &mut LightcraftApp, ui: &egui::Ui, action: DetailAction, report_error: bool) {
-    let command = app.caches.denoise.cache.detail_command(&app.session, &action);
+    let command = app.caches.denoise.cache.detail_command(app.runtime().session(), &action);
     let result = command.and_then(|(id, params)| app.run(id, params));
     match result {
         Ok(_) => {
@@ -238,7 +239,8 @@ fn scalar_row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoRef, s: &S
     let value = out.value.unwrap_or(s.parameter.value);
     let display = out.value.map(|v| edit_runtime::shown_value(spec, v));
     basic::paint(ui, &placed, s, edit_runtime::parameter(spec, value, s.parameter.enabled), display.as_deref().unwrap_or(&s.shown), text);
-    if !lightcraft_workspace_ui::form::measuring(ui) && edit_runtime::target(&app.session, Object::Global).is_some_and(|target| target.photo == photo)
+    if !lightcraft_workspace_ui::form::measuring(ui)
+        && edit_runtime::target(app.runtime().session(), Object::Global).is_some_and(|target| target.photo == photo)
     {
         crate::workspace::editing::apply(app, spec, out, Adjustment::Global(spec.id));
     }
@@ -247,7 +249,11 @@ fn scalar_row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoRef, s: &S
 /// Complete Detail group: sharpening, AI Denoise switch/method/amount/status, manual noise and hot pixels.
 pub fn detail_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let now = app.tick_now();
-    let Some(detail) = app.caches.denoise.cache.detail(&mut app.session, id, now) else { return };
+    let detail = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.denoise.cache.detail(runtime.session_mut(), id, now)
+    };
+    let Some(detail) = detail else { return };
     let text = words(ui.ctx());
     let scope = crate::workspace::parameter_scope(ui, egui::Id::unique(detail.photo));
     for (index, s) in detail.sharpening.iter().enumerate() {
@@ -258,7 +264,7 @@ pub fn detail_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let method_available = detail.applicable && detail_model(app, ui, &detail);
     scalar_row(app, ui, detail.photo, &detail.denoise_amount, 0, scope, &text);
     if method_available {
-        let status = runtime::Cache::detail_status(&app.session, detail.photo);
+        let status = runtime::Cache::detail_status(app.runtime().session(), detail.photo);
         detail_status(app, ui, &detail, &status);
     }
     basic::subtitle(ui, text.text("Noise Reduction"));
@@ -266,7 +272,7 @@ pub fn detail_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         scalar_row(app, ui, detail.photo, s, index, scope, &text);
     }
     if let Some(on) = view::hot_pixels(ui, &detail, &text)
-        && edit_runtime::target(&app.session, Object::Global).is_some_and(|target| target.photo == detail.photo)
+        && edit_runtime::target(app.runtime().session(), Object::Global).is_some_and(|target| target.photo == detail.photo)
     {
         let _ = app.run("develop.merge", json!({"settings": {"detail": {"nr_outliers": on}}, "label": "Remove Hot Pixels"}));
     }
@@ -356,14 +362,18 @@ fn invalidates_model_list(action: &SettingsAction) -> bool {
 }
 
 fn handle_settings(app: &mut LightcraftApp, ctx: &egui::Context, settings: &DenoiseSettings, request: SettingsRequest) {
-    if !app.caches.denoise.owns(&app.session, request.scope) {
+    let owns = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.denoise.owns(runtime.session(), request.scope)
+    };
+    if !owns {
         return;
     }
     match &request.action {
         SettingsAction::PickModelFile => {
             let chosen = app.services.pick_denoise_model.as_mut().and_then(|pick| pick().into_iter().next());
             if let Some(path) = chosen {
-                match runtime::Cache::inspect(&mut app.session, &path) {
+                match runtime::Cache::inspect(app.runtime_mut().session_mut(), &path) {
                     Ok((info, _)) => {
                         app.caches.denoise.rejected = None;
                         app.ui.dialog = Some(crate::state::Dialog::DenoiseModel { info, accepted: false });
@@ -388,7 +398,10 @@ fn handle_settings(app: &mut LightcraftApp, ctx: &egui::Context, settings: &Deno
         SettingsAction::CancelDownload(id) => app.caches.denoise.unwatch(id),
         _ => {}
     }
-    let command = app.caches.denoise.cache.settings_command(&app.session, &request);
+    let command = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.denoise.cache.settings_command(runtime.session(), &request)
+    };
     let Ok((name, params)) = command else { return };
     let _ = app.run(name, params);
     if invalidates_model_list(&request.action) {
@@ -400,7 +413,10 @@ fn handle_settings(app: &mut LightcraftApp, ctx: &egui::Context, settings: &Deno
 /// The Settings ▸ AI Denoise tab.
 pub fn settings_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &crate::theme::Tokens) {
     let now = app.tick_now();
-    let settings = app.caches.denoise.cache.settings(&mut app.session, now);
+    let settings = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.denoise.cache.settings(runtime.session_mut(), now)
+    };
     let text = words(ui.ctx());
     let rejected = app.caches.denoise.rejected.clone();
     let options = view::SettingsOptions {

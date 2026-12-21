@@ -40,7 +40,7 @@ const EMBEDDED: &[(&str, &[&str])] = &[
     ("contributors/", &["lightcraft-ui-egui"]),
     ("docs/brand/craftone-wordmark-graphite.png", &["lightcraft-ui-egui"]),
     ("docs/brand/craftone-wordmark-white.png", &["lightcraft-ui-egui"]),
-    ("docs/whats-new.md", &["lightcraft-ui-egui"]),
+    ("docs/whats-new.md", &["lightcraft-ui-egui", "lightcraft-workspace-api"]),
     ("docs/default-ui-inventory.tsv", &["lightcraft-ui-egui"]),
     ("packaging/linux/flatpak/", &["lightcraft-ui-egui"]),
     ("docs/raw/coverage-sweep.tsv", &["lightcraft-raw"]),
@@ -49,8 +49,8 @@ const EMBEDDED: &[(&str, &[&str])] = &[
     ("xtask/src/raw_samples.rs", &["lightcraft-raw"]),
     ("crates/ui-egui/src/menus.rs", &["xtask"]),
     ("crates/ui-egui/src/menus/", &["xtask"]),
-    ("crates/catalog/src/fixtures/v6-catalog.snap.json", &["lightcraft-engine", "lightcraft-ui-egui"]),
-    ("crates/catalog/src/fixtures/v6-catalog.log.jsonl", &["lightcraft-engine"]),
+    ("crates/catalog/src/fixtures/v6-catalog.snap.json", &["lightcraft-engine", "lightcraft-ui-egui", "lightcraft-workspace-runtime"]),
+    ("crates/catalog/src/fixtures/v6-catalog.log.jsonl", &["lightcraft-engine", "lightcraft-workspace-runtime"]),
 ];
 
 /// The packages that compile in `path` from outside their own directory.

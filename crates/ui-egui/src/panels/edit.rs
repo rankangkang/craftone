@@ -120,7 +120,7 @@ fn vignette_style(
     ];
     let active = styles.iter().position(|(style, _, _)| *style == current);
     let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    let interactive = real && ui.is_enabled() && app.session.active() == Some(owner);
+    let interactive = real && ui.is_enabled() && app.runtime().active_photo_id() == Some(owner);
     let picked = egui::Frame::NONE
         .inner_margin(panel_row(ui))
         .show(ui, |ui| {
@@ -179,7 +179,11 @@ fn vignette_style(
             shown.output.events.committed().copied().map(usize::from).or(activated)
         })
         .inner;
-    if interactive && app.session.active() == Some(owner) { picked.and_then(|index| styles.get(index).map(|(style, _, _)| *style)) } else { None }
+    if interactive && app.runtime().active_photo_id() == Some(owner) {
+        picked.and_then(|index| styles.get(index).map(|(style, _, _)| *style))
+    } else {
+        None
+    }
 }
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
@@ -191,9 +195,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         color_controls::apply_pending(app, ui.ctx());
     }
     let (d, raw) = if workspace {
-        (app.session.develop_of(id).unwrap_or_default(), false)
+        (app.runtime().session().develop_of(id).unwrap_or_default(), false)
     } else {
-        lightcraft_workspace_runtime::edit::display_settings(&mut app.session, id)
+        lightcraft_workspace_runtime::edit::display_settings(app.runtime_mut().session_mut(), id)
     };
 
     if app.ui.soft_proof {
@@ -339,7 +343,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         super::optics::section(app, ui, id);
     });
     section(app, ui, &d, "lensBlur", "Lens Blur", |app, ui, _d| {
-        lens_blur::panel(app, ui, lightcraft_workspace_runtime::photos::key(&app.session, id));
+        lens_blur::panel(app, ui, lightcraft_workspace_runtime::photos::key(app.runtime().session(), id));
         ui.add_space(8.0);
     });
     // A mixer Lightroom hasn't got, mainly for infrared: swap red and blue, or pull down a channel
@@ -387,7 +391,7 @@ pub(super) fn mask_light(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcr
     if open {
         curve::mask_curve(app, ui, m.id);
     }
-    if let Some(d) = app.session.active().and_then(|id| app.session.develop_of(id)) {
+    if let Some(d) = app.runtime().active_photo_id().and_then(|id| app.runtime().session().develop_of(id)) {
         zone_panel(app, ui, &d, Some(m));
     }
 }

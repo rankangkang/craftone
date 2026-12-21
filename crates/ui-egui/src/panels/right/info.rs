@@ -54,7 +54,7 @@ fn words(ctx: &egui::Context) -> Arc<Labels> {
 }
 
 pub(crate) fn rename_copy(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let Some(photo) = app.session.catalog.photo(id).filter(|p| p.copy_of.is_some() && !p.deleted) else { return };
+    let Some(photo) = app.runtime().session().catalog.photo(id).filter(|p| p.copy_of.is_some() && !p.deleted) else { return };
     if ui.button(crate::i18n::tr("Rename Virtual Copy…")).clicked() {
         let value = photo.copy_name.clone().unwrap_or_default();
         crate::panels::dialogs::prompt(app, "Rename Virtual Copy", "Copy name", &value, "photo.renameCopy", json!({"id":id}), "name");
@@ -117,10 +117,11 @@ impl info_view::Host for Host<'_> {
     }
 
     fn map_gate(&mut self, info: &Info) -> Option<String> {
-        let gps = self.app.session.catalog.photo(PhotoId(info.photo.id)).and_then(|p| p.meta.gps);
+        let gps = self.app.runtime().session().catalog.photo(PhotoId(info.photo.id)).and_then(|p| p.meta.gps);
         let private = self
             .app
-            .session
+            .runtime()
+            .session()
             .map
             .locations
             .private_at(gps)
@@ -137,15 +138,15 @@ impl info_view::Host for Host<'_> {
 }
 
 fn show_private_map(app: &mut LightcraftApp) {
-    let Some(id) = app.session.active() else { return };
-    let gps = app.session.catalog.photo(id).and_then(|p| p.meta.gps);
-    if let Some(location) = app.session.map.locations.private_at(gps) {
+    let Some(id) = app.runtime().active_photo_id() else { return };
+    let gps = app.runtime().session().catalog.photo(id).and_then(|p| p.meta.gps);
+    if let Some(location) = app.runtime().session().map.locations.private_at(gps) {
         let key = (id.0, location.id, location.lat.to_bits(), location.lon.to_bits());
         if !app.ui.map.private_shown.contains(&key) {
             app.ui.map.private_shown.push(key);
         }
     }
-    app.ui.map.incomplete_shown |= app.session.map.locations.is_incomplete();
+    app.ui.map.incomplete_shown |= app.runtime().session().map.locations.is_incomplete();
 }
 
 fn apply(app: &mut LightcraftApp, ui: &egui::Ui, actions: Vec<Action>) {
@@ -153,7 +154,7 @@ fn apply(app: &mut LightcraftApp, ui: &egui::Ui, actions: Vec<Action>) {
     for action in actions {
         match action {
             Action::RenameCopy { id } => {
-                let Some(photo) = app.session.catalog.photo(PhotoId(id)).filter(|p| p.copy_of.is_some() && !p.deleted) else {
+                let Some(photo) = app.runtime().session().catalog.photo(PhotoId(id)).filter(|p| p.copy_of.is_some() && !p.deleted) else {
                     continue;
                 };
                 let value = photo.copy_name.clone().unwrap_or_default();
@@ -167,14 +168,14 @@ fn apply(app: &mut LightcraftApp, ui: &egui::Ui, actions: Vec<Action>) {
                 }
             }
             Action::Rate { .. } | Action::SetLabel { .. } => {
-                if let Ok(commands) = metadata::commands(&app.session, &action) {
+                if let Ok(commands) = metadata::commands(app.runtime().session(), &action) {
                     for (id, params) in commands {
                         mark(app, ui, id, params);
                     }
                 }
             }
             Action::CompareOriginals { .. } => {
-                let result = metadata::commands(&app.session, &action).and_then(|commands| {
+                let result = metadata::commands(app.runtime().session(), &action).and_then(|commands| {
                     let mut last = Ok(());
                     for (id, params) in commands {
                         last = app.run(id, params).map(|_| ());
@@ -195,7 +196,7 @@ fn apply(app: &mut LightcraftApp, ui: &egui::Ui, actions: Vec<Action>) {
                     app.toast_error(&ctx, e);
                 }
             }
-            Action::PairOriginals { .. } => match metadata::commands(&app.session, &action) {
+            Action::PairOriginals { .. } => match metadata::commands(app.runtime().session(), &action) {
                 Ok(commands) => {
                     for (id, params) in commands {
                         if let Err(e) = app.run(id, params) {
@@ -212,7 +213,7 @@ fn apply(app: &mut LightcraftApp, ui: &egui::Ui, actions: Vec<Action>) {
             | Action::Reveal(_)
             | Action::EditCaptureTime
             | Action::AllMetadata => {
-                if let Ok(commands) = metadata::commands(&app.session, &action) {
+                if let Ok(commands) = metadata::commands(app.runtime().session(), &action) {
                     for (id, params) in commands {
                         let _ = app.run(id, params);
                     }
@@ -223,12 +224,17 @@ fn apply(app: &mut LightcraftApp, ui: &egui::Ui, actions: Vec<Action>) {
 }
 
 pub(super) fn info(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    if app.session.catalog.photo(id).is_none() {
+    if app.runtime().session().catalog.photo(id).is_none() {
         return;
     }
-    let several = app.session.selection.ids.len() > 1;
+    let several = app.runtime().session().selection.ids.len() > 1;
     let batch = several && app.ui.settings.info_selected_photos;
-    let Some(info) = app.caches.photo_info.info(&app.session, app.selection_seen.1, batch) else { return };
+    let epoch = app.selection_seen.1;
+    let info = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.photo_info.info(runtime.session(), epoch, batch)
+    };
+    let Some(info) = info else { return };
     if info.photo.id != id.0 {
         return;
     }

@@ -24,7 +24,7 @@ pub(super) use lightcraft_workspace_api::detail::crop::{display_angle, shortest_
 pub(crate) type CropOwner = ((u64, u64), u64);
 
 fn photo_ref(app: &LightcraftApp, id: PhotoId) -> PhotoRef {
-    PhotoRef { library: app.session.library_generation(), id: id.0 }
+    PhotoRef { library: app.runtime().library_generation(), id: id.0 }
 }
 
 fn api_overlay(overlay: crate::state::CropOverlay) -> ApiOverlay {
@@ -68,7 +68,7 @@ fn interaction_owner(owner: CropOwner) -> InteractionOwner {
 }
 
 fn run_intent(app: &mut LightcraftApp, intent: &Intent) -> Result<serde_json::Value, String> {
-    let commands = runtime::commands(&app.session, intent)?;
+    let commands = runtime::commands(app.runtime().session(), intent)?;
     let mut result = serde_json::Value::Null;
     for (id, params) in commands {
         result = app.run(id, params)?;
@@ -104,7 +104,7 @@ pub(super) fn crop_overlay(
         return;
     }
     let preview = app.crop_tool_preview().map(api_geometry);
-    let Some(snapshot) = runtime::read(&app.session, photo_ref(app, id), crop_state(app, id, preview)) else { return };
+    let Some(snapshot) = runtime::read(app.runtime().session(), photo_ref(app, id), crop_state(app, id, preview)) else { return };
     let projection = CropMapProjection::new(map, frame);
     let geo = ui_crop::screen_geometry(&snapshot, &projection);
     let lr = ui_crop::lightroom(&snapshot);
@@ -216,15 +216,15 @@ impl CropView<'_> {
         let photo = photo_ref(self.app, self.id);
         if let Err(e) = run_intent(self.app, &Intent::Begin { photo, label: "Crop" }) {
             self.app.ui.status = e;
-            let _ = self.app.session.cancel_interaction();
+            let _ = self.app.runtime_mut().session_mut().cancel_interaction();
             return false;
         }
         if let Err(e) = self.app.begin_crop() {
             self.app.ui.status = e;
-            let _ = self.app.session.cancel_interaction();
+            let _ = self.app.runtime_mut().session_mut().cancel_interaction();
             return false;
         }
-        let d = self.app.session.develop_of(self.id).unwrap_or_default();
+        let d = self.app.runtime().session().develop_of(self.id).unwrap_or_default();
         let (start_rect, start_angle) = (d.crop.geometry.rect, d.crop.geometry.angle);
         let inside = self.inside(q);
         let on_photo = self.on_photo(q);
@@ -393,7 +393,7 @@ pub(crate) fn end_crop_gesture_off_loupe(app: &mut LightcraftApp) {
     }
     let gesture = app.gesture.take();
     let owner = app.crop_owner.take();
-    let ours = owner.is_some() && owner == app.session.active().and_then(|id| crop_owner(app, id));
+    let ours = owner.is_some() && owner == app.runtime().active_photo_id().and_then(|id| crop_owner(app, id));
     if ours {
         finish_crop_gesture(app, owner.map(interaction_owner), &gesture);
     }
@@ -414,7 +414,7 @@ fn finish_crop_gesture(app: &mut LightcraftApp, owner: Option<InteractionOwner>,
 
 /// Records the pan's offset together with the rect it describes.
 fn record_pan(app: &mut LightcraftApp, id: PhotoId) {
-    let Some(rect) = app.session.develop_of(id).map(|d| d.crop.geometry.rect) else { return };
+    let Some(rect) = app.runtime().session().develop_of(id).map(|d| d.crop.geometry.rect) else { return };
     if let Some(Gesture::CropPan { start_rect, pan0 }) = &app.gesture {
         let (c0, c1) = (start_rect.center(), rect.center());
         app.ui.crop_pan_norm = [pan0[0] + (c0.x - c1.x), pan0[1] + (c0.y - c1.y)];
@@ -427,7 +427,7 @@ fn is_crop_gesture(gesture: &Option<Gesture>) -> bool {
 }
 
 fn crop_owner(app: &LightcraftApp, id: PhotoId) -> Option<CropOwner> {
-    Some(((app.session.library_generation(), id.0), app.session.interaction_serial()?))
+    Some(((app.runtime().library_generation(), id.0), app.runtime().interaction_serial()?))
 }
 
 pub(super) fn drop_foreign_crop_gesture(app: &mut LightcraftApp, id: PhotoId) -> bool {
@@ -480,15 +480,15 @@ fn crop_keys(
         let started = run_intent(app, &Intent::Begin { photo, label: "Crop" });
         if let Err(e) = started {
             app.ui.status = e;
-            let _ = app.session.cancel_interaction();
+            let _ = app.runtime_mut().session_mut().cancel_interaction();
             return false;
         }
         if let Err(e) = app.begin_crop() {
             app.ui.status = e;
-            let _ = app.session.cancel_interaction();
+            let _ = app.runtime_mut().session_mut().cancel_interaction();
             return false;
         }
-        let Some(serial) = app.session.interaction_serial() else {
+        let Some(serial) = app.runtime().interaction_serial() else {
             app.end_drag();
             return false;
         };
@@ -529,8 +529,8 @@ pub(super) fn rotate_cursor_turn(pts: &[Pos2], q: Pos2, inside: bool) -> f32 {
 
 /// The size photo `id` comes out at with its crop, at full resolution.
 pub(crate) fn crop_size_text(app: &LightcraftApp, id: PhotoId) -> Option<String> {
-    let geometry = app.crop_tool_preview().filter(|_| app.session.active() == Some(id)).map(api_geometry);
-    runtime::size_text(&app.session, id, geometry)
+    let geometry = app.crop_tool_preview().filter(|_| app.runtime().active_photo_id() == Some(id)).map(api_geometry);
+    runtime::size_text(app.runtime().session(), id, geometry)
 }
 
 /// Guided Upright: draw guides and handle selection, drawing and endpoint drags.
@@ -544,7 +544,7 @@ fn guided_overlay(
     id: PhotoId,
 ) {
     let photo = photo_ref(app, id);
-    let Some(snapshot) = runtime::read(&app.session, photo, crop_state(app, id, None)) else { return };
+    let Some(snapshot) = runtime::read(app.runtime().session(), photo, crop_state(app, id, None)) else { return };
     let projection = CropMapProjection::new(map, frame);
     let clip = map.rect.expand(8.0);
     let screen = ui_crop::draw_guided(ui, &snapshot, &projection, clip, snapshot.selected_guide, GuidedPreview::None);

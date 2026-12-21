@@ -54,7 +54,7 @@ fn layout_state(app: &LightcraftApp) -> LayoutState {
         fullscreen: app.window_is_fullscreen,
         workspace_controls: app.ui.presentation().workspace_controls,
         native_menu: app.native_menu,
-        unsaved: app.session.unsaved().is_some(),
+        unsaved: app.runtime().session().unsaved().is_some(),
         menu_width: 0.0,
     }
 }
@@ -92,7 +92,7 @@ fn apply_actions(app: &mut LightcraftApp, ctx: &egui::Context, snapshot: &Snapsh
             app.ui.search.clone_from(text);
         }
         let toast = toasts_on_error(&action);
-        match topbar_runtime::command(&app.session, snapshot, &action) {
+        match topbar_runtime::command(app.runtime().session(), snapshot, &action) {
             Ok((id, params)) => {
                 if let Err(error) = app.run(id, params)
                     && toast
@@ -149,7 +149,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             let real = !lightcraft_workspace_ui::form::measuring(ui);
             let focus = real && std::mem::take(&mut app.ui.focus_search);
             let state = runtime_state(app, ui, focus, menu_width);
-            let snapshot = topbar_runtime::snapshot(&app.session, state);
+            let snapshot = topbar_runtime::snapshot(app.runtime().session(), state);
             let actions = topbar_view::show(ui, &snapshot, &layout, &HostText, &mut |ui, room| {
                 crate::menubar::show_in_window(app, ui, room);
             });
@@ -165,17 +165,17 @@ pub(crate) fn search_field(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Toke
     let real = !lightcraft_workspace_ui::form::measuring(ui);
     let focus = real && std::mem::take(&mut app.ui.focus_search);
     let carrying = app.ui.dragging_photos.is_some() && ui.input(|input| input.pointer.primary_down());
-    let model = topbar_runtime::search_model(&app.session, &app.ui.search, focus, carrying);
+    let model = topbar_runtime::search_model(app.runtime().session(), &app.ui.search, focus, carrying);
     let Some(text) = topbar_view::search_field(ui, &model, sr, &HostText) else { return };
     app.ui.search.clone_from(&text);
-    if let Ok((command, params)) = topbar_runtime::search_command(&app.session, model.library, &text) {
+    if let Ok((command, params)) = topbar_runtime::search_command(app.runtime().session(), model.library, &text) {
         let _ = app.run(command, params);
     }
 }
 
 /// The filter icon beside the search field, with the active-filter badge.
 pub(crate) fn filter_button(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, sr: Rect) {
-    let model = topbar_runtime::filter_model(&app.session, app.ui.filter_bar);
+    let model = topbar_runtime::filter_model(app.runtime().session(), app.ui.filter_bar);
     if topbar_view::filter_button(ui, &model, sr, &HostText) {
         let _ = app.run("view.filterBar", json!({}));
     }

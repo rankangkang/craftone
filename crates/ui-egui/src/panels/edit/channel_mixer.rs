@@ -22,9 +22,13 @@ fn words(ctx: &egui::Context) -> Arc<Labels> {
 }
 
 pub(super) fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let photo = photos::key(&app.session, id);
+    let photo = photos::key(app.runtime().session(), id);
     let state = runtime::State { picker: app.ui.tool == "mixerPicker" };
-    let Some(model) = app.caches.channel_mixer.read(&app.session, photo, state) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.channel_mixer.read(runtime.session(), photo, state)
+    };
+    let Some(model) = model else { return };
     let ctx = ui.ctx().clone();
     let text = words(&ctx);
     let scope = crate::workspace::parameter_scope(ui, egui::Id::unique(photo));
@@ -37,7 +41,7 @@ pub(super) fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         return;
     }
     for action in shown.actions {
-        match runtime::command(&app.session, &action) {
+        match runtime::command(app.runtime().session(), &action) {
             Ok(None) => {
                 if matches!(action, Action::TogglePicker { .. }) {
                     app.ui.tool.clear();

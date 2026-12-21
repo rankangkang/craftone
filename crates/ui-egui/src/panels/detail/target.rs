@@ -94,7 +94,7 @@ fn begin(app: &mut LightcraftApp, at: lightcraft_geom::Point, y: f32, target: &s
         acc: 0.0,
         pick: target == "defringe",
     }));
-    let job = TargetJob::prepare(&mut app.session, &params).map_err(|e| e.to_string())?;
+    let job = TargetJob::prepare(app.runtime_mut().session_mut(), &params).map_err(|e| e.to_string())?;
     crate::tasks::submit(app, "Sample Original", crate::tasks::Work::Target(Box::new(job), token), Default::default())
 }
 
@@ -112,9 +112,14 @@ pub(crate) fn sampled(
         finish(app, ctx, true);
         return;
     }
-    match result.and_then(|read| read.lock(&mut app.session).map_err(|e| e.to_string())) {
+    let result = result.and_then(|read| read.lock(app.runtime_mut().session_mut()).map_err(|e| e.to_string()));
+    match result {
         Ok(()) => {
-            d.ready = true;
+            if let Some(Gesture::Targeted(d)) = &mut app.gesture
+                && Arc::ptr_eq(&token, &d.token)
+            {
+                d.ready = true;
+            }
             flush(app, ctx);
         }
         Err(e) => {

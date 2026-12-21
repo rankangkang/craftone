@@ -67,7 +67,8 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
     let order = view.model;
     let ppp = ui.ctx().pixels_per_point();
     if order.len == 0 {
-        let why = if app.session.filter != Default::default() { "No photos match the filters (View → Clear Filters)" } else { "No photos" };
+        let why =
+            if app.runtime().session().filter != Default::default() { "No photos match the filters (View → Clear Filters)" } else { "No photos" };
         // a label, not painted text, so a screen reader reads the reason; the region keeps the strip navigable
         let mut empty = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)));
         crate::widgets::announce_region(&empty, egui::accesskit::Role::Region, crate::i18n::tr("Filmstrip"));
@@ -83,11 +84,12 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
         child.ctx(),
         egui::Id::unique(("film-follow-active", scoped)),
         order.active,
-        lightcraft_workspace_runtime::photos::source(&app.session),
+        lightcraft_workspace_runtime::photos::source(app.runtime().session()),
     );
     // a wheel notch scrolls a third of its width; see `sheet::wheel_step`
     register(ui, "filmstrip", child.max_rect());
     let wheel = sheet::wheel_step(&child, crate::theme::WHEEL_STRIP_SHARE, child.max_rect(), child.max_rect().width(), true);
+    let epoch = app.selection_seen.1;
     film::scroll(scoped).show_viewport(&mut child, |ui, vp| {
         let window = film::window(ui, vp, r, order, follow, wheel);
         app.film_scroll = Some(vp.left());
@@ -96,7 +98,15 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
         for i in window.range.clone() {
             let id = &view.ids[i];
             let (cr, visible) = window.cell(i);
-            let Some(row) = app.caches.photos.row(&app.session, app.selection_seen.1, *id) else { continue };
+            let Some((key, name, format, copy, selected, active, marks)) = ({
+                let (runtime, caches) = app.split_runtime_caches();
+                caches.photos.row(runtime.session(), epoch, *id).map(|row| {
+                    (row.key, row.name.to_owned(), row.format.to_owned(), row.copy.map(str::to_owned), row.selected, row.active, row.marks)
+                })
+            }) else {
+                continue;
+            };
+            let row = lightcraft_workspace_api::Photo { key, name: &name, format: &format, copy: copy.as_deref(), selected, active, marks };
             let key = row.key;
             let failure = app.renderer.thumb(*id).is_none().then(|| app.renderer.thumb_failure(*id)).flatten();
             let name = row.name;
@@ -140,7 +150,7 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
             super::super::second::thumbnail(app, *id, &resp);
             crate::panels::grid::request_thumb(app, *id, film_thumb_edge(ppp), 8);
             let mut badge = None;
-            if let Some(photo) = app.session.catalog.photo(*id).cloned() {
+            if let Some(photo) = app.runtime().session().catalog.photo(*id).cloned() {
                 let tex = app.renderer.thumb(*id).map(|t| (t.id(), t.size));
                 let ph = crate::thumb::placeholder_rect(img_area, crate::panels::grid::photo_aspect(Some(&photo)));
                 let photo_rect = sheet::image(p, img_area, tex, ph, t.skeleton);
@@ -148,7 +158,7 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
                     crate::panels::grid::selection_ring(p, &t, photo_rect, state);
                 }
                 let failure = if tex.is_none() { app.renderer.failure(Slot::Thumb(*id)).map(str::to_owned) } else { None };
-                let stack = app.session.catalog.stack_of(*id).map(|st| (st.id, st.position(*id).unwrap_or(0)));
+                let stack = app.runtime().session().catalog.stack_of(*id).map(|st| (st.id, st.position(*id).unwrap_or(0)));
                 let overlay = crate::thumb::Thumb {
                     surface: crate::thumb::Surface::Film,
                     photo: &photo,

@@ -79,7 +79,7 @@ impl LookAhead {
         let Prepare::Photos(scope) = prepare else { return Vec::new() };
         let mut targets = self.targets_n(ids, i, AHEAD, BEHIND);
         if scope == lightcraft_engine::prep::Scope::Marked {
-            targets.retain(|t| lightcraft_engine::prep::marked(&app.session, *t));
+            targets.retain(|t| lightcraft_engine::prep::marked(app.runtime().session(), *t));
         }
         targets
     }
@@ -115,8 +115,8 @@ impl LookAhead {
 /// Only the photos `prepare` allows (Settings ▸ Performance): none at all asks for nothing, and drops the
 /// stand-ins still queued.
 pub(crate) fn look_ahead(app: &mut LightcraftApp, id: PhotoId, edge: usize, crop: bool, prepare: Prepare) {
-    let rev = app.session.catalog.revision;
-    let (visible_gen, ids) = app.session.visible_shared();
+    let rev = app.runtime().session().catalog.revision;
+    let (visible_gen, ids) = app.runtime_mut().session_mut().visible_shared();
     if app.look_ahead.last != Some(id) {
         // (the old photo first: the answer is remembered, and the new one is found near it)
         let prev = app.look_ahead.last;
@@ -146,7 +146,7 @@ pub(crate) fn look_ahead(app: &mut LightcraftApp, id: PhotoId, edge: usize, crop
     for &nid in &targets {
         crate::panels::grid::request_thumb(app, nid, AHEAD_THUMB_EDGE, AHEAD_PRIORITY + 2);
     }
-    let jobs = targets.into_iter().filter_map(|nid| app.session.quick_view_job(nid, edge, crop)).collect();
+    let jobs = targets.into_iter().filter_map(|nid| app.runtime_mut().session_mut().quick_view_job(nid, edge, crop)).collect();
     app.renderer.look_ahead(jobs, AHEAD_PRIORITY);
 }
 

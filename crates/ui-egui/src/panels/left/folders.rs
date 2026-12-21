@@ -30,15 +30,15 @@ fn label_style(catalog: &lightcraft_catalog::Catalog) -> view::LabelStyle {
 }
 
 pub(super) fn folder_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, nodes: &[lightcraft_catalog::FolderNode]) {
-    let snapshot = runtime::snapshot(&app.session, nodes);
+    let snapshot = runtime::snapshot(app.runtime().session(), nodes);
     let labels = words(ui.ctx());
-    let style = label_style(&app.session.catalog);
+    let style = label_style(&app.runtime().session().catalog);
     let out = view::folder_tree(ui, &snapshot, app.ui.show_counts, &labels, &style);
     let mut request: Option<(String, MenuAt)> = None;
     for event in &out.events {
         match event {
             view::FolderEvent::Activate { path } => {
-                if let Ok((command, params)) = runtime::row_command(&app.session, &snapshot, path) {
+                if let Ok((command, params)) = runtime::row_command(app.runtime().session(), &snapshot, path) {
                     let _ = app.run(command, params);
                 }
             }
@@ -47,7 +47,7 @@ pub(super) fn folder_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, nodes: &[l
     }
     if app.ui.dragging_photos.is_some() {
         let ids = app.ui.dragging_photos.clone().unwrap_or_default();
-        if let Ok(drag) = runtime::snapshot_photo_drag(&app.session, &snapshot, &ids) {
+        if let Ok(drag) = runtime::snapshot_photo_drag(app.runtime().session(), &snapshot, &ids) {
             for shown in &out.side.shown {
                 let Some(row) = out.row(&shown.key) else { continue };
                 let Some(node) = snapshot.node(&row.path) else { continue };
@@ -95,7 +95,7 @@ pub(super) fn folder_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, nodes: &[l
         let Some(node) = snapshot.node(&row.path) else { return };
         let reveal_label = app.services.reveal.is_some().then(|| crate::menus::reveal_label());
         let input = view::FolderMenuInput {
-            has_selection: !app.session.selection.ids.is_empty(),
+            has_selection: !app.runtime().session().selection.ids.is_empty(),
             pick_available: app.services.pick_folder.is_some() || app.services.picker.is_some(),
             can_move_folder: can_move_folder(app).is_ok(),
             reveal_label,
@@ -119,8 +119,8 @@ pub(crate) fn folder_row_of<'a>(tree: &'a [lightcraft_catalog::FolderNode], dir:
 /// Photos that leave the view leave the selection, so nothing done next reaches photos no longer
 /// on screen. How many moved, or why none did.
 pub(crate) fn move_photos(app: &mut LightcraftApp, ids: Option<&[u64]>, path: &str) -> Result<u64, String> {
-    let library = app.session.library_generation();
-    let (command, params) = runtime::move_photos_command(&app.session, library, ids, path)?;
+    let library = app.runtime().library_generation();
+    let (command, params) = runtime::move_photos_command(app.runtime().session(), library, ids, path)?;
     let result = app.run(command, params)?;
     keep_selection_visible(app);
     Ok(result["moved"].as_u64().unwrap_or(0))
@@ -128,10 +128,10 @@ pub(crate) fn move_photos(app: &mut LightcraftApp, ids: Option<&[u64]>, path: &s
 
 /// [`move_photos`] against the library generation a drop or menu choice came from.
 fn move_photos_at(app: &mut LightcraftApp, ctx: &egui::Context, ids: Option<&[u64]>, path: &str, name: &str, library: u64) {
-    let result = runtime::move_photos_command(&app.session, library, ids, path).and_then(|(command, params)| app.run(command, params));
+    let result = runtime::move_photos_command(app.runtime().session(), library, ids, path).and_then(|(command, params)| app.run(command, params));
     match result {
         Ok(result) => {
-            runtime::keep_selection_visible(&mut app.session);
+            runtime::keep_selection_visible(app.runtime_mut().session_mut());
             app.toast(ctx, moved_text(result["moved"].as_u64().unwrap_or(0), name));
         }
         Err(e) => app.toast(ctx, e),
@@ -141,7 +141,7 @@ fn move_photos_at(app: &mut LightcraftApp, ctx: &egui::Context, ids: Option<&[u6
 /// After a move: the photos no longer in the view leave the selection, and the active photo
 /// with them.
 pub(crate) fn keep_selection_visible(app: &mut LightcraftApp) {
-    runtime::keep_selection_visible(&mut app.session);
+    runtime::keep_selection_visible(app.runtime_mut().session_mut());
 }
 
 /// What a move of `n` photos into the folder `name` says: how many moved and that Undo moves them
@@ -184,7 +184,7 @@ pub(super) fn move_folder_item(app: &mut LightcraftApp, ui: &mut egui::Ui, path:
     if let crate::pick::Picked::Now(v) = picked
         && let Some(into) = v.into_iter().next()
     {
-        let said = runtime::move_folder_command(&app.session, app.session.library_generation(), path, &into)
+        let said = runtime::move_folder_command(app.runtime().session(), app.runtime().library_generation(), path, &into)
             .and_then(|(command, params)| app.run(command, params))
             .map(|r| crate::pick::answered_message("folder.move", &r));
         match said {
@@ -207,7 +207,7 @@ pub(super) fn reveal_folder(app: &mut LightcraftApp, path: &str) {
 }
 
 fn apply_folder_action(app: &mut LightcraftApp, ui: &mut egui::Ui, snapshot: &FolderSnapshot, action: FolderMenuAction) {
-    match runtime::menu_plan(&app.session, snapshot, &action) {
+    match runtime::menu_plan(app.runtime().session(), snapshot, &action) {
         Ok(runtime::FolderPlan::Commands(commands)) => {
             for (command, params) in commands {
                 if let Err(e) = app.run(command, params) {
@@ -239,7 +239,11 @@ fn apply_folder_action(app: &mut LightcraftApp, ui: &mut egui::Ui, snapshot: &Fo
             });
         }
         Ok(runtime::FolderPlan::MovePhotos { path, name: _, library }) => {
-            let name = crate::destination::folder(&app.caches.folder_tree(&app.session.catalog), &path);
+            let tree = {
+                let (runtime, caches) = app.split_runtime_caches();
+                caches.folder_tree(&runtime.session().catalog)
+            };
+            let name = crate::destination::folder(&tree, &path);
             move_photos_at(app, ui.ctx(), None, &path, &name, library);
         }
         Ok(runtime::FolderPlan::Synchronize { path, name, disk }) => synchronize_folder(app, ui.ctx(), &path, &name, disk),

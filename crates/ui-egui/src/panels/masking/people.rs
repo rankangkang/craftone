@@ -39,7 +39,7 @@ fn textures(app: &LightcraftApp, ui: &egui::Ui, pending: bool) -> Vec<egui::Text
     if pending {
         return Vec::new();
     }
-    let Some(list) = app.session.people_candidates() else {
+    let Some(list) = app.runtime().session().people_candidates() else {
         ui.ctx().data_mut(|data| data.remove::<Previews>(previews_id()));
         return Vec::new();
     };
@@ -65,6 +65,6 @@ pub(super) fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui, text: &Labels) 
 
 /// Candidate textures for the workspace browser's picker block.
 pub(super) fn texture_ids(app: &LightcraftApp, ui: &egui::Ui) -> Vec<egui::TextureId> {
-    let pending = app.session.people_candidates().is_some_and(|list| list.pending);
+    let pending = app.runtime().session().people_candidates().is_some_and(|list| list.pending);
     textures(app, ui, pending)
 }

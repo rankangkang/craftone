@@ -41,7 +41,8 @@ fn words(ctx: &egui::Context) -> Arc<Labels> {
 
 /// Called every frame: takes in a finished correction and keeps the open photo's coming.
 pub fn pump_background(app: &mut LightcraftApp, ctx: &egui::Context, now: f64) {
-    let outcome = app.caches.aidefringe.pump(&mut app.session, now);
+    let (runtime, caches) = app.split_runtime_caches();
+    let outcome = caches.aidefringe.pump(runtime.session_mut(), now);
     if outcome.changed {
         ctx.request_repaint();
     }
@@ -57,7 +58,7 @@ fn run_section_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Sect
         SectionAction::OpenSettings => {
             app.ui.dialog = Some(crate::state::Dialog::Settings { tab: "aidefringe".into() });
         }
-        SectionAction::SetEnabled { .. } | SectionAction::Retry { .. } => match runtime::section_command(&app.session, &action) {
+        SectionAction::SetEnabled { .. } | SectionAction::Retry { .. } => match runtime::section_command(app.runtime().session(), &action) {
             Ok(Some((id, params))) => {
                 if let Err(e) = app.run(id, params) {
                     app.ui.status = e;
@@ -73,9 +74,13 @@ fn run_section_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Sect
 
 /// Optics ▸ Defringe ▸ AI Defringe: the switch, its Amount and how the photo's correction is coming along.
 pub fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let photo = photos::key(&app.session, id);
-    let Some(settings) = app.session.develop_of(id) else { return };
-    let Some(model) = app.caches.aidefringe.section(&mut app.session, photo, &settings) else { return };
+    let photo = photos::key(app.runtime().session(), id);
+    let Some(settings) = app.runtime().session().develop_of(id) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.aidefringe.section(runtime.session_mut(), photo, &settings)
+    };
+    let Some(model) = model else { return };
     let text = words(ui.ctx());
     let mut actions = view::header(ui, &model, &text);
     if model.has_model {
@@ -91,14 +96,19 @@ pub fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 }
 
 fn handle_settings(app: &mut LightcraftApp, ctx: &egui::Context, request: SettingsRequest) {
-    if !app.caches.aidefringe.owns(&app.session, request.scope) {
+    let owns = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.aidefringe.owns(runtime.session(), request.scope)
+    };
+    if !owns {
         return;
     }
     match &request.action {
         SettingsAction::PickFile => {
             let chosen = app.services.pick_denoise_model.as_mut().and_then(|pick| pick().into_iter().next());
             if let Some(path) = chosen {
-                let _ = app.caches.aidefringe.inspect(&mut app.session, &path);
+                let (runtime, caches) = app.split_runtime_caches();
+                let _ = caches.aidefringe.inspect(runtime.session_mut(), &path);
                 ctx.request_repaint();
             }
             return;
@@ -110,7 +120,10 @@ fn handle_settings(app: &mut LightcraftApp, ctx: &egui::Context, request: Settin
         }
         SettingsAction::RemoveModel | SettingsAction::AcceptPicked => {}
     }
-    let command = app.caches.aidefringe.settings_command(&app.session, &request);
+    let command = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.aidefringe.settings_command(runtime.session(), &request)
+    };
     match command {
         Ok(Some((id, params))) => {
             let result = app.run(id, params);
@@ -128,7 +141,10 @@ fn handle_settings(app: &mut LightcraftApp, ctx: &egui::Context, request: Settin
 
 /// Settings ▸ AI Defringe: the installed model, and installing or removing one.
 pub fn settings_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &crate::theme::Tokens) {
-    let settings = app.caches.aidefringe.settings(&mut app.session);
+    let settings = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.aidefringe.settings(runtime.session_mut())
+    };
     let text = words(ui.ctx());
     let options = view::SettingsOptions { can_pick_file: app.services.pick_denoise_model.is_some() };
     if let Some(request) = view::settings_page(ui, &settings, options, &text) {

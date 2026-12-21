@@ -37,8 +37,12 @@ pub fn draw(app: &mut LightcraftApp, ui: &egui::Ui, painter: &Painter, canvas: R
         handle: d.handle,
         at: v::Point { x: f64::from(d.at.x - canvas.left()), y: f64::from(d.at.y - canvas.top()) },
     });
-    let model =
-        lightcraft_workspace_runtime::map_view::circles(&app.session, lightcraft_workspace_runtime::map_view::view(*vp), m.active_location, movement);
+    let model = lightcraft_workspace_runtime::map_view::circles(
+        app.runtime().session(),
+        lightcraft_workspace_runtime::map_view::view(*vp),
+        m.active_location,
+        movement,
+    );
     let output = lightcraft_workspace_ui::map_view::circles(
         ui,
         painter,
@@ -52,7 +56,7 @@ pub fn draw(app: &mut LightcraftApp, ui: &egui::Ui, painter: &Painter, canvas: R
         crate::canvas_keys::mark_focused(ui.ctx(), id);
     }
     if let Some(r) = output.operation
-        && let Err(e) = lightcraft_workspace_runtime::map_view::command(&app.session, &r).and_then(|(id, p)| app.run(id, p))
+        && let Err(e) = lightcraft_workspace_runtime::map_view::command(app.runtime().session(), &r).and_then(|(id, p)| app.run(id, p))
     {
         app.toast(ui.ctx(), e);
     }
@@ -73,7 +77,7 @@ enum RowKind {
 /// requests it returns.
 pub fn list(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &mut MapUi, center: &mut LatLon, zoom: &mut f64) {
     use lightcraft_workspace_api::map as v;
-    if app.caches.map_locations.changed_library(&app.session) {
+    if app.caches.map_locations.changed_library(app.runtime().session()) {
         m.renaming = None;
         m.renaming_folder = None;
         m.confirm_delete = None;
@@ -84,8 +88,15 @@ pub fn list(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &mut MapUi, center: &
         m.active_folder = None;
         m.said = None;
     }
-    let counts = app.map_points.saved(&app.session, &mut app.caches.photos, app.selection_seen.1);
-    let model = app.caches.map_locations.view_with_inside(&app.session, counts, app.map_points.inside.as_ref());
+    let epoch = app.selection_seen.1;
+    let counts = {
+        let (runtime, points, caches) = app.split_runtime_map_points_caches();
+        points.saved(runtime.session(), &mut caches.photos, epoch)
+    };
+    let model = {
+        let (runtime, points, caches) = app.split_runtime_map_points_caches();
+        caches.map_locations.view_with_inside(runtime.session(), counts, points.inside.as_ref())
+    };
     let mut state = v::LocationState {
         active: m.active_location,
         active_folder: m.active_folder,
@@ -153,16 +164,16 @@ fn handle(
 fn move_row(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, row: RowKind, to: Option<u64>) {
     let (r, name) = match row {
         RowKind::Location(id) => {
-            (app.run("map.location.update", json!({"id": id, "folder": to})), app.session.map.locations.get(id).map(|l| l.name.clone()))
+            (app.run("map.location.update", json!({"id": id, "folder": to})), app.runtime().session().map.locations.get(id).map(|l| l.name.clone()))
         }
         RowKind::Folder(id) => {
-            (app.run("map.folder.update", json!({"id": id, "parent": to})), app.session.map.locations.folder(id).map(|f| f.name.clone()))
+            (app.run("map.folder.update", json!({"id": id, "parent": to})), app.runtime().session().map.locations.folder(id).map(|f| f.name.clone()))
         }
     };
     match r {
         Ok(_) => {
             let name = name.unwrap_or_default();
-            m.said = Some(match to.and_then(|f| app.session.map.locations.folder(f)) {
+            m.said = Some(match to.and_then(|f| app.runtime().session().map.locations.folder(f)) {
                 Some(f) => crate::i18n::tr_format!("Moved “{name}” into “{folder}”", name = name, folder = f.name),
                 None => crate::i18n::tr_format!("Moved “{name}” to the top level", name = name),
             });
@@ -176,17 +187,17 @@ fn move_row(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, row: Ro
 /// `+`: a location around the selected photos that have a position, else at the map's centre, in
 /// the folder picked.
 fn new_location(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, center: LatLon) {
-    let n = app.session.map.locations.len() + 1;
+    let n = app.runtime().session().map.locations.len() + 1;
     let name = crate::i18n::tr_format!("Location {n}", n = n);
     let request = lightcraft_workspace_api::map::Request {
-        library: app.session.library_generation(),
+        library: app.runtime().library_generation(),
         operation: lightcraft_workspace_api::map::Operation::NewLocation {
             name: name.clone(),
             center: [center.lat, center.lon],
             folder: m.active_folder,
         },
     };
-    let result = lightcraft_workspace_runtime::map_view::command(&app.session, &request).and_then(|(id, p)| app.run(id, p));
+    let result = lightcraft_workspace_runtime::map_view::command(app.runtime().session(), &request).and_then(|(id, p)| app.run(id, p));
     match result {
         Ok(v) => {
             if let Err(e) = reveal(app, v["folder"].as_u64()) {
@@ -205,7 +216,7 @@ fn new_location(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, cen
 pub(super) fn reveal(app: &mut LightcraftApp, folder: Option<u64>) -> Result<(), String> {
     let mut at = folder;
     for _ in 0..MAX_DEPTH {
-        let Some(f) = at.and_then(|id| app.session.map.locations.folder(id).cloned()) else { return Ok(()) };
+        let Some(f) = at.and_then(|id| app.runtime().session().map.locations.folder(id).cloned()) else { return Ok(()) };
         if !f.open {
             app.run("map.folder.update", json!({"id": f.id, "open": true}))?;
         }
@@ -217,9 +228,9 @@ pub(super) fn reveal(app: &mut LightcraftApp, folder: Option<u64>) -> Result<(),
 /// The folder button and New Folder Inside: a folder in `parent` (which opens, with those above it),
 /// named in place. The folder picked stays as it was, so the next row still goes where it went.
 fn new_folder(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, parent: Option<u64>) {
-    let n = app.session.map.locations.folders().len() + 1;
+    let n = app.runtime().session().map.locations.folders().len() + 1;
     let name = crate::i18n::tr_format!("Folder {n}", n = n);
-    let parent = parent.filter(|f| app.session.map.locations.folder(*f).is_some());
+    let parent = parent.filter(|f| app.runtime().session().map.locations.folder(*f).is_some());
     match app.run("map.folder.add", json!({"name": name, "parent": parent})) {
         Ok(v) => {
             if let Err(e) = reveal(app, parent) {
@@ -247,7 +258,7 @@ fn act_folder(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, id: u
             // the field of this folder left: stop; asked from the menu: start (another one's stops)
             m.renaming_folder = match m.renaming_folder.take() {
                 Some((cur, _)) if cur == id => None,
-                _ => app.session.map.locations.folder(id).map(|f| (id, f.name.clone())),
+                _ => app.runtime().session().map.locations.folder(id).map(|f| (id, f.name.clone())),
             };
             if m.renaming_folder.is_some() {
                 m.renaming = None;
@@ -286,15 +297,15 @@ fn act_folder(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, id: u
 /// Add the photos in view inside location or folder `id` (`command`: its `….photos`) to the
 /// selection, or take them out of it (the active one kept when it stays).
 fn select_inside(app: &mut LightcraftApp, command: &str, id: u64, add: bool) -> Result<Value, String> {
-    let found = app.session.execute(command, &json!({"id": id, "inView": true})).map_err(|e| e.to_string())?;
+    let found = app.runtime_mut().execute(command, &json!({"id": id, "inView": true})).map_err(|e| e.to_string())?;
     let inside: Vec<u64> = found["ids"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
     if add {
         return app.run("library.select", json!({"ids": inside, "mode": "add"}));
     }
     // a set, so unticking a large location over a large selection stays linear
     let inside: HashSet<u64> = inside.into_iter().collect();
-    let rest: Vec<u64> = app.session.selection.ids.iter().map(|p| p.0).filter(|p| !inside.contains(p)).collect();
-    let active = app.session.selection.active.map(|a| a.0).filter(|a| rest.contains(a));
+    let rest: Vec<u64> = app.runtime().session().selection.ids.iter().map(|p| p.0).filter(|p| !inside.contains(p)).collect();
+    let active = app.runtime().session().selection.active.map(|a| a.0).filter(|a| rest.contains(a));
     let mut q = json!({"ids": rest});
     if let Some(a) = active {
         q["active"] = json!(a);
@@ -308,7 +319,7 @@ fn act(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, view: (&mut 
     let (center, zoom) = view;
     let r = match what {
         "goto" => {
-            if let Some(l) = app.session.map.locations.get(id)
+            if let Some(l) = app.runtime().session().map.locations.get(id)
                 && let Some(c) = LatLon::new(l.lat, l.lon)
             {
                 *center = c;
@@ -317,7 +328,7 @@ fn act(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, view: (&mut 
             }
             m.active_location = Some(id);
             // a location at the top level was picked: new ones go there too, not into the folder picked before
-            if app.session.map.locations.get(id).is_some_and(|l| l.folder.is_none()) {
+            if app.runtime().session().map.locations.get(id).is_some_and(|l| l.folder.is_none()) {
                 m.active_folder = None;
             }
             Ok(Value::Null)
@@ -327,7 +338,7 @@ fn act(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, view: (&mut 
             // the field of this location left: stop; asked from the menu: start (another one's stops)
             m.renaming = match m.renaming.take() {
                 Some((cur, _)) if cur == id => None,
-                _ => app.session.map.locations.get(id).map(|l| (id, l.name.clone())),
+                _ => app.runtime().session().map.locations.get(id).map(|l| (id, l.name.clone())),
             };
             if m.renaming.is_some() {
                 m.renaming_folder = None;
@@ -341,7 +352,7 @@ fn act(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, view: (&mut 
             app.run("map.location.update", json!({"id": id, "name": v}))
         }
         "radius" => {
-            m.editing_radius = app.session.map.locations.get(id).map(|l| (id, radius_text(l.radius, unit_of(&m.radius_unit))));
+            m.editing_radius = app.runtime().session().map.locations.get(id).map(|l| (id, radius_text(l.radius, unit_of(&m.radius_unit))));
             m.radius_typed = false;
             Ok(Value::Null)
         }
@@ -351,7 +362,7 @@ fn act(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, view: (&mut 
             let raw = v.as_str().unwrap_or_default().trim();
             let unit = unit_of(&m.radius_unit);
             let typed = raw.replace(',', ".");
-            if !m.radius_typed && app.session.map.locations.get(id).is_some() {
+            if !m.radius_typed && app.runtime().session().map.locations.get(id).is_some() {
                 // nothing typed: the radius is kept as it is, whatever the text says (its shown decimals may
                 // have rounded it, and it may have changed since the editor opened); a number typed is read
                 // in the unit picked, even one that matches the rounded display
@@ -398,7 +409,7 @@ fn act(app: &mut LightcraftApp, ctx: &egui::Context, m: &mut MapUi, view: (&mut 
             app.run("map.location.remove", json!({"id": id}))
         }
         // photos carried from the filmstrip and let go on the row: they get its centre (one undo step)
-        "dropPhotos" => match (app.ui.dragging_photos.take(), app.session.map.locations.get(id)) {
+        "dropPhotos" => match (app.ui.dragging_photos.take(), app.runtime().session().map.locations.get(id)) {
             (Some(ids), Some(l)) => {
                 let (lat, lon) = (l.lat, l.lon);
                 app.run("photo.setGps", json!({"ids": ids, "lat": lat, "lon": lon}))

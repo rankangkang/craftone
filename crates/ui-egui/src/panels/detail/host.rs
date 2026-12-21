@@ -62,15 +62,15 @@ pub(crate) fn remember_gesture(ctx: &Context, meta: Option<GestureMeta>) {
 }
 
 pub(crate) fn photo_ref(app: &LightcraftApp, id: PhotoId) -> PhotoRef {
-    PhotoRef { library: app.session.library_generation(), id: id.0 }
+    PhotoRef { library: app.runtime().library_generation(), id: id.0 }
 }
 
 pub(crate) fn active_photo(app: &LightcraftApp) -> Option<PhotoRef> {
-    app.session.active().map(|id| photo_ref(app, id))
+    app.runtime().active_photo_id().map(|id| photo_ref(app, id))
 }
 
 pub(crate) fn interaction_owner(app: &LightcraftApp, photo: PhotoRef, result: &serde_json::Value) -> Option<InteractionOwner> {
-    let serial = result.get("interaction").and_then(serde_json::Value::as_u64).or_else(|| app.session.interaction_serial())?;
+    let serial = result.get("interaction").and_then(serde_json::Value::as_u64).or_else(|| app.runtime().interaction_serial())?;
     (serial > 0).then_some(InteractionOwner { photo, serial })
 }
 

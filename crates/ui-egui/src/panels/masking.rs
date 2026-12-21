@@ -23,7 +23,7 @@ impl LightcraftApp {
         if self.ui.view != crate::state::ViewMode::Detail || self.ui.right != crate::state::RightPanel::Masking || self.ui.fullscreen {
             return None;
         }
-        self.session.catalog.photo(self.session.active()?).filter(|photo| !photo.develop.masks.is_empty()).map(AsRef::as_ref)
+        self.runtime().session().catalog.photo(self.runtime().active_photo_id()?).filter(|photo| !photo.develop.masks.is_empty()).map(AsRef::as_ref)
     }
 
     /// A new edit replaces the settings Arc. Stop previewing at once so the user sees the edit,
@@ -121,18 +121,19 @@ mod workbench;
 /// Whether Escape belongs to an open Masking creation, people or highlight surface before it
 /// closes the panel.
 pub(crate) fn pending_overlay_escape(app: &LightcraftApp, ctx: &egui::Context) -> bool {
-    (app.ui.describe.is_some() || reviewing_highlights(ctx) || app.session.people_candidates().is_some()) && view::overlay_escape_pending(ctx)
+    (app.ui.describe.is_some() || reviewing_highlights(ctx) || app.runtime().session().people_candidates().is_some())
+        && view::overlay_escape_pending(ctx)
 }
 
 /// Focus only belongs to the current photo and mask. With no explicit selection the
 /// engine keeps its normal last-brush and first-colour-range behaviour.
 pub(crate) fn focused(app: &LightcraftApp) -> Option<usize> {
     let (photo, mid, i) = app.ui.mask_focus?;
-    (Some(photo) == app.session.active() && Some(mid) == app.session.active_mask).then_some(i)
+    (Some(photo) == app.runtime().active_photo_id() && Some(mid) == app.runtime().session().active_mask).then_some(i)
 }
 
 fn focus_shape(app: &mut LightcraftApp, mid: u32, index: usize, shape: &MaskShape) {
-    app.ui.mask_focus = app.session.active().map(|photo| (photo, mid, index));
+    app.ui.mask_focus = app.runtime().active_photo_id().map(|photo| (photo, mid, index));
     app.ui.tool = match shape {
         MaskShape::Brush { .. } => "brush",
         MaskShape::ColorRange { .. } => "colorRange",
@@ -166,11 +167,11 @@ struct ClassicHost<'a> {
 
 impl view::ComponentHost for ClassicHost<'_> {
     fn preview_component(&mut self, mask: u32, index: usize, name: &str) {
-        self.app.ui.component_preview = self.app.session.active().map(|photo| (photo, mask, index, name.to_owned()));
+        self.app.ui.component_preview = self.app.runtime().active_photo_id().map(|photo| (photo, mask, index, name.to_owned()));
     }
 
     fn hover_mask(&mut self, mask: u32) {
-        self.app.ui.mask_hover = self.app.session.active().map(|photo| (photo, mask));
+        self.app.ui.mask_hover = self.app.runtime().active_photo_id().map(|photo| (photo, mask));
     }
 }
 
@@ -195,7 +196,7 @@ pub(super) fn show_in_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Phot
     }
     let Some(stack) = adapter::stack(app, id) else { return };
     let Some(creation) = adapter::creation(app, id, false) else { return };
-    let adjustments = app.session.active_mask.and_then(|mask| adapter::adjustments(app, id, Some(mask)));
+    let adjustments = app.runtime().session().active_mask.and_then(|mask| adapter::adjustments(app, id, Some(mask)));
     let overlay = adapter::overlay(app, id);
     let parts = lightcraft_workspace_runtime::masking::person_parts();
     let text = adapter::words(ui.ctx());
@@ -261,8 +262,8 @@ pub(super) fn show_in_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Phot
     adapter::apply_overlay(app, ui.ctx(), out.overlay);
     adapter::apply_adjustments(app, ui.ctx(), out.adjustments);
     adapter::apply_brush(app, ui.ctx(), out.brush);
-    let Some(mid) = app.session.active_mask else { return };
-    let Some(m) = app.session.develop_of(id).and_then(|d| d.masks.iter().find(|m| m.id == mid).cloned()) else { return };
+    let Some(mid) = app.runtime().session().active_mask else { return };
+    let Some(m) = app.runtime().session().develop_of(id).and_then(|d| d.masks.iter().find(|m| m.id == mid).cloned()) else { return };
     divider(ui);
     super::mask_effects::effect_row(app, ui, &m);
     if let Some(model) = adapter::adjustments(app, id, Some(m.id)) {
@@ -280,8 +281,8 @@ pub(super) fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, sec
         divider(ui);
     }
     workbench::title(app, ui, id);
-    let Some(mid) = app.session.active_mask else { return };
-    let Some(m) = app.session.develop_of(id).and_then(|d| d.masks.iter().find(|m| m.id == mid).cloned()) else { return };
+    let Some(mid) = app.runtime().session().active_mask else { return };
+    let Some(m) = app.runtime().session().develop_of(id).and_then(|d| d.masks.iter().find(|m| m.id == mid).cloned()) else { return };
     divider(ui);
     super::mask_effects::effect_row(app, ui, &m);
     let Some(model) = adapter::adjustments(app, id, Some(m.id)) else { return };
@@ -325,7 +326,7 @@ pub(crate) fn sam_download_bar(ui: &mut egui::Ui, done: u64, total: u64, width: 
 /// Whether the SAM 3 model is missing in a build that could use it: then the download is
 /// offered (with `then` to start afterwards) instead of starting an AI mask.
 fn needs_model(app: &mut LightcraftApp, kind: &str, op: &str) -> bool {
-    let seg = &app.session.segmenter;
+    let seg = &app.runtime().session().segmenter;
     let missing = lightcraft_engine::segment::Segmenter::AVAILABLE && seg.remote_endpoint().is_none() && seg.dir.is_some() && !seg.installed();
     if missing {
         app.offer_sam_download(Some((kind, op)));
@@ -392,7 +393,7 @@ pub(crate) fn start_describe(app: &mut LightcraftApp, op: &str) {
 /// Deletes mask `id` of the active photo (`None`: the active mask). A deleted mask's id is free for the next new
 /// one, so whether O hid its overlay goes with it.
 pub(crate) fn delete_mask(app: &mut LightcraftApp, id: Option<u32>) {
-    let (photo, target) = (app.session.active(), id.or(app.session.active_mask));
+    let (photo, target) = (app.runtime().active_photo_id(), id.or(app.runtime().session().active_mask));
     let params = id.map_or_else(|| json!({}), |id| json!({"id": id}));
     if app.run("mask.delete", params).is_ok()
         && let (Some(photo), Some(target)) = (photo, target)
@@ -404,8 +405,9 @@ pub(crate) fn delete_mask(app: &mut LightcraftApp, id: Option<u32>) {
 /// Forgets that O hid the overlay of a mask that no longer exists (undone, stepped back in the history, replaced by
 /// pasted settings): its id goes to the next new mask, which must not start hidden.
 pub(crate) fn forget_missing_overlays(app: &mut LightcraftApp) {
-    let session = &app.session;
-    app.ui.mask_overlay_hidden.retain(|(photo, id)| session.develop_of(*photo).is_some_and(|d| d.masks.iter().any(|m| m.id == *id)));
+    let mut hidden = std::mem::take(&mut app.ui.mask_overlay_hidden);
+    hidden.retain(|(photo, id)| app.runtime().session().develop_of(*photo).is_some_and(|d| d.masks.iter().any(|m| m.id == *id)));
+    app.ui.mask_overlay_hidden = hidden;
 }
 
 #[cfg(test)]

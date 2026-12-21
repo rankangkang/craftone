@@ -108,7 +108,10 @@ pub(crate) fn reveal(app: &mut LightcraftApp, ctx: &egui::Context, id: &str) -> 
     if app.ui.right != crate::state::RightPanel::Keywords || app.ui.section_folded("keywordList") {
         return Err("ui.revealWidget: the Keyword List isn't shown (ui.set {\"right\": \"keywords\"}, and its title unfolded)".into());
     }
-    let flat = app.caches.keyword_flat(&app.session.catalog);
+    let flat = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.keyword_flat(&runtime.session().catalog)
+    };
     let filter: String = ctx.data(|d| d.get_temp(egui::Id::unique(FILTER)).unwrap_or_default());
     match keyword_runtime::reveal(&flat, path, &filter, &app.ui.keyword_list_open) {
         Ok(reveal) => {
@@ -166,8 +169,8 @@ impl keyword_view::Host for HostAdapter<'_> {
 }
 
 fn run_keyword_command(app: &mut LightcraftApp, action: Action) -> Result<bool, String> {
-    let scope = keyword_runtime::Scope::of(&app.session);
-    match keyword_runtime::command(&app.session, &scope, &action)? {
+    let scope = keyword_runtime::Scope::of(app.runtime().session());
+    match keyword_runtime::command(app.runtime().session(), &scope, &action)? {
         Some((id, params)) => {
             app.run(id, params)?;
             Ok(true)
@@ -187,8 +190,8 @@ fn show_photos(app: &mut LightcraftApp, path: &str, ctx: &egui::Context) {
 
 fn drop_keyword(app: &mut LightcraftApp, ctx: &egui::Context, keyword: &str, target: &DropTarget) {
     app.ui.dragging_keyword = None;
-    let scope = keyword_runtime::Scope::of(&app.session);
-    match keyword_runtime::drop_keyword(&app.session, &scope, keyword, target) {
+    let scope = keyword_runtime::Scope::of(app.runtime().session());
+    match keyword_runtime::drop_keyword(app.runtime().session(), &scope, keyword, target) {
         Ok(keyword_runtime::DropOutcome::Ignore | keyword_runtime::DropOutcome::Refused) => {}
         Ok(keyword_runtime::DropOutcome::Move { keyword, to, command, .. }) => match app.run(command.0, command.1) {
             Ok(_) => follow(app, &keyword, &to),
@@ -224,22 +227,23 @@ fn apply_menu(app: &mut LightcraftApp, ctx: &egui::Context, action: MenuAction) 
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let text = words(ui.ctx());
-    let default_parent = app.session.catalog.default_keyword_parent();
-    let shortcuts = app.session.catalog.keyword_shortcut();
-    let selection = app.session.selected();
+    let default_parent = app.runtime().session().catalog.default_keyword_parent();
+    let shortcuts = app.runtime().session().catalog.keyword_shortcut();
+    let selection = app.runtime().session().selected();
     let dragging_photos = app.ui.dragging_photos.clone();
     let output = {
-        let mut host = HostAdapter { caches: &mut app.caches, catalog: &app.session.catalog, selection: &selection, dragging_photos };
+        let (runtime, caches, ui_state) = app.split_runtime_caches_ui();
+        let mut host = HostAdapter { caches, catalog: &runtime.session().catalog, selection: &selection, dragging_photos };
         let model = keyword_view::Model {
-            open: &app.ui.keyword_list_open,
-            selected: app.ui.keyword_list_selected.as_deref(),
-            dragging_keyword: app.ui.dragging_keyword.as_deref(),
-            dragging_photos: app.ui.dragging_photos.as_deref(),
-            reveal: app.ui.keyword_list_reveal.as_deref(),
+            open: &ui_state.keyword_list_open,
+            selected: ui_state.keyword_list_selected.as_deref(),
+            dragging_keyword: ui_state.dragging_keyword.as_deref(),
+            dragging_photos: ui_state.dragging_photos.as_deref(),
+            reveal: ui_state.keyword_list_reveal.as_deref(),
             has_selection: !selection.is_empty(),
             default_parent: default_parent.as_deref(),
             shortcuts: &shortcuts,
-            folded: app.ui.section_folded("keywordList"),
+            folded: ui_state.section_folded("keywordList"),
         };
         keyword_view::panel_view(ui, &model, &mut host, &text)
     };
@@ -267,7 +271,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             Action::DropKeyword { keyword, target } => drop_keyword(app, &ctx, &keyword, &target),
             Action::DropPhotos { ids, path } => {
                 app.ui.dragging_photos = None;
-                let n = keyword_runtime::photo_drop(&app.session.catalog, &ids, &path).lacking;
+                let n = keyword_runtime::photo_drop(&app.runtime().session().catalog, &ids, &path).lacking;
                 if n > 0 {
                     match run_keyword_command(app, Action::DropPhotos { ids, path: path.clone() }) {
                         Ok(true) => {
@@ -302,13 +306,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 
 /// Create Keyword Tag: inside the keyword picked in the list, else the default parent.
 pub(crate) fn create_dialog(app: &LightcraftApp) -> Dialog {
-    let picked = app.ui.keyword_list_selected.clone().filter(|k| app.session.catalog.has_keyword(k));
+    let picked = app.ui.keyword_list_selected.clone().filter(|k| app.runtime().session().catalog.has_keyword(k));
     create_dialog_inside(app, picked)
 }
 
 /// Create Keyword Tag for a keyword inside `parent`, else inside the default parent.
 pub(crate) fn create_dialog_inside(app: &LightcraftApp, parent: Option<String>) -> Dialog {
-    let parent = parent.or_else(|| app.session.catalog.default_keyword_parent());
+    let parent = parent.or_else(|| app.runtime().session().catalog.default_keyword_parent());
     let d = KeywordInfo::default();
     Dialog::KeywordTag {
         editing: None,
@@ -327,8 +331,8 @@ pub(crate) fn create_dialog_inside(app: &LightcraftApp, parent: Option<String>) 
 
 /// Edit Keyword Tag for `path`, showing its name and attributes.
 pub(crate) fn edit_dialog(app: &LightcraftApp, path: &str) -> Dialog {
-    let path = app.session.catalog.keyword_path(path).unwrap_or_else(|| path.to_string());
-    let info = app.session.catalog.keyword_info(&path).cloned().unwrap_or_default();
+    let path = app.runtime().session().catalog.keyword_path(path).unwrap_or_else(|| path.to_string());
+    let info = app.runtime().session().catalog.keyword_info(&path).cloned().unwrap_or_default();
     Dialog::KeywordTag {
         name: path.rsplit('|').next().unwrap_or(&path).to_string(),
         editing: Some(path),
@@ -346,8 +350,8 @@ pub(crate) fn edit_dialog(app: &LightcraftApp, path: &str) -> Dialog {
 
 /// Delete Keyword, saying how many photos have it.
 pub(crate) fn delete_dialog(app: &LightcraftApp, path: &str) -> Dialog {
-    let keyword = app.session.catalog.keyword_path(path).unwrap_or_else(|| path.to_string());
-    let count = keyword_runtime::photo_count(&app.session, &keyword);
+    let keyword = app.runtime().session().catalog.keyword_path(path).unwrap_or_else(|| path.to_string());
+    let count = keyword_runtime::photo_count(app.runtime().session(), &keyword);
     Dialog::DeleteKeyword { keyword, count }
 }
 

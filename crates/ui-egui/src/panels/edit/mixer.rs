@@ -51,7 +51,7 @@ fn words(ctx: &egui::Context) -> Arc<Labels> {
 /// longer shows is put down, so a click on the photo cannot edit a hidden control.
 pub(crate) fn drop_hidden_mixer_tool(app: &mut LightcraftApp) {
     let Some(tool) = Tool::from_name(&app.ui.tool) else { return };
-    let bw = app.session.active().and_then(|id| app.session.develop_of(id)).is_some_and(|d| runtime::is_bw(&d));
+    let bw = app.runtime().active_photo_id().and_then(|id| app.runtime().session().develop_of(id)).is_some_and(|d| runtime::is_bw(&d));
     let shown = runtime::tool_visible(
         bw,
         Tab::from_key(&app.ui.mixer_tab).unwrap_or(Tab::Mixer),
@@ -77,7 +77,7 @@ fn state(app: &LightcraftApp) -> runtime::State {
 }
 
 fn clamp_point_color(app: &mut LightcraftApp, id: PhotoId) {
-    if let Some(d) = app.session.develop_of(id)
+    if let Some(d) = app.runtime().session().develop_of(id)
         && !d.point_colors.is_empty()
     {
         app.ui.point_color = app.ui.point_color.min(d.point_colors.len() - 1);
@@ -85,7 +85,7 @@ fn clamp_point_color(app: &mut LightcraftApp, id: PhotoId) {
 }
 
 fn run_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Action) {
-    let command = match runtime::command(&app.session, &action) {
+    let command = match runtime::command(app.runtime().session(), &action) {
         Ok(command) => command,
         Err(e) => {
             app.ui.status = e;
@@ -146,9 +146,13 @@ pub(super) fn mixer(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         drop_hidden_mixer_tool(app);
         clamp_point_color(app, id);
     }
-    let photo = photos::key(&app.session, id);
+    let photo = photos::key(app.runtime().session(), id);
     let state = state(app);
-    let Some(model) = app.caches.mixer.read(&app.session, photo, state) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.mixer.read(runtime.session(), photo, state)
+    };
+    let Some(model) = model else { return };
     let ctx = ui.ctx().clone();
     let text = words(&ctx);
     let scope = crate::workspace::parameter_scope(ui, egui::Id::unique(photo));

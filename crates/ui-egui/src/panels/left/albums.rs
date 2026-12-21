@@ -30,11 +30,15 @@ fn smart_title_text(rules: &str) -> String {
 /// Albums: the tree of albums and the folders they are sorted into. `reveal`: an album just made,
 /// whose folders open down to it. `salt`: which list this is (one of [`ALBUM_LISTS`]).
 pub(crate) fn albums_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, reveal: Option<u64>, salt: &str) {
-    let counts = {
-        let now = (app.session.clock)();
-        app.caches.album_counts(&app.session.catalog, app.session.library_generation(), &now, ui.ctx())
+    let (counts, problems) = {
+        let (runtime, caches) = app.split_runtime_caches();
+        let generation = runtime.library_generation();
+        let now = (runtime.session().clock)();
+        let catalog = &runtime.session().catalog;
+        let counts = caches.album_counts(catalog, generation, &now, ui.ctx());
+        let problems = caches.smart_album_problems(catalog);
+        (counts, problems)
     };
-    let problems = app.caches.smart_album_problems(&app.session.catalog);
     let fix_heading = crate::i18n::tr("Some rules need fixing (Edit Smart Album…):");
     let text = runtime::AlbumText {
         filter_label: &filter_label_text,
@@ -43,21 +47,21 @@ pub(crate) fn albums_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, reveal: Op
         smart_title: &smart_title_text,
         fix_heading,
     };
-    let snapshot = runtime::snapshot(&app.session, &counts, &problems, reveal, &text);
+    let snapshot = runtime::snapshot(app.runtime().session(), &counts, &problems, reveal, &text);
     let labels = words(ui.ctx());
     let out = view::album_tree(ui, &snapshot, app.ui.show_counts, salt, &labels);
     let mut request: Option<(String, MenuAt)> = None;
     for event in &out.events {
         match event {
             view::AlbumEvent::Activate { id } => {
-                if let Ok((command, params)) = runtime::source_command(&app.session, &snapshot, *id) {
+                if let Ok((command, params)) = runtime::source_command(app.runtime().session(), &snapshot, *id) {
                     let _ = app.run(command, params);
                 }
             }
             view::AlbumEvent::Menu { key, at, .. } => request = Some((key.clone(), MenuAt::Point(pos2(at[0], at[1])))),
         }
     }
-    let drag = app.ui.dragging_photos.as_deref().map(|ids| runtime::photo_drag(&app.session, ids));
+    let drag = app.ui.dragging_photos.as_deref().map(|ids| runtime::photo_drag(app.runtime().session(), ids));
     for shown in &out.side.shown {
         let Some(node) = out.node(&shown.key) else { continue };
         if app.ui.dragging_album.is_some() {
@@ -71,9 +75,12 @@ pub(crate) fn albums_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, reveal: Op
     host_menu(ui, salt, crate::i18n::tr("Album"), out.side.response.as_ref(), request, |ui, key| {
         let Some(node) = out.node(key) else { return };
         let devices = runtime::devices();
-        let presets: Vec<String> = app.session.all_export_presets().into_iter().map(|(preset, _)| preset.name).collect();
-        let input =
-            view::AlbumMenuInput { export_presets: &presets, devices: &devices, local_only_selection: runtime::local_only_selection(&app.session) };
+        let presets: Vec<String> = app.runtime().session().all_export_presets().into_iter().map(|(preset, _)| preset.name).collect();
+        let input = view::AlbumMenuInput {
+            export_presets: &presets,
+            devices: &devices,
+            local_only_selection: runtime::local_only_selection(app.runtime().session()),
+        };
         if let Some(action) = view::album_context_menu(ui, &snapshot, node.id, &input, &labels) {
             apply_album_action(app, ui, &snapshot, action);
         }
@@ -82,7 +89,7 @@ pub(crate) fn albums_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, reveal: Op
 
 /// Run one Albums context-menu action through the runtime command plan.
 fn apply_album_action(app: &mut LightcraftApp, ui: &mut egui::Ui, snapshot: &AlbumSnapshot, action: AlbumMenuAction) {
-    match runtime::menu_plan(&app.session, snapshot, &action) {
+    match runtime::menu_plan(app.runtime().session(), snapshot, &action) {
         Ok(runtime::AlbumPlan::Commands(commands)) => {
             let mut error = None;
             for (command, params) in commands {
@@ -176,7 +183,7 @@ fn finish_drop(app: &mut LightcraftApp, ui: &egui::Ui, dragged: u64, result: Res
 
 /// Forgets how long the pointer rested on each folder (a new drag starts counting again).
 pub(crate) fn forget_hover(app: &LightcraftApp, ctx: &egui::Context) {
-    let ids: Vec<u64> = app.session.catalog.albums().filter(|album| album.folder).map(|album| album.id.0).collect();
+    let ids: Vec<u64> = app.runtime().session().catalog.albums().filter(|album| album.folder).map(|album| album.id.0).collect();
     view::forget_hover(ctx, &ids);
 }
 
@@ -206,7 +213,8 @@ fn album_drag_over(app: &mut LightcraftApp, ui: &mut egui::Ui, rect: Rect, node:
         let t = Tokens::get(ui.ctx());
         view::paint_drop(ui, rect, node.depth, drop, t.accent);
         if ui.input(|i| i.pointer.primary_released()) {
-            let result = runtime::drop_command(&app.session, snapshot, dragged, drop).and_then(|(command, params)| app.run(command, params));
+            let result =
+                runtime::drop_command(app.runtime().session(), snapshot, dragged, drop).and_then(|(command, params)| app.run(command, params));
             finish_drop(app, ui, dragged, result);
         }
     }
@@ -217,7 +225,7 @@ fn album_drag_over(app: &mut LightcraftApp, ui: &mut egui::Ui, rect: Rect, node:
 /// moves when it appears.
 pub(crate) fn top_level_drop_target(app: &mut LightcraftApp, ui: &mut egui::Ui, header: Rect) {
     let Some(dragged) = app.ui.dragging_album else { return };
-    let snapshot = runtime::topology(&app.session);
+    let snapshot = runtime::topology(app.runtime().session());
     if !can_drop_album(&snapshot, dragged, None) {
         return;
     }
@@ -225,7 +233,8 @@ pub(crate) fn top_level_drop_target(app: &mut LightcraftApp, ui: &mut egui::Ui, 
     let over = pointer_over(ui, header);
     view::paint_top_level_drop(ui, header, t.accent, t.text_dim, t.font(12.5), over, crate::i18n::tr("Top Level"));
     if over && ui.input(|i| i.pointer.primary_released()) {
-        let result = runtime::top_level_drop_command(&app.session, &snapshot, dragged).and_then(|(command, params)| app.run(command, params));
+        let result =
+            runtime::top_level_drop_command(app.runtime().session(), &snapshot, dragged).and_then(|(command, params)| app.run(command, params));
         finish_drop(app, ui, dragged, result);
     }
 }
@@ -244,7 +253,7 @@ pub fn album_drag_feedback(app: &mut LightcraftApp, ctx: &egui::Context) {
     if craft::ui::runtime::drag::active::<AlbumDrag>(ctx).is_some() {
         return;
     }
-    let (Some(pos), Some(name)) = (pos, app.session.catalog.album(AlbumId(id)).map(|album| album.name.clone())) else { return };
+    let (Some(pos), Some(name)) = (pos, app.runtime().session().catalog.album(AlbumId(id)).map(|album| album.name.clone())) else { return };
     let t = Tokens::get(ctx);
     egui::Area::new(egui::Id::unique("drag-album")).order(egui::Order::Tooltip).interactable(false).fixed_pos(pos + vec2(14.0, 10.0)).show(
         ctx,
@@ -293,13 +302,14 @@ fn photo_drop_target(
                 let ids = app.ui.dragging_photos.clone().unwrap_or_default();
                 app.ui.dragging_photos = None;
                 let name = app
-                    .session
+                    .runtime()
+                    .session()
                     .catalog
                     .album(lightcraft_catalog::AlbumId(album.id))
-                    .map(|album| crate::destination::album(&app.session.catalog, album))
+                    .map(|album| crate::destination::album(&app.runtime().session().catalog, album))
                     .unwrap_or_else(|| album.name.clone());
-                let result =
-                    runtime::add_photos_command(&app.session, snapshot, album.id, Some(&ids)).and_then(|(command, params)| app.run(command, params));
+                let result = runtime::add_photos_command(app.runtime().session(), snapshot, album.id, Some(&ids))
+                    .and_then(|(command, params)| app.run(command, params));
                 match result {
                     Ok(value) => {
                         let summary = runtime::added_summary(&value);

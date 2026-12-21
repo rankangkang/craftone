@@ -63,13 +63,13 @@ fn snapshot(app: &LightcraftApp) -> Snapshot {
         presets: app.ui.presets,
         locked: app.ui.docking.as_ref().is_some_and(|workspace| workspace.locked),
     };
-    strip_runtime::snapshot(&app.session, state)
+    strip_runtime::snapshot(app.runtime().session(), state)
 }
 
 fn apply_actions(app: &mut LightcraftApp, ctx: &egui::Context, snapshot: &Snapshot, actions: Vec<Action>) {
     for action in actions {
         let toast = matches!(action, Action::Open(_) | Action::Dock(_));
-        match strip_runtime::command(&app.session, snapshot, &action) {
+        match strip_runtime::command(app.runtime().session(), snapshot, &action) {
             Ok((id, params)) => {
                 if let Err(error) = app.run(id, params)
                     && toast

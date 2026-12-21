@@ -28,7 +28,7 @@ struct WheelHost<'a> {
 
 impl Host for WheelHost<'_> {
     fn apply(&mut self, intent: &Intent) -> Result<Applied, String> {
-        let commands = runtime::commands(&self.app.session, intent)?;
+        let commands = runtime::commands(self.app.runtime().session(), intent)?;
         let result = host::run_commands(self.app, commands)?;
         Ok(match intent {
             Intent::BeginSpotEdit { .. } => Applied::Interaction(host::interaction_owner(self.app, intent.photo(), &result)),
@@ -68,9 +68,9 @@ fn brush_settings(app: &LightcraftApp, right: RightPanel) -> (f64, f64) {
 /// spot, that spot instead.
 pub(super) fn brush_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, right: RightPanel) {
     let Some(photo) = host::active_photo(app) else { return };
-    let Some(id) = app.session.active() else { return };
-    let d = app.session.develop_of(id).unwrap_or_default();
-    let snapshot = runtime::read_from(&app.session, photo, &d);
+    let Some(id) = app.runtime().active_photo_id() else { return };
+    let d = app.runtime().session().develop_of(id).unwrap_or_default();
+    let snapshot = runtime::read_from(app.runtime().session(), photo, &d);
     let kind = brush_kind(app, right);
     let (brush_size, brush_feather) = brush_settings(app, right);
     let view = WheelView { snapshot: &snapshot, kind, remove: right == RightPanel::Remove, brush_size, brush_feather };

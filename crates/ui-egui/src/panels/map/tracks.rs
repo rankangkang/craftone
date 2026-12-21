@@ -8,10 +8,15 @@ use serde_json::{Value, json};
 pub fn load(app: &mut LightcraftApp, path: String) -> Result<Value, String> {
     let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
     let title = crate::i18n::tr_format!("Loading tracklog {name}", name = name);
-    runtime::load(&mut app.session, &mut app.map_tracks, path, &title)
+    let (runtime, tracks) = app.split_runtime_map_tracks();
+    runtime::load(runtime.session_mut(), tracks, path, &title)
 }
 pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
-    match runtime::poll(&mut app.session, &mut app.map_tracks) {
+    let polled = {
+        let (runtime, tracks) = app.split_runtime_map_tracks();
+        runtime::poll(runtime.session_mut(), tracks)
+    };
+    match polled {
         runtime::Poll::Installed(path) => {
             remember(app, path);
             fit(app);
@@ -31,13 +36,17 @@ pub(super) fn remember(app: &mut LightcraftApp, path: String) {
     recent.truncate(crate::state::RECENT_TRACKS);
 }
 pub fn draw(app: &mut LightcraftApp, painter: &egui::Painter, t: &Tokens, canvas: Rect, vp: &Viewport) {
-    let drawing = runtime::drawing(&app.session, &mut app.map_tracks, app.selection_seen.1, vp);
+    let epoch = app.selection_seen.1;
+    let drawing = {
+        let (runtime, tracks) = app.split_runtime_map_tracks();
+        runtime::drawing(runtime.session(), tracks, epoch, vp)
+    };
     let (points, ticks) = lightcraft_workspace_ui::tracks::draw(painter, t, canvas, &drawing);
     app.map_tracks.drawn(points, ticks);
 }
 pub fn fit(app: &mut LightcraftApp) -> bool {
     let (w, h) = app.ui.map.last_canvas.map_or((1000.0, 700.0), |r| (f64::from(r.width()), f64::from(r.height())));
-    let Some([lat, lon, zoom]) = runtime::fit(&app.session, w, h, super::FIT_MAX_ZOOM) else {
+    let Some([lat, lon, zoom]) = runtime::fit(app.runtime().session(), w, h, super::FIT_MAX_ZOOM) else {
         return false;
     };
     let m = &mut app.ui.map;
@@ -82,8 +91,11 @@ pub(super) fn run(
         }
         _ => {}
     }
-    let result = runtime::command(&app.session, &mut app.map_tracks, lightcraft_workspace_api::map::TrackRequest { key, action })
-        .and_then(|(id, p)| app.run(id, p));
+    let result = {
+        let (runtime, tracks) = app.split_runtime_map_tracks();
+        runtime::command(runtime.session(), tracks, lightcraft_workspace_api::map::TrackRequest { key, action })
+    }
+    .and_then(|(id, p)| app.run(id, p));
     match result {
         Ok(_) => {
             if matches!(action, A::Active(_) | A::Fit) {
@@ -119,7 +131,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
     let r = match id {
         "map.trackLog" => {
             // the session's command, then the map fits a newly loaded (or picked) track
-            let r = app.session.execute(id, p).map_err(|e| e.to_string());
+            let r = app.runtime_mut().execute(id, p).map_err(|e| e.to_string());
             // a track log loaded or cleared here replaces any still being read: that one, when it
             // arrives, must not overwrite this (a query or an offset leaves it to come; a null
             // `path` / `gpx` is not given, as the engine reads it)
@@ -157,14 +169,15 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
             }
         }
         "map.trackLog.setOffset" => {
-            if app.session.map.track.is_none() {
+            if app.runtime().session().map.track.is_none() {
                 return Some(Err("map.trackLog.setOffset: no track log is loaded".into()));
             }
             match p.get("offset") {
-                Some(o) => app.session.execute("map.trackLog", &json!({"offset": o})).map_err(|e| e.to_string()),
+                Some(o) => app.runtime_mut().execute("map.trackLog", &json!({"offset": o})).map_err(|e| e.to_string()),
                 None => {
                     let cur = app
-                        .session
+                        .runtime()
+                        .session()
                         .map
                         .track
                         .as_ref()
@@ -185,7 +198,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
             }
         }
         "map.trackLog.autoTag" => {
-            let Some(track) = app.session.map.track.as_ref() else {
+            let Some(track) = app.runtime().session().map.track.as_ref() else {
                 return Some(Err("map.trackLog.autoTag: no track log is loaded (Tracklog → Load Tracklog…)".into()));
             };
             let has_offset = track.offset_minutes.is_some();
@@ -193,7 +206,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
             match params.remove("offset") {
                 // the camera's zone, asked once for the track (kept with it, so the marks follow)
                 Some(o) => {
-                    if let Err(e) = app.session.execute("map.trackLog", &json!({"offset": o})) {
+                    if let Err(e) = app.runtime_mut().execute("map.trackLog", &json!({"offset": o})) {
                         return Some(Err(e.to_string()));
                     }
                 }
@@ -224,5 +237,5 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
 }
 
 pub fn state(app: &LightcraftApp, s: &mut Value) {
-    s["trackLog"] = runtime::state(&app.session, &app.map_tracks);
+    s["trackLog"] = runtime::state(app.runtime().session(), &app.map_tracks);
 }

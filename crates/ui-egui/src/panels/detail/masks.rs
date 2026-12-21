@@ -131,7 +131,7 @@ pub(super) fn apply_region_edit(app: &mut LightcraftApp, id: lightcraft_catalog:
         RegionEdit::Name(index, name) => lightcraft_workspace_api::detail::masks::RegionIntent::Name { photo, index: *index, name: name.clone() },
         RegionEdit::SetUp => return,
     };
-    if let Ok(commands) = runtime::region_commands(&app.session, &intent) {
+    if let Ok(commands) = runtime::region_commands(app.runtime().session(), &intent) {
         let _ = host::run_commands(app, commands);
     }
 }
@@ -173,7 +173,7 @@ struct MaskHost<'a> {
 
 impl MaskHost<'_> {
     fn apply_object(&mut self, intent: &MaskIntent) -> Applied {
-        let commands = match runtime::commands(&self.app.session, intent) {
+        let commands = match runtime::commands(self.app.runtime().session(), intent) {
             Ok(commands) => commands,
             Err(error) => {
                 self.app.ai_error(&self.ctx, error, Some(("object", "new")));
@@ -187,7 +187,7 @@ impl MaskHost<'_> {
             }
         }
         if matches!(intent, MaskIntent::ObjectPoint { .. })
-            && let Some(mid) = self.app.session.active_mask
+            && let Some(mid) = self.app.runtime().session().active_mask
         {
             self.app.ui.detail_due = Some((self.app.tick_now() + 1.0, mid));
         }
@@ -200,7 +200,7 @@ impl Host for MaskHost<'_> {
         if matches!(intent, MaskIntent::ObjectPoint { .. } | MaskIntent::ObjectBox { .. }) {
             return Ok(self.apply_object(intent));
         }
-        let commands = runtime::commands(&self.app.session, intent)?;
+        let commands = runtime::commands(self.app.runtime().session(), intent)?;
         let result = host::run_commands(self.app, commands)?;
         Ok(match intent {
             MaskIntent::BeginInteraction { .. } => Applied::Interaction(host::interaction_owner(self.app, intent.photo(), &result)),
@@ -209,23 +209,23 @@ impl Host for MaskHost<'_> {
     }
 
     fn current_shape(&self, photo: PhotoRef, mask: u32, component: usize) -> Option<EditableShape> {
-        runtime::current_shape(&self.app.session, photo, mask, component)
+        runtime::current_shape(self.app.runtime().session(), photo, mask, component)
     }
 
     fn current_on_photo(&self, photo: PhotoRef, mask: u32) -> Option<bool> {
-        runtime::mask_on_photo(&self.app.session, photo, mask)
+        runtime::mask_on_photo(self.app.runtime().session(), photo, mask)
     }
 
     fn created_component(&self, photo: PhotoRef) -> Option<(u32, usize, EditableShape)> {
-        runtime::created_component(&self.app.session, photo)
+        runtime::created_component(self.app.runtime().session(), photo)
     }
 
     fn focus_component(&mut self, mask: u32, component: usize) {
-        self.app.ui.mask_focus = self.app.session.active().map(|id| (id, mask, component));
+        self.app.ui.mask_focus = self.app.runtime().active_photo_id().map(|id| (id, mask, component));
     }
 
     fn hover_mask(&mut self, mask: Option<u32>) {
-        self.app.ui.mask_hover = mask.and_then(|mid| self.app.session.active().map(|id| (id, mid)));
+        self.app.ui.mask_hover = mask.and_then(|mid| self.app.runtime().active_photo_id().map(|id| (id, mid)));
     }
 
     fn clear_tool(&mut self) {
@@ -272,9 +272,9 @@ impl BrushPainter for LivePainter<'_> {
 /// Colour Range eyedropper: sample the displayed photo at the clicked point.
 pub(super) fn color_range_pick(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, map: &CanvasMap) {
     let Some(photo) = host::active_photo(app) else { return };
-    let Some(id) = app.session.active() else { return };
-    let Some(d) = app.session.develop_of(id) else { return };
-    let Some(snapshot) = runtime::read_masks_for(&app.session, photo, &d) else { return };
+    let Some(id) = app.runtime().active_photo_id() else { return };
+    let Some(d) = app.runtime().session().develop_of(id) else { return };
+    let Some(snapshot) = runtime::read_masks_for(app.runtime().session(), photo, &d) else { return };
     let projection = MapProjection { map };
     let focused = crate::panels::masking::focused(app);
     let mut host = MaskHost { app, ctx: ui.ctx().clone() };
@@ -285,7 +285,7 @@ pub(super) fn color_range_pick(app: &mut LightcraftApp, ui: &egui::Ui, resp: &eg
 pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings, clip: Rect) {
     let Some(photo) = host::active_photo(app) else { return };
     let is_measuring = lightcraft_workspace_ui::form::measuring(ui);
-    let Some(snapshot) = runtime::read_masks_for(&app.session, photo, d) else { return };
+    let Some(snapshot) = runtime::read_masks_for(app.runtime().session(), photo, d) else { return };
     let projection = MapProjection { map };
     let tool = app.ui.tool.clone();
     let adjusting = super::adjusting(app);
@@ -296,7 +296,7 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
         lightcraft_pipeline::MaskView::parse(&app.ui.mask_overlay_mode).unwrap_or_default(),
         lightcraft_pipeline::MaskView::Color | lightcraft_pipeline::MaskView::ColorOnBw
     );
-    let mask = app.session.active_mask.and_then(|id| d.masks.iter().find(|m| m.id == id));
+    let mask = app.runtime().session().active_mask.and_then(|id| d.masks.iter().find(|m| m.id == id));
     let visible = mask.is_none_or(|m| m.visible);
     let all = app.ui.mask_overlay_all && (visible || d.masks.iter().any(|m| m.visible && !m.components.is_empty()));
     let red = if all { visible } else { mask.is_none_or(|m| super::overlay_shown(app, m)) } && !(colored && app.ui.mask_overlay_opacity <= 0.0);

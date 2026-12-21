@@ -116,8 +116,8 @@ pub fn clipping_rects_in(plot: Rect, scroll_bar_width: f32, scroll_bar_outer_mar
 
 /// Host compatibility wrapper over the standalone tonal-zone interaction.
 pub fn interact(app: &mut LightcraftApp, ui: &egui::Ui, resp: &Response, plot: Rect, id: PhotoId) -> Option<Active> {
-    let photo = PhotoRef { library: app.session.library_generation(), id: id.0 };
-    let zones = histogram_runtime::zones(&app.session, photo).ok()?;
+    let photo = PhotoRef { library: app.runtime().library_generation(), id: id.0 };
+    let zones = histogram_runtime::zones(app.runtime().session(), photo).ok()?;
     let key = egui::Id::unique(("host-histogram-zone-state", photo.library, photo.id));
     let mut state = ui.ctx().data(|d| d.get_temp::<histogram_view::State>(key)).unwrap_or_default();
     let mut actions = Vec::new();
@@ -136,8 +136,8 @@ pub(crate) fn apply_zone_action(app: &mut LightcraftApp, action: &ZoneAction) {
     use lightcraft_workspace_api::edit::Gesture;
     let begin = matches!(action.kind, ZoneActionKind::Begin { .. } | ZoneActionKind::Reset { .. });
     if begin {
-        let Some(target) = lightcraft_workspace_runtime::edit::target(&app.session, Object::Global) else { return };
-        if !lightcraft_workspace_runtime::edit::current(&app.session, target, app.ui.eye) {
+        let Some(target) = lightcraft_workspace_runtime::edit::target(app.runtime().session(), Object::Global) else { return };
+        if !lightcraft_workspace_runtime::edit::current(app.runtime().session(), target, app.ui.eye) {
             return;
         }
     }
@@ -148,7 +148,7 @@ pub(crate) fn apply_zone_action(app: &mut LightcraftApp, action: &ZoneAction) {
         | ZoneActionKind::Cancel { control }
         | ZoneActionKind::Reset { control, .. } => control,
     };
-    let result = histogram_runtime::commands(&app.session, action);
+    let result = histogram_runtime::commands(app.runtime().session(), action);
     let mut ok = true;
     if let Ok(commands) = result {
         for (command, params) in commands {
@@ -163,7 +163,7 @@ pub(crate) fn apply_zone_action(app: &mut LightcraftApp, action: &ZoneAction) {
     match action.kind {
         ZoneActionKind::Begin { .. } if ok => {
             if let (Some(target), Some(serial)) =
-                (lightcraft_workspace_runtime::edit::target(&app.session, Object::Global), app.session.interaction_serial())
+                (lightcraft_workspace_runtime::edit::target(app.runtime().session(), Object::Global), app.runtime().interaction_serial())
             {
                 app.caches.parameter_drag = Some(Gesture { target, control: control.to_owned(), serial });
                 app.ui.dragging_control = Some(control.to_owned());

@@ -12,19 +12,19 @@ use lightcraft_workspace_api::sidebar::keyword_tip;
 
 /// The sidebar Keywords tree, with photo counts (`a|b|c` keywords nest).
 pub(super) fn keyword_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, nodes: &[KeywordNode]) {
-    let snapshot = runtime::keywords(&app.session, runtime::keyword_nodes(nodes));
+    let snapshot = runtime::keywords(app.runtime().session(), runtime::keyword_nodes(nodes));
     let labels = words(ui.ctx());
-    let out = keyword_tree(ui, &snapshot, app.ui.show_counts, app.session.active().is_some(), &labels);
+    let out = keyword_tree(ui, &snapshot, app.ui.show_counts, app.runtime().active_photo_id().is_some(), &labels);
     for event in &out.events {
         match event {
             KeywordEvent::Activate { path, .. } => {
-                if let Ok(commands) = runtime::keyword_commands(&app.session, &snapshot, path) {
+                if let Ok(commands) = runtime::keyword_commands(app.runtime().session(), &snapshot, path) {
                     for (command, params) in commands {
                         let _ = app.run(command, params);
                     }
                 }
             }
-            KeywordEvent::Menu(action) => match runtime::keyword_menu(&app.session, &snapshot, action) {
+            KeywordEvent::Menu(action) => match runtime::keyword_menu(app.runtime().session(), &snapshot, action) {
                 Ok(runtime::KeywordPlan::Commands(commands)) => {
                     for (command, params) in commands {
                         let _ = app.run(command, params);

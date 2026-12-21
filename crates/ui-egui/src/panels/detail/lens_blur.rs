@@ -24,7 +24,7 @@ struct BlurHost<'a> {
 
 impl Host for BlurHost<'_> {
     fn apply(&mut self, intent: &Intent) -> Result<Applied, String> {
-        let commands = runtime::commands(&self.app.session, intent)?;
+        let commands = runtime::commands(self.app.runtime().session(), intent)?;
         let result = host::run_commands(self.app, commands)?;
         Ok(match intent {
             Intent::BeginShape { .. } => Applied::Interaction(host::interaction_owner(self.app, intent.photo(), &result)),
@@ -78,7 +78,7 @@ fn to_engine(area: FocusEllipse) -> FocusArea {
 pub(super) fn lens_blur_shape_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) {
     let Some(photo) = host::active_photo(app) else { return };
     let is_measuring = lightcraft_workspace_ui::form::measuring(ui);
-    let snapshot = runtime::read_shape_from(&app.session, photo, d);
+    let snapshot = runtime::read_shape_from(app.runtime().session(), photo, d);
     let clip = app.canvas_rect.unwrap_or(map.rect);
     let projection = MapProjection { map };
     let previous = app.gesture.clone();
@@ -129,7 +129,7 @@ pub(super) fn lens_blur_brush_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui
         auto_mask: app.ui.brush_auto_mask,
         pressure: app.ui.brush_pressure,
     };
-    let snapshot = runtime::read_brush_from(&app.session, photo, d, settings);
+    let snapshot = runtime::read_brush_from(app.runtime().session(), photo, d, settings);
     let clip = app.canvas_rect.unwrap_or(map.rect);
     let projection = MapProjection { map };
     let previous = app.gesture.clone();

@@ -97,12 +97,12 @@ pub(crate) fn display_label(chip: &FilterChip, filter: &lightcraft_catalog::Filt
 
 /// Draws the strip; does nothing without chips.
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, chips: &[FilterChip]) {
-    let snapshot = lightcraft_workspace_runtime::chips::snapshot_from(&app.session, chips, display_label);
+    let snapshot = lightcraft_workspace_runtime::chips::snapshot_from(app.runtime().session(), chips, display_label);
     let Some(intent) = lightcraft_workspace_ui::chips::show(ui, &snapshot, &HostText) else { return };
     if lightcraft_workspace_runtime::chips::clears_text(&snapshot, &intent) {
         app.ui.search.clear();
     }
-    if let Ok((command, params)) = lightcraft_workspace_runtime::chips::command(&app.session, &snapshot, &intent) {
+    if let Ok((command, params)) = lightcraft_workspace_runtime::chips::command(app.runtime().session(), &snapshot, &intent) {
         let _ = app.run(command, params);
     }
 }

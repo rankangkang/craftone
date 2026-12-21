@@ -48,7 +48,7 @@ impl bursts_view::Host for Host<'_> {
     }
 
     fn photo(&mut self, id: u64) -> Option<PhotoInfo> {
-        bursts_runtime::photo(&self.app.session, id)
+        bursts_runtime::photo(self.app.runtime().session(), id)
     }
 
     fn thumbnail(&mut self, id: u64, cell_px: usize) -> Option<(TextureId, Vec2)> {
@@ -65,8 +65,11 @@ impl bursts_view::Host for Host<'_> {
 }
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    let (shown, all) = bursts_runtime::Cache::read(&mut app.caches.bursts, &mut app.session);
-    let drag = app.ui.dragging_photos.as_ref().map(|ids| bursts_runtime::drag(&app.session, ids));
+    let (shown, all) = {
+        let (runtime, caches) = app.split_runtime_caches();
+        bursts_runtime::Cache::read(&mut caches.bursts, runtime.session_mut())
+    };
+    let drag = app.ui.dragging_photos.as_ref().map(|ids| bursts_runtime::drag(app.runtime().session(), ids));
     let model = bursts_view::Model { shown: shown.clone(), all: all.clone(), drag };
     let text = words(ui.ctx());
     let output = {
@@ -79,7 +82,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             Action::StartDrag(ids) => app.ui.dragging_photos = Some(ids),
             Action::EndDrag => app.ui.dragging_photos = None,
             Action::Drop { .. } => {
-                match bursts_runtime::commands(&app.session, &action, &all, &shown) {
+                match bursts_runtime::commands(app.runtime().session(), &action, &all, &shown) {
                     Ok(commands) => {
                         for (id, params) in commands {
                             if let Err(error) = app.run(id, params) {
@@ -100,7 +103,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 app.ui.dragging_photos = None;
             }
             Action::Select(_) => {
-                if let Ok(commands) = bursts_runtime::commands(&app.session, &action, &all, &shown) {
+                if let Ok(commands) = bursts_runtime::commands(app.runtime().session(), &action, &all, &shown) {
                     for (id, params) in commands {
                         let _ = app.run(id, params);
                     }

@@ -49,20 +49,20 @@ fn action_photo(action: &Action) -> Option<lightcraft_workspace_api::PhotoRef> {
 
 fn run_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Action) {
     let Some(photo) = action_photo(&action) else { return };
-    if Some(photo) != app.session.active().map(|id| photos::key(&app.session, id)) {
+    if Some(photo) != app.runtime().active_photo_id().map(|id| photos::key(app.runtime().session(), id)) {
         return;
     }
     match action {
         Action::SetRemoveCa { .. } | Action::SetLensProfile { .. } => {
             let lookup = matches!(&action, Action::SetLensProfile { value: true, .. });
-            match runtime::command(&app.session, &action) {
+            match runtime::command(app.runtime().session(), &action) {
                 Ok(Some((id, params))) => {
                     let ok = app.run(id, params).is_ok();
                     if ok
                         && lookup
-                        && let Ok(photo_id) = photos::resolve(&app.session, photo)
+                        && let Ok(photo_id) = photos::resolve(app.runtime().session(), photo)
                     {
-                        let ids = runtime::look_up_ids(&app.session, photo_id);
+                        let ids = runtime::look_up_ids(app.runtime().session(), photo_id);
                         app.ui.lens_lookup_ids.extend(ids);
                     }
                 }
@@ -72,7 +72,7 @@ fn run_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Action) {
             ctx.request_repaint();
         }
         Action::ChooseLens { photo, name } => {
-            match runtime::command(&app.session, &Action::ChooseLens { photo, name: name.clone() }) {
+            match runtime::command(app.runtime().session(), &Action::ChooseLens { photo, name: name.clone() }) {
                 Ok(Some((id, params))) => match app.run(id, params) {
                     Ok(value) => {
                         if let Some(why) = value["skipped"].as_array().and_then(|skipped| skipped.first()).and_then(|s| s["why"].as_str()) {
@@ -107,7 +107,11 @@ fn run_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Action) {
 
 /// Complete Optics section in the panel's original order and margins.
 pub(crate) fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let Some(model) = app.caches.optics.read(&app.session, id) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.optics.read(runtime.session(), id)
+    };
+    let Some(model) = model else { return };
     let text = words(ui.ctx());
     let scope = crate::workspace::parameter_scope(ui, egui::Id::unique(model.photo));
     let mut lens_profile = model.lens_profile;

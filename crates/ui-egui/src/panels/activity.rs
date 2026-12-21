@@ -71,7 +71,8 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
         return;
     }
     // Waiting tasks have no visible progress yet; automation still sees them in activity.list.
-    let all: Vec<TaskInfo> = app.session.activity.list().into_iter().filter(|t| !t.waiting).map(lightcraft_workspace_runtime::task).collect();
+    let all: Vec<TaskInfo> =
+        app.runtime().session().activity.list().into_iter().filter(|t| !t.waiting).map(lightcraft_workspace_runtime::task).collect();
     if all.is_empty() {
         app.activity_expanded = false;
         return;
@@ -162,7 +163,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
 /// ✕ on task `id`'s row. The task may have just finished or stopped being cancellable: nothing to tell the user then,
 /// so the command goes to the engine directly (`LightcraftApp::run` would put its error in the status bar).
 pub(crate) fn cancel(app: &mut LightcraftApp, id: u64) {
-    let _ = app.session.execute("activity.cancel", &json!({"id": id}));
+    let _ = app.runtime_mut().execute("activity.cancel", &json!({"id": id}));
 }
 
 /// One task: name and ✕, the bar, the detail line. Returns `(cancel_clicked, cross_hovered)`.

@@ -36,7 +36,7 @@ pub(super) fn local_now(app: &mut LightcraftApp, ui: &egui::Ui) -> Option<LocalN
             }
         }
     }
-    let browsing = app.session.browse.clone().filter(|_| app.session.source == LibrarySource::Folder);
+    let browsing = app.runtime().session().browse.clone().filter(|_| app.runtime().session().source == LibrarySource::Folder);
     let current = browsing.as_ref().map(|b| b.path.clone());
     // a hidden built-in place keeps its name (Home, not the user's folder name)
     let name_of = |path: &str| builtin.iter().find(|(_, p)| same_folder(p, path)).map_or_else(|| folder_label(path), |(n, _)| n.clone());
@@ -88,7 +88,7 @@ fn builtin_place_in(injected: Option<&[(String, String)]>, home: &str, path: &st
 /// Local's rows: each place as a folder tree, Browse Folder…, and the way back for hidden places.
 pub(super) fn local_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, now: &LocalNow) {
     let snapshot = runtime::snapshot(
-        &app.session,
+        app.runtime().session(),
         &now.places,
         now.current.as_deref(),
         now.hidden.clone(),
@@ -105,10 +105,10 @@ pub(super) fn local_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, now: &Local
             view::LocalEvent::Browse => {
                 let picked = app.services.pick_folder.as_mut().and_then(|f| f());
                 if let Some(path) = picked {
-                    match runtime::browse_command(&app.session, &snapshot, &path).and_then(|(command, params)| app.run(command, params)) {
+                    match runtime::browse_command(app.runtime().session(), &snapshot, &path).and_then(|(command, params)| app.run(command, params)) {
                         Ok(result) => {
                             let dir = result["path"].as_str().unwrap_or(&path).to_string();
-                            if let Ok((command, params)) = runtime::add_root_command(&app.session, &snapshot, &dir) {
+                            if let Ok((command, params)) = runtime::add_root_command(app.runtime().session(), &snapshot, &dir) {
                                 let _ = app.run(command, params);
                             }
                         }
@@ -121,7 +121,9 @@ pub(super) fn local_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, now: &Local
             }
             view::LocalEvent::RestoreMenu { key, rect } => request = Some((key.clone(), MenuAt::Rect(*rect))),
             view::LocalEvent::Activate { path } => {
-                if let Err(e) = runtime::browse_command(&app.session, &snapshot, path).and_then(|(command, params)| app.run(command, params)) {
+                if let Err(e) =
+                    runtime::browse_command(app.runtime().session(), &snapshot, path).and_then(|(command, params)| app.run(command, params))
+                {
                     app.toast(ui.ctx(), e);
                 }
             }
@@ -135,8 +137,9 @@ pub(super) fn local_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, now: &Local
             }
         } else if let Some(row) = out.row(key) {
             let folder_snapshot = {
-                let tree = app.caches.folder_tree(&app.session.catalog);
-                folders_runtime::snapshot(&app.session, &tree)
+                let (runtime, caches) = app.split_runtime_caches();
+                let tree = caches.folder_tree(&runtime.session().catalog);
+                folders_runtime::snapshot(runtime.session(), &tree)
             };
             let sync =
                 library_node_for(&folder_snapshot.nodes, &row.path).map(|(node, name)| SyncTarget { name, disk: node.volume || !node.selectable });
@@ -155,7 +158,7 @@ pub(super) fn local_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, now: &Local
 }
 
 fn apply_local_action(app: &mut LightcraftApp, ui: &mut egui::Ui, snapshot: &LocalSnapshot, action: LocalMenuAction) {
-    match runtime::menu_plan(&app.session, snapshot, &action) {
+    match runtime::menu_plan(app.runtime().session(), snapshot, &action) {
         Ok(runtime::LocalPlan::Commands(commands)) => {
             for (command, params) in commands {
                 if let Err(e) = app.run(command, params) {

@@ -120,14 +120,18 @@ pub(super) fn apply_placed_with(
         Object::Mask(mask) => Adjustment::Mask(mask, control_id),
         _ => return,
     };
-    if !lightcraft_workspace_ui::form::measuring(ui) && runtime::target(&app.session, object).is_some_and(|target| target.photo == photo) {
+    if !lightcraft_workspace_ui::form::measuring(ui) && runtime::target(app.runtime().session(), object).is_some_and(|target| target.photo == photo) {
         crate::workspace::editing::apply(app, spec, out, adjustment);
     }
 }
 
 /// One of the two remaining Basic-section groups, in panel order.
 pub(super) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: lightcraft_catalog::PhotoId, kind: BasicSection) {
-    let Some(model) = app.caches.basic.read(&app.session, id) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.basic.read(runtime.session(), id)
+    };
+    let Some(model) = model else { return };
     let rows = match kind {
         BasicSection::Effects => &model.effects,
         BasicSection::Calibration => &model.calibration,
@@ -158,7 +162,7 @@ pub(super) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: lightcraft_ca
             words
         };
     let ctx = ui.ctx().clone();
-    let scope = crate::workspace::parameter_scope(ui, egui::Id::unique(app.session.active()));
+    let scope = crate::workspace::parameter_scope(ui, egui::Id::unique(app.runtime().active_photo_id()));
     let mut shown = view::group(ui, &model, kind, scope, &words, crate::widgets::text_field::options(&ctx));
     let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
     for placed in shown.rows {
@@ -166,7 +170,7 @@ pub(super) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: lightcraft_ca
             && placed.index == 3
             && real
             && let Some(index) = shown.vignette.take()
-            && let Err(e) = runtime::vignette_style(&app.session, model.photo, index).and_then(|(id, p)| app.run(id, p))
+            && let Err(e) = runtime::vignette_style(app.runtime().session(), model.photo, index).and_then(|(id, p)| app.run(id, p))
         {
             app.toast_error(ui.ctx(), e);
         }

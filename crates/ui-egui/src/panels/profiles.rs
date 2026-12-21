@@ -33,13 +33,17 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 }
 
 fn show_impl(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, thumbnails: bool) {
-    let Some(model) = app.caches.profile_browser.read(&app.session, id) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.profile_browser.read(runtime.session(), id)
+    };
+    let Some(model) = model else { return };
     let text = browser_text(ui.ctx(), &model);
     let name = text.names.get(&model.applied).map_or("Color", String::as_str);
     if lightcraft_workspace_ui::profiles::classic_header(ui, name, &text) {
         app.ui.right = RightPanel::Edit;
     }
-    let d = app.session.develop_of(id).unwrap_or_default();
+    let d = app.runtime().session().develop_of(id).unwrap_or_default();
     if d.profile.id != "lc.color" {
         super::edit::control(app, ui, &d, "profile.amount", true);
         ui.add_space(6.0);
@@ -49,7 +53,11 @@ fn show_impl(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, thumbnails
 }
 
 pub(crate) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let Some(model) = app.caches.profile_browser.read(&app.session, id) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.profile_browser.read(runtime.session(), id)
+    };
+    let Some(model) = model else { return };
     let text = browser_text(ui.ctx(), &model);
     let shown = lightcraft_workspace_ui::profiles::browser(ui, &model, &text);
     if shown.close && !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
@@ -60,11 +68,15 @@ pub(crate) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 
 fn hover_key(app: &LightcraftApp) -> egui::Id {
     let id = egui::Id::unique("last-profile-hover");
-    if app.ui.presentation().workspace_controls { id.with(app.session.library_generation()) } else { id }
+    if app.ui.presentation().workspace_controls { id.with(app.runtime().library_generation()) } else { id }
 }
 
 fn groups(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, side: bool, thumbnails: bool) {
-    let Some(model) = app.caches.profile_browser.read(&app.session, id) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.profile_browser.read(runtime.session(), id)
+    };
+    let Some(model) = model else { return };
     let text = browser_text(ui.ctx(), &model);
     let mut shown = lightcraft_workspace_ui::profiles::Shown::default();
     lightcraft_workspace_ui::profiles::groups(ui, &model, &text, side, &mut shown);
@@ -143,7 +155,7 @@ fn assemble(
         .cloned()
         .or_else(|| ui.data(|d| d.get_temp::<(lightcraft_workspace_api::PhotoRef, String)>(key)).filter(|(p, _)| *p == photo).map(|(_, id)| id));
     if let Some(id) = hover
-        && let Some(settings) = lightcraft_workspace_runtime::saved::profile_preview(&app.session, model.stamp, &id)
+        && let Some(settings) = lightcraft_workspace_runtime::saved::profile_preview(app.runtime().session(), model.stamp, &id)
     {
         let name = text.names.get(&id).map_or(id.as_str(), String::as_str);
         app.hover_preview = Some(HoverPreview { label: crate::i18n::tr_format!("Profile: {}", name), settings });
@@ -152,8 +164,9 @@ fn assemble(
     if thumbnails {
         app.renderer.want_variants(shown.pictures.len());
         for picture in &shown.pictures {
-            if let Some(settings) = lightcraft_workspace_runtime::saved::profile_preview(&app.session, model.stamp, &picture.profile)
-                && let Some(job) = app.session.variant_job(PhotoId(photo.id), &settings, lightcraft_engine::media::thumb_bucket(picture.need))
+            if let Some(settings) = lightcraft_workspace_runtime::saved::profile_preview(app.runtime().session(), model.stamp, &picture.profile)
+                && let Some(job) =
+                    app.runtime_mut().session_mut().variant_job(PhotoId(photo.id), &settings, lightcraft_engine::media::thumb_bucket(picture.need))
                 && let Some(texture) = app.renderer.variant(job)
             {
                 picture.resolve(Some((texture.id(), texture.size)));
@@ -165,7 +178,7 @@ fn assemble(
             request.operation,
             lightcraft_workspace_api::saved::ProfileOperation::Apply(_) | lightcraft_workspace_api::saved::ProfileOperation::Choose(_)
         );
-        if let Err(e) = lightcraft_workspace_runtime::saved::profile_request(&app.session, &request).and_then(|(id, p)| app.run(id, p)) {
+        if let Err(e) = lightcraft_workspace_runtime::saved::profile_request(app.runtime().session(), &request).and_then(|(id, p)| app.run(id, p)) {
             app.toast_error(ui.ctx(), e);
         }
         if apply {
@@ -229,7 +242,11 @@ fn profile_cell_apply(app: &mut LightcraftApp, ui: &egui::Ui, p_id: &str, intent
 mod profile_tile_favorite_tests;
 
 pub(crate) fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let Some(model) = app.caches.profile_browser.read(&app.session, id) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.profile_browser.read(runtime.session(), id)
+    };
+    let Some(model) = model else { return };
     let text = browser_text(ui.ctx(), &model);
     let out =
         lightcraft_workspace_ui::profiles::picker(ui, &model, &text, app.ui.presentation().workspace_controls, app.ui.right == RightPanel::Profiles);

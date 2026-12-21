@@ -68,18 +68,18 @@ struct HostAdapter<'a> {
 
 impl ComponentHost for HostAdapter<'_> {
     fn preview_component(&mut self, mask: u32, index: usize, name: &str) {
-        self.app.ui.component_preview = self.app.session.active().map(|photo| (photo, mask, index, name.to_owned()));
+        self.app.ui.component_preview = self.app.runtime().active_photo_id().map(|photo| (photo, mask, index, name.to_owned()));
     }
 
     fn hover_mask(&mut self, mask: u32) {
-        self.app.ui.mask_hover = self.app.session.active().map(|photo| (photo, mask));
+        self.app.ui.mask_hover = self.app.runtime().active_photo_id().map(|photo| (photo, mask));
     }
 }
 
 impl MaskingHost for HostAdapter<'_> {
     fn matte_preview(&mut self, ui: &mut egui::Ui, rect: Rect, mask: u32) -> Option<(egui::TextureId, egui::Vec2)> {
         let frame = self.frame.as_ref()?;
-        preview(&self.app.session, self.photo, frame, ui, rect, mask)
+        preview(self.app.runtime().session(), self.photo, frame, ui, rect, mask)
     }
 
     fn pins_extra(&mut self, ui: &mut egui::Ui) {
@@ -92,7 +92,7 @@ pub(super) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, s
     let Some(stack) = adapter::stack(app, id) else { return };
     let Some(creation) = adapter::creation(app, id, true) else { return };
     let overlay = adapter::overlay(app, id);
-    let active_mask = (app.session.active() == Some(id)).then_some(app.session.active_mask).flatten();
+    let active_mask = (app.runtime().active_photo_id() == Some(id)).then_some(app.runtime().session().active_mask).flatten();
     let adjustments = active_mask.and_then(|mask| adapter::adjustments(app, id, Some(mask)));
     let radial = adjustments.clone();
     let brush_active = app.ui.tool == "brush";
@@ -107,13 +107,16 @@ pub(super) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, s
     };
     let parts = lightcraft_workspace_runtime::masking::person_parts();
     let text = adapter::words(ui.ctx());
-    let frame = app.session.develop_of(id).and_then(|develop| {
-        app.session
-            .catalog
-            .photo(id)
-            .map(|photo| Frame::with_lens(photo.width.max(1) as usize, photo.height.max(1) as usize, &develop, true, photo.embedded_lens.as_deref()))
-    });
-    let people_model = app.caches.masking.read_people(&app.session);
+    let frame =
+        app.runtime().session().develop_of(id).and_then(|develop| {
+            app.runtime().session().catalog.photo(id).map(|photo| {
+                Frame::with_lens(photo.width.max(1) as usize, photo.height.max(1) as usize, &develop, true, photo.embedded_lens.as_deref())
+            })
+        });
+    let people_model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.masking.read_people(runtime.session())
+    };
     let people_textures = super::people::texture_ids(app, ui);
     let highlight_data = super::highlights::data(app, ui);
     let highlight_view = highlight_data.as_ref().map(super::highlights::view);
@@ -159,7 +162,7 @@ pub(super) fn browser(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, s
 
 /// The P15a workbench title: mask header or the disabled grouped preview when no mask is selected.
 pub(super) fn title(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let active_mask = (app.session.active() == Some(id)).then_some(app.session.active_mask).flatten();
+    let active_mask = (app.runtime().active_photo_id() == Some(id)).then_some(app.runtime().session().active_mask).flatten();
     let Some(model) = adapter::adjustments(app, id, active_mask) else { return };
     let text = adapter::words(ui.ctx());
     let header = view::workbench_header(ui, &model.header, &text);

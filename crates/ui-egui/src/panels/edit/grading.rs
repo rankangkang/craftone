@@ -71,45 +71,47 @@ fn run_actions(app: &mut LightcraftApp, ctx: &egui::Context, actions: Vec<Action
     for action in actions {
         match action {
             Action::SetMode { photo, mode } => {
-                if run_command(app, runtime::command(&app.session, &Action::SetMode { photo, mode })) {
+                if run_command(app, runtime::command(app.runtime().session(), &Action::SetMode { photo, mode })) {
                     app.ui.grading_mode = mode.key().to_owned();
                 }
             }
             Action::BeginDrag { photo, wheel } => {
-                if runtime::command(&app.session, &Action::BeginDrag { photo, wheel }).is_ok() {
+                if runtime::command(app.runtime().session(), &Action::BeginDrag { photo, wheel }).is_ok() {
                     let label = crate::i18n::tr(wheel.label());
                     let label = crate::i18n::tr_format!("{label} Grading", label = label);
                     let _ = editing::begin(app, wheel.key(), &label, Object::Global);
                 }
             }
-            Action::UpdateDrag { photo, wheel, hue, sat } => match runtime::command(&app.session, &Action::UpdateDrag { photo, wheel, hue, sat }) {
-                Ok(Some((id, params))) => {
-                    let held = editing::live(app, wheel.key());
-                    let clicked = !pointer_down && !ended.contains(&wheel);
-                    if (held || clicked)
-                        && let Err(e) = app.run(id, params)
-                    {
-                        app.ui.status = e;
+            Action::UpdateDrag { photo, wheel, hue, sat } => {
+                match runtime::command(app.runtime().session(), &Action::UpdateDrag { photo, wheel, hue, sat }) {
+                    Ok(Some((id, params))) => {
+                        let held = editing::live(app, wheel.key());
+                        let clicked = !pointer_down && !ended.contains(&wheel);
+                        if (held || clicked)
+                            && let Err(e) = app.run(id, params)
+                        {
+                            app.ui.status = e;
+                        }
                     }
+                    Ok(None) => {}
+                    Err(e) => app.ui.status = e,
                 }
-                Ok(None) => {}
-                Err(e) => app.ui.status = e,
-            },
+            }
             Action::EndDrag { photo, wheel } => {
-                if runtime::command(&app.session, &Action::EndDrag { photo, wheel }).is_ok() {
+                if runtime::command(app.runtime().session(), &Action::EndDrag { photo, wheel }).is_ok() {
                     editing::close(app, wheel.key(), false);
                 }
             }
             Action::CancelDrag { photo, wheel } => {
-                if runtime::command(&app.session, &Action::CancelDrag { photo, wheel }).is_ok() {
+                if runtime::command(app.runtime().session(), &Action::CancelDrag { photo, wheel }).is_ok() {
                     editing::close(app, wheel.key(), true);
                 }
             }
             Action::Reset { photo, wheel } => {
-                let _ = run_command(app, runtime::command(&app.session, &Action::Reset { photo, wheel }));
+                let _ = run_command(app, runtime::command(app.runtime().session(), &Action::Reset { photo, wheel }));
             }
             Action::ToggleHidden { photo, wheel } => {
-                if runtime::command(&app.session, &Action::ToggleHidden { photo, wheel }).is_ok() {
+                if runtime::command(app.runtime().session(), &Action::ToggleHidden { photo, wheel }).is_ok() {
                     let hidden = app.ui.grading_hidden_for_ref(photo);
                     let on = hidden.get(wheel.index()).copied().unwrap_or(false);
                     app.ui.set_grading_hidden_ref(photo, wheel.index(), !on);
@@ -121,9 +123,13 @@ fn run_actions(app: &mut LightcraftApp, ctx: &egui::Context, actions: Vec<Action
 
 /// Complete Color Grading section in the panel's original order and margins.
 pub(super) fn grading(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let photo = photos::key(&app.session, id);
+    let photo = photos::key(app.runtime().session(), id);
     let state = state(app, photo);
-    let Some(model) = app.caches.grading.read(&app.session, photo, state) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.grading.read(runtime.session(), photo, state)
+    };
+    let Some(model) = model else { return };
     let ctx = ui.ctx().clone();
     let text = words(&ctx);
     let scope = crate::workspace::parameter_scope(ui, egui::Id::unique(photo));

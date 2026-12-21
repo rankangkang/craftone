@@ -100,7 +100,7 @@ fn take_brush(app: &mut LightcraftApp, b: &Value) {
 
 /// Open the New Effect Preset dialog for the selected mask.
 pub fn open_save(app: &mut LightcraftApp) {
-    let fields = app.caches.mask_effects.read_save(&app.session).all_fields();
+    let fields = app.caches.mask_effects.read_save(app.runtime().session()).all_fields();
     let brush = app.ui.tool == "brush";
     app.ui.dialog = Some(Dialog::SaveEffect { name: String::new(), group: String::new(), fields, amount: false, brush });
 }
@@ -112,7 +112,7 @@ pub fn open_manage(app: &mut LightcraftApp) {
 }
 
 fn apply_hover_preview(app: &mut LightcraftApp, model: &api::EffectMenuModel, name: &str) {
-    let Some(preview) = runtime::hover_preview(&app.session, model.photo, model.mask, name) else { return };
+    let Some(preview) = runtime::hover_preview(app.runtime().session(), model.photo, model.mask, name) else { return };
     app.hover_preview =
         Some(crate::HoverPreview { label: crate::i18n::tr_format!("Effect: {name}", name = preview.display_name), settings: preview.settings });
 }
@@ -123,7 +123,7 @@ fn run_menu_action(app: &mut LightcraftApp, ctx: &egui::Context, model: &api::Ef
         return;
     }
     let apply = matches!(action, EffectMenuAction::Apply { .. });
-    match runtime::menu_commands(&app.session, model, &action) {
+    match runtime::menu_commands(app.runtime().session(), model, &action) {
         Ok(commands) if commands.is_empty() => match action {
             EffectMenuAction::OpenSave => open_save(app),
             EffectMenuAction::OpenManage => open_manage(app),
@@ -159,10 +159,10 @@ fn run_menu_action(app: &mut LightcraftApp, ctx: &egui::Context, model: &api::Ef
 
 /// The Effect menu above the mask's sliders.
 pub fn effect_row(app: &mut LightcraftApp, ui: &mut egui::Ui, mask: &Mask) {
-    let Some(active) = app.session.active() else { return };
-    let photo = photos::key(&app.session, active);
+    let Some(active) = app.runtime().active_photo_id() else { return };
+    let photo = photos::key(app.runtime().session(), active);
     let caps = capabilities(app);
-    let Some(model) = app.caches.mask_effects.read_menu(&app.session, photo, mask.id, caps) else { return };
+    let Some(model) = app.caches.mask_effects.read_menu(app.runtime().session(), photo, mask.id, caps) else { return };
     let text = words(ui.ctx());
     let emitted = view::effect_row(ui, &model, &text);
     for action in emitted.actions {
@@ -183,7 +183,7 @@ pub fn save_body(
     amount: &mut bool,
     brush: &mut bool,
 ) -> bool {
-    let model = app.caches.mask_effects.read_save(&app.session);
+    let model = app.caches.mask_effects.read_save(app.runtime().session());
     let text = words(ui.ctx());
     let out = view::save_body(ui, &model, view::SaveDraft { name, group, fields, amount, brush }, &text);
     #[cfg(test)]
@@ -239,7 +239,7 @@ pub fn save_body(
 
 /// Save from the New Effect Preset dialog.
 pub fn save_confirm(app: &mut LightcraftApp, name: &str, group: &str, fields: &[String], amount: bool, brush: bool) -> Result<Value, String> {
-    let model = app.caches.mask_effects.read_save(&app.session);
+    let model = app.caches.mask_effects.read_save(app.runtime().session());
     let request = SaveEffectRequest {
         name: name.to_owned(),
         group: group.to_owned(),
@@ -253,7 +253,7 @@ pub fn save_confirm(app: &mut LightcraftApp, name: &str, group: &str, fields: &[
             auto_mask: app.ui.brush_auto_mask,
         }),
     };
-    match runtime::save_command(&app.session, &model, &request) {
+    match runtime::save_command(app.runtime().session(), &model, &request) {
         Ok((id, params)) => app.run(id, params),
         Err(error) => Err(crate::i18n::tr(error.message_key()).to_owned()),
     }
@@ -268,7 +268,7 @@ fn run_manage_action(
 ) {
     let apply = matches!(action, ManageEffectsAction::Apply { .. });
     let rename = matches!(action, ManageEffectsAction::Rename { .. });
-    let commands = match runtime::manage_commands(&app.session, model, &action) {
+    let commands = match runtime::manage_commands(app.runtime().session(), model, &action) {
         Ok(commands) => commands,
         Err(error) => {
             if (apply || rename) && error != "The editing target has changed" && error != "Photo no longer available" {
@@ -319,7 +319,7 @@ pub fn manage_body(
     confirm_delete: &mut bool,
     new_group: &mut String,
 ) {
-    let model = app.caches.mask_effects.read_manage(&app.session, app.services.save_preset_file.is_some());
+    let model = app.caches.mask_effects.read_manage(app.runtime().session(), app.services.save_preset_file.is_some());
     let text = words(ui.ctx());
     let draft = view::ManageDraft { search, selected, rename, confirm_delete, new_group };
     let out = view::manage_body(ui, &model, draft, &text);

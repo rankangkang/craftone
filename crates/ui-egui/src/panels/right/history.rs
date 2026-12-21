@@ -15,24 +15,35 @@ pub(crate) fn copy_saved(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId
         submit(
             app,
             ui.ctx(),
-            TimelineRequest { stamp: runtime::stamp(&app.session, id), operation: if history { T::CopyStep(index) } else { T::CopyVersion(index) } },
+            TimelineRequest {
+                stamp: runtime::stamp(app.runtime().session(), id),
+                operation: if history { T::CopyStep(index) } else { T::CopyVersion(index) },
+            },
         );
     }
 }
 pub(super) fn versions(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let Some(p) = app.caches.timeline.read(&app.session, id) else { return };
+    let p = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.timeline.read(runtime.session(), id)
+    };
+    let Some(p) = p else { return };
     let text = display_text(app, ui.ctx(), &p);
     let shown = view::versions(ui, &p, &text, options(app, ui, id));
     assemble(app, ui, &p, shown);
 }
 pub(super) fn activity(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let Some(p) = app.caches.timeline.read(&app.session, id) else { return };
+    let p = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.timeline.read(runtime.session(), id)
+    };
+    let Some(p) = p else { return };
     let text = display_text(app, ui.ctx(), &p);
     let shown = view::activity(ui, &p, &text, options(app, ui, id));
     assemble(app, ui, &p, shown);
 }
 fn options(app: &LightcraftApp, ui: &egui::Ui, id: PhotoId) -> view::Options {
-    view::Options { instrument: crate::workspace::in_workspace(ui.ctx()), active: app.session.active() == Some(id) }
+    view::Options { instrument: crate::workspace::in_workspace(ui.ctx()), active: app.runtime().active_photo_id() == Some(id) }
 }
 fn text(_ctx: &egui::Context) -> view::Text {
     view::Text {
@@ -54,15 +65,15 @@ fn display_text(app: &LightcraftApp, ctx: &egui::Context, p: &Timeline) -> std::
     type Cached = (crate::i18n::Locale, lightcraft_workspace_api::saved::Stamp, u64, Arc<view::Text>);
     let key = egui::Id::unique("workspace-timeline-text");
     let language = crate::i18n::language();
-    let generation = app.session.presets.generation();
+    let generation = app.runtime().session().presets.generation();
     if let Some((_, _, _, text)) = ctx.data(|d| d.get_temp::<Cached>(key)).filter(|(l, s, g, _)| *l == language && *s == p.stamp && *g == generation)
     {
         return text;
     }
     let mut text = text(ctx);
     text.times = p.versions.iter().map(|v| short_time(&v.created)).collect();
-    text.history = p.history.iter().map(|s| crate::i18n::history_label(&s.label, &app.session.presets)).collect();
-    text.earlier = p.earlier_edits.iter().map(|s| crate::i18n::history_label(&s.label, &app.session.presets)).collect();
+    text.history = p.history.iter().map(|s| crate::i18n::history_label(&s.label, &app.runtime().session().presets)).collect();
+    text.earlier = p.earlier_edits.iter().map(|s| crate::i18n::history_label(&s.label, &app.runtime().session().presets)).collect();
     let text = Arc::new(text);
     ctx.data_mut(|d| d.insert_temp(key, (language, p.stamp, generation, text.clone())));
     text
@@ -72,15 +83,15 @@ fn assemble(app: &mut LightcraftApp, ui: &egui::Ui, p: &Timeline, shown: view::S
         return;
     }
     for picture in shown.pictures {
-        if let Some(settings) = runtime::variant(&app.session, p.stamp, picture.index)
-            && let Some(job) = app.session.variant_job(PhotoId(p.stamp.photo.id), &settings, 160)
+        if let Some(settings) = runtime::variant(app.runtime().session(), p.stamp, picture.index)
+            && let Some(job) = app.runtime_mut().session_mut().variant_job(PhotoId(p.stamp.photo.id), &settings, 160)
             && let Some(tex) = app.renderer.variant(job)
         {
             picture.resolve(Some((tex.id(), tex.size)));
         }
     }
     if let Some(i) = shown.hovered
-        && let Some(settings) = runtime::variant(&app.session, p.stamp, i)
+        && let Some(settings) = runtime::variant(app.runtime().session(), p.stamp, i)
         && let Some(version) = p.versions.get(i)
     {
         app.hover_preview = Some(crate::HoverPreview { label: crate::i18n::tr_format!("Version: {}", version.name), settings: (*settings).clone() });
@@ -90,7 +101,7 @@ fn assemble(app: &mut LightcraftApp, ui: &egui::Ui, p: &Timeline, shown: view::S
     }
 }
 fn submit(app: &mut LightcraftApp, ctx: &egui::Context, request: TimelineRequest) {
-    let result = runtime::timeline_request(&app.session, request).and_then(|plan| {
+    let result = runtime::timeline_request(app.runtime().session(), request).and_then(|plan| {
         match plan {
             runtime::TimelineResult::Rename { index, name } => {
                 crate::panels::dialogs::prompt(app, "Rename Version", "Version name", &name, "version.rename", json!({"index":index}), "name")

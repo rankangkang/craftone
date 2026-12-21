@@ -16,16 +16,16 @@ fn words(ctx: &egui::Context) -> Arc<Labels> {
 /// and not docked, before this pass's click).
 pub(super) fn row(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, editor: Editor) -> bool {
     let key = editor.key();
-    let photo = photos::key(&app.session, id);
+    let photo = photos::key(app.runtime().session(), id);
     let open = app.ui.flyout_open(key);
     let side = app.ui.workflow.as_ref().is_some_and(|w| w.auxiliary == Some(key));
     let dockable = crate::workspace::auxiliary::available(app, ui.ctx());
     let state = runtime::State { open, side, dockable };
-    let Some(model) = runtime::read(&app.session, photo, editor, state) else { return false };
+    let Some(model) = runtime::read(app.runtime().session(), photo, editor, state) else { return false };
     let text = words(ui.ctx());
     let workspace_style = app.ui.presentation().workspace_controls;
     if let Some(action) = view::show(ui, &model, &text, workspace_style) {
-        let result = runtime::command(&app.session, &action);
+        let result = runtime::command(app.runtime().session(), &action);
         if let Err(error) = result {
             app.ui.status = error;
         } else {

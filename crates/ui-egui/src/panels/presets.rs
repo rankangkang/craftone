@@ -70,7 +70,7 @@ fn request(model: &PresetPanel, session: &lightcraft_engine::Session, operation:
 }
 
 fn run_operation(app: &mut LightcraftApp, model: &PresetPanel, operation: Operation) -> Result<Value, String> {
-    let (id, params) = presets_runtime::command(&app.session, &request(model, &app.session, operation))?;
+    let (id, params) = presets_runtime::command(app.runtime().session(), &request(model, app.runtime().session(), operation))?;
     app.run(id, params)
 }
 
@@ -88,18 +88,18 @@ impl presets_view::Host for HostAdapter<'_> {
     }
 
     fn thumbnail(&mut self, id: &str) -> Option<(egui::TextureId, egui::Vec2)> {
-        let active = self.app.session.active()?;
-        let preset = self.app.session.presets.iter().find(|p| p.id == id)?.clone();
-        let settings = self.app.session.preset_applied(active, &preset, 1.0)?;
-        let job = self.app.session.variant_job(active, &settings, THUMB_EDGE)?;
+        let active = self.app.runtime().active_photo_id()?;
+        let preset = self.app.runtime().session().presets.iter().find(|p| p.id == id)?.clone();
+        let settings = self.app.runtime_mut().session_mut().preset_applied(active, &preset, 1.0)?;
+        let job = self.app.runtime_mut().session_mut().variant_job(active, &settings, THUMB_EDGE)?;
         let texture = self.app.renderer.variant(job)?;
         Some((texture.id(), vec2(texture.size[0] as f32, texture.size[1] as f32)))
     }
 
     fn hover(&mut self, _ctx: &egui::Context, id: &str, label: &str) {
-        let Some(active) = self.app.session.active() else { return };
-        let Some(preset) = self.app.session.presets.iter().find(|p| p.id == id).cloned() else { return };
-        if let Some(settings) = self.app.session.preset_applied(active, &preset, 1.0) {
+        let Some(active) = self.app.runtime().active_photo_id() else { return };
+        let Some(preset) = self.app.runtime().session().presets.iter().find(|p| p.id == id).cloned() else { return };
+        if let Some(settings) = self.app.runtime_mut().session_mut().preset_applied(active, &preset, 1.0) {
             self.app.hover_preview = Some(HoverPreview { label: label.to_owned(), settings });
         }
     }
@@ -115,21 +115,21 @@ fn apply_action(app: &mut LightcraftApp, ctx: &egui::Context, model: &PresetPane
         Action::Apply { id, name } => {
             let operation = Operation::Apply { id: id.clone(), amount: 100.0 };
             if run_operation(app, model, operation).is_ok() {
-                AppliedByPhoto::remember(ctx, &app.session, &id);
-                ctx.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(&app.session, id, 100.0)));
+                AppliedByPhoto::remember(ctx, app.runtime().session(), &id);
+                ctx.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(app.runtime().session(), id, 100.0)));
                 app.toast(ctx, crate::i18n::tr_format!("Preset: {name}", name = name));
             }
         }
         Action::SetAmount { id, amount } => {
-            let req = request(model, &app.session, Operation::Amount { id: id.clone(), amount });
-            match presets_runtime::amount_commands(&app.session, &req) {
+            let req = request(model, app.runtime().session(), Operation::Amount { id: id.clone(), amount });
+            match presets_runtime::amount_commands(app.runtime().session(), &req) {
                 Ok(mut commands) if commands.len() == 2 => {
                     let undo = commands.remove(0);
                     let apply = commands.remove(0);
                     if app.run(undo.0, undo.1).is_ok() {
                         if app.run(apply.0, apply.1).is_ok() {
-                            AppliedByPhoto::remember(ctx, &app.session, &id);
-                            ctx.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(&app.session, id, amount)));
+                            AppliedByPhoto::remember(ctx, app.runtime().session(), &id);
+                            ctx.data_mut(|d| d.insert_temp(amt_id, AppliedPreset::new(app.runtime().session(), id, amount)));
                         } else {
                             let _ = app.run("edit.redo", json!({}));
                             ctx.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
@@ -173,7 +173,7 @@ fn apply_action(app: &mut LightcraftApp, ctx: &egui::Context, model: &PresetPane
                 "Group name",
                 &group,
                 "preset.renameGroup",
-                json!({"name": group, "library": app.session.library_generation()}),
+                json!({"name": group, "library": app.runtime().library_generation()}),
                 "to",
             );
         }
@@ -206,20 +206,24 @@ fn apply_action(app: &mut LightcraftApp, ctx: &egui::Context, model: &PresetPane
 /// The Presets panel: the Favorites section of starred presets on top (issue #1999), then the
 /// groups of built-in and user presets, each row applying its preset on click.
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    let model = app.caches.presets.read(&app.session);
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.presets.read(runtime.session())
+    };
     let measuring = craft::ui::runtime::measure::active(ui.ctx());
     let amt_id = egui::Id::unique("preset-amount");
     let stored: Option<AppliedPreset> = ui.data(|d| d.get_temp(amt_id));
-    let applied = stored.as_ref().filter(|last| last.is_current(&app.session)).map(|last| Applied { id: last.id.clone(), amount: last.amount });
-    if !measuring && stored.as_ref().is_some_and(|last| last.is_stale(&app.session)) {
+    let applied =
+        stored.as_ref().filter(|last| last.is_current(app.runtime().session())).map(|last| Applied { id: last.id.clone(), amount: last.amount });
+    if !measuring && stored.as_ref().is_some_and(|last| last.is_stale(app.runtime().session())) {
         ui.data_mut(|d| d.remove::<AppliedPreset>(amt_id));
     }
-    let active = app.session.active();
+    let active = app.runtime().active_photo_id();
     let options = presets_view::Options {
         workspace: app.ui.workflow.is_some(),
         inline: app.ui.workflow.is_some() && crate::workspace::inline_presets(app),
         active: active.map(|id| id.0),
-        marked: AppliedByPhoto::of(ui.ctx(), &app.session, active),
+        marked: AppliedByPhoto::of(ui.ctx(), app.runtime().session(), active),
         applied,
     };
     let text = words(ui.ctx());

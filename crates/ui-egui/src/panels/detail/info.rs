@@ -53,8 +53,8 @@ fn api_loupe(loupe: crate::state::LoupeInfo) -> ApiLoupeInfo {
 }
 
 fn filter_labels(app: &LightcraftApp) -> Vec<String> {
-    let chips = lightcraft_engine::filter_chips(&app.session.filter, &app.session.catalog);
-    chips.iter().map(|c| crate::panels::chips::display_label(c, &app.session.filter, &app.session.catalog)).collect()
+    let chips = lightcraft_engine::filter_chips(&app.runtime().session().filter, &app.runtime().session().catalog);
+    chips.iter().map(|c| crate::panels::chips::display_label(c, &app.runtime().session().filter, &app.runtime().session().catalog)).collect()
 }
 
 fn info_state(app: &LightcraftApp, ctx: &egui::Context) -> lightcraft_workspace_api::detail::info::InfoState {
@@ -74,8 +74,8 @@ fn info_state(app: &LightcraftApp, ctx: &egui::Context) -> lightcraft_workspace_
 
 fn info_snapshot(app: &LightcraftApp, ctx: &egui::Context, photo: &lightcraft_catalog::Photo) -> Option<InfoSnapshot> {
     let state = info_state(app, ctx);
-    let develop = app.session.develop_of(photo.id).unwrap_or_else(|| photo.develop.clone());
-    runtime_info::snapshot_for(&app.session, photo, &develop, &state)
+    let develop = app.runtime().session().develop_of(photo.id).unwrap_or_else(|| photo.develop.clone());
+    runtime_info::snapshot_for(app.runtime().session(), photo, &develop, &state)
 }
 
 /// Draw on the mat, leaving the photo fit and tool coordinates unchanged.
@@ -163,8 +163,8 @@ pub(super) fn filter_pill_shown(app: &LightcraftApp) -> bool {
 /// The active-filter pill in the loupe's top-left corner.
 pub(super) fn filter_pill(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect) {
     let labels = filter_labels(app);
-    if let Some(intent) = ui::filter_pill(ui, canvas, &labels, app.session.library_generation(), &HostText)
-        && let Ok(commands) = runtime_info::commands(&app.session, &intent)
+    if let Some(intent) = ui::filter_pill(ui, canvas, &labels, app.runtime().library_generation(), &HostText)
+        && let Ok(commands) = runtime_info::commands(app.runtime().session(), &intent)
     {
         for (id, params) in commands {
             let _ = app.run(id, params);
@@ -199,7 +199,7 @@ pub(crate) fn failed_pill(
     id: &str,
     error: &str,
 ) {
-    let offline = matches!(&photo.source, lightcraft_catalog::Source::File { path } if app.session.media.availability.is_offline(path));
+    let offline = matches!(&photo.source, lightcraft_catalog::Source::File { path } if app.runtime().session().media.availability.is_offline(path));
     ui::failed_pill(ui, ui::Failed { canvas, over, navigator, id, error, offline }, &HostText);
 }
 

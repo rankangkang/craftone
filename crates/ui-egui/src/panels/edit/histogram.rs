@@ -90,9 +90,9 @@ fn words(ctx: &egui::Context) -> Arc<Labels> {
 }
 
 fn toggle_scope(app: &mut LightcraftApp, ui: &egui::Ui, id: PhotoId, kind: ScopeKind) {
-    let photo = PhotoRef { library: app.session.library_generation(), id: id.0 };
+    let photo = PhotoRef { library: app.runtime().library_generation(), id: id.0 };
     let stack = crate::panels::scopes::api_stack(&app.ui.scopes);
-    let Ok(((command, params), _)) = histogram_runtime::scope_menu(&app.session, photo, &stack, kind) else { return };
+    let Ok(((command, params), _)) = histogram_runtime::scope_menu(app.runtime().session(), photo, &stack, kind) else { return };
     if app.run(command, params).is_err() {
         return;
     }
@@ -105,13 +105,14 @@ fn toggle_scope(app: &mut LightcraftApp, ui: &egui::Ui, id: PhotoId, kind: Scope
 /// The histogram, its clipping buttons and the EXIF strip, drawn above the Edit panel's scrolling sliders
 /// ([`crate::panels::right::show`]).
 pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let hdr_edit = app.session.develop_of(id).is_some_and(|d| d.hdr.enabled);
+    let hdr_edit = app.runtime().session().develop_of(id).is_some_and(|d| d.hdr.enabled);
     // a drag of an HDR edit: its drafts have no HDR histogram, so a small render beside them
     // gives one (at its own pace: the drafts don't wait for it)
-    let interacting = app.session.interaction.is_some();
+    let interacting = app.runtime().session().interaction.is_some();
     if interacting && hdr_edit {
         let edge = lightcraft_pipeline::HDR_HISTOGRAM_DRAG_EDGE;
-        if let Some(job) = app.session.render_job(id, edge, edge, false, app.ui.right != RightPanel::Crop)
+        let apply_crop = app.ui.right != RightPanel::Crop;
+        if let Some(job) = app.runtime_mut().session_mut().render_job(id, edge, edge, false, apply_crop)
             && app.renderer.live_hdr_histogram.as_ref().is_none_or(|l| l.1 != job.key)
         {
             app.renderer.request(Slot::HdrHistogram, job, 95);
@@ -131,11 +132,11 @@ pub(crate) fn histogram(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId)
     let leaving = flow.leaving().map(api_histogram);
     let hdr_bins = flow.hdr().and_then(|h| h.hdr).map(|b| HdrBins { from: b.from, stops: b.stops });
     let legend_bins = flow.hdr_bins();
-    let headroom = legend_bins.map(|b| app.session.develop_of(id).map_or(b.stops, |d| d.hdr.max_ev as f32));
+    let headroom = legend_bins.map(|b| app.runtime().session().develop_of(id).map_or(b.stops, |d| d.hdr.max_ev as f32));
 
-    let photo = PhotoRef { library: app.session.library_generation(), id: id.0 };
-    let zones = histogram_runtime::zones(&app.session, photo).ok();
-    let exif = histogram_runtime::camera_summary(&app.session, photo).ok();
+    let photo = PhotoRef { library: app.runtime().library_generation(), id: id.0 };
+    let zones = histogram_runtime::zones(app.runtime().session(), photo).ok();
+    let exif = histogram_runtime::camera_summary(app.runtime().session(), photo).ok();
     let clipping = crate::panels::histogram::api_clipping(&app.ui);
     let clipped = hist.as_ref().map(|h| {
         let (low, high) = h.clipping();

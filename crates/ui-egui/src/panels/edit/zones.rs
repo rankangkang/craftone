@@ -23,9 +23,13 @@ fn words(ctx: &egui::Context) -> Arc<Labels> {
 
 /// The global Light Exposure Zones, as distinct from a mask's own zones.
 pub(super) fn global(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let photo = photos::key(&app.session, id);
+    let photo = photos::key(app.runtime().session(), id);
     let state = runtime::State { mask: None, open: app.ui.flyout_open("lightZones") };
-    let Some(model) = app.caches.zones.read(&app.session, photo, state) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.zones.read(runtime.session(), photo, state)
+    };
+    let Some(model) = model else { return };
     let ctx = ui.ctx().clone();
     let text = words(&ctx);
     let scope = crate::workspace::parameter_scope(ui, egui::Id::unique(photo));
@@ -39,7 +43,7 @@ pub(super) fn global(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         return;
     }
     for action in shown.actions {
-        match runtime::command(&app.session, &action) {
+        match runtime::command(app.runtime().session(), &action) {
             Ok(None) => {
                 if matches!(action, Action::Toggle { .. }) {
                     app.ui.toggle_flyout("lightZones");

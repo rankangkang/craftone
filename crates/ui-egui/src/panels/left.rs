@@ -71,7 +71,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         } else {
             sidebar_title(app, ui);
         }
-        let counts = app.caches.counts(&app.session.catalog);
+        let counts = {
+            let (runtime, caches) = app.split_runtime_caches();
+            caches.counts(&runtime.session().catalog)
+        };
         egui::ScrollArea::both().id_salt("left-scroll").auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
             #[cfg(test)]
             ui.data_mut(|d| d.insert_temp(egui::Id::unique("left-scroll-test-clip"), ui.clip_rect()));
@@ -89,7 +92,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             // photos whose files can't be found (checked every few seconds, not every frame)
             let (missing, kde_mount) = missing_count(app, ui);
             let snapshot = sidebar_runtime::sources(
-                &app.session,
+                app.runtime().session(),
                 SourceCounts { total: counts.total, picks: counts.picks, deleted: counts.deleted, missing },
                 kde_mount,
             );
@@ -107,7 +110,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 &labels,
             );
             if let Some(kind) = source_out.activate
-                && let Ok((command, params)) = sidebar_runtime::source_command(&app.session, &snapshot, kind)
+                && let Ok((command, params)) = sidebar_runtime::source_command(app.runtime().session(), &snapshot, kind)
             {
                 let _ = app.run(command, params);
             }
@@ -154,7 +157,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             for s in shown {
                 let at = match s {
                     SidebarSection::Albums => {
-                        let rows = app.session.catalog.albums().filter(|a| a.parent.is_none()).count();
+                        let rows = app.runtime().session().catalog.albums().filter(|a| a.parent.is_none()).count();
                         section(app, ui, s, rows, |app, ui| albums_rows(app, ui, reveal, SIDEBAR_ALBUMS))
                     }
                     SidebarSection::Local => {
@@ -162,15 +165,24 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                         section(app, ui, s, local.places.places.len(), |app, ui| local_rows(app, ui, local))
                     }
                     SidebarSection::ByDate => {
-                        let rows = app.caches.date_groups(&app.session.catalog).len();
+                        let rows = {
+                            let (runtime, caches) = app.split_runtime_caches();
+                            caches.date_groups(&runtime.session().catalog).len()
+                        };
                         section(app, ui, s, rows, date_rows)
                     }
                     SidebarSection::Folders => {
-                        let tree = app.caches.folder_tree(&app.session.catalog);
+                        let tree = {
+                            let (runtime, caches) = app.split_runtime_caches();
+                            caches.folder_tree(&runtime.session().catalog)
+                        };
                         section(app, ui, s, tree.len(), |app, ui| folder_rows(app, ui, &tree))
                     }
                     SidebarSection::Keywords => {
-                        let tree = app.caches.keyword_tree(&app.session.catalog);
+                        let tree = {
+                            let (runtime, caches) = app.split_runtime_caches();
+                            caches.keyword_tree(&runtime.session().catalog)
+                        };
                         section(app, ui, s, tree.len(), |app, ui| keyword_rows(app, ui, &tree))
                     }
                 };

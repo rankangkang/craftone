@@ -21,7 +21,7 @@ fn quick_view(view: ViewMode) -> Option<QuickView> {
 }
 
 fn quick_owner(app: &LightcraftApp) -> u64 {
-    runtime::quick_owner(&app.session, std::mem::discriminant(&app.ui.view))
+    runtime::quick_owner(app.runtime().session(), std::mem::discriminant(&app.ui.view))
 }
 
 fn keys() -> impl Iterator<Item = &'static str> {
@@ -47,7 +47,7 @@ fn quick_tips() -> [[String; 4]; 9] {
 }
 
 fn apply(app: &mut LightcraftApp, ui: &egui::Ui, action: &Action, view: Option<QuickView>, owner: u64) {
-    let command = runtime::command(&app.session, action, view, Some(owner));
+    let command = runtime::command(app.runtime().session(), action, view, Some(owner));
     match command {
         Ok((id, params)) => {
             if let Err(error) = app.run(id, params) {
@@ -62,11 +62,14 @@ fn apply(app: &mut LightcraftApp, ui: &egui::Ui, action: &Action, view: Option<Q
 /// Profile Amount and Camera Local Tone Mapping. Returns the photo whose explicit Reset was clicked so
 /// the caller can run it after pending numeric drafts have committed.
 pub(super) fn head(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) -> Option<PhotoRef> {
-    let photo = photos::key(&app.session, id);
+    let photo = photos::key(app.runtime().session(), id);
     let view_mode = quick_view(app.ui.view);
     let owner = quick_owner(app);
     let state = runtime::State { workspace_controls: app.ui.presentation().workspace_controls, quick_view: view_mode, quick_owner: Some(owner) };
-    let model = app.caches.header.read(&app.session, photo, state)?;
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.header.read(runtime.session(), photo, state)
+    }?;
     let ctx = ui.ctx().clone();
     let text = words(&ctx);
     let reset_tip = super::sliders::reset_tip(&app.ui.settings.keymap, ctx.os() == egui::os::OperatingSystem::Mac);
@@ -114,7 +117,7 @@ pub(super) fn head(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) -> O
 /// Run a deferred explicit Reset after the rest of the panel has committed its pending drafts.
 pub(super) fn reset(app: &mut LightcraftApp, ui: &egui::Ui, photo: PhotoRef) {
     let action = Action::Reset { photo };
-    let command = runtime::command(&app.session, &action, quick_view(app.ui.view), Some(quick_owner(app)));
+    let command = runtime::command(app.runtime().session(), &action, quick_view(app.ui.view), Some(quick_owner(app)));
     match command {
         Ok((id, params)) => {
             if let Err(error) = app.run(id, params) {

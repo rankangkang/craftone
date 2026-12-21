@@ -56,7 +56,7 @@ pub fn show_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, secondary: bool) {
         // (taken on every pass the panel is drawn; one from earlier than the pass before is forgotten)
         // (a sizing or measuring run in the pass leaves it for the real draw, which would else find it gone)
         let held = if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) { None } else { held_offset(ui.ctx()) };
-        let Some(id) = app.session.active() else {
+        let Some(id) = app.runtime().active_photo_id() else {
             // the Keyword List is the library's, not a photo's: it is there without a selection
             if app.ui.right == RightPanel::Keywords {
                 // (without a selection there is no Add keyword box for Add Keywords to put the cursor in)
@@ -77,7 +77,7 @@ pub fn show_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, secondary: bool) {
             // drew its border round an empty rect, a stray dot under the tab
             ui.allocate_rect(r, egui::Sense::hover());
             // every tab (Edit, Info, Versions…) says it: nothing to show until photos come in
-            if super::empty_library::shown(&app.session) {
+            if super::empty_library::shown(app.runtime().session()) {
                 super::empty_message(ui, r, "No photos yet", "Import photos to get started");
             } else {
                 super::empty_message(ui, r, "No photo selected", "Select a photo to edit");

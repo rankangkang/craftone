@@ -59,12 +59,12 @@ fn runtime_state(app: &LightcraftApp) -> bottombar_runtime::State {
 }
 
 fn snapshot(app: &LightcraftApp) -> Snapshot {
-    bottombar_runtime::snapshot(&app.session, runtime_state(app))
+    bottombar_runtime::snapshot(app.runtime().session(), runtime_state(app))
 }
 
 fn apply_actions(app: &mut LightcraftApp, ctx: &egui::Context, snapshot: &Snapshot, actions: Vec<Action>) {
     for action in actions {
-        match bottombar_runtime::effect(&app.session, snapshot, &action) {
+        match bottombar_runtime::effect(app.runtime().session(), snapshot, &action) {
             Ok(bottombar_runtime::Effect::Command((id, params))) => {
                 if matches!(action, Action::Transfer) {
                     let has_clip = snapshot.has_clipboard;

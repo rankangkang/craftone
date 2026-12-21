@@ -62,7 +62,8 @@ pub use lightcraft_workspace_api::map::AREA_SETTLE_S;
 /// [`lightcraft_engine::Session::visible_base_shared`]).
 pub use lightcraft_workspace_runtime::places::Points;
 fn refresh_points(app: &mut LightcraftApp) {
-    app.map_points.refresh(&mut app.session);
+    let (runtime, points) = app.split_runtime_map_points();
+    points.refresh(runtime.session_mut());
 }
 
 /// The area the map shows now (`None` before it was first drawn): the whole world's width when the
@@ -80,7 +81,8 @@ pub fn sync_location_filter(app: &mut LightcraftApp) {
         app.ui.map.hover_card = None;
     }
     let filter = if app.ui.view == ViewMode::Map { app.ui.map.filter } else { LocationFilter::None };
-    lightcraft_workspace_runtime::places::narrow(&mut app.session, filter, app.ui.map.applied_area);
+    let applied_area = app.ui.map.applied_area;
+    lightcraft_workspace_runtime::places::narrow(app.runtime_mut().session_mut(), filter, applied_area);
 }
 
 /// The filter bar's counts: `{mode, visible, tagged, untagged, all, area, countMs}` (`area`: what
@@ -244,7 +246,10 @@ fn snapshot(app: &LightcraftApp) -> v::MapSnapshot {
             hits: m.search_hits.clone(),
             error: m.search_error.clone(),
             pin: m.search_pin.clone(),
-            place_names: v::PlaceNamesState { downloading: app.session.place_names.downloading(), can_download: !cfg!(target_arch = "wasm32") },
+            place_names: v::PlaceNamesState {
+                downloading: app.runtime().session().place_names.downloading(),
+                can_download: !cfg!(target_arch = "wasm32"),
+            },
         },
         search_pin_at: d.search_pin.map(api_point),
         hover_photo: d.hover_photo,
@@ -256,7 +261,7 @@ fn snapshot(app: &LightcraftApp) -> v::MapSnapshot {
 /// `map.state`: the view, the pins drawn last frame (each with `selected`, how many of its photos
 /// are selected), a drop or a pin move in progress, and the counts.
 pub fn state(app: &LightcraftApp) -> Value {
-    let mut out = runtime::state(&app.session, &snapshot(app));
+    let mut out = runtime::state(app.runtime().session(), &snapshot(app));
     out["locations"] = locations::state(app);
     out["miniMap"] = app.mini_map.as_ref().map_or(Value::Null, |m| {
         // the Info panel's map, when it was drawn in the last frame
@@ -277,7 +282,7 @@ pub fn state(app: &LightcraftApp) -> Value {
 /// The map's UI commands (`map.fit`, `map.setView`, `map.zoomIn`, `map.zoomOut`,
 /// `map.lockMarkers`); `None` when `id` is none of them.
 pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
-    let max_zoom = f64::from(app.session.map.effective_source().max_zoom());
+    let max_zoom = f64::from(app.runtime().session().map.effective_source().max_zoom());
     let r = match id {
         "map.fit" => {
             fit(app);
@@ -328,7 +333,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
         // the n-th style of the Map Style list (⌘1… in the Map view); past the list's end: refused
         style if style.starts_with("map.style") => {
             let n: usize = style.trim_start_matches("map.style").parse().unwrap_or(0);
-            match n.checked_sub(1).and_then(|i| app.session.map.offered().into_iter().nth(i)) {
+            match n.checked_sub(1).and_then(|i| app.runtime().session().map.offered().into_iter().nth(i)) {
                 Some(source) => {
                     let id = source.id().to_string();
                     app.run("map.tileSource", json!({"id": id}))
@@ -351,19 +356,19 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
             refresh_points(app);
             sync_location_filter(app);
             let mut s = location_state(app);
-            s["shown"] = json!(app.session.visible().len());
+            s["shown"] = json!(app.runtime_mut().session_mut().visible().len());
             Ok(s)
         }
         // a saved location: centre the map on it (and make it the active one) / select its photos in
         // view / a new one at the map's centre or around the selected photos
         "map.location.show" | "map.location.select" => {
-            let Some(loc) = p.get("id").and_then(Value::as_u64).filter(|l| app.session.map.locations.get(*l).is_some()) else {
+            let Some(loc) = p.get("id").and_then(Value::as_u64).filter(|l| app.runtime().session().map.locations.get(*l).is_some()) else {
                 return Some(Err(format!("{id}: `id` is a saved location's id (map.locations)")));
             };
             if id == "map.location.show" {
                 return Some(show_location(app, loc).map(|()| state(app)));
             }
-            let ids = match app.session.execute("map.location.photos", &json!({"id": loc, "inView": true})) {
+            let ids = match app.runtime_mut().execute("map.location.photos", &json!({"id": loc, "inView": true})) {
                 Ok(r) => r["ids"].clone(),
                 Err(e) => return Some(Err(e.to_string())),
             };
@@ -371,11 +376,11 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
         }
         "map.location.new" => {
             let name = p.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| {
-                let n = app.session.map.locations.len() + 1;
+                let n = app.runtime().session().map.locations.len() + 1;
                 crate::i18n::tr_format!("Location {n}", n = n)
             });
             let m = &app.ui.map;
-            let q = runtime::new_location(&app.session, name.clone(), [m.center_lat, m.center_lon], m.active_folder);
+            let q = runtime::new_location(app.runtime().session(), name.clone(), [m.center_lat, m.center_lon], m.active_folder);
             let made = app.run("map.location.add", q);
             if let Ok(v) = &made {
                 app.ui.map.active_location = v["id"].as_u64();
@@ -513,7 +518,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
 
 /// Centre the map on saved location `id`, zoomed to show it, and make it the active one.
 fn show_location(app: &mut LightcraftApp, id: u64) -> Result<(), String> {
-    let l = app.session.map.locations.get(id).cloned().ok_or_else(|| format!("no saved location {id}"))?;
+    let l = app.runtime().session().map.locations.get(id).cloned().ok_or_else(|| format!("no saved location {id}"))?;
     let m = &mut app.ui.map;
     m.center_lat = l.lat.clamp(-lightcraft_engine::map::MAX_LATITUDE, lightcraft_engine::map::MAX_LATITUDE);
     m.center_lon = l.lon;
@@ -554,17 +559,14 @@ fn set_view(app: &mut LightcraftApp, p: &Value, max_zoom: f64) -> Result<(), Str
 /// typical one before the map was shown). No photo with a position: the view stays.
 fn fit(app: &mut LightcraftApp) {
     refresh_points(app);
+    let max_zoom = f64::from(app.runtime().session().map.effective_source().max_zoom());
     let m = &mut app.ui.map;
     m.fitted = true;
     let current = current_view(m).unwrap_or(v::View { center: [m.center_lat, m.center_lon], zoom: m.zoom, size: [1000., 700.] });
     let heights = v::heights(current.size[0] as f32);
-    if let Some(next) = runtime::fit(
-        &app.map_points,
-        current,
-        if m.show_filter_bar { f64::from(heights[0]) } else { 0. },
-        f64::from(heights[1]),
-        f64::from(app.session.map.effective_source().max_zoom()),
-    ) {
+    if let Some(next) =
+        runtime::fit(&app.map_points, current, if m.show_filter_bar { f64::from(heights[0]) } else { 0. }, f64::from(heights[1]), max_zoom)
+    {
         m.center_lat = next.center[0];
         m.center_lon = next.center[1];
         m.zoom = next.zoom
@@ -580,7 +582,7 @@ fn run_commands(app: &mut LightcraftApp, commands: Vec<runtime::Command>) -> Res
 }
 
 fn run_intent(app: &mut LightcraftApp, library: u64, action: v::IntentAction) -> Result<Option<Value>, String> {
-    let commands = runtime::intent(&app.session, &v::Intent { library, action })?;
+    let commands = runtime::intent(app.runtime().session(), &v::Intent { library, action })?;
     run_commands(app, commands)
 }
 
@@ -599,7 +601,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         crate::panels::detail::filmstrip(app, ui, film);
     }
     app.map_drawn.filmstrip = layout.film.is_some();
-    let max_zoom = f64::from(app.session.map.effective_source().max_zoom());
+    let max_zoom = f64::from(app.runtime().session().map.effective_source().max_zoom());
     let shows_navigator = layout.navigator;
     let canvas_rect = layout.canvas;
     app.ui.map.last_canvas = Some(canvas_rect);
@@ -639,14 +641,12 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     refresh_points(app);
 
     // 2. Cluster the pins of the view (world-anchored cells: panning never regroups them)
-    let pins = app.caches.map_view.pins(
-        &app.session,
-        &mut app.map_points,
-        &mut app.caches.photos,
-        app.selection_seen.1,
-        runtime::view(vp),
-        show_points(&map_ui),
-    );
+    let pins = {
+        let epoch = app.selection_seen.1;
+        let show = show_points(&map_ui);
+        let (runtime, points, caches) = app.split_runtime_map_points_caches();
+        caches.map_view.pins(runtime.session(), points, &mut caches.photos, epoch, runtime::view(vp), show)
+    };
     let clusters = pins.rows.clone();
     app.map_drawn.clusters = clusters.clone();
     app.map_drawn.cluster_ms = pins.cluster_ms;
@@ -706,13 +706,14 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     pin_menu(app, ui, canvas_response, &pins, canvas_rect, runtime::view(vp), &mut map_ui);
     if let Some(d) = map_ui.pin_drag {
         app.map_drawn.moving = Some((d.id, d.at));
-        view::moving_pin(&painter, &t, d.at, app.session.selection.contains(PhotoId(d.id)));
+        view::moving_pin(&painter, &t, d.at, app.runtime().session().selection.contains(PhotoId(d.id)));
     }
 
     // 4. Render Active Pin Loupe Popover Card
     let mut loupe_shown = None;
     if let Some(active_id) = map_ui.active_pin_photo {
-        let card = runtime::card(&app.session, lightcraft_workspace_api::PhotoRef { library: pins.library, id: active_id.0 }, runtime::view(vp));
+        let card =
+            runtime::card(app.runtime().session(), lightcraft_workspace_api::PhotoRef { library: pins.library, id: active_id.0 }, runtime::view(vp));
         if let Some(card) = card {
             let pin_pos = pos2(canvas_rect.left() + card.position.x as f32, canvas_rect.top() + card.position.y as f32);
             let group_card = focused.is_some_and(|(i, _)| clusters[i].ids.len() > 1 && clusters[i].ids.contains(&active_id.0));
@@ -824,7 +825,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     map_ui.recent_tracks = app.ui.map.recent_tracks.clone();
     app.ui.map = map_ui;
     if let Some(filter) = filter_intent {
-        if let Err(e) = run_intent(app, app.session.library_generation(), v::IntentAction::LocationFilter(filter)) {
+        if let Err(e) = run_intent(app, app.runtime().library_generation(), v::IntentAction::LocationFilter(filter)) {
             app.toast(ui.ctx(), e);
         }
         ui.ctx().request_repaint();
@@ -855,8 +856,13 @@ fn navigate(app: &mut LightcraftApp, ui: &egui::Ui, canvas: &view::Canvas, vp: V
     if m.pin_drag.is_some() && !show_points(m) {
         m.pin_drag = None;
     }
-    let pins = app.caches.map_view.pins(&app.session, &mut app.map_points, &mut app.caches.photos, app.selection_seen.1, current, show_points(m));
-    let circles = runtime::circles(&app.session, current, m.active_location, None);
+    let pins = {
+        let epoch = app.selection_seen.1;
+        let show = show_points(m);
+        let (runtime, points, caches) = app.split_runtime_map_points_caches();
+        caches.map_view.pins(runtime.session(), points, &mut caches.photos, epoch, current, show)
+    };
+    let circles = runtime::circles(app.runtime().session(), current, m.active_location, None);
     let blocked = (!app.ui.dragging_photos.is_some() && m.pin_drag.is_none()).then(|| open_card_rect(m)).flatten();
     // Alt-drag draws a box the map zooms to (never over a saved location's handle, or with photos carried)
     let carrying = app.ui.dragging_photos.is_some();
@@ -893,7 +899,7 @@ fn navigate(app: &mut LightcraftApp, ui: &egui::Ui, canvas: &view::Canvas, vp: V
     m.location_drag = state.location;
     let current = input.movement.into_iter().fold(current, runtime::navigate);
     if let Some(r) = input.operation {
-        if let Err(e) = runtime::command(&app.session, &r).and_then(|(id, p)| app.run(id, p)) {
+        if let Err(e) = runtime::command(app.runtime().session(), &r).and_then(|(id, p)| app.run(id, p)) {
             app.toast(ui.ctx(), e)
         }
         refresh_points(app);
@@ -925,11 +931,11 @@ pub struct MiniShown {
 /// off". Ported in spirit from PR #804 (Jason Baldwin).
 pub fn mini_map(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, pos: LatLon, width: f32) {
     let Some((rect, resp)) = view::mini(ui, width) else { return };
-    let zoom = MINI_ZOOM.min(f64::from(app.session.map.effective_source().max_zoom()));
+    let zoom = MINI_ZOOM.min(f64::from(app.runtime().session().map.effective_source().max_zoom()));
     let vp = Viewport::new(pos, zoom, f64::from(rect.width()), f64::from(MINI_HEIGHT));
-    let drawn = tiles::draw(&mut app.session, &ui.painter_at(rect), rect, vp.center, zoom, 0);
+    let drawn = tiles::draw(app.runtime_mut().session_mut(), &ui.painter_at(rect), rect, vp.center, zoom, 0);
     let point = vp.to_screen(pos);
-    let pin = view::mini_overlay(ui, rect, v::Point { x: point.x, y: point.y }, app.session.map.attribution());
+    let pin = view::mini_overlay(ui, rect, v::Point { x: point.x, y: point.y }, app.runtime().session().map.attribution());
     app.mini_map = Some(MiniShown { photo: photo.0, center: vp.center, zoom, rect, pin, tiles: drawn });
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -982,7 +988,7 @@ fn follow_view_area(app: &LightcraftApp, ui: &egui::Ui, map_ui: &mut crate::stat
 /// While the saved locations are incomplete ([`incomplete_note`]) the same holds anywhere, inside a
 /// private location too: one Show Map answers both ([`tile_gate`]; that approval is `incomplete_shown`).
 fn private_view_gate(app: &LightcraftApp, center: LatLon, m: &crate::state::MapUi) -> Option<TileGate<(u64, u64, u64)>> {
-    let private = runtime::private_gate(&app.session, [center.lat, center.lon], &m.private_view_shown)
+    let private = runtime::private_gate(app.runtime().session(), [center.lat, center.lon], &m.private_view_shown)
         .map(|(key, name)| (key, crate::i18n::tr_format!("In private location “{name}”", name = name)));
     tile_gate(app, m, private)
 }
@@ -1003,10 +1009,10 @@ pub(crate) fn tile_gate<K>(app: &LightcraftApp, m: &crate::state::MapUi, private
 /// While the saved locations are incomplete (entries of locations.json were left out, or it couldn't be
 /// read), one left out may be private, so no map fetches tiles until Show Map. What the maps say instead.
 pub(crate) fn incomplete_note(app: &LightcraftApp, m: &crate::state::MapUi) -> Option<String> {
-    if !app.session.map.locations.is_incomplete() || m.incomplete_shown {
+    if !app.runtime().session().map.locations.is_incomplete() || m.incomplete_shown {
         return None;
     }
-    let note = if app.session.locations_writable().is_err() {
+    let note = if app.runtime().session().locations_writable().is_err() {
         crate::i18n::tr("Saved locations couldn't be read, so a private location may be here. Make locations.json readable, then reopen the library.")
     } else {
         crate::i18n::tr(
@@ -1029,7 +1035,7 @@ fn draw_tiles(
     if gate.is_some() {
         painter.rect_filled(canvas_rect, 0.0, tiles::MAP_GREY);
     } else {
-        tiles::draw(&mut app.session, painter, canvas_rect, center, zoom, 1);
+        tiles::draw(app.runtime_mut().session_mut(), painter, canvas_rect, center, zoom, 1);
     }
     gate
 }
@@ -1070,7 +1076,7 @@ fn on_open_card(map_ui: &crate::state::MapUi, hidden: bool, p: Pos2) -> bool {
 
 /// With Lock Markers on, the selected photos that have no position yet; `None` when markers aren't locked.
 pub(crate) fn gps_targets(app: &LightcraftApp, locked: bool) -> Option<Vec<u64>> {
-    runtime::gps_targets(&app.session, locked)
+    runtime::gps_targets(app.runtime().session(), locked)
 }
 
 /// The map's right-click menu. On a pin: Copy Coordinates, Create Album… and Remove GPS Coordinates.
@@ -1097,12 +1103,12 @@ fn pin_menu(
         ids: std::sync::Arc::from(map_ui.menu_for.as_slice()),
         lat,
         lon,
-        selected: !app.session.selected().is_empty(),
+        selected: !app.runtime().session().selected().is_empty(),
         copied: map_ui.copied_gps.is_some(),
     };
     let (action, open) = view::context_menu(ui, resp, &context, &map_labels(ui.ctx()));
     if let Some(action) = &action {
-        let mapped = runtime::pin_menu(&app.session, pins.library, action, map_ui.locked);
+        let mapped = runtime::pin_menu(app.runtime().session(), pins.library, action, map_ui.locked);
         let result = mapped.and_then(|effect| {
             let runtime::PinMenuEffect { commands, left_alone } = effect;
             run_commands(app, commands).map(|value| (left_alone, value))
@@ -1176,10 +1182,10 @@ fn drop_photos(app: &mut LightcraftApp, ui: &egui::Ui, canvas: &view::Canvas, cu
     }
     // Only the current drag's small target list crosses the view boundary.
     let raw = ids.as_slice();
-    let (request, n, at, point) = view::drop_photos(ui, canvas, current, app.session.library_generation(), raw)?;
+    let (request, n, at, point) = view::drop_photos(ui, canvas, current, app.runtime().library_generation(), raw)?;
     if let Some(r) = request {
         app.ui.dragging_photos = None;
-        if let Err(e) = runtime::command(&app.session, &r).and_then(|(id, p)| app.run(id, p)) {
+        if let Err(e) = runtime::command(app.runtime().session(), &r).and_then(|(id, p)| app.run(id, p)) {
             app.toast(ui.ctx(), e)
         }
         return None;
@@ -1251,13 +1257,12 @@ fn render_top_filter_bar(
 }
 fn render_bottom_toolbar(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect, map_ui: &mut crate::state::MapUi, zoom: &mut f64) -> bool {
     use lightcraft_workspace_runtime::tracks as r;
-    let mut model = r::controls(
-        &app.session,
-        &mut app.map_tracks,
-        app.selection_seen.1,
-        v::MIN_ZOOM,
-        app.services.pick_tracklog.is_some() || app.services.picker.is_some(),
-    );
+    let epoch = app.selection_seen.1;
+    let can_load = app.services.pick_tracklog.is_some() || app.services.picker.is_some();
+    let mut model = {
+        let (runtime, tracks) = app.split_runtime_map_tracks();
+        r::controls(runtime.session(), tracks, epoch, v::MIN_ZOOM, can_load)
+    };
     let recent = r::recent(&mut app.map_tracks, &app.ui.map.recent_tracks);
     if !recent.is_empty() {
         let mut track = (*model.track).clone();
@@ -1269,7 +1274,7 @@ fn render_bottom_toolbar(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rec
     for action in lightcraft_workspace_ui::map::toolbar(ui, canvas, &model, &mut state, &map_labels(ui.ctx())) {
         match action {
             v::Action::Source(id) => {
-                let result = r::source(&app.session, model.library, &id).and_then(|p| app.run("map.tileSource", p));
+                let result = r::source(app.runtime().session(), model.library, &id).and_then(|p| app.run("map.tileSource", p));
                 if let Err(e) = result {
                     app.ui.toast = Some((e, app.tick_now() + 6.0, None));
                 }
@@ -1291,8 +1296,8 @@ fn render_legend_overlay(ui: &mut egui::Ui, canvas: Rect, _m: &mut crate::state:
 
 fn render_loupe_popover(app: &mut LightcraftApp, ui: &mut egui::Ui, at: Pos2, photo: PhotoId, m: &mut crate::state::MapUi) {
     let Some(current) = current_view(m) else { return };
-    let photo = lightcraft_workspace_api::PhotoRef { library: app.session.library_generation(), id: photo.0 };
-    let Some(card) = runtime::card(&app.session, photo, current) else { return };
+    let photo = lightcraft_workspace_api::PhotoRef { library: app.runtime().library_generation(), id: photo.0 };
+    let Some(card) = runtime::card(app.runtime().session(), photo, current) else { return };
     let mut active = true;
     if view::loupe(ui, at, &card, &mut active, &map_labels(ui.ctx())) {
         app.ui.view = ViewMode::Detail
@@ -1319,7 +1324,7 @@ fn render_left_navigator(
     zoom: &mut f64,
     m: &mut crate::state::MapUi,
 ) {
-    let max = f64::from(app.session.map.effective_source().max_zoom().saturating_sub(2).max(1));
+    let max = f64::from(app.runtime().session().map.effective_source().max_zoom().saturating_sub(2).max(1));
     let mut nav = view::navigator(ui, rects.0, rects.1, &mut m.navigator_zoom, max, &map_labels(ui.ctx()));
     if let Some(movement) = nav.movement {
         let current = v::View { center: [center.lat, center.lon], zoom: *zoom, size: [f64::from(rects.1.width()), f64::from(rects.1.height())] };
@@ -1328,7 +1333,7 @@ fn render_left_navigator(
     }
     let p = ui.painter().with_clip_rect(nav.rect);
     if private_view_gate(app, *center, m).is_none() {
-        tiles::draw(&mut app.session, &p, nav.rect, *center, nav.zoom, 0);
+        tiles::draw(app.runtime_mut().session_mut(), &p, nav.rect, *center, nav.zoom, 0);
     }
     view::navigator_overlay(ui.painter(), nav.rect, rects.1, nav.zoom, *zoom);
     let rest = Rect::from_min_max(pos2(rects.0.left(), nav.panel.cursor().top()), pos2(rects.0.left() + view::NAVIGATOR_W, rects.0.bottom()));

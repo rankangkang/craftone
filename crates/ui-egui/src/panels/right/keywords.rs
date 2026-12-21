@@ -70,26 +70,31 @@ fn state_view(view: View) -> crate::state::KeywordingView {
 
 fn current_owner(app: &mut LightcraftApp) -> Owner {
     let changes = app.selection_changes();
-    kw_runtime::owner(&app.session, changes)
+    kw_runtime::owner(app.runtime().session(), changes)
 }
 
 fn model(app: &mut LightcraftApp, ui: &egui::Ui) -> Model {
-    let selection = app.session.selected();
+    let selection = app.runtime().session().selected();
     let owner = current_owner(app);
     let selection_key = crate::key_of(&selection);
-    let chips = app.caches.keyword_chips(&app.session.catalog, &selection);
-    let have: Vec<String> = chips.iter().filter(|c| c.on_all()).map(|c| c.path.clone()).collect();
     let view = view_of(app.ui.keywording_view);
     let grouped = app.ui.settings.keyword_chips == crate::state::KeywordChips::Grouped;
-    let groups = if grouped { app.caches.keyword_groups(&app.session.catalog, &selection) } else { Arc::new(Vec::new()) };
-    let names = match view {
-        View::Containing => app.caches.keyword_names(&app.session.catalog, &selection, false),
-        View::WillExport => app.caches.keyword_names(&app.session.catalog, &selection, true),
-        _ => Arc::new(Vec::new()),
+    let (chips, groups, names, selected_photos, sets, have, suggestions) = {
+        let (runtime, caches) = app.split_runtime_caches();
+        let catalog = &runtime.session().catalog;
+        let chips = caches.keyword_chips(catalog, &selection);
+        let have: Vec<String> = chips.iter().filter(|c| c.on_all()).map(|c| c.path.clone()).collect();
+        let groups = if grouped { caches.keyword_groups(catalog, &selection) } else { Arc::new(Vec::new()) };
+        let names = match view {
+            View::Containing => caches.keyword_names(catalog, &selection, false),
+            View::WillExport => caches.keyword_names(catalog, &selection, true),
+            _ => Arc::new(Vec::new()),
+        };
+        let selected_photos = caches.selected_photos(catalog, &selection);
+        let sets = kw_runtime::keyword_sets(runtime.session());
+        let suggestions = caches.suggestions(catalog, &have, "", 12);
+        (chips, groups, names, selected_photos, sets, have, suggestions)
     };
-    let selected_photos = app.caches.selected_photos(&app.session.catalog, &selection);
-    let sets = kw_runtime::keyword_sets(&app.session);
-    let suggestions = app.caches.suggestions(&app.session.catalog, &have, "", 12);
     Model {
         owner,
         selection_key,
@@ -116,20 +121,21 @@ struct Host<'a> {
 
 impl kw_view::Host for Host<'_> {
     fn completions(&mut self, current: &[String], typed: &str) -> Offers {
-        (*self.app.caches.completions(&self.app.session.catalog, current, typed)).clone()
+        let (runtime, caches) = self.app.split_runtime_caches();
+        (*caches.completions(&runtime.session().catalog, current, typed)).clone()
     }
 
     fn typed_before(&mut self, text: &str) -> Vec<String> {
-        kw_runtime::typed_before(&self.app.session.catalog, text)
+        kw_runtime::typed_before(&self.app.runtime().session().catalog, text)
     }
 
     fn typed_names(&mut self, text: &str) -> Vec<String> {
-        kw_runtime::typed_names(&self.app.session.catalog, text)
+        kw_runtime::typed_names(&self.app.runtime().session().catalog, text)
     }
 
     fn add_keywords(&mut self, ctx: &egui::Context, owner: &Owner, ids: &[u64], keywords: &[String]) -> bool {
         let change = Change::AddMany { owner: owner.clone(), ids: ids.into(), keywords: keywords.to_vec() };
-        let commands = match kw_runtime::commands(&self.app.session, &change) {
+        let commands = match kw_runtime::commands(self.app.runtime().session(), &change) {
             Ok(commands) => commands,
             Err(error) => {
                 self.app.toast_error(ctx, error);
@@ -146,12 +152,12 @@ impl kw_view::Host for Host<'_> {
     }
 
     fn parse_enter(&mut self, start: &[kw_api::Chip], text: &str) -> Result<kw_api::Entered, String> {
-        kw_runtime::entered(&self.app.session.catalog, start, text)
+        kw_runtime::entered(&self.app.runtime().session().catalog, start, text)
     }
 
     fn apply_enter(&mut self, ctx: &egui::Context, owner: &Owner, ids: &[u64], entered: &kw_api::Entered) -> bool {
         let change = Change::Enter { owner: owner.clone(), ids: ids.into(), add: entered.add.clone(), remove: entered.remove.clone() };
-        let commands = match kw_runtime::commands(&self.app.session, &change) {
+        let commands = match kw_runtime::commands(self.app.runtime().session(), &change) {
             Ok(commands) => commands,
             Err(error) => {
                 self.app.toast_error(ctx, error);
@@ -216,7 +222,7 @@ fn apply(app: &mut LightcraftApp, ctx: &egui::Context, output: kw_view::Output) 
             Change::Remove { have, path, .. } => (true, *have, Some(path.clone())),
             _ => (false, 0, None),
         };
-        match kw_runtime::commands(&app.session, &change) {
+        match kw_runtime::commands(app.runtime().session(), &change) {
             Ok(commands) => {
                 let mut ok = true;
                 for (id, params) in commands {
@@ -286,7 +292,7 @@ fn keywording(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 
 pub(super) fn keywords(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     // (the box is the selection's: the active photo only says that there is one)
-    if app.session.catalog.photo(id).is_none() {
+    if app.runtime().session().catalog.photo(id).is_none() {
         return;
     }
     let top = ui.cursor().top();

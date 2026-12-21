@@ -16,7 +16,7 @@ pub use lightcraft_workspace_api::map::SearchHit as Hit;
 
 /// What `query` finds: one hit for coordinates, else the places (best first). Blank: nothing.
 pub fn hits(app: &mut LightcraftApp, query: &str) -> Result<Vec<Hit>, String> {
-    runtime::search(&mut app.session, query)
+    runtime::search(app.runtime_mut().session_mut(), query)
         .map_err(|e| if e == runtime::NO_SEARCH_MATCH { crate::i18n::tr("No place or coordinates match this.").to_string() } else { e })
 }
 
@@ -45,7 +45,8 @@ pub fn area(canvas: Rect, m: &MapUi, top: f32) -> Option<Rect> {
 /// The search field at the canvas's top right (under the filter bar when it is shown), with the
 /// places found listed under it. Returns the hit picked (Return takes the first).
 pub fn field(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect, m: &mut MapUi, top: f32) -> Option<Hit> {
-    let place_names = v::PlaceNamesState { downloading: app.session.place_names.downloading(), can_download: !cfg!(target_arch = "wasm32") };
+    let place_names =
+        v::PlaceNamesState { downloading: app.runtime().session().place_names.downloading(), can_download: !cfg!(target_arch = "wasm32") };
     let mut state = search_state(m, place_names);
     let before = state.clone();
     let intents = view::search_field(ui, canvas, top, m.legend_open, &mut state, &super::map_labels(ui.ctx()));

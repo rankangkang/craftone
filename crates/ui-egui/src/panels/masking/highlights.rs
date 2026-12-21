@@ -42,10 +42,10 @@ pub(super) fn start(app: &mut LightcraftApp, ctx: &egui::Context, op: &str) {
     let target = if op == "new" {
         None
     } else {
-        let Some(mid) = app.session.active_mask else { return };
+        let Some(mid) = app.runtime().session().active_mask else { return };
         Some((mid, op.to_owned()))
     };
-    let job = match HighlightJob::prepare(&mut app.session) {
+    let job = match HighlightJob::prepare(app.runtime_mut().session_mut()) {
         Ok(job) => job,
         Err(e) => return app.toast_error(ctx, e),
     };
@@ -60,7 +60,7 @@ pub(crate) fn sampled(app: &mut LightcraftApp, ctx: &egui::Context, result: Resu
         Ok(v) => v,
         Err(e) => return app.toast_error(ctx, e),
     };
-    if !sample.current(&app.session) || target.as_ref().is_some_and(|(mid, _)| Some(*mid) != app.session.active_mask) {
+    if !sample.current(app.runtime().session()) || target.as_ref().is_some_and(|(mid, _)| Some(*mid) != app.runtime().session().active_mask) {
         return app.toast(ctx, tr("Selection changed. Preview highlights again.").to_owned());
     }
     let (lo, feather) = (sample.analysis.lo, sample.analysis.feather);
@@ -89,15 +89,15 @@ pub(super) struct ViewData {
 
 pub(super) fn data(app: &mut LightcraftApp, ui: &egui::Ui) -> Option<ViewData> {
     let review = ui.ctx().data(|data| data.get_temp::<Review>(review_id()))?;
-    let Some(active) = app.session.active() else {
+    let Some(active) = app.runtime().active_photo_id() else {
         clear(ui.ctx());
         return None;
     };
-    let photo = lightcraft_workspace_runtime::photos::key(&app.session, active);
+    let photo = lightcraft_workspace_runtime::photos::key(app.runtime().session(), active);
     let target = review.target.as_ref().map(|(mask, op)| HighlightTarget { mask: *mask, op: MaskOp::parse(op).unwrap_or(MaskOp::Add) });
-    if !review.sample.current(&app.session)
-        || !runtime::highlight_target_current(&app.session, photo, target)
-        || review.target.as_ref().is_some_and(|(mid, _)| Some(*mid) != app.session.active_mask)
+    if !review.sample.current(app.runtime().session())
+        || !runtime::highlight_target_current(app.runtime().session(), photo, target)
+        || review.target.as_ref().is_some_and(|(mid, _)| Some(*mid) != app.runtime().session().active_mask)
     {
         clear(ui.ctx());
         app.toast(ui.ctx(), tr("Selection changed. Preview highlights again.").to_owned());

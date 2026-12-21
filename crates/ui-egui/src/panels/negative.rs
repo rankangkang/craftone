@@ -68,16 +68,16 @@ fn lease_for(app: &LightcraftApp, control: &str, target: Target) -> Option<Gestu
 }
 
 fn begin_lease(app: &mut LightcraftApp, control: &str, target: Target, map: impl FnOnce(&Session) -> Result<Vec<Command>, String>) -> bool {
-    if !edit_runtime::current(&app.session, target, app.ui.eye) {
+    if !edit_runtime::current(app.runtime().session(), target, app.ui.eye) {
         return false;
     }
-    let Ok(commands) = map(&app.session) else { return false };
+    let Ok(commands) = map(app.runtime().session()) else { return false };
     for (id, params) in commands {
         if app.run(id, params).is_err() {
             return false;
         }
     }
-    let Some(serial) = app.session.interaction_serial() else { return false };
+    let Some(serial) = app.runtime().interaction_serial() else { return false };
     app.caches.parameter_drag = Some(Gesture { target, control: control.to_owned(), serial });
     app.ui.dragging_control = Some(control.to_owned());
     true
@@ -91,7 +91,7 @@ fn step_lease(
     map: impl FnOnce(&Session, u64) -> Result<Vec<Command>, String>,
 ) {
     let Some(lease) = lease_for(app, control, target) else { return };
-    let live = edit_runtime::owns(&app.session, &lease) && edit_runtime::current(&app.session, lease.target, app.ui.eye);
+    let live = edit_runtime::owns(app.runtime().session(), &lease) && edit_runtime::current(app.runtime().session(), lease.target, app.ui.eye);
     if !live {
         crate::workspace::editing::close(app, control, true);
         return;
@@ -99,13 +99,13 @@ fn step_lease(
     match phase {
         EditPhase::Cancel => crate::workspace::editing::close(app, control, true),
         EditPhase::End => {
-            if let Ok(commands) = map(&app.session, lease.serial) {
+            if let Ok(commands) = map(app.runtime().session(), lease.serial) {
                 run(app, commands);
             }
             clear_lease(app, &lease);
         }
         EditPhase::Live | EditPhase::Commit => {
-            match map(&app.session, lease.serial) {
+            match map(app.runtime().session(), lease.serial) {
                 Ok(commands) => run(app, commands),
                 Err(e) => {
                     crate::workspace::editing::close(app, control, true);
@@ -133,10 +133,10 @@ fn apply_edit(app: &mut LightcraftApp, edit: Edit) {
             });
         }
         EditPhase::Set | EditPhase::Direct => {
-            if !edit_runtime::current(&app.session, target, app.ui.eye) {
+            if !edit_runtime::current(app.runtime().session(), target, app.ui.eye) {
                 return;
             }
-            if let Ok(commands) = negative_runtime::commands(&app.session, &Action::Edit(edit.clone())) {
+            if let Ok(commands) = negative_runtime::commands(app.runtime().session(), &Action::Edit(edit.clone())) {
                 run(app, commands);
             }
             if edit.phase == EditPhase::Set
@@ -163,7 +163,7 @@ fn apply_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Action) {
             if roll {
                 app.end_drag();
             }
-            match negative_runtime::commands(&app.session, &Action::Set { photo, change }) {
+            match negative_runtime::commands(app.runtime().session(), &Action::Set { photo, change }) {
                 Ok(commands) => {
                     for (id, params) in commands {
                         if let Err(error) = app.run(id, params) {
@@ -188,14 +188,14 @@ fn apply_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Action) {
             if app.ui.tool == picker.tool() {
                 app.ui.tool.clear();
             } else {
-                match negative_runtime::commands(&app.session, &Action::ArmSelector { photo, picker }) {
+                match negative_runtime::commands(app.runtime().session(), &Action::ArmSelector { photo, picker }) {
                     Ok(commands) => run(app, commands),
                     Err(error) => app.toast(ctx, error),
                 }
             }
         }
         Action::ClearTool => app.ui.tool.clear(),
-        Action::Done => match negative_runtime::commands(&app.session, &Action::Done) {
+        Action::Done => match negative_runtime::commands(app.runtime().session(), &Action::Done) {
             Ok(commands) => run(app, commands),
             Err(error) => app.toast_error(ctx, error),
         },
@@ -207,7 +207,7 @@ fn apply_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Action) {
 /// on in Advanced and its section is shown (the eye is on). The selector tools need all of it, so a
 /// click can't switch another photo's conversion on.
 pub fn selectors_available(app: &LightcraftApp) -> bool {
-    negative_runtime::selectors_available(&app.session)
+    negative_runtime::selectors_available(app.runtime().session())
 }
 
 /// Puts away an armed Film Base or Gray Point selector (its row is gone, or the conversion is off).
@@ -223,8 +223,12 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     if !selectors_available(app) {
         put_selector_away(app);
     }
-    let photo = photos::key(&app.session, id);
-    let Some(model) = app.caches.negative.read(&app.session, photo) else { return };
+    let photo = photos::key(app.runtime().session(), id);
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.negative.read(runtime.session(), photo)
+    };
+    let Some(model) = model else { return };
     let armed = match app.ui.tool.as_str() {
         "negBase" => Some(Picker::Base),
         "negGray" => Some(Picker::Gray),

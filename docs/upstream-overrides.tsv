@@ -342,10 +342,13 @@ M	panel	crates/ui-egui/src/panels/detail/geometry.rs
 M	panel	crates/ui-egui/src/panels/detail/host.rs
 M	panel	crates/ui-egui/src/panels/detail/info.rs
 M	panel	crates/ui-egui/src/panels/detail/lens_blur.rs
+M	panel	crates/ui-egui/src/panels/detail/look_ahead.rs
 M	panel	crates/ui-egui/src/panels/detail/masks.rs
 M	panel	crates/ui-egui/src/panels/detail/point_pick.rs
 M	panel	crates/ui-egui/src/panels/detail/retouch.rs
+M	panel	crates/ui-egui/src/panels/detail/window.rs
 M	panel	crates/ui-egui/src/panels/edit.rs
+M	panel	crates/ui-egui/src/panels/edit/color_controls.rs
 M	panel	crates/ui-egui/src/panels/edit/curve.rs
 M	test	crates/ui-egui/src/panels/edit/curve_preset_workflow_tests.rs
 M	test	crates/ui-egui/src/panels/edit/curve_reset_menu_tests.rs
@@ -355,9 +358,11 @@ M	panel	crates/ui-egui/src/panels/edit/hdr_flow.rs
 M	panel	crates/ui-egui/src/panels/edit/histogram.rs
 M	panel	crates/ui-egui/src/panels/edit/lens_blur.rs
 M	bridge	crates/ui-egui/src/panels/edit/lens_profile_picker.rs
+M	panel	crates/ui-egui/src/panels/edit/light_controls.rs
 M	panel	crates/ui-egui/src/panels/edit/mixer.rs
 M	test	crates/ui-egui/src/panels/edit/point_color_controls_tests.rs
 M	panel	crates/ui-egui/src/panels/edit/sliders.rs
+M	panel	crates/ui-egui/src/panels/edit/value_keys.rs
 M	panel	crates/ui-egui/src/panels/empty_library.rs
 M	panel	crates/ui-egui/src/panels/filterbar.rs
 M	panel	crates/ui-egui/src/panels/grid.rs

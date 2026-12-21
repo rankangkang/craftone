@@ -238,7 +238,7 @@ fn new_album_menu(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if entry("new-album", crate::i18n::tr("Create Folder…")).show(ui) {
         app.ui.dialog = Some(crate::state::Dialog::NewAlbum { name: String::new(), folder: true, parent: None, include_selected: false, ids: None });
     }
-    if app.session.catalog.album_children_are_ordered(None) {
+    if app.runtime().session().catalog.album_children_are_ordered(None) {
         rule(ui);
         if entry("new-album", crate::i18n::tr("Sort Albums A–Z")).tip(crate::i18n::tr("Go back to listing them by name")).show(ui) {
             let _ = app.run("album.sort", json!({}));
@@ -248,7 +248,7 @@ fn new_album_menu(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 
 pub(super) fn sidebar_title(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let library = crate::panels::settings::open_library_name(app);
-    let tooltip = library.as_ref().and(app.session.library.as_ref()).map(|library| library.dir.display().to_string());
+    let tooltip = library.as_ref().and(app.runtime().session().library.as_ref()).map(|library| library.dir.display().to_string());
     let entries = section_menu_entries(&app.ui.sidebar);
     let menu = SectionMenu { entries: &entries, reset_enabled: !app.ui.sidebar.is_default() };
     let text = words(ui.ctx());
@@ -271,13 +271,13 @@ pub(super) fn missing_count(app: &mut LightcraftApp, ui: &mut egui::Ui) -> (usiz
     }
     let id = egui::Id::unique("missing-count");
     let now = ui.input(|i| i.time);
-    let rev = app.session.catalog.revision;
+    let rev = app.runtime().session().catalog.revision;
     let mut job: Job = ui.data(|d| d.get_temp(id)).unwrap_or(Job { rev: u64::MAX, at: f64::MIN, ..Default::default() });
     if let Some((listed_at, gone)) = job.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
         let counted: Vec<&str> = if listed_at == rev {
             gone.iter().map(String::as_str).collect()
         } else {
-            still_listed(&gone, &lightcraft_engine::cmd::missing::candidates(&app.session.catalog))
+            still_listed(&gone, &lightcraft_engine::cmd::missing::candidates(&app.runtime().session().catalog))
         };
         job.kde_mount.store(counted.iter().any(|p| is_kde_session_mount(p)), Relaxed);
         job.n.store(counted.len(), Relaxed);
@@ -290,7 +290,7 @@ pub(super) fn missing_count(app: &mut LightcraftApp, ui: &mut egui::Ui) -> (usiz
     }
     let fresh = now - job.at < 5.0 && job.rev == rev;
     if !fresh && !running {
-        let paths = lightcraft_engine::cmd::missing::candidates(&app.session.catalog);
+        let paths = lightcraft_engine::cmd::missing::candidates(&app.runtime().session().catalog);
         let pending = (job.rev != rev).then(|| super::local::fs_running_counter(ui.ctx()));
         if let Some(p) = &pending
             && !job.owed

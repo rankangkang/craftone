@@ -101,16 +101,16 @@ fn lease_for(app: &LightcraftApp, control: &str, target: Target) -> Option<Gestu
 }
 
 fn begin_lease(app: &mut LightcraftApp, control: &str, target: Target, map: impl FnOnce(&Session) -> Result<Vec<Command>, String>) -> bool {
-    if !edit_runtime::current(&app.session, target, app.ui.eye) {
+    if !edit_runtime::current(app.runtime().session(), target, app.ui.eye) {
         return false;
     }
-    let Ok(commands) = map(&app.session) else { return false };
+    let Ok(commands) = map(app.runtime().session()) else { return false };
     for (id, params) in commands {
         if app.run(id, params).is_err() {
             return false;
         }
     }
-    let Some(serial) = app.session.interaction_serial() else { return false };
+    let Some(serial) = app.runtime().interaction_serial() else { return false };
     app.caches.parameter_drag = Some(Gesture { target, control: control.to_owned(), serial });
     app.ui.dragging_control = Some(control.to_owned());
     true
@@ -126,7 +126,7 @@ fn step_lease(
     map: impl FnOnce(&Session, u64) -> Result<Vec<Command>, String>,
 ) {
     let Some(lease) = lease_for(app, control, target) else { return };
-    let live = edit_runtime::owns(&app.session, &lease) && edit_runtime::current(&app.session, lease.target, app.ui.eye);
+    let live = edit_runtime::owns(app.runtime().session(), &lease) && edit_runtime::current(app.runtime().session(), lease.target, app.ui.eye);
     if !live {
         crate::workspace::editing::close(app, control, true);
         return;
@@ -134,13 +134,13 @@ fn step_lease(
     match phase {
         EditPhase::Cancel => crate::workspace::editing::close(app, control, true),
         EditPhase::End => {
-            if let Ok(commands) = map(&app.session, lease.serial) {
+            if let Ok(commands) = map(app.runtime().session(), lease.serial) {
                 run(app, commands);
             }
             clear_lease(app, &lease);
         }
         EditPhase::Live | EditPhase::Commit => {
-            match map(&app.session, lease.serial) {
+            match map(app.runtime().session(), lease.serial) {
                 Ok(commands) => run(app, commands),
                 Err(e) => {
                     crate::workspace::editing::close(app, control, true);
@@ -252,7 +252,7 @@ fn crop_state(app: &LightcraftApp, id: PhotoId) -> crop_runtime::State {
 }
 
 fn auto_straighten(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoRef) {
-    let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::AutoStraighten { photo }) else { return };
+    let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::AutoStraighten { photo }) else { return };
     for (id, params) in commands {
         match app.run(id, params) {
             Ok(r) if r.get("changed").and_then(Value::as_bool) == Some(false) => {
@@ -266,7 +266,7 @@ fn auto_straighten(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoRef
 
 fn upright_mode(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoRef, mode: Upright) {
     let mut result = None;
-    if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::SetUpright { photo, mode }) {
+    if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::SetUpright { photo, mode }) {
         for (id, params) in commands {
             match app.run(id, params) {
                 Ok(v) => result = Some(v),
@@ -282,14 +282,14 @@ fn apply_crop_angle(app: &mut LightcraftApp, ui: &mut egui::Ui, mut edit: CropEd
     if edit.phase == EditPhase::Begin {
         edit.from = None;
         edit.interaction = None;
-        let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::Straighten(edit)) else { return };
+        let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::Straighten(edit)) else { return };
         let mut ok = true;
         for (id, params) in commands {
             if app.run(id, params).is_err() {
                 ok = false;
             }
         }
-        if ok && let Some(serial) = app.session.interaction_serial() {
+        if ok && let Some(serial) = app.runtime().interaction_serial() {
             ui.data_mut(|data| {
                 data.insert_temp(angle_drag_key(), AngleDrag { owned: true, field: edit.field, serial: Some(serial) });
             });
@@ -297,7 +297,7 @@ fn apply_crop_angle(app: &mut LightcraftApp, ui: &mut egui::Ui, mut edit: CropEd
                 app.ui.dragging_control = Some("cropAngleField".into());
             } else {
                 app.ui.dragging_control = Some("crop.angle".into());
-                app.ui.dragging_interaction = app.session.interaction.as_ref().map(InteractionOwner::of);
+                app.ui.dragging_interaction = app.runtime().session().interaction.as_ref().map(InteractionOwner::of);
             }
         }
         return;
@@ -308,7 +308,7 @@ fn apply_crop_angle(app: &mut LightcraftApp, ui: &mut egui::Ui, mut edit: CropEd
             edit.interaction = drag.serial;
         }
     }
-    if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::Straighten(edit)) {
+    if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::Straighten(edit)) {
         run(app, commands);
     }
     if matches!(edit.phase, EditPhase::Commit | EditPhase::End | EditPhase::Cancel | EditPhase::Set) {
@@ -333,7 +333,7 @@ fn apply_crop_geometry(app: &mut LightcraftApp, edit: CropEdit) {
             });
         }
         EditPhase::Set | EditPhase::Direct => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::Geometry(edit)) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::Geometry(edit)) {
                 run(app, commands);
             }
             if edit.phase == EditPhase::Set
@@ -354,65 +354,65 @@ fn apply_crop_action(app: &mut LightcraftApp, ui: &mut egui::Ui, action: CropAct
     let ctx = ui.ctx().clone();
     match action {
         CropAction::Aspect { photo, aspect } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::Aspect { photo, aspect }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::Aspect { photo, aspect }) {
                 run(app, commands);
             }
         }
         CropAction::RotateLeft { photo } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::RotateLeft { photo }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::RotateLeft { photo }) {
                 run(app, commands);
             }
         }
         CropAction::RotateRight { photo } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::RotateRight { photo }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::RotateRight { photo }) {
                 run(app, commands);
             }
         }
         CropAction::FlipHorizontal { photo } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::FlipHorizontal { photo }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::FlipHorizontal { photo }) {
                 run(app, commands);
             }
         }
         CropAction::FlipVertical { photo } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::FlipVertical { photo }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::FlipVertical { photo }) {
                 run(app, commands);
             }
         }
         CropAction::SwapAspect { photo } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::SwapAspect { photo }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::SwapAspect { photo }) {
                 run(app, commands);
             }
         }
         CropAction::Reset { photo } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::Reset { photo }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::Reset { photo }) {
                 run(app, commands);
             }
         }
         CropAction::Straighten(edit) => apply_crop_angle(app, ui, edit),
         CropAction::AutoStraighten { photo } => auto_straighten(app, &ctx, photo),
         CropAction::ToggleStraightenTool { photo, active } => {
-            if crop_runtime::commands(&app.session, &CropAction::ToggleStraightenTool { photo, active }).is_ok() {
+            if crop_runtime::commands(app.runtime().session(), &CropAction::ToggleStraightenTool { photo, active }).is_ok() {
                 app.ui.tool = if active { "straighten".into() } else { String::new() };
             }
         }
         CropAction::SetOverlay { photo, overlay } => {
-            if crop_runtime::commands(&app.session, &CropAction::SetOverlay { photo, overlay }).is_ok() {
+            if crop_runtime::commands(app.runtime().session(), &CropAction::SetOverlay { photo, overlay }).is_ok() {
                 app.ui.crop_overlay = host_overlay(overlay);
             }
         }
         CropAction::FlipOverlay { photo } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::FlipOverlay { photo }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::FlipOverlay { photo }) {
                 run(app, commands);
             }
         }
         CropAction::SetStyle { photo, style } => {
-            if crop_runtime::commands(&app.session, &CropAction::SetStyle { photo, style }).is_ok() {
+            if crop_runtime::commands(app.runtime().session(), &CropAction::SetStyle { photo, style }).is_ok() {
                 app.ui.settings.crop_interaction_style = style.key().to_owned();
             }
         }
         CropAction::SetUpright { photo, mode } => upright_mode(app, &ctx, photo, mode),
         CropAction::UpdateUpright { photo } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::UpdateUpright { photo }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::UpdateUpright { photo }) {
                 for (id, params) in commands {
                     let r = app.run(id, params);
                     upright_note(app, &ctx, r.as_ref().ok());
@@ -420,17 +420,17 @@ fn apply_crop_action(app: &mut LightcraftApp, ui: &mut egui::Ui, action: CropAct
             }
         }
         CropAction::ToggleGuides { photo, drawing } => {
-            if crop_runtime::commands(&app.session, &CropAction::ToggleGuides { photo, drawing }).is_ok() {
+            if crop_runtime::commands(app.runtime().session(), &CropAction::ToggleGuides { photo, drawing }).is_ok() {
                 app.ui.tool = if drawing { "guidedUpright".into() } else { String::new() };
             }
         }
         CropAction::ClearGuides { photo } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::ClearGuides { photo }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::ClearGuides { photo }) {
                 run(app, commands);
             }
         }
         CropAction::SetConstrainCrop { photo, on } => {
-            if let Ok(commands) = crop_runtime::commands(&app.session, &CropAction::SetConstrainCrop { photo, on }) {
+            if let Ok(commands) = crop_runtime::commands(app.runtime().session(), &CropAction::SetConstrainCrop { photo, on }) {
                 run(app, commands);
             }
         }
@@ -440,9 +440,13 @@ fn apply_crop_action(app: &mut LightcraftApp, ui: &mut egui::Ui, action: CropAct
 
 /// The Crop and Geometry panels for photo `id`.
 pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let photo = photos::key(&app.session, id);
+    let photo = photos::key(app.runtime().session(), id);
     let state = crop_state(app, id);
-    let Some(model) = app.caches.crop.read(&app.session, photo, state) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.crop.read(runtime.session(), photo, state)
+    };
+    let Some(model) = model else { return };
     let text = words(ui.ctx());
     let context = slider_context(ui);
     let interaction = angle_interaction(app, ui);
@@ -480,7 +484,7 @@ pub(super) fn aspect_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, owner: P
 // ------------------------------------------------------------------ Remove
 
 fn find_dust(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoRef) {
-    let Ok(commands) = remove_runtime::commands(&app.session, &RemoveAction::FindDust { photo }) else { return };
+    let Ok(commands) = remove_runtime::commands(app.runtime().session(), &RemoveAction::FindDust { photo }) else { return };
     for (id, params) in commands {
         match app.run(id, params) {
             Ok(r) => {
@@ -511,10 +515,10 @@ fn apply_spot_edit(app: &mut LightcraftApp, edit: SpotEdit) {
             });
         }
         EditPhase::Set | EditPhase::Direct => {
-            if !edit_runtime::current(&app.session, target, app.ui.eye) {
+            if !edit_runtime::current(app.runtime().session(), target, app.ui.eye) {
                 return;
             }
-            if let Ok(commands) = remove_runtime::commands(&app.session, &RemoveAction::Edit(edit)) {
+            if let Ok(commands) = remove_runtime::commands(app.runtime().session(), &RemoveAction::Edit(edit)) {
                 run(app, commands);
             }
             if edit.phase == EditPhase::Set
@@ -534,14 +538,14 @@ fn apply_spot_edit(app: &mut LightcraftApp, edit: SpotEdit) {
 fn apply_remove_action(app: &mut LightcraftApp, ctx: &egui::Context, action: RemoveAction) {
     match action {
         RemoveAction::SetMode { photo, mode } => {
-            if remove_runtime::commands(&app.session, &RemoveAction::SetMode { photo, mode }).is_ok() {
+            if remove_runtime::commands(app.runtime().session(), &RemoveAction::SetMode { photo, mode }).is_ok() {
                 app.ui.tool = mode.tool().to_owned();
             }
         }
         RemoveAction::FindDust { photo } => find_dust(app, ctx, photo),
         RemoveAction::Edit(edit) => apply_spot_edit(app, edit),
         RemoveAction::SetBrush { photo, field, value } => {
-            if remove_runtime::commands(&app.session, &RemoveAction::SetBrush { photo, field, value }).is_ok() {
+            if remove_runtime::commands(app.runtime().session(), &RemoveAction::SetBrush { photo, field, value }).is_ok() {
                 match field {
                     SpotField::Size => app.ui.remove_size = remove_api::to_stored(field, value) as f32,
                     SpotField::Feather => app.ui.remove_feather = value as f32,
@@ -550,27 +554,27 @@ fn apply_remove_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Rem
             }
         }
         RemoveAction::RefreshSource { photo, index } => {
-            if let Ok(commands) = remove_runtime::commands(&app.session, &RemoveAction::RefreshSource { photo, index }) {
+            if let Ok(commands) = remove_runtime::commands(app.runtime().session(), &RemoveAction::RefreshSource { photo, index }) {
                 run(app, commands);
             }
         }
         RemoveAction::DeleteSpot { photo, index } => {
-            if let Ok(commands) = remove_runtime::commands(&app.session, &RemoveAction::DeleteSpot { photo, index }) {
+            if let Ok(commands) = remove_runtime::commands(app.runtime().session(), &RemoveAction::DeleteSpot { photo, index }) {
                 run(app, commands);
             }
         }
         RemoveAction::DeleteAll { photo } => {
-            if let Ok(commands) = remove_runtime::commands(&app.session, &RemoveAction::DeleteAll { photo }) {
+            if let Ok(commands) = remove_runtime::commands(app.runtime().session(), &RemoveAction::DeleteAll { photo }) {
                 run(app, commands);
             }
         }
         RemoveAction::SetVisualizeSpots { photo, on } => {
-            if remove_runtime::commands(&app.session, &RemoveAction::SetVisualizeSpots { photo, on }).is_ok() {
+            if remove_runtime::commands(app.runtime().session(), &RemoveAction::SetVisualizeSpots { photo, on }).is_ok() {
                 app.ui.visualize_spots = on;
             }
         }
         RemoveAction::SetThreshold { photo, value } => {
-            if remove_runtime::commands(&app.session, &RemoveAction::SetThreshold { photo, value }).is_ok() {
+            if remove_runtime::commands(app.runtime().session(), &RemoveAction::SetThreshold { photo, value }).is_ok() {
                 app.ui.spots_threshold = value as f32;
             }
         }
@@ -580,7 +584,7 @@ fn apply_remove_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Rem
 
 /// The Remove panel for photo `id`.
 pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let photo = photos::key(&app.session, id);
+    let photo = photos::key(app.runtime().session(), id);
     let state = remove_runtime::State {
         mode: remove_api::Mode::from_tool(&app.ui.tool),
         brush: [f64::from(app.ui.remove_size), f64::from(app.ui.remove_feather), f64::from(app.ui.remove_opacity)],
@@ -589,7 +593,11 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         tool_overlay: overlay_mode(app.ui.tool_overlay),
         mask_pins: app.ui.mask_pins,
     };
-    let Some(model) = app.caches.remove.read(&app.session, photo, state) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.remove.read(runtime.session(), photo, state)
+    };
+    let Some(model) = model else { return };
     let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
     if real
         && ui.is_enabled()
@@ -631,10 +639,10 @@ fn apply_eye_edit(app: &mut LightcraftApp, edit: eye_api::Edit) {
             });
         }
         EditPhase::Set | EditPhase::Direct => {
-            if !edit_runtime::current(&app.session, target, app.ui.eye) {
+            if !edit_runtime::current(app.runtime().session(), target, app.ui.eye) {
                 return;
             }
-            if let Ok(commands) = eye_runtime::commands(&app.session, &RedEyeAction::Edit(edit)) {
+            if let Ok(commands) = eye_runtime::commands(app.runtime().session(), &RedEyeAction::Edit(edit)) {
                 run(app, commands);
             }
             if edit.phase == EditPhase::Set
@@ -654,27 +662,27 @@ fn apply_eye_edit(app: &mut LightcraftApp, edit: eye_api::Edit) {
 fn apply_red_eye_action(app: &mut LightcraftApp, action: RedEyeAction) {
     match action {
         RedEyeAction::SetPet { photo, pet } => {
-            if eye_runtime::commands(&app.session, &RedEyeAction::SetPet { photo, pet }).is_ok() {
+            if eye_runtime::commands(app.runtime().session(), &RedEyeAction::SetPet { photo, pet }).is_ok() {
                 app.ui.eye_pet = pet;
             }
         }
         RedEyeAction::Edit(edit) => apply_eye_edit(app, edit),
         RedEyeAction::SetCatchlight { photo, index, pet, on } => {
             if app.ui.eye == index
-                && let Ok(commands) = eye_runtime::commands(&app.session, &RedEyeAction::SetCatchlight { photo, index, pet, on })
+                && let Ok(commands) = eye_runtime::commands(app.runtime().session(), &RedEyeAction::SetCatchlight { photo, index, pet, on })
             {
                 run(app, commands);
             }
         }
         RedEyeAction::Delete { photo, index } => {
             if app.ui.eye == index
-                && let Ok(commands) = eye_runtime::commands(&app.session, &RedEyeAction::Delete { photo, index })
+                && let Ok(commands) = eye_runtime::commands(app.runtime().session(), &RedEyeAction::Delete { photo, index })
             {
                 run(app, commands);
             }
         }
         RedEyeAction::DeleteAll { photo } => {
-            if let Ok(commands) = eye_runtime::commands(&app.session, &RedEyeAction::DeleteAll { photo }) {
+            if let Ok(commands) = eye_runtime::commands(app.runtime().session(), &RedEyeAction::DeleteAll { photo }) {
                 run(app, commands);
             }
         }
@@ -683,9 +691,13 @@ fn apply_red_eye_action(app: &mut LightcraftApp, action: RedEyeAction) {
 
 /// The Red Eye / Pet Eye panel for photo `id`.
 pub(super) fn red_eye(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let photo = photos::key(&app.session, id);
+    let photo = photos::key(app.runtime().session(), id);
     let state = eye_runtime::State { pet_mode: app.ui.eye_pet, selected: app.ui.eye };
-    let Some(model) = app.caches.red_eye.read(&app.session, photo, state) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.red_eye.read(runtime.session(), photo, state)
+    };
+    let Some(model) = model else { return };
     if model.count > 0 && app.ui.eye >= model.count {
         app.ui.eye = model.count - 1;
     }
@@ -693,26 +705,23 @@ pub(super) fn red_eye(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let context = slider_context(ui);
     let pending = eye_view::pending(ui.ctx());
     let owns = pending.as_ref().is_some_and(|gesture| {
-        app.caches
-            .parameter_drag
-            .as_ref()
-            .is_some_and(|lease| lease.control == gesture.control && lease.serial == gesture.serial && edit_runtime::owns(&app.session, lease))
+        app.caches.parameter_drag.as_ref().is_some_and(|lease| {
+            lease.control == gesture.control && lease.serial == gesture.serial && edit_runtime::owns(app.runtime().session(), lease)
+        })
     });
     let dragging_matches = pending.as_ref().is_some_and(|gesture| app.ui.dragging_control.as_deref() == Some(gesture.control.as_str()));
-    let host = eye_view::Host { owns, interaction_open: app.session.interaction.is_some(), dragging_matches };
+    let host = eye_view::Host { owns, interaction_open: app.runtime().session().interaction.is_some(), dragging_matches };
     let output = eye_view::panel_view(ui, &model, host, context, &text);
     if let Some(gesture) = &output.cancel {
-        let matches = app
-            .caches
-            .parameter_drag
-            .as_ref()
-            .is_some_and(|lease| lease.control == gesture.control && lease.serial == gesture.serial && edit_runtime::owns(&app.session, lease));
+        let matches = app.caches.parameter_drag.as_ref().is_some_and(|lease| {
+            lease.control == gesture.control && lease.serial == gesture.serial && edit_runtime::owns(app.runtime().session(), lease)
+        });
         if matches {
             crate::workspace::editing::close(app, &gesture.control, true);
         }
     }
     if let Some(gesture) = &output.clear_dragging {
-        if app.session.interaction.is_none() && app.ui.dragging_control.as_deref() == Some(gesture.control.as_str()) {
+        if app.runtime().session().interaction.is_none() && app.ui.dragging_control.as_deref() == Some(gesture.control.as_str()) {
             app.ui.dragging_control = None;
         }
         if app.caches.parameter_drag.as_ref().is_some_and(|lease| lease.control == gesture.control && lease.serial == gesture.serial) {
@@ -723,7 +732,7 @@ pub(super) fn red_eye(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         apply_red_eye_action(app, action);
     }
     if let Some((owner, control)) = output.gesture_start
-        && let Some(serial) = app.session.interaction_serial()
+        && let Some(serial) = app.runtime().interaction_serial()
         && app.caches.parameter_drag.as_ref().is_some_and(|lease| lease.control == control && lease.serial == serial)
     {
         eye_view::record(ui, eye_view::Gesture { owner, control, serial });
@@ -737,8 +746,8 @@ pub(super) fn red_eye(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 
 fn apply_tool_overlay(app: &mut LightcraftApp, action: ToolOverlayAction) {
     use crate::state::RightPanel;
-    let Some(id) = app.session.active() else { return };
-    if photos::key(&app.session, id) != action.photo {
+    let Some(id) = app.runtime().active_photo_id() else { return };
+    if photos::key(app.runtime().session(), id) != action.photo {
         return;
     }
     if (app.ui.right == RightPanel::Masking) != action.masking {
@@ -747,7 +756,7 @@ fn apply_tool_overlay(app: &mut LightcraftApp, action: ToolOverlayAction) {
     if action.masking && !app.ui.mask_pins {
         return;
     }
-    if let Ok(commands) = overlay_runtime::commands(&app.session, &action) {
+    if let Ok(commands) = overlay_runtime::commands(app.runtime().session(), &action) {
         run(app, commands);
     }
 }
@@ -756,12 +765,15 @@ fn apply_tool_overlay(app: &mut LightcraftApp, action: ToolOverlayAction) {
 /// Shift+H steps through them). Remove and Masking panels.
 pub(crate) fn tool_overlay_options(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     use crate::state::RightPanel;
-    let owner_id = app.session.active();
-    let owner = owner_id.map(|id| photos::key(&app.session, id));
+    let owner_id = app.runtime().active_photo_id();
+    let owner = owner_id.map(|id| photos::key(app.runtime().session(), id));
     let masking = app.ui.right == RightPanel::Masking;
     let state = overlay_runtime::State { owner, masking, mask_pins: app.ui.mask_pins, mode: overlay_mode(app.ui.tool_overlay) };
     let text = words(ui.ctx());
-    let model = app.caches.tool_overlay.read(&app.session, state);
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.tool_overlay.read(runtime.session(), state)
+    };
     let Some(model) = model else { return };
     if let Some(action) = overlay_view::options(ui, &model, owner_id.map(|id| id.0), &text) {
         apply_tool_overlay(app, action);

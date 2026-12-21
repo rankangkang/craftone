@@ -32,7 +32,7 @@ pub fn apply_slider_out(
         let begun = app.run("develop.beginInteraction", json!({"label": spec.label})).is_ok();
         app.ui.dragging_control = Some(spec.id.to_string());
         // a begin that failed began no interaction this drag may later end or cancel
-        app.ui.dragging_interaction = if begun { app.session.interaction.as_ref().map(InteractionOwner::of) } else { None };
+        app.ui.dragging_interaction = if begun { app.runtime().session().interaction.as_ref().map(InteractionOwner::of) } else { None };
     }
     if let Some(v) = out.value {
         let _ = set(app, v);
@@ -50,7 +50,7 @@ pub fn apply_slider_out(
 /// Whether the session's live engine interaction is the one the dragged control's slider began. A drag that
 /// recorded no interaction (`None`) has only its control's id to go on, as before.
 fn owns_live(app: &LightcraftApp) -> bool {
-    app.ui.dragging_interaction.as_ref().is_none_or(|owner| owner.is_live(&app.session))
+    app.ui.dragging_interaction.as_ref().is_none_or(|owner| owner.is_live(app.runtime().session()))
 }
 
 /// The drag is over: it owns no engine interaction any more.
@@ -63,7 +63,7 @@ pub(crate) fn control(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
     let Some((spec, parameter)) = lightcraft_workspace_runtime::edit::global(d, id, enabled) else { return };
     let v = parameter.value;
     // a typed draft or a gesture belongs to the photo it began on
-    let out = slider_on(ui, spec, v, enabled, None, egui::Id::unique(app.session.active()), app.ui.settings.temp_scale);
+    let out = slider_on(ui, spec, v, enabled, None, egui::Id::unique(app.runtime().active_photo_id()), app.ui.settings.temp_scale);
     apply(app, spec, out, Adjustment::Global(id));
 }
 
@@ -109,7 +109,7 @@ pub(super) fn section(
     body: impl FnOnce(&mut LightcraftApp, &mut egui::Ui, &DevelopSettings),
 ) {
     use lightcraft_workspace_ui::sections::{self, Action};
-    let photo = lightcraft_workspace_runtime::edit::target(&app.session, lightcraft_workspace_api::edit::Object::Global).map(|t| t.photo);
+    let photo = lightcraft_workspace_runtime::edit::target(app.runtime().session(), lightcraft_workspace_api::edit::Object::Global).map(|t| t.photo);
     let open = app.ui.section_open(id);
     for action in sections::section(
         ui,
@@ -129,7 +129,7 @@ pub(super) fn section(
                 .ok_or_else(|| "No photo selected".to_string())
                 .and_then(|photo| {
                     lightcraft_workspace_runtime::edit::section_change(
-                        &app.session,
+                        app.runtime().session(),
                         lightcraft_workspace_api::edit::SectionChange { photo, section: id.into(), enabled: on },
                     )
                 })
@@ -187,14 +187,18 @@ fn hdr_settings(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings)
 /// decode, whose drive was offline when the library opened) in the background; a toast says what
 /// came of it once it's done (`crate::reload`).
 pub(crate) fn reload_preview_only(app: &mut LightcraftApp, ctx: &egui::Context, id: PhotoId) {
-    let photo = lightcraft_workspace_runtime::photos::key(&app.session, id);
-    let command =
-        lightcraft_workspace_runtime::header::command(&app.session, &lightcraft_workspace_api::header::Action::Reload { photo }, None, None);
+    let photo = lightcraft_workspace_runtime::photos::key(app.runtime().session(), id);
+    let command = lightcraft_workspace_runtime::header::command(
+        app.runtime().session(),
+        &lightcraft_workspace_api::header::Action::Reload { photo },
+        None,
+        None,
+    );
     match command.and_then(|(id, params)| app.run(id, params)) {
         Err(e) => crate::reload::report_error(app, ctx, e),
         Ok(r) if r["background"] == true => {}
         // No file was scheduled. The background callback reports individual file errors.
-        Ok(_) if app.session.catalog.photo(id).is_some_and(|p| p.preview_only.is_none()) => {
+        Ok(_) if app.runtime().session().catalog.photo(id).is_some_and(|p| p.preview_only.is_none()) => {
             app.toast(ctx, crate::i18n::tr("This raw is now developed from its raw data"));
         }
         Ok(_) => app.toast(ctx, crate::i18n::tr("This raw variant still can't be decoded")),

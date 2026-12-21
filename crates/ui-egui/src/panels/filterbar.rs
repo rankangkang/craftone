@@ -40,7 +40,7 @@ fn apply(app: &mut LightcraftApp, snapshot: &lightcraft_workspace_api::filterbar
         Intent::Clear => true,
         _ => false,
     };
-    if let Ok((command, params)) = lightcraft_workspace_runtime::filterbar::command(&app.session, snapshot, &intent) {
+    if let Ok((command, params)) = lightcraft_workspace_runtime::filterbar::command(app.runtime().session(), snapshot, &intent) {
         if clears_text {
             app.ui.search.clear();
         }
@@ -49,9 +49,14 @@ fn apply(app: &mut LightcraftApp, snapshot: &lightcraft_workspace_api::filterbar
 }
 
 fn show_with(app: &mut LightcraftApp, ui: &mut egui::Ui, presentation: Presentation) {
-    let values = app.caches.filter_values(&app.session.catalog);
-    let state = lightcraft_workspace_runtime::filterbar::State { presentation: Some(presentation), label_names: label_names(&app.session.catalog) };
-    let snapshot = lightcraft_workspace_runtime::filterbar::snapshot(&app.session, state, &values);
+    let (values, state) = {
+        let (runtime, caches) = app.split_runtime_caches();
+        let catalog = &runtime.session().catalog;
+        let values = caches.filter_values(catalog);
+        let state = lightcraft_workspace_runtime::filterbar::State { presentation: Some(presentation), label_names: label_names(catalog) };
+        (values, state)
+    };
+    let snapshot = lightcraft_workspace_runtime::filterbar::snapshot(app.runtime().session(), state, &values);
     if let Some(intent) = lightcraft_workspace_ui::filterbar::show(ui, &snapshot, &HostText) {
         apply(app, &snapshot, intent);
     }

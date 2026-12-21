@@ -72,7 +72,7 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         let space = scope_runtime::space_id(of)?;
         Some(pixel_runtime::readout(format, rgb, space, crate::i18n::tr(of.label()), &patterns))
     });
-    let photo = PhotoRef { library: app.session.library_generation(), id: id.0 };
+    let photo = PhotoRef { library: app.runtime().library_generation(), id: id.0 };
     let text = words(ui.ctx());
     let output = pixel_view::show(ui, &pixel_view::Model { photo, format, chosen_space, readout: readout.as_ref() }, &text);
     if let Some(picked) = output.format {

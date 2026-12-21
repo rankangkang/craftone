@@ -37,7 +37,7 @@ fn words(ctx: &egui::Context) -> Arc<Labels> {
 }
 
 fn active(app: &LightcraftApp) -> Option<PhotoRef> {
-    app.session.active().map(|id| photos::key(&app.session, id))
+    app.runtime().active_photo_id().map(|id| photos::key(app.runtime().session(), id))
 }
 
 fn brush_state(app: &LightcraftApp) -> BrushState {
@@ -78,7 +78,7 @@ fn run(app: &mut LightcraftApp, ctx: &egui::Context, action: Action) {
     }
     match action {
         Action::SetEnabled { .. } | Action::SetShape { .. } | Action::SelectFocus { .. } | Action::ResetBrush { .. } => {
-            match runtime::command(&app.session, &action) {
+            match runtime::command(app.runtime().session(), &action) {
                 Ok(Some((id, params))) => {
                     if let Err(e) = app.run(id, params) {
                         app.ui.status = e;
@@ -134,7 +134,11 @@ pub(super) fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoRef)
     let text = words(ui.ctx());
     let brush = brush_state(app);
     let tool = runtime::parse_tool(&app.ui.tool);
-    let Some(model) = app.caches.lens_blur.read(&app.session, photo, brush, tool) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.lens_blur.read(runtime.session(), photo, brush, tool)
+    };
+    let Some(model) = model else { return };
     let scope = crate::workspace::parameter_scope(ui, egui::Id::unique(photo));
     let mut actions = Vec::new();
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 4, bottom: 4 }).show(ui, |ui| {

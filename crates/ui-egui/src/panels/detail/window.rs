@@ -69,15 +69,15 @@ pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowV
     );
     let win = crate::region::window_for(fw, fh, visible, crate::region::max_span(c.texture_side))?;
     // a window waits for the original another window job is decoding (see `defer_window`)
-    let original_held = app.session.media.has_source(c.id, lightcraft_engine::SourceLevel::for_size(fw.max(fh)));
+    let original_held = app.runtime().session().media.has_source(c.id, lightcraft_engine::SourceLevel::for_size(fw.max(fh)));
     let window_pending = app.renderer.is_pending(Slot::Region) || app.renderer.is_pending(Slot::RegionBefore);
     if crate::region::defer_window(window_pending, original_held) {
         return if v.before { app.region_before_view } else { app.region_view }.filter(|w| w.photo == c.id);
     }
     let job = if v.before {
-        app.session.region_job_before(c.id, fw, fh, win, !c.crop_tool)
+        app.runtime_mut().session_mut().region_job_before(c.id, fw, fh, win, !c.crop_tool)
     } else {
-        app.session.region_job(c.id, fw, fh, win, !c.crop_tool)
+        app.runtime_mut().session_mut().region_job(c.id, fw, fh, win, !c.crop_tool)
     };
     // refused: what the window reads (a spot's source, an Auto Mask stroke) is too far for one
     // render, so the whole frame is rendered at the drawn size instead (see `region::plan`)

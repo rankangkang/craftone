@@ -132,7 +132,7 @@ fn words(ctx: &egui::Context) -> Arc<Labels> {
 /// Draw the scopes for photo `id` through the standalone view, then execute any typed actions.
 pub(crate) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let Some(front) = app.ui.scopes.front() else { return };
-    let photo = PhotoRef { library: app.session.library_generation(), id: id.0 };
+    let photo = PhotoRef { library: app.runtime().library_generation(), id: id.0 };
     let space = scope_runtime::space_id(app.ui.scope_space).unwrap_or(ScopeSpaceId::Srgb);
     let metrics = scope_runtime::scope_space(space);
     let stack = api_stack(&app.ui.scopes);
@@ -157,7 +157,7 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     };
     for action in actions {
         let current = api_settings(&app.ui);
-        if let Ok((command, params)) = scope_runtime::scoped_command(&app.session, photo, &current, &action) {
+        if let Ok((command, params)) = scope_runtime::scoped_command(app.runtime().session(), photo, &current, &action) {
             let _ = app.run(command, params);
         }
     }
@@ -172,8 +172,8 @@ fn request(app: &mut LightcraftApp, id: PhotoId) {
 
 /// The job that makes the scopes' frame of `id`.
 fn job(app: &mut LightcraftApp, id: PhotoId) -> Option<lightcraft_engine::media::RenderJob> {
-    let job = app.session.render_job(id, EDGE, EDGE, false, true)?;
-    let job = if app.session.interaction.is_some() { job.draft() } else { job };
+    let job = app.runtime_mut().session_mut().render_job(id, EDGE, EDGE, false, true)?;
+    let job = if app.runtime().session().interaction.is_some() { job.draft() } else { job };
     Some(super::detail::view_edits(app, job.with_proof(app.ui.soft_proof.then_some(app.ui.proof)).with_space(app.ui.scope_space)))
 }
 
@@ -209,7 +209,7 @@ fn state(app: &LightcraftApp, id: PhotoId) -> State<'_> {
         Some(f) if f.space != app.ui.scope_space && failed => State::Unavailable,
         Some(_) => State::Measuring,
         None if failed => State::Unavailable,
-        None if app.session.catalog.photo(id).is_some_and(|p| p.is_video()) => State::Unavailable,
+        None if app.runtime().session().catalog.photo(id).is_some_and(|p| p.is_video()) => State::Unavailable,
         None => State::Measuring,
     }
 }

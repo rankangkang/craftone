@@ -54,20 +54,22 @@ pub(super) fn words(ctx: &egui::Context) -> Arc<Labels> {
 }
 
 fn key(app: &LightcraftApp, id: PhotoId) -> PhotoRef {
-    photos::key(&app.session, id)
+    photos::key(app.runtime().session(), id)
 }
 
 /// The active mask's adjustments, or the disabled empty preview when there is no active mask.
 pub(super) fn adjustments(app: &mut LightcraftApp, id: PhotoId, mask: Option<u32>) -> Option<Arc<Adjustments>> {
     let photo = key(app, id);
+    let (runtime, caches) = app.split_runtime_caches();
     match mask {
-        Some(mask) => app.caches.masking.read(&app.session, photo, mask),
-        None => app.caches.masking.read_empty(&app.session, photo),
+        Some(mask) => caches.masking.read(runtime.session(), photo, mask),
+        None => caches.masking.read_empty(runtime.session(), photo),
     }
 }
 
 fn overlay_state(app: &LightcraftApp, id: PhotoId, active_mask: Option<u32>) -> OverlayState {
-    let active_hidden = app.session.active() == Some(id) && active_mask.is_some_and(|mask| app.ui.mask_overlay_hidden.contains(&(id, mask)));
+    let active_hidden =
+        app.runtime().active_photo_id() == Some(id) && active_mask.is_some_and(|mask| app.ui.mask_overlay_hidden.contains(&(id, mask)));
     OverlayState {
         shown: app.ui.mask_overlay,
         mode: runtime::overlay_mode(&app.ui.mask_overlay_mode),
@@ -82,17 +84,18 @@ fn overlay_state(app: &LightcraftApp, id: PhotoId, active_mask: Option<u32>) -> 
 /// The photo's overlay preferences with the selected mask's effective visibility.
 pub(super) fn overlay(app: &mut LightcraftApp, id: PhotoId) -> Option<Arc<Overlay>> {
     let photo = key(app, id);
-    let active_mask = (app.session.active() == Some(id)).then_some(app.session.active_mask).flatten();
+    let active_mask = (app.runtime().active_photo_id() == Some(id)).then_some(app.runtime().session().active_mask).flatten();
     let state = overlay_state(app, id, active_mask);
-    app.caches.masking.read_overlay(&app.session, photo, state)
+    let (runtime, caches) = app.split_runtime_caches();
+    caches.masking.read_overlay(runtime.session(), photo, state)
 }
 
 /// The selected mask's brush preferences in panel units.
 pub(super) fn brush(app: &mut LightcraftApp, id: PhotoId) -> Option<Arc<Brush>> {
-    if app.session.active() != Some(id) {
+    if app.runtime().active_photo_id() != Some(id) {
         return None;
     }
-    let mask = app.session.active_mask?;
+    let mask = app.runtime().session().active_mask?;
     let photo = key(app, id);
     let owner = BrushOwner { photo, mask };
     let state = BrushState {
@@ -105,7 +108,8 @@ pub(super) fn brush(app: &mut LightcraftApp, id: PhotoId) -> Option<Arc<Brush>> 
         erase: app.ui.brush_erase,
         workspace: app.ui.presentation().workspace_controls,
     };
-    app.caches.masking.read_brush(&app.session, owner, state)
+    let (runtime, caches) = app.split_runtime_caches();
+    caches.masking.read_brush(runtime.session(), owner, state)
 }
 
 pub(super) fn note_focus(ctx: &egui::Context, roots: impl IntoIterator<Item = egui::Id>) {
@@ -130,7 +134,7 @@ fn run_command(app: &mut LightcraftApp, ctx: &egui::Context, command: runtime::C
 }
 
 fn execute(app: &mut LightcraftApp, ctx: &egui::Context, action: &AdjustmentAction, object_box: bool) -> Result<bool, String> {
-    let command = runtime::command(&app.session, action)?;
+    let command = runtime::command(app.runtime().session(), action)?;
     Ok(command.is_some_and(|command| run_command(app, ctx, command, object_box)))
 }
 
@@ -146,10 +150,10 @@ fn lease(app: &LightcraftApp, photo: PhotoRef, object: Object, control: &str, re
     if gesture.control != control || gesture.target.photo != photo || gesture.target.object != object {
         return None;
     }
-    if require_live && !edit_runtime::owns(&app.session, gesture) {
+    if require_live && !edit_runtime::owns(app.runtime().session(), gesture) {
         return None;
     }
-    if require_current && !edit_runtime::current(&app.session, gesture.target, app.ui.eye) {
+    if require_current && !edit_runtime::current(app.runtime().session(), gesture.target, app.ui.eye) {
         return None;
     }
     Some(gesture.clone())
@@ -165,11 +169,11 @@ fn clear_lease(app: &mut LightcraftApp, gesture: &Gesture) {
 }
 
 fn begin_lease(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoRef, object: Object, control: &str, action: &AdjustmentAction) -> bool {
-    let Ok(Some(command)) = runtime::command(&app.session, action) else { return false };
+    let Ok(Some(command)) = runtime::command(app.runtime().session(), action) else { return false };
     if !run_command(app, ctx, command, false) {
         return false;
     }
-    let Some(serial) = app.session.interaction_serial() else { return false };
+    let Some(serial) = app.runtime().interaction_serial() else { return false };
     app.caches.parameter_drag = Some(Gesture { target: Target { photo, object }, control: control.to_owned(), serial });
     app.ui.dragging_control = Some(control.to_owned());
     true
@@ -186,7 +190,7 @@ fn apply_edit(app: &mut LightcraftApp, ctx: &egui::Context, mut edit: Adjustment
             let Some(gesture) = lease(app, edit.photo, object, &edit.control, false, false) else { return };
             edit.interaction = Some(gesture.serial);
             let action = AdjustmentAction::Edit(edit);
-            let _ = runtime::command(&app.session, &action).map(|command| {
+            let _ = runtime::command(app.runtime().session(), &action).map(|command| {
                 if let Some(command) = command {
                     run_command(app, ctx, command, false);
                 }
@@ -201,7 +205,7 @@ fn apply_edit(app: &mut LightcraftApp, ctx: &egui::Context, mut edit: Adjustment
                 edit.interaction = Some(gesture.serial);
             }
             let action = AdjustmentAction::Edit(edit);
-            match runtime::command(&app.session, &action) {
+            match runtime::command(app.runtime().session(), &action) {
                 Ok(Some(command)) => {
                     run_command(app, ctx, command, false);
                 }
@@ -224,7 +228,7 @@ fn apply_range(app: &mut LightcraftApp, ctx: &egui::Context, mut edit: RangeEdit
             let Some(gesture) = lease(app, edit.photo, object, &edit.control, false, false) else { return };
             edit.interaction = Some(gesture.serial);
             let action = AdjustmentAction::Range(edit);
-            let _ = runtime::command(&app.session, &action).map(|command| {
+            let _ = runtime::command(app.runtime().session(), &action).map(|command| {
                 if let Some(command) = command {
                     run_command(app, ctx, command, false);
                 }
@@ -235,14 +239,14 @@ fn apply_range(app: &mut LightcraftApp, ctx: &egui::Context, mut edit: RangeEdit
             let Some(gesture) = lease(app, edit.photo, object, &edit.control, true, true) else { return };
             edit.interaction = Some(gesture.serial);
             let action = AdjustmentAction::Range(edit);
-            if let Ok(Some(command)) = runtime::command(&app.session, &action) {
+            if let Ok(Some(command)) = runtime::command(app.runtime().session(), &action) {
                 run_command(app, ctx, command, false);
             }
         }
         event => {
             let object_box = matches!(event, RangeEvent::SetObjectBounds { .. });
             let action = AdjustmentAction::Range(edit);
-            match runtime::command(&app.session, &action) {
+            match runtime::command(app.runtime().session(), &action) {
                 Ok(Some(command)) => {
                     run_command(app, ctx, command, object_box);
                 }
@@ -266,8 +270,8 @@ fn apply_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Adjustment
             if on {
                 app.ui.tool = "colorRange".into();
                 if app.ui.presentation().workspace_controls
-                    && app.session.active_mask == Some(mask)
-                    && let Some(active) = app.session.active()
+                    && app.runtime().session().active_mask == Some(mask)
+                    && let Some(active) = app.runtime().active_photo_id()
                 {
                     app.ui.mask_focus = Some((active, mask, component));
                 }
@@ -314,10 +318,10 @@ fn apply_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Adjustment
         }
         AdjustmentAction::DeleteMask { photo, mask } => {
             let action = AdjustmentAction::DeleteMask { photo, mask };
-            let active = app.session.active();
+            let active = app.runtime().active_photo_id();
             if execute(app, ctx, &action, false).is_ok()
                 && let Some(active) = active
-                && app.session.active() == Some(active)
+                && app.runtime().active_photo_id() == Some(active)
             {
                 app.ui.mask_overlay_hidden.retain(|entry| *entry != (active, mask));
             }
@@ -333,7 +337,7 @@ pub(super) fn apply_adjustments(app: &mut LightcraftApp, ctx: &egui::Context, ac
 
 pub(super) fn apply_overlay(app: &mut LightcraftApp, ctx: &egui::Context, actions: Vec<OverlayAction>) {
     for action in actions {
-        match runtime::overlay_command(&app.session, &action) {
+        match runtime::overlay_command(app.runtime().session(), &action) {
             Ok(Some(command)) => {
                 run_command(app, ctx, command, false);
             }
@@ -351,7 +355,7 @@ pub(super) fn apply_overlay(app: &mut LightcraftApp, ctx: &egui::Context, action
 
 pub(super) fn apply_brush(app: &mut LightcraftApp, _ctx: &egui::Context, actions: Vec<BrushAction>) {
     for action in actions {
-        if runtime::brush_command(&app.session, &action).is_err() {
+        if runtime::brush_command(app.runtime().session(), &action).is_err() {
             continue;
         }
         match action {
@@ -378,20 +382,22 @@ pub(super) fn apply_brush(app: &mut LightcraftApp, _ctx: &egui::Context, actions
 
 pub(super) fn stack(app: &mut LightcraftApp, id: PhotoId) -> Option<Arc<MaskStack>> {
     let photo = key(app, id);
-    app.caches.masking.read_stack(&app.session, photo)
+    let (runtime, caches) = app.split_runtime_caches();
+    caches.masking.read_stack(runtime.session(), photo)
 }
 
 pub(super) fn creation(app: &mut LightcraftApp, id: PhotoId, workspace: bool) -> Option<Arc<CreationModel>> {
     let photo = key(app, id);
-    runtime::read_creation(&app.session, photo, app.ui.detail_due.is_some(), app.ui.dialog.is_some(), workspace).map(Arc::new)
+    runtime::read_creation(app.runtime().session(), photo, app.ui.detail_due.is_some(), app.ui.dialog.is_some(), workspace).map(Arc::new)
 }
 
 pub(super) fn people(app: &mut LightcraftApp) -> Option<Arc<PeoplePicker>> {
-    app.caches.masking.read_people(&app.session)
+    let (runtime, caches) = app.split_runtime_caches();
+    caches.masking.read_people(runtime.session())
 }
 
 fn focus_kind(app: &mut LightcraftApp, mask: u32, component: usize, kind: MaskKind) {
-    app.ui.mask_focus = app.session.active().map(|photo| (photo, mask, component));
+    app.ui.mask_focus = app.runtime().active_photo_id().map(|photo| (photo, mask, component));
     app.ui.tool = match kind {
         MaskKind::Brush => "brush",
         MaskKind::ColorRange => "colorRange",
@@ -407,7 +413,7 @@ fn stale(error: &str) -> bool {
 /// Run the typed stack/component actions from the Classic list or Craftone browser.
 pub(super) fn apply_stack(app: &mut LightcraftApp, ctx: &egui::Context, actions: Vec<StackAction>) {
     for action in actions {
-        let command = match runtime::stack_command(&app.session, &action) {
+        let command = match runtime::stack_command(app.runtime().session(), &action) {
             Ok(command) => command,
             Err(error) => {
                 if !stale(&error) {
@@ -435,8 +441,8 @@ pub(super) fn apply_stack(app: &mut LightcraftApp, ctx: &egui::Context, actions:
         match app.run(id, params) {
             Ok(_) => {
                 if let Some((photo, mask)) = deleted
-                    && app.session.active() == Some(PhotoId(photo.id))
-                    && app.session.library_generation() == photo.library
+                    && app.runtime().active_photo_id() == Some(PhotoId(photo.id))
+                    && app.runtime().library_generation() == photo.library
                 {
                     app.ui.mask_overlay_hidden.retain(|entry| *entry != (PhotoId(photo.id), mask));
                 }
@@ -463,7 +469,7 @@ fn toast_color_range(app: &mut LightcraftApp, ctx: &egui::Context) {
 /// Run the typed creation, describe, people and highlight actions from the Masking views.
 pub(super) fn apply_create(app: &mut LightcraftApp, ctx: &egui::Context, actions: Vec<CreateAction>) {
     for action in actions {
-        let command = match runtime::create_command(&app.session, &action) {
+        let command = match runtime::create_command(app.runtime().session(), &action) {
             Ok(command) => command,
             Err(error) => {
                 if !stale(&error) {
@@ -513,9 +519,9 @@ pub(super) fn apply_create(app: &mut LightcraftApp, ctx: &egui::Context, actions
                 match result {
                     Ok(_) => {
                         if app.ui.presentation().workspace_controls
-                            && let Some(active) = app.session.active()
-                            && let Some(develop) = app.session.develop_of(active)
-                            && let Some(mask) = develop.masks.iter().find(|mask| Some(mask.id) == app.session.active_mask)
+                            && let Some(active) = app.runtime().active_photo_id()
+                            && let Some(develop) = app.runtime().session().develop_of(active)
+                            && let Some(mask) = develop.masks.iter().find(|mask| Some(mask.id) == app.runtime().session().active_mask)
                             && let Some((index, component)) = mask.components.iter().enumerate().next_back()
                         {
                             super::focus_shape(app, mask.id, index, &component.shape);

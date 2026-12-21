@@ -92,7 +92,7 @@ struct RetouchHost<'a> {
 
 impl Host for RetouchHost<'_> {
     fn apply(&mut self, intent: &Intent) -> Result<Applied, String> {
-        let commands = runtime::commands(&self.app.session, intent)?;
+        let commands = runtime::commands(self.app.runtime().session(), intent)?;
         let result = host::run_commands(self.app, commands)?;
         Ok(match intent {
             Intent::BeginSpotEdit { .. } | Intent::BeginEyeEdit { .. } => {
@@ -128,7 +128,7 @@ impl Host for RetouchHost<'_> {
 pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) {
     let Some(photo) = host::active_photo(app) else { return };
     let is_measuring = lightcraft_workspace_ui::form::measuring(ui);
-    let Some(snapshot) = runtime::read_spots_for(&app.session, photo, d) else { return };
+    let Some(snapshot) = runtime::read_spots_for(app.runtime().session(), photo, d) else { return };
     let projection = MapProjection { map };
     let tool = app.ui.tool.clone();
     let view = SpotView {
@@ -181,7 +181,7 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
 pub(super) fn eye_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) {
     let Some(photo) = host::active_photo(app) else { return };
     let is_measuring = lightcraft_workspace_ui::form::measuring(ui);
-    let Some(snapshot) = runtime::read_eyes_for(&app.session, photo, d, app.ui.eye, app.ui.eye_pet) else { return };
+    let Some(snapshot) = runtime::read_eyes_for(app.runtime().session(), photo, d, app.ui.eye, app.ui.eye_pet) else { return };
     let projection = MapProjection { map };
     let previous = app.gesture.clone();
     let meta = host::gesture_meta(ui.ctx(), GestureKind::Eye);

@@ -24,9 +24,10 @@ fn curve_input_histogram(app: &mut LightcraftApp, id: PhotoId, channel: &str) ->
         "parametric" => CurveInput::Parametric,
         _ => CurveInput::Master,
     };
-    let photo = lightcraft_workspace_runtime::photos::key(&app.session, id);
+    let photo = lightcraft_workspace_runtime::photos::key(app.runtime().session(), id);
     let job = app
-        .session
+        .runtime_mut()
+        .session_mut()
         .thumb_job(id, EDGE)?
         .with_hidden_grading(app.ui.grading_hidden_for_ref(photo))
         .with_proof(app.ui.soft_proof.then_some(app.ui.proof));
@@ -37,7 +38,7 @@ fn curve_input_histogram(app: &mut LightcraftApp, id: PhotoId, channel: &str) ->
     let h = app.renderer.curve_histogram.as_ref().filter(|h| h.0 == id && h.1 == key)?;
     let channel = Channel::from_key(channel)?;
     Some(app.caches.curve.histogram(
-        lightcraft_workspace_runtime::photos::key(&app.session, id),
+        lightcraft_workspace_runtime::photos::key(app.runtime().session(), id),
         key,
         channel,
         histogram_counts(&h.2, channel),
@@ -102,7 +103,7 @@ fn apply(app: &mut LightcraftApp, ui: &egui::Ui, graph: &Graph, actions: Vec<Act
     };
     let mut allowed = true;
     for action in actions {
-        if let Err(e) = runtime::validate(&app.session, graph.target, graph.channel) {
+        if let Err(e) = runtime::validate(app.runtime().session(), graph.target, graph.channel) {
             app.ui.status = e;
             break;
         }
@@ -114,12 +115,11 @@ fn apply(app: &mut LightcraftApp, ui: &egui::Ui, graph: &Graph, actions: Vec<Act
                 crate::panels::dialogs::prompt(app, "Save Point Curve Preset", "Preset name", "", "curve.savePreset", json!({}), "name")
             }
             action if allowed => {
-                if let Err(e) = app
-                    .caches
-                    .curve
-                    .command(&app.session, &Request { target: graph.target, channel: graph.channel, action })
-                    .and_then(|(id, p)| app.run(id, p))
-                {
+                let command = {
+                    let (runtime, caches) = app.split_runtime_caches();
+                    caches.curve.command(runtime.session(), &Request { target: graph.target, channel: graph.channel, action })
+                };
+                if let Err(e) = command.and_then(|(id, p)| app.run(id, p)) {
                     app.toast_error(ui.ctx(), e);
                 }
             }
@@ -130,7 +130,7 @@ fn apply(app: &mut LightcraftApp, ui: &egui::Ui, graph: &Graph, actions: Vec<Act
 pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let text = words(ui);
     let channel = Channel::from_key(&app.ui.curve_channel).filter(|ch| *ch != Channel::Luma);
-    let Some(owner) = edit::target(&app.session, Object::Global) else { return };
+    let Some(owner) = edit::target(app.runtime().session(), Object::Global) else { return };
     let changed = view::header(ui, owner, channel, app.ui.tool == "tat:curve", &text);
     if let Some(ch) = changed.channel {
         app.ui.curve_channel = ch.key().into();
@@ -139,25 +139,37 @@ pub(super) fn curve_editor(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Photo
         set_tat(app, ui.ctx(), "tat:curve", app.ui.tool == "tat:curve");
     }
     let channel = changed.channel.or(channel).unwrap_or(Channel::Master);
-    let Some(graph) = app.caches.curve.read(&app.session, id, Object::Global, channel) else { return };
+    let graph = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.curve.read(runtime.session(), id, Object::Global, channel)
+    };
+    let Some(graph) = graph else { return };
     if changed.reset.is_some() {
         apply(app, ui, &graph, vec![Action::ResetChannel]);
     }
     graph_view(app, ui, id, Object::Global, channel, &text);
 }
 pub(super) fn mask_curve(app: &mut LightcraftApp, ui: &mut egui::Ui, mid: u32) {
-    let Some(id) = app.session.active() else { return };
+    let Some(id) = app.runtime().active_photo_id() else { return };
     let text = words(ui);
-    let Some(owner) = edit::target(&app.session, Object::Mask(mid)) else { return };
+    let Some(owner) = edit::target(app.runtime().session(), Object::Mask(mid)) else { return };
     let channel = view::mask_channel(ui, owner, &text, crate::workspace::in_workspace(ui.ctx()));
     graph_view(app, ui, id, Object::Mask(mid), channel, &text);
-    if let Some(graph) = app.caches.curve.read(&app.session, id, Object::Mask(mid), channel) {
+    let graph = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.curve.read(runtime.session(), id, Object::Mask(mid), channel)
+    };
+    if let Some(graph) = graph {
         let actions = view::mask_reset(ui, &graph, &text);
         apply(app, ui, &graph, actions);
     }
 }
 fn graph_view(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, object: Object, channel: Channel, text: &Labels) {
-    let Some(model) = app.caches.curve.read(&app.session, id, object, channel) else { return };
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.curve.read(runtime.session(), id, object, channel)
+    };
+    let Some(model) = model else { return };
     let histogram = if object == Object::Global {
         let h = if lightcraft_workspace_ui::target::live(ui) { curve_input_histogram(app, id, channel.key()) } else { None };
         let status = if h.is_some() {
@@ -177,7 +189,7 @@ fn graph_view(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, object: O
     let region = view::interact(ui, &model, &mut surface, probes, editing::live(app, control));
     apply(app, ui, &model, std::mem::take(&mut surface.actions));
     if let Some(region) = region
-        && let Some(d) = app.session.develop_of(id)
+        && let Some(d) = app.runtime().session().develop_of(id)
         && let Some(&id) = lightcraft_pipeline::PARAM_AMOUNTS.get(region)
         && let Some(s) = lightcraft_develop::controls::find(id)
         && let Some(v) = lightcraft_develop::controls::get(&d, id)
@@ -185,7 +197,11 @@ fn graph_view(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, object: O
         view::caption(ui, &surface, s.label, v);
     }
     if let Object::Mask(mid) = object {
-        let Some(model) = app.caches.curve.read(&app.session, id, object, channel) else { return };
+        let model = {
+            let (runtime, caches) = app.split_runtime_caches();
+            caches.curve.read(runtime.session(), id, object, channel)
+        };
+        let Some(model) = model else { return };
         let (actions, index, rows) = view::point_bar(ui, &model, text, crate::workspace::in_workspace(ui.ctx()));
         apply(app, ui, &model, actions);
         if rows {
@@ -193,12 +209,20 @@ fn graph_view(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, object: O
             show_rows(app, ui, &model, &controls, Some((mid, index)), text);
         }
     } else {
-        let Some(d) = app.session.develop_of(id) else { return };
-        let presets =
-            runtime::presets(&app.session, &d, app.services.pick_curve_preset_files.is_some(), app.services.save_curve_preset_file.is_some());
+        let Some(d) = app.runtime().session().develop_of(id) else { return };
+        let presets = runtime::presets(
+            app.runtime().session(),
+            &d,
+            app.services.pick_curve_preset_files.is_some(),
+            app.services.save_curve_preset_file.is_some(),
+        );
         let actions = view::footer(ui, model.target.photo, &presets, text);
         apply(app, ui, &model, actions);
-        if let Some(model) = app.caches.curve.read(&app.session, id, object, channel) {
+        let refreshed = {
+            let (runtime, caches) = app.split_runtime_caches();
+            caches.curve.read(runtime.session(), id, object, channel)
+        };
+        if let Some(model) = refreshed {
             show_rows(app, ui, &model, &model.controls, None, text);
         }
     }
@@ -211,7 +235,8 @@ fn show_rows(
     point: Option<(u32, usize)>,
     text: &Labels,
 ) {
-    let salt = point.map_or_else(|| egui::Id::unique(app.session.active()), |(mid, index)| egui::Id::unique((mid, model.channel.key(), index)));
+    let salt =
+        point.map_or_else(|| egui::Id::unique(app.runtime().active_photo_id()), |(mid, index)| egui::Id::unique((mid, model.channel.key(), index)));
     let scope = crate::workspace::parameter_scope(ui, salt);
     let ctx = ui.ctx().clone();
     for placed in view::rows(ui, controls, scope, text, crate::widgets::text_field::options(&ctx)) {
@@ -246,7 +271,7 @@ fn show_rows(
             display.as_deref().unwrap_or(&s.shown),
             text,
         );
-        if !lightcraft_workspace_ui::form::measuring(ui) && runtime::validate(&app.session, model.target, model.channel).is_ok() {
+        if !lightcraft_workspace_ui::form::measuring(ui) && runtime::validate(app.runtime().session(), model.target, model.channel).is_ok() {
             let adjustment = match point {
                 Some((mask, index)) => Adjustment::CurvePoint { mask, channel: model.channel.key(), point: index, axis: placed.index },
                 None => Adjustment::Global(control_id),
