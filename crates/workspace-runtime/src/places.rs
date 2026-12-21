@@ -7,6 +7,7 @@ use lightcraft_engine::{
     catalog::rules::GpsArea,
     map::{CLUSTER_CELL, Cluster, LocationFilter, MapPoint, Viewport},
 };
+use lightcraft_workspace_api::map as v;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
 
@@ -106,6 +107,16 @@ impl Points {
         rows
     }
 }
+
+pub fn api_filter(filter: LocationFilter) -> v::Filter {
+    match filter {
+        LocationFilter::VisibleOnMap => v::Filter::Visible,
+        LocationFilter::Tagged => v::Filter::Tagged,
+        LocationFilter::Untagged => v::Filter::Untagged,
+        LocationFilter::None => v::Filter::None,
+    }
+}
+
 fn location_rules(filter: LocationFilter, applied_area: Option<GpsArea>) -> Option<lightcraft_catalog::RuleSet> {
     let rule = |field: &str, op: &str, value: Value| lightcraft_catalog::RuleSet {
         mode: lightcraft_catalog::Match::All,

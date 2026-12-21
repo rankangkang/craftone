@@ -365,6 +365,7 @@ M	panel	crates/ui-egui/src/panels/left/rows.rs
 M	panel	crates/ui-egui/src/panels/left/sections.rs
 M	panel	crates/ui-egui/src/panels/library_problem.rs
 M	panel	crates/ui-egui/src/panels/map.rs
+M	panel	crates/ui-egui/src/panels/map/search.rs
 M	panel	crates/ui-egui/src/panels/map/locations.rs
 M	panel	crates/ui-egui/src/panels/map/tiles.rs
 M	panel	crates/ui-egui/src/panels/map/tracks.rs

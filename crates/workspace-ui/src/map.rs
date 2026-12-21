@@ -3,6 +3,9 @@ use crate::{form::register, labels::Labels, theme::Tokens};
 use egui::{FontId, Rect, Stroke, StrokeKind, pos2, vec2};
 use lightcraft_workspace_api::map as v;
 pub fn filter_bar(ui: &mut egui::Ui, canvas: Rect, model: &v::FilterBar, labels: &Labels) -> Option<v::Filter> {
+    if crate::form::measuring(ui) {
+        return None;
+    }
     let t = Tokens::get(ui.ctx());
     let compact = canvas.width() < 980.;
     let bar_rect =
@@ -91,7 +94,7 @@ pub fn filter_bar(ui: &mut egui::Ui, canvas: Rect, model: &v::FilterBar, labels:
             });
         });
     }
-    if crate::form::measuring(ui) { None } else { chosen }
+    chosen
 }
 /// What the bottom toolbar can show, `(key, label)`, in its order.
 pub const TOOLBAR_ITEMS: [(&str, &str); 6] =
@@ -123,6 +126,9 @@ fn toolbar_items_menu(ui: &mut egui::Ui, state: &mut v::BarState, labels: &Label
 }
 
 pub fn toolbar(ui: &mut egui::Ui, canvas: Rect, model: &v::Controls, state: &mut v::BarState, labels: &Labels) -> Vec<v::Action> {
+    if crate::form::measuring(ui) {
+        return Vec::new();
+    }
     let mut actions = Vec::new();
     let t = Tokens::get(ui.ctx());
     let hidden = state.toolbar_hidden.clone();
@@ -307,10 +313,13 @@ pub fn toolbar(ui: &mut egui::Ui, canvas: Rect, model: &v::Controls, state: &mut
         p.galley(r.min + vec2(4.0, 2.0), g, t.map_credit_text);
         register(ui, "map:attribution", r);
     }
-    if crate::form::measuring(ui) { Vec::new() } else { actions }
+    actions
 }
 
 pub fn remove_gps(ui: &mut egui::Ui, count: usize, labels: &Labels) -> bool {
+    if crate::form::measuring(ui) {
+        return false;
+    }
     let label = if count == 1 { "Remove GPS Coordinates" } else { "Remove GPS Coordinates of These Photos" };
     let b = ui.button(labels.text(label));
     register(ui, "map:pinMenu:removeGps", b.rect);
@@ -335,6 +344,13 @@ pub const KEYS: &[&str] = &[
     "None",
     "Remove GPS Coordinates",
     "Remove GPS Coordinates of These Photos",
+    "Copy Coordinates",
+    "Create Album…",
+    "Add GPS Coordinates to Selected Photos",
+    "Paste Coordinates to Selected Photos",
+    "Previous photo",
+    "Next photo",
+    "Choose what the toolbar shows",
     "OpenStreetMap",
     "OpenTopoMap",
     "Esri Streets",
@@ -345,13 +361,5 @@ pub const KEYS: &[&str] = &[
 
 /// Top exclusion (including margin), bottom toolbar. Hidden navigation preference is retained.
 pub fn heights(width: f32) -> [f32; 2] {
-    if width >= 980. {
-        [50., 36.]
-    } else if width >= 500. {
-        [102., 72.]
-    } else if width >= 400. {
-        [102., 144.]
-    } else {
-        [180., 144.]
-    }
+    v::heights(width)
 }

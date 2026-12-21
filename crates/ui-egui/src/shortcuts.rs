@@ -334,23 +334,6 @@ pub(crate) fn framework_commands(keymap: &Keymap) -> craft::ui::runtime::command
     CommandInput::new().overrides(overrides)
 }
 
-/// Takes the Escape (`Intent::Cancel`) the runtime routed to the focused framework stop this pass and that stop left
-/// untaken, when `owns` says the stop is the caller's (a menu opener, or a field that leaves an Escape it has no use
-/// for), so the caller can act on it.
-pub(crate) fn take_focused_cancel(ctx: &egui::Context, owns: impl FnOnce(&craft::ui::runtime::focus::StopRec) -> bool) -> bool {
-    use craft::ui::runtime::keys::{Intent, intents_of, settle};
-    if craft::ui::runtime::measure::active(ctx) {
-        return false;
-    }
-    let Some(rec) = craft::ui::runtime::focus::focused_rec(ctx).filter(|rec| owns(rec)) else { return false };
-    let mut intents = intents_of(ctx, Some(rec.stop.id), false);
-    let took = intents.take(Intent::Cancel);
-    if took {
-        settle(ctx, Some(rec.stop.id), &intents);
-    }
-    took
-}
-
 fn panel_tab_id() -> egui::Id {
     egui::Id::unique("lightcraft-shortcuts-panel-tab")
 }
