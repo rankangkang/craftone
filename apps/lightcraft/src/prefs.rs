@@ -1,4 +1,5 @@
-use super::{LibraryProblem, LightcraftApp, UiState};
+use super::{LightcraftApp, UiState};
+use lightcraft_workspace_api::notices::{Notice, SETTINGS_NOT_SAVED};
 
 /// Where the system keeps monitor profiles, for the Choose Profile dialog to start in: the user's
 /// own profiles first (Linux: colord / DisplayCAL; macOS: ColorSync), then the system's.
@@ -179,7 +180,7 @@ pub(crate) struct PrefsWriter {
 
 impl PrefsWriter {
     pub(crate) fn save(&mut self, app: &LightcraftApp) -> Result<(), String> {
-        self.save_ui(&app.ui, app.library_problem.as_ref().is_some_and(LibraryProblem::saves_nothing))
+        self.save_ui(&app.ui, app.library_problem.as_ref().is_some_and(|problem| problem.saves_nothing()))
     }
 
     /// Write `ui` if it changed since the last write; `temporary` (the library couldn't be
@@ -270,10 +271,7 @@ impl PrefsWriter {
             Err(e) => {
                 if !self.failing {
                     log::warn!("{e}");
-                    app.notices.push(lightcraft_ui_egui::panels::notices::Notice::new(
-                        lightcraft_ui_egui::panels::notices::SETTINGS_NOT_SAVED,
-                        format!("{e}. Craftone keeps trying."),
-                    ));
+                    app.notices.push(Notice::new(SETTINGS_NOT_SAVED, format!("{e}. Craftone keeps trying.")));
                 }
                 self.failing = true;
                 // don't retry every frame

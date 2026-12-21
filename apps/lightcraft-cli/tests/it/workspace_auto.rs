@@ -2,12 +2,8 @@
 //! libraries and compare the actual edit after the window's worker has finished.
 use lightcraft_engine::{Session, catalog::PhotoId};
 use lightcraft_mcp::{Headless as Mcp, call_tool};
-use lightcraft_ui_egui::{
-    LightcraftApp,
-    headless::Headless,
-    tasks,
-    workspace::{Host, HostProfile, WorkspaceRuntime},
-};
+use lightcraft_ui_egui::{LightcraftApp, headless::Headless, tasks, workspace::Host};
+use lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime};
 use serde_json::{Value, json};
 use std::time::Duration;
 

@@ -60,12 +60,12 @@ pub(crate) fn launch_library_choice(
 pub(crate) struct LaunchArgs {
     pub(crate) files: Vec<String>,
     pub(crate) library: Option<std::path::PathBuf>,
-    pub(crate) notices: Vec<lightcraft_ui_egui::panels::notices::Notice>,
+    pub(crate) notices: Vec<lightcraft_workspace_api::notices::Notice>,
 }
 
 pub(crate) fn launch_imports_in(args: &[String], cwd: Option<&std::path::Path>, home: Option<&std::path::Path>) -> LaunchArgs {
     use lightcraft_engine::import::{LaunchPath, launch_deadline, launch_path_until};
-    use lightcraft_ui_egui::panels::notices::{self as heading, Notice};
+    use lightcraft_workspace_api::notices::{self as heading, Notice};
     let (mut files, mut notices, mut library) = (Vec::new(), Vec::new(), None);
     // one deadline for every argument's library check: they all run before the window opens
     let deadline = launch_deadline();

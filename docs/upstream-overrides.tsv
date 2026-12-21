@@ -38,7 +38,7 @@ M	automation	apps/lightcraft-cli/src/main.rs
 M	test	apps/lightcraft-cli/tests/it/cli.rs
 M	test	apps/lightcraft-cli/tests/it/main.rs
 M	test	apps/lightcraft-cli/tests/it/mcp_shutdown.rs
-M	product	apps/lightcraft-web/Cargo.toml
+M	build	apps/lightcraft-web/Cargo.toml
 M	web	apps/lightcraft-web/index.html
 M	product	apps/lightcraft-web/src/backup.rs
 M	web	apps/lightcraft-web/src/bench.rs
@@ -54,7 +54,7 @@ M	desktop	apps/lightcraft/src/launch.rs
 M	desktop	apps/lightcraft/src/main.rs
 M	product	apps/lightcraft/src/native_menu.rs
 M	product	apps/lightcraft/src/panel_menu.rs
-M	product	apps/lightcraft/src/prefs.rs
+M	desktop	apps/lightcraft/src/prefs.rs
 M	desktop	apps/lightcraft/src/profile_root.rs
 M	desktop	apps/lightcraft/src/session.rs
 M	test	apps/lightcraft/src/tests.rs

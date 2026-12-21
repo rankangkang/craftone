@@ -377,6 +377,226 @@ fn check_host_sources(dir: &std::path::Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+fn test_only_cfg(expr: &str) -> bool {
+    if expr == "test" {
+        return true;
+    }
+    let (kind, inner) = if let Some(inner) = expr.strip_prefix("all(").and_then(|s| s.strip_suffix(')')) {
+        ("all", inner)
+    } else if let Some(inner) = expr.strip_prefix("any(").and_then(|s| s.strip_suffix(')')) {
+        ("any", inner)
+    } else {
+        return false;
+    };
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, byte) in inner.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                parts.push(&inner[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&inner[start..]);
+    if kind == "all" {
+        parts.into_iter().any(|part| test_only_cfg(part.trim()))
+    } else {
+        !parts.is_empty() && parts.into_iter().all(|part| test_only_cfg(part.trim()))
+    }
+}
+
+fn is_test_only_cfg(line: &str) -> bool {
+    line.trim().strip_prefix("#[cfg(").and_then(|rest| rest.strip_suffix(")]")).is_some_and(|expr| test_only_cfg(expr.trim()))
+}
+
+#[derive(Default)]
+struct SourceScan {
+    block_comment: usize,
+    string: bool,
+    escape: bool,
+    raw_hashes: Option<usize>,
+}
+
+fn scan_braces(line: &str, state: &mut SourceScan) -> (usize, usize, usize, bool) {
+    let bytes = line.as_bytes();
+    let (mut index, mut opens, mut closes, mut depth, mut semi) = (0usize, 0usize, 0usize, 0usize, false);
+    while index < bytes.len() {
+        if let Some(hashes) = state.raw_hashes {
+            if bytes[index] == b'"' && index + 1 + hashes <= bytes.len() && bytes[index + 1..index + 1 + hashes].iter().all(|byte| *byte == b'#') {
+                state.raw_hashes = None;
+                index += 1 + hashes;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if state.block_comment > 0 {
+            if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'*' {
+                state.block_comment += 1;
+                index += 2;
+            } else if index + 1 < bytes.len() && bytes[index] == b'*' && bytes[index + 1] == b'/' {
+                state.block_comment -= 1;
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if state.string {
+            if state.escape {
+                state.escape = false;
+            } else if bytes[index] == b'\\' {
+                state.escape = true;
+            } else if bytes[index] == b'"' {
+                state.string = false;
+            }
+            index += 1;
+            continue;
+        }
+        match bytes[index] {
+            b'/' if index + 1 < bytes.len() && bytes[index + 1] == b'/' => break,
+            b'/' if index + 1 < bytes.len() && bytes[index + 1] == b'*' => {
+                state.block_comment = 1;
+                index += 2;
+            }
+            b'"' => {
+                state.string = true;
+                index += 1;
+            }
+            b'r' => {
+                let mut end = index + 1;
+                while end < bytes.len() && bytes[end] == b'#' {
+                    end += 1;
+                }
+                if end < bytes.len() && bytes[end] == b'"' {
+                    state.raw_hashes = Some(end - index - 1);
+                    index = end + 1;
+                } else {
+                    index += 1;
+                }
+            }
+            b'\'' => {
+                let closed = if index + 1 < bytes.len() && bytes[index + 1] == b'\\' {
+                    bytes[index + 2..bytes.len().min(index + 12)].iter().position(|byte| *byte == b'\'').map(|at| index + 3 + at)
+                } else if index + 2 < bytes.len() && bytes[index + 2] == b'\'' {
+                    Some(index + 3)
+                } else {
+                    None
+                };
+                index = closed.unwrap_or(index + 1);
+            }
+            b'{' => {
+                opens += 1;
+                depth += 1;
+                index += 1;
+            }
+            b'}' => {
+                closes += 1;
+                depth = depth.saturating_sub(1);
+                index += 1;
+            }
+            b';' if depth == 0 => {
+                semi = true;
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    (opens, closes, depth, semi)
+}
+
+/// Find a host panel import in production code, ignoring test-only modules and items.
+fn forbidden_panel_line(code: &str) -> Option<usize> {
+    #[derive(Clone, Copy)]
+    enum Skip {
+        None,
+        Pending,
+        Header,
+        Braced(usize),
+    }
+
+    let mut skip = Skip::None;
+    let mut scan = SourceScan::default();
+    for (index, line) in code.lines().enumerate() {
+        match skip {
+            Skip::None => {
+                if is_test_only_cfg(line) {
+                    skip = Skip::Pending;
+                    scan = SourceScan::default();
+                } else if line.contains("lightcraft_ui_egui::panels::") {
+                    return Some(index + 1);
+                }
+            }
+            Skip::Pending => {
+                let trimmed = line.trim_start();
+                if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("#[") || trimmed.starts_with("#![") {
+                    continue;
+                }
+                let (opens, closes, depth, semi) = scan_braces(line, &mut scan);
+                if depth > 0 {
+                    skip = Skip::Braced(depth);
+                } else if semi || opens > 0 && opens == closes {
+                    skip = Skip::None;
+                    scan = SourceScan::default();
+                } else {
+                    skip = Skip::Header;
+                }
+            }
+            Skip::Header => {
+                let (opens, closes, depth, semi) = scan_braces(line, &mut scan);
+                if depth > 0 {
+                    skip = Skip::Braced(depth);
+                } else if semi || opens > 0 && opens == closes {
+                    skip = Skip::None;
+                    scan = SourceScan::default();
+                }
+            }
+            Skip::Braced(depth) => {
+                let (opens, closes, _, _) = scan_braces(line, &mut scan);
+                let next = depth.saturating_add(opens).saturating_sub(closes);
+                if next == 0 {
+                    skip = Skip::None;
+                    scan = SourceScan::default();
+                } else {
+                    skip = Skip::Braced(next);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn check_app_sources(dir: &std::path::Path) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        if name == "tests" || name == "tests.rs" || name.starts_with("tests_") || name.ends_with("_tests.rs") {
+            continue;
+        }
+        if path.is_dir() {
+            check_app_sources(&path)?;
+            continue;
+        }
+        if !name.ends_with(".rs") {
+            continue;
+        }
+        let code = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        if let Some(line) = forbidden_panel_line(&code) {
+            return Err(format!(
+                "{}:{line} hosts must use workspace-api/runtime or a LightcraftApp operation instead of lightcraft_ui_egui::panels::",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn cmd_layers() -> Result<(), String> {
     let meta = metadata()?;
     check_headless(&meta)?;
@@ -418,6 +638,7 @@ pub(crate) fn cmd_layers() -> Result<(), String> {
         "apps/lightcraft/src/main.rs",
         "apps/lightcraft/src/metal_photo.rs",
         "apps/lightcraft-web/src/web.rs",
+        "apps/lightcraft-web/src/drop_gate.rs",
         "apps/lightcraft-web/src/bench.rs",
         "apps/lightcraft-cli/src/snapshot.rs",
     ] {
@@ -427,6 +648,9 @@ pub(crate) fn cmd_layers() -> Result<(), String> {
                 return Err(format!("{file}: use a dedicated workspace host operation instead of {receiver}"));
             }
         }
+    }
+    for dir in ["apps/lightcraft/src", "apps/lightcraft-web/src", "apps/lightcraft-cli/src"] {
+        check_app_sources(&root.join(dir))?;
     }
     let tasks = std::fs::read_to_string(root.join("crates/ui-egui/src/tasks.rs")).map_err(|e| e.to_string())?;
     if tasks.contains("FnOnce") || tasks.contains("FnMut") {
@@ -551,5 +775,20 @@ mod tests {
         for app in ["lightcraft", "lightcraft-cli", "lightcraft-web", "xtask"] {
             assert!(check(&[c(app, &[("egui", Normal, false), ("lightcraft-ui-egui", Normal, true)])]).is_empty());
         }
+    }
+
+    #[test]
+    fn app_panel_imports_are_rejected_only_in_production_code() {
+        let production = "fn blocked(app: &App) -> bool {\n    lightcraft_ui_egui::panels::notices::blocks_input(app)\n}\n";
+        assert_eq!(forbidden_panel_line(production), Some(2));
+
+        let test_only = "mod app;\n#[cfg(test)]\nmod tests {\n    use lightcraft_ui_egui::panels::notices;\n}\n";
+        assert_eq!(forbidden_panel_line(test_only), None);
+
+        let mixed = "#[cfg(test)]\nmod tests;\nfn blocked() { lightcraft_ui_egui::panels::notices::may_close(); }\n";
+        assert_eq!(forbidden_panel_line(mixed), Some(3));
+
+        let wasm = "#[cfg(any(test, target_arch = \"wasm32\"))]\nmod host { use lightcraft_ui_egui::panels::notices; }\n";
+        assert_eq!(forbidden_panel_line(wasm), Some(2));
     }
 }

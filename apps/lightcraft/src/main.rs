@@ -6,12 +6,12 @@
 //! `$LIGHTCRAFT_LIBRARY`, else — with Settings ▸ General ▸ At launch set to *Ask me*, or Alt/Option
 //! held as the window appears — the one chosen in a list of the recent libraries, else the library
 //! last opened, else `~/Pictures/LightCraft Library`
-//! ([`lightcraft_ui_egui::panels::library_problem::launch_plan`]); a new library starts with the
+//! ([`lightcraft_workspace_runtime::library_problem::launch_plan`]); a new library starts with the
 //! procedural demo photos unless `--no-demo` or files are given. Files and folders on the command
 //! line are imported (duplicates are skipped). `--memory` runs an in-memory session that writes
 //! nothing (demo photos unless files are given; used by the README showcase scripts). A library
 //! that can't be opened is never replaced silently: the window says why and asks what to do
-//! (`lightcraft_ui_egui::panels::library_problem`).
+//! (`lightcraft_workspace_runtime::library_problem`).
 //!
 //! `--control <port>` (or `LIGHTCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server:
 //! `{"id":1,"method":"ui.inspect","params":{}}` → `{"id":1,"ok":true,"result":…}`.
@@ -60,12 +60,13 @@ mod traffic_lights;
 mod window_gpu;
 
 use lightcraft_engine::Session;
-use lightcraft_ui_egui::panels::library_problem::{Launch, LibraryProblem};
-use lightcraft_ui_egui::panels::notices::{self as notices, Notice};
-#[cfg(not(target_os = "macos"))]
-use lightcraft_ui_egui::workspace::{HostProfile, WorkspaceRuntime};
+use lightcraft_ui_egui::state::LaunchLibrary;
+use lightcraft_ui_egui::workspace::Host;
 use lightcraft_ui_egui::{LightcraftApp, Services, UiState};
-#[cfg(target_os = "macos")]
+use lightcraft_workspace_api::host::Launch;
+use lightcraft_workspace_api::library_problem::StartupProblem;
+use lightcraft_workspace_api::notices::{self as notices, Notice};
+use lightcraft_workspace_api::topbar::TITLEBAR_REGION;
 use lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime};
 
 mod gpu_crash;
@@ -265,7 +266,7 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         if let Some(m) = self.4.as_mut()
             && m.update(&mut self.0, ctx)
-            && lightcraft_ui_egui::panels::notices::may_close(&mut self.0)
+            && self.0.may_close()
         {
             // Quit from the menu bar: save exactly what closing the window saves (settings and
             // library, after the unsaved-changes check; otherwise its prompt shows), then end the
@@ -281,7 +282,7 @@ impl eframe::App for App {
         // drag moves the window stays 28 pt tall.
         #[cfg(target_os = "macos")]
         if self.0.integrated_titlebar {
-            let bar = self.0.widgets.iter().find(|(id, _)| id == lightcraft_ui_egui::panels::topbar::TITLEBAR_REGION);
+            let bar = self.0.widgets.iter().find(|(id, _)| id == TITLEBAR_REGION);
             traffic_lights::centre_on_bar(bar.map(|(_, bar)| bar.height() * ctx.zoom_factor()));
         }
         self.1.tick(&mut self.0, ctx);
@@ -500,6 +501,11 @@ enum AppCommand {
     Help,
 }
 
+enum PendingProblem {
+    Chooser,
+    Startup(StartupProblem),
+}
+
 /// Parse the app's own arguments. Pure (no printing, no exit, no environment) so the loop — and the
 /// launch profile's `--` hand-off — is testable. Launcher-forwarded Nightly arguments arrive as
 /// `-- files…`, so the first `--` ends the options and every later word is a file, even one spelled
@@ -621,11 +627,13 @@ fn main() -> eframe::Result {
     }
     // --library, else LIGHTCRAFT_LIBRARY, else the list of recent libraries if Settings say Ask
     // me, else the library last opened from Settings, else the default location
-    let launch = lightcraft_ui_egui::panels::library_problem::launch_plan(
+    let settings = prefs.as_ref().map(|ui| &ui.settings);
+    let launch = lightcraft_workspace_runtime::library_problem::launch_plan(
         in_memory,
         library_dir,
         env_library,
-        prefs.as_ref().map(|u| &u.settings),
+        settings.is_some_and(|settings| settings.at_launch == LaunchLibrary::Ask),
+        settings.map(|settings| settings.library_path.as_str()),
         lightcraft_engine::library::default_dir(),
     );
     // GPU compute: off if the preference says so, or if the last launch died creating the device
@@ -712,14 +720,15 @@ fn main() -> eframe::Result {
                 // the window's renderer is up (eframe calls this after creating it)
                 win_files_app.started(window_renderer);
                 came_up_app.store(true, std::sync::atomic::Ordering::Relaxed);
-                let (session, mut problem) = open_session(in_memory, &launch, seed_demo && files.is_empty());
+                let (session, startup_problem) = open_session(in_memory, &launch, seed_demo && files.is_empty());
+                let mut problem = startup_problem.map(PendingProblem::Startup);
                 // AI masks: the SAM 3 checkpoint (facebook/sam3) in <config>/models/sam3, or LIGHTCRAFT_SAM3_DIR
                 // (never required: without it, AI masks offer to download it; see docs/ai-masks.md)
                 // and the user's own download locations, one base URL per line (LIGHTCRAFT_SAM3_MIRRORS too)
                 let session = session.with_default_sam3_model();
                 // HDR display: SDR unless the surface, platform and display all allow HDR
                 hdr_display::report(cc.wgpu_render_state.as_ref().map(|r| r.target_format));
-                let host = lightcraft_ui_egui::workspace::Host::Desktop {
+                let host = Host::Desktop {
                     native_menu: cfg!(target_os = "macos") && std::env::var_os("LIGHTCRAFT_NO_NATIVE_MENU").is_none(),
                     precision: cfg!(target_os = "macos"),
                     hdr_disabled: cfg!(target_os = "macos") && hdr_display::disabled(),
@@ -734,7 +743,7 @@ fn main() -> eframe::Result {
                 app.set_startup_update_check(!nightly && !skip_update_check && app.ui.settings.check_for_updates_at_start);
                 // the recent libraries to choose from (issue #1290), checked on a worker once shown
                 if launch == Launch::Ask {
-                    problem = Some(LibraryProblem::choose_later(&app.ui.settings));
+                    problem = Some(PendingProblem::Chooser);
                 }
                 app.alt_asks_for_library = matches!(launch, Launch::Open { alt_asks: true, .. });
                 lightcraft_ui_egui::i18n::set_language(app.ui.language);
@@ -761,7 +770,7 @@ fn main() -> eframe::Result {
                 // an empty library opens where Import is offered (a grid, with the sidebar); before
                 // the snapshot below, so this alone isn't written to the settings file
                 if problem.is_none() && files.is_empty() {
-                    lightcraft_ui_egui::panels::empty_library::open_on_empty_library(&mut app);
+                    app.open_on_empty_library();
                 }
                 // what's on disk now: only changes are written
                 let writer = PrefsWriter {
@@ -784,9 +793,9 @@ fn main() -> eframe::Result {
                     let settings = &mut app.ui.settings;
                     if settings.library_path != dir && !settings.library_path.is_empty() {
                         let previous = settings.library_path.clone();
-                        lightcraft_ui_egui::panels::settings::remember_library(&mut settings.recent_libraries, &previous);
+                        lightcraft_workspace_runtime::settings::remember_library(&mut settings.recent_libraries, &previous);
                     }
-                    lightcraft_ui_egui::panels::settings::remember_library(&mut settings.recent_libraries, &dir);
+                    lightcraft_workspace_runtime::settings::remember_library(&mut settings.recent_libraries, &dir);
                     settings.library_path = dir;
                 }
                 // after the snapshot above, so the writer saves the switched-off preference
@@ -802,11 +811,13 @@ fn main() -> eframe::Result {
                 if !nightly && !in_memory {
                     app = app.with_agents(agents(control_port, &cc.egui_ctx));
                 }
-                if let Some(mut p) = problem {
+                if let Some(problem) = problem {
                     // imported once the user has chosen where (into the library, or the temporary session)
                     LAUNCH_FILES_HELD.store(!files.is_empty(), std::sync::atomic::Ordering::Relaxed);
-                    p.pending_import = files;
-                    app.library_problem = Some(p);
+                    match problem {
+                        PendingProblem::Chooser => app.show_library_chooser(files),
+                        PendingProblem::Startup(problem) => app.show_library_problem(problem, files),
+                    }
                 } else if !files.is_empty() {
                     // listed and read on the import worker once the window shows (issue #374: never
                     // here, before the first frame, where a large folder kept the window from
@@ -928,6 +939,9 @@ fn note_for_restart(app: &LightcraftApp) {
         }
     }
 }
+
+#[cfg(test)]
+use lightcraft_ui_egui::panels::library_problem::LibraryProblem;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

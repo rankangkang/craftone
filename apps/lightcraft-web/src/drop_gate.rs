@@ -24,7 +24,7 @@ pub trait QueuedDrops {
 /// originals still being stored for a later UI pass, instead of importing them behind the window.
 /// With no library open and no dialog in front, the existing drop path is unchanged.
 pub fn drops_wait(app: &LightcraftApp) -> bool {
-    lightcraft_ui_egui::panels::notices::blocks_input(app) || lightcraft_ui_egui::panels::library_problem::blocks_file_drops(app)
+    app.blocks_input() || app.blocks_file_drops()
 }
 
 /// One UI pass's queues, drained by [`drain_ready`].

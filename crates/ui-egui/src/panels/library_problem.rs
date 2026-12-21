@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 pub use lightcraft_workspace_api::host::{Launch, Unavailable};
-use lightcraft_workspace_api::library_problem::{BannerSnapshot, Intent, WindowSnapshot};
+use lightcraft_workspace_api::library_problem::{BannerSnapshot, Intent, StartupProblem, WindowSnapshot};
 use lightcraft_workspace_ui::library_problem as view;
 use serde_json::json;
 
@@ -276,7 +276,7 @@ pub(crate) fn apply_completion(app: &mut LightcraftApp, completion: LibraryCompl
 /// launch only once it changes, so it is watched over the first frames.
 pub const ALT_SECONDS: f64 = lightcraft_workspace_api::library_problem::ALT_SECONDS;
 
-use lightcraft_workspace_runtime::lifecycle::{self, unavailable};
+use lightcraft_workspace_runtime::lifecycle::unavailable;
 /// What to open at launch: `--library` (`flag`), else `$LIGHTCRAFT_LIBRARY` (`env`), else with
 /// *Ask me* the list, else the library last opened, else `default` (the default location).
 /// `settings` is `None` without a settings file; `memory` (`--memory`) never asks.
@@ -330,7 +330,7 @@ pub struct LibraryProblem {
 impl LibraryProblem {
     /// The window for a library at `path` that failed to open with `error`.
     pub fn new(path: impl Into<String>, error: impl Into<String>) -> LibraryProblem {
-        LibraryProblem { path: path.into(), error: error.into(), can_retry: true, ..Default::default() }
+        StartupProblem::new(path, error).into()
     }
 
     /// The window listing the recent libraries, each checked now without writing anything
@@ -387,6 +387,12 @@ impl LibraryProblem {
     }
 }
 
+impl From<StartupProblem> for LibraryProblem {
+    fn from(problem: StartupProblem) -> Self {
+        Self { path: problem.path, error: problem.error, can_retry: problem.can_retry, existing_only: problem.existing_only, ..Self::default() }
+    }
+}
+
 /// The row first selected: the last library opened if it can be opened, else the first one that
 /// can, else the first row.
 fn initial_selection(libraries: &[RecentLibrary], last: &str) -> Option<usize> {
@@ -399,15 +405,7 @@ pub trait UnavailableText {
 impl UnavailableText for Unavailable {
     /// In the interface language.
     fn text(&self) -> String {
-        match self {
-            Unavailable::NotFound => crate::i18n::tr("Not found: moved, renamed or on a disconnected drive").to_string(),
-            Unavailable::NotAFolder => crate::i18n::tr("This is a file, not a library folder").to_string(),
-            Unavailable::Unreadable(e) => format!("{} {e}", crate::i18n::tr("This folder can't be read:")),
-            Unavailable::NoLibrary => crate::i18n::tr("There is no Craftone library in this folder any more").to_string(),
-            Unavailable::CatalogUnreadable(e) => format!("{} {e}", crate::i18n::tr("The library's catalog can't be read:")),
-            Unavailable::CheckFailed(e) => e.clone(),
-            Unavailable::LookupFailed(e) => format!("{} {e}", crate::i18n::tr("This library couldn't be checked:")),
-        }
+        lightcraft_workspace_runtime::library_problem::unavailable_text(self, |key| crate::i18n::tr(key).to_string())
     }
 }
 
@@ -625,14 +623,7 @@ fn apply_answers(app: &mut LightcraftApp) {
 /// missing. A folder that can't be looked into (no permission, a share that timed out) says so
 /// instead: the library may well be there.
 pub fn missing_library_reason(dir: &Path) -> Option<String> {
-    match lifecycle::remembered(dir) {
-        Ok(()) => None,
-        Err(Unavailable::NoLibrary) => Some(crate::i18n::tr("There is no Craftone library in this folder any more.").to_string()),
-        Err(Unavailable::NotFound) => {
-            Some(crate::i18n::tr("The library isn't there: it was moved or renamed, or its drive or network share isn't connected.").to_string())
-        }
-        Err(e) => Some(e.text()),
-    }
+    lightcraft_workspace_runtime::library_problem::missing_library_reason(dir, |key| crate::i18n::tr(key).to_string())
 }
 
 /// Try Again: reopen the problem's library. One that must exist already (`existing_only`) is
@@ -654,7 +645,7 @@ fn retry(app: &mut LightcraftApp, problem: LibraryProblem) {
 /// Whether dropped photos wait for a library ([`hold_dropped`]): none is open and the window
 /// asking for one is up (not dismissed by Continue Without Saving).
 pub fn holds_drops(app: &LightcraftApp) -> bool {
-    app.open_library_id().is_none() && app.library_problem.as_ref().is_some_and(|p| !p.dismissed)
+    app.holds_drops()
 }
 
 /// Whether the blocking library window must hold file drops back. While a library is already
@@ -671,14 +662,7 @@ pub fn holds_drops(app: &LightcraftApp) -> bool {
 /// picker that will open one) in front of the window would otherwise refuse the drop or consume it
 /// before the photos could reach [`hold_dropped`].
 pub fn blocks_file_drops(app: &LightcraftApp) -> bool {
-    if app.library_problem.as_ref().is_none_or(|p| p.dismissed) {
-        return false;
-    }
-    if app.open_library_id().is_none() {
-        let choosing = app.pending_picks.iter().any(|p| p.command == "app.newLibrary" || p.command == "app.openLibrary");
-        return app.ui.dialog.is_some() || choosing;
-    }
-    true
+    app.blocks_file_drops()
 }
 
 /// Photos dropped on the window while no library is open (the launch list, or the window of a

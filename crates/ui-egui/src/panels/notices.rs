@@ -6,8 +6,7 @@
 //! Also, once per session, that the drive holding the preview cache is running low
 //! ([`disk_space_notice`]).
 
-use lightcraft_engine::library::{LibraryWarning, LibraryWarningKind};
-use lightcraft_workspace_api::host::{Close, Space};
+use lightcraft_workspace_api::host::Space;
 use lightcraft_workspace_api::notices::{PromptAction, PromptModel};
 use lightcraft_workspace_ui::notices as view;
 
@@ -17,33 +16,8 @@ use crate::{LightcraftApp, QuitPrompt};
 
 pub use lightcraft_workspace_api::notices::{
     CLOSED_UNEXPECTEDLY, CRASH_REPORTING_UNAVAILABLE, DRIVE_ALMOST_FULL, GRAPHICS_PROBLEM, LIBRARY_NOT_LOCKED, LIBRARY_NOT_OPENED, LIBRARY_UPGRADED,
-    MAP_SOURCE_UNAVAILABLE, NOT_IMPORTED, SETTINGS_FILE_PROBLEM, SETTINGS_NOT_SAVED, XMP_SIDECARS_NOT_WRITTEN,
+    MAP_SOURCE_UNAVAILABLE, NOT_IMPORTED, Notice, SETTINGS_FILE_PROBLEM, SETTINGS_NOT_SAVED, XMP_SIDECARS_NOT_WRITTEN,
 };
-
-/// A notice the user must not miss: its heading (an English translation key) and text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Notice {
-    pub heading: &'static str,
-    pub text: String,
-}
-
-impl Notice {
-    pub fn new(heading: &'static str, text: impl Into<String>) -> Self {
-        Self { heading, text: text.into() }
-    }
-
-    /// A library warning under the heading for what it is about.
-    pub fn from_library(warning: LibraryWarning) -> Self {
-        let heading = match warning.kind {
-            LibraryWarningKind::Upgraded => LIBRARY_UPGRADED,
-            LibraryWarningKind::Unlocked => LIBRARY_NOT_LOCKED,
-            LibraryWarningKind::Settings => SETTINGS_FILE_PROBLEM,
-            LibraryWarningKind::MapSource => MAP_SOURCE_UNAVAILABLE,
-            LibraryWarningKind::Sidecars => return Self::new(XMP_SIDECARS_NOT_WRITTEN, crate::i18n::tr(&warning.text)),
-        };
-        Self::new(heading, warning.text)
-    }
-}
 
 /// Collect the library's warnings (each is shown once), the no-GPU notice once the GPU device has
 /// been tried, and the low-disk notice (once per session).
@@ -92,32 +66,11 @@ pub fn disk_space_notice(alert: &Space) -> String {
     view::disk_space_notice(alert, &HostText)
 }
 
-/// The quit prompt's text while `count` cancellable tasks run (`names` lists them).
-fn tasks_message(count: usize, names: &str) -> String {
-    view::tasks_message(count, names, &HostText)
-}
-
-/// The quit prompt's text when `n` changes couldn't be written to disk, for the reason `e`.
-fn unsaved_message(n: usize, e: &str) -> String {
-    view::unsaved_message(n, e, &HostText)
-}
-
 /// The window may close now (`true`), or the quit prompt is shown (`false`). Running tasks that
 /// can be cancelled (an import, an export…) are asked about first; then changes that couldn't be
 /// written are retried — the log, then a snapshot of everything in memory.
 pub fn may_close(app: &mut LightcraftApp) -> bool {
-    if app.quit_confirmed {
-        return true;
-    }
-    app.quit_prompt = Some(match app.check_workspace_close() {
-        Close::Ready => return true,
-        Close::Tasks(names) => {
-            let labels = names.iter().map(|name| crate::i18n::tr(name)).collect::<Vec<_>>().join(", ");
-            QuitPrompt::Tasks(tasks_message(names.len(), &labels))
-        }
-        Close::Unsaved { count, error } => QuitPrompt::Unsaved(unsaved_message(count, &error)),
-    });
-    false
+    app.may_close()
 }
 
 /// The framework dialog id of the prompt (quit or settings notice) that owns input this frame, if any.
@@ -143,7 +96,7 @@ pub(crate) fn prompt_layer(app: &LightcraftApp) -> Option<egui::LayerId> {
 
 /// Whether a prompt is on screen and owns all pointer and keyboard input.
 pub fn blocks_input(app: &LightcraftApp) -> bool {
-    prompt_layer(app).is_some()
+    app.blocks_input()
 }
 
 /// Whether a registered automation target may receive input. While a prompt is up only its own

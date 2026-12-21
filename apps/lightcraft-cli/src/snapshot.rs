@@ -3,7 +3,8 @@ use super::{Path, Session, Value, Write, expand_paths, json, library_error, read
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     use lightcraft_ui_egui::headless::Headless;
-    use lightcraft_ui_egui::workspace::{Host, HostProfile, WorkspaceRuntime};
+    use lightcraft_ui_egui::workspace::Host;
+    use lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime};
     use std::time::{Duration, Instant};
     let mut demo = false;
     let mut library: Option<String> = None;

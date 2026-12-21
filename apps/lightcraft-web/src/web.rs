@@ -8,8 +8,10 @@ use std::sync::Arc;
 
 use lightcraft_engine::Session;
 use lightcraft_engine::library::LibraryStores;
-use lightcraft_ui_egui::workspace::{Host, HostProfile, WorkspaceRuntime};
+use lightcraft_ui_egui::workspace::Host;
 use lightcraft_ui_egui::{LightcraftApp, Services, UiState, WriteFn};
+use lightcraft_workspace_api::library_problem::StartupProblem;
+use lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime};
 use serde_json::json;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -598,12 +600,9 @@ impl WebApp {
                 log::error!("opening the library failed: {e}");
                 session = Session::new();
                 originals.install(&mut session);
-                problem = Some(lightcraft_ui_egui::panels::library_problem::LibraryProblem {
+                problem = Some(StartupProblem {
                     can_retry: false,
-                    ..lightcraft_ui_egui::panels::library_problem::LibraryProblem::new(
-                        "the browser's storage for this page",
-                        format!("{e}. Reload the page to try again."),
-                    )
+                    ..StartupProblem::new("the browser's storage for this page", format!("{e}. Reload the page to try again."))
                 });
             }
         }
@@ -643,7 +642,9 @@ impl WebApp {
             app.restore_workspace(ui);
         }
         app.ui = app.ui.sanitized();
-        app.library_problem = problem;
+        if let Some(problem) = problem {
+            app.show_library_problem(problem, Vec::new());
+        }
         let n = opts.workers.unwrap_or_else(|| {
             let cores = window().map_or(1, |w| w.navigator().hardware_concurrency() as usize);
             cores.saturating_sub(1).clamp(1, 4)

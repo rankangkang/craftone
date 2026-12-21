@@ -1,10 +1,12 @@
 //! Host composition and post-startup operations. Platform services remain in the
 //! executable that owns the device, browser storage or the snapshot output directory.
+use crate::panels::workspace_text::HostText;
 use crate::{LightcraftApp, Services};
 use lightcraft_engine::Session;
 use lightcraft_workspace_api::{
     PhotoRef, PrecisionRequest,
     host::{Close, Notices},
+    library_problem::StartupProblem,
 };
 use lightcraft_workspace_runtime::{
     host,
@@ -48,7 +50,7 @@ impl Host {
             Self::Browser { chinese_font } => app = app.with_chinese_font(chinese_font),
             Self::Snapshot => {
                 app.ui.settings.gpu = false;
-                crate::panels::empty_library::open_on_empty_library(&mut app);
+                app.open_on_empty_library();
             }
         }
         app
@@ -111,6 +113,65 @@ impl LightcraftApp {
     }
     pub fn accept_precision<T>(&mut self, frame: Ready<T>, key: PrecisionKey) -> Option<T> {
         self.session.accept_precision(frame, key)
+    }
+    /// Open an empty library on a grid with the sidebar, where the import paths are offered.
+    pub fn open_on_empty_library(&mut self) {
+        if lightcraft_workspace_runtime::empty_library::is_empty(&self.session) {
+            if self.ui.view != crate::state::ViewMode::SquareGrid {
+                self.ui.view = crate::state::ViewMode::PhotoGrid;
+            }
+            self.ui.left_panel = true;
+        }
+    }
+    /// Show the recent-library chooser for a launch that asks which library to open.
+    pub fn show_library_chooser(&mut self, pending_import: Vec<String>) {
+        let mut problem = crate::panels::library_problem::LibraryProblem::choose_later(&self.ui.settings);
+        problem.pending_import = pending_import;
+        self.library_problem = Some(problem);
+    }
+    /// Show a library that failed to open at launch, holding any files passed on the command line.
+    pub fn show_library_problem(&mut self, problem: StartupProblem, pending_import: Vec<String>) {
+        let mut problem = crate::panels::library_problem::LibraryProblem::from(problem);
+        problem.pending_import = pending_import;
+        self.library_problem = Some(problem);
+    }
+    /// Whether the window may close now, or a quit prompt has been queued instead.
+    pub fn may_close(&mut self) -> bool {
+        if self.quit_confirmed {
+            return true;
+        }
+        self.quit_prompt = Some(match self.check_workspace_close() {
+            Close::Ready => return true,
+            Close::Tasks(names) => {
+                let labels = names.iter().map(|name| crate::i18n::tr(name)).collect::<Vec<_>>().join(", ");
+                crate::QuitPrompt::Tasks(lightcraft_workspace_ui::notices::tasks_message(names.len(), &labels, &HostText))
+            }
+            Close::Unsaved { count, error } => {
+                crate::QuitPrompt::Unsaved(lightcraft_workspace_ui::notices::unsaved_message(count, &error, &HostText))
+            }
+        });
+        false
+    }
+    /// Whether a quit prompt or queued notice owns pointer and keyboard input.
+    pub fn blocks_input(&self) -> bool {
+        lightcraft_workspace_api::notices::blocks_input(self.quit_prompt.is_some(), !self.notices.is_empty())
+    }
+    /// Whether dropped photos wait for an open library while the launch problem is active.
+    pub fn holds_drops(&self) -> bool {
+        lightcraft_workspace_api::library_problem::holds_drops(
+            self.open_library_id().is_some(),
+            self.library_problem.as_ref().is_some_and(|problem| !problem.dismissed),
+        )
+    }
+    /// Whether the active library window or its own picker keeps file drops behind it.
+    pub fn blocks_file_drops(&self) -> bool {
+        let choosing = self.pending_picks.iter().any(|pick| pick.command == "app.newLibrary" || pick.command == "app.openLibrary");
+        lightcraft_workspace_api::library_problem::blocks_file_drops(
+            self.open_library_id().is_some(),
+            self.library_problem.as_ref().is_some_and(|problem| !problem.dismissed),
+            self.ui.dialog.is_some(),
+            choosing,
+        )
     }
     pub(crate) fn take_workspace_notices(&mut self) -> Notices {
         lightcraft_workspace_runtime::notices::take(&mut self.session, self.disk_space_notice, self.gpu_notice && self.gpu_applied == Some(true))

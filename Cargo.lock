@@ -5808,6 +5808,8 @@ dependencies = [
  "lightcraft-sysmem",
  "lightcraft-testkit",
  "lightcraft-ui-egui",
+ "lightcraft-workspace-api",
+ "lightcraft-workspace-runtime",
  "serde_json",
 ]
 
@@ -6270,6 +6272,8 @@ dependencies = [
  "lightcraft-raster",
  "lightcraft-raw",
  "lightcraft-ui-egui",
+ "lightcraft-workspace-api",
+ "lightcraft-workspace-runtime",
  "log",
  "serde",
  "serde_json",

@@ -37,6 +37,11 @@ impl Notice {
     }
 }
 
+/// Whether the active prompt or queued notice owns pointer and keyboard input.
+pub fn blocks_input(quit_prompt: bool, notice_queued: bool) -> bool {
+    quit_prompt || notice_queued
+}
+
 pub fn heading(kind: NoticeKind) -> &'static str {
     match kind {
         NoticeKind::Upgraded => LIBRARY_UPGRADED,
@@ -194,5 +199,7 @@ mod tests {
         assert_eq!(disk.buttons[disk.cancel_index].action, PromptAction::Dismiss);
         assert!(GpuNotice::from_reason(Some("no GPU adapter among Vulkan"), true).is_some());
         assert!(GpuNotice::from_reason(Some("disabled by LIGHTCRAFT_GPU=0"), true).is_none());
+        assert!(blocks_input(false, true));
+        assert!(!blocks_input(false, false));
     }
 }

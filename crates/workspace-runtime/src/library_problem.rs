@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use lightcraft_workspace_api::{
-    host::Launch,
+    host::{Launch, Unavailable},
     library_problem::{Availability, Chooser, ChooserSnapshot, ErrorSnapshot, Intent, RecentLibrary, RowSnapshot, WindowSnapshot},
 };
 use serde_json::{Value, json};
@@ -22,6 +22,31 @@ pub fn initial_selection(libraries: &[RecentLibrary], last: &str) -> Option<usiz
 
 pub fn choose_later(recent: &[(String, Option<String>)], last: &str) -> Chooser {
     lightcraft_workspace_api::library_problem::choose_later(recent, last)
+}
+
+/// Put an unavailable recent library into words through the host's translation function.
+pub fn unavailable_text(unavailable: &Unavailable, translate: impl Fn(&str) -> String) -> String {
+    match unavailable {
+        Unavailable::NotFound => translate("Not found: moved, renamed or on a disconnected drive"),
+        Unavailable::NotAFolder => translate("This is a file, not a library folder"),
+        Unavailable::Unreadable(error) => format!("{} {error}", translate("This folder can't be read:")),
+        Unavailable::NoLibrary => translate("There is no Craftone library in this folder any more"),
+        Unavailable::CatalogUnreadable(error) => format!("{} {error}", translate("The library's catalog can't be read:")),
+        Unavailable::CheckFailed(error) => error.clone(),
+        Unavailable::LookupFailed(error) => format!("{} {error}", translate("This library couldn't be checked:")),
+    }
+}
+
+/// Why the remembered library at `dir` cannot be opened again when it must already exist.
+pub fn missing_library_reason(dir: &Path, translate: impl Fn(&str) -> String) -> Option<String> {
+    match crate::lifecycle::remembered(dir) {
+        Ok(()) => None,
+        Err(Unavailable::NoLibrary) => Some(translate("There is no Craftone library in this folder any more.")),
+        Err(Unavailable::NotFound) => {
+            Some(translate("The library isn't there: it was moved or renamed, or its drive or network share isn't connected."))
+        }
+        Err(error) => Some(unavailable_text(&error, &translate)),
+    }
 }
 
 pub fn error_snapshot(path: &str, error: &str, can_retry: bool, can_pick: bool) -> ErrorSnapshot {
@@ -169,5 +194,12 @@ mod tests {
         let window = WindowSnapshot::Chooser(over_snapshot);
         assert_eq!(command(&runtime, &window, &Intent::New).unwrap(), Some(("app.newLibrary", json!({}))));
         assert_eq!(open_command(Some("/photos/A")), ("app.openLibrary", json!({"path": "/photos/A"})));
+    }
+
+    #[test]
+    fn unavailable_text_keeps_translation_and_host_error_details() {
+        let translated = |key: &str| format!("translated:{key}");
+        assert_eq!(unavailable_text(&Unavailable::Unreadable("denied".into()), translated), "translated:This folder can't be read: denied");
+        assert_eq!(unavailable_text(&Unavailable::CheckFailed("kept".into()), translated), "kept");
     }
 }

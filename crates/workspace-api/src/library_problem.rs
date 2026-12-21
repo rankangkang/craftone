@@ -200,6 +200,37 @@ impl BannerSnapshot {
     }
 }
 
+/// A library that could not be opened at launch, before the workspace UI state is attached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartupProblem {
+    pub path: String,
+    pub error: String,
+    pub can_retry: bool,
+    pub existing_only: bool,
+}
+
+impl StartupProblem {
+    pub fn new(path: impl Into<String>, error: impl Into<String>) -> Self {
+        Self { path: path.into(), error: error.into(), can_retry: true, existing_only: false }
+    }
+}
+
+/// Whether dropped photos wait for a library when an active launch problem is shown.
+pub fn holds_drops(library_open: bool, problem_active: bool) -> bool {
+    !library_open && problem_active
+}
+
+/// Whether a blocking library window keeps file drops behind it.
+pub fn blocks_file_drops(library_open: bool, problem_active: bool, dialog_open: bool, choosing_library: bool) -> bool {
+    if !problem_active {
+        return false;
+    }
+    if library_open {
+        return true;
+    }
+    dialog_open || choosing_library
+}
+
 /// Pure launch decision shared by every host.
 pub fn launch_plan(memory: bool, flag: Option<PathBuf>, env: Option<PathBuf>, ask: bool, last: Option<&str>, default: Option<PathBuf>) -> Launch {
     if memory {
@@ -236,5 +267,14 @@ mod tests {
         assert_eq!(ask, Launch::Ask);
         let last = launch_plan(false, None, None, false, Some("/last"), Some(PathBuf::from("/default")));
         assert_eq!(last, Launch::Open { dir: Some(PathBuf::from("/last")), alt_asks: true, remembered: true });
+
+        let problem = StartupProblem { existing_only: true, ..StartupProblem::new("/gone", "missing") };
+        assert!(problem.can_retry && problem.existing_only);
+        assert!(holds_drops(false, true));
+        assert!(!holds_drops(true, true));
+        assert!(!blocks_file_drops(false, false, true, true));
+        assert!(blocks_file_drops(false, true, true, false));
+        assert!(blocks_file_drops(false, true, false, true));
+        assert!(blocks_file_drops(true, true, false, false));
     }
 }
