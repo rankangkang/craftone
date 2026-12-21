@@ -1,26 +1,7 @@
 //! Request the crop rotation pointer from the runtime that owns the window cursor.
 
-use craft::behavior::{Cursor, CursorPriority, PaintedCursor};
-use craft::ui::runtime::{cursor, env::Env};
-
 pub(super) fn request(ctx: &egui::Context, turn: f32) -> Option<egui::CursorIcon> {
-    let scale = ctx.native_pixels_per_point().unwrap_or_else(|| ctx.pixels_per_point() / ctx.zoom_factor());
-    // Without an image target a painted request hides the real pointer and draws
-    // at frame rate, so the caller paints the arrow into the frame instead. A
-    // system hand would read as pan in Detail.
-    if ctx.viewport_id() != egui::ViewportId::ROOT || !Env::of_root(ctx).view().shell().cursor_images(scale) {
-        return None;
-    }
-
-    // Quantise only the artwork. Canonicalise the index before sin_cos so both
-    // sides of atan2's wrap produce the exact same cache key.
-    const DIRECTIONS: f32 = 64.0;
-    const STEP: f32 = std::f32::consts::TAU / DIRECTIONS;
-    let index = (turn / STEP).round().rem_euclid(DIRECTIONS);
-    let (sin, cos) = (index * STEP).sin_cos();
-    let arrow = PaintedCursor::turn(egui::vec2(-sin, cos));
-    cursor::request(ctx, Cursor::Painted(arrow), CursorPriority::Tool);
-    Some(egui::CursorIcon::Crosshair)
+    lightcraft_workspace_ui::detail::crop::cursor::request(ctx, turn)
 }
 
 #[cfg(test)]

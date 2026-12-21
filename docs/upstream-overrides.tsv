@@ -330,11 +330,14 @@ M	panel	crates/ui-egui/src/panels/compare/survey.rs
 M	panel	crates/ui-egui/src/panels/denoise.rs
 M	test	crates/ui-egui/src/panels/denoise_per_photo_qualified_flow_tests.rs
 M	panel	crates/ui-egui/src/panels/detail.rs
+M	panel	crates/ui-egui/src/panels/detail/crop.rs
+M	panel	crates/ui-egui/src/panels/detail/crop/cursor.rs
 M	panel	crates/ui-egui/src/panels/detail/filmstrip.rs
 M	panel	crates/ui-egui/src/panels/detail/geometry.rs
 M	panel	crates/ui-egui/src/panels/detail/host.rs
 M	panel	crates/ui-egui/src/panels/detail/info.rs
 M	panel	crates/ui-egui/src/panels/detail/masks.rs
+M	panel	crates/ui-egui/src/panels/detail/point_pick.rs
 M	panel	crates/ui-egui/src/panels/edit.rs
 M	panel	crates/ui-egui/src/panels/edit/curve.rs
 M	test	crates/ui-egui/src/panels/edit/curve_preset_workflow_tests.rs

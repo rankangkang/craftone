@@ -146,6 +146,7 @@ pub mod editor;
 pub mod bottombar;
 pub mod bursts;
 pub mod crop;
+pub mod detail;
 pub mod histogram;
 pub mod keywords;
 pub mod mask_effects;

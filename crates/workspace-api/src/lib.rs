@@ -142,6 +142,7 @@ pub mod masking;
 
 pub mod bursts;
 pub mod crop;
+pub mod detail;
 pub mod histogram;
 pub mod info;
 pub mod keyword_list;

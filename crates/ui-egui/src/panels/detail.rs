@@ -12,7 +12,7 @@ use crate::LightcraftApp;
 use crate::render::Slot;
 use crate::state::{BeforeAfter, RightPanel, ToolOverlay, Zoom};
 use crate::theme::Tokens;
-use crate::widgets::{register, register_geometry};
+use crate::widgets::register;
 
 mod brush;
 mod crop;
@@ -56,7 +56,7 @@ pub(crate) use geometry::{fit_rect, fit_texture_rect, focus_pan, navigate_gestur
 use info::RENDERING_AFTER_SECS;
 use info::camera_preview_badge;
 use info::{
-    FILTER_PILL_HEIGHT, FILTER_PILL_INSET, brief_info, filter_pill, filter_pill_shown, info_overlay, info_overlay_extent, label_badge_rect,
+    FILTER_PILL_HEIGHT, FILTER_PILL_INSET, brief_info, filter_pill, filter_pill_shown, info_overlay_extent, info_overlay_on, label_badge_rect,
     preview_only_pill, quick_name,
 };
 pub(crate) use info::{draw_focus_point, failed_pill, loupe_pill, rendering_overdue};
@@ -1491,7 +1491,7 @@ fn photo_overlays(app: &mut LightcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
     // View ▸ Loupe Overlay ▸ Layout Image, over the photo (the After view in a before/after)
     super::layout_overlay::draw(app, p, img_rect);
     register(ui, "canvas:image", img_rect);
-    info_overlay(app, p, canvas, o.photo);
+    info_overlay_on(ui, app, p, canvas, o.photo);
     if !o.fullscreen && app.ui.workflow.is_none() {
         filter_pill(app, ui, canvas);
     }
@@ -1499,7 +1499,7 @@ fn photo_overlays(app: &mut LightcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
         face_boxes(app, ui, p, o.map, o.photo, o.d);
     }
     if app.ui.settings.focus_point && !o.crop_tool {
-        draw_focus_point(&p.with_clip_rect(img_rect.intersect(canvas)), img_rect, o.photo, "canvas:focusPoint");
+        info::draw_focus_point_on(ui, &p.with_clip_rect(img_rect.intersect(canvas)), img_rect, o.photo, "canvas:focusPoint");
     }
     transform_grid(app, p, img_rect);
 }

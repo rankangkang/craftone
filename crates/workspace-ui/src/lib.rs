@@ -167,6 +167,7 @@ pub fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: 
 pub mod bursts;
 pub mod checkbox;
 pub mod crop;
+pub mod detail;
 pub mod info;
 pub mod keyword_list;
 pub mod keywords;

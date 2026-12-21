@@ -532,6 +532,7 @@ mod sections;
 mod curve;
 
 mod denoise;
+mod detail;
 
 mod optics;
 

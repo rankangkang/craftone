@@ -1,6 +1,8 @@
 #[cfg(test)]
 use super::info::label_badge_rect;
 use super::{Affine, Frame, LightcraftApp, PhotoId, Point, Pos2, Rect, Zoom, json, pos2, vec2};
+use lightcraft_workspace_api::{crop::CropGeometry as ApiGeometry, detail::Point as ApiPoint};
+use lightcraft_workspace_ui::detail::{CropProjection, Projection};
 
 /// Screen ↔ normalized-image mapping for the displayed frame.
 #[derive(Clone)]
@@ -71,6 +73,102 @@ impl CanvasMap {
     fn place(&self, n: Point) -> Pos2 {
         let q = self.from_norm.apply(n);
         pos2(self.rect.left() + q.x as f32 / self.k, self.rect.top() + q.y as f32 / self.k)
+    }
+}
+
+pub(super) fn api_point(p: Point) -> ApiPoint {
+    ApiPoint::new(p.x, p.y)
+}
+
+pub(super) fn engine_point(p: ApiPoint) -> Point {
+    Point::new(p.x, p.y)
+}
+
+pub(super) fn api_geometry(g: lightcraft_geom::CropGeometry) -> ApiGeometry {
+    ApiGeometry { rect: [g.rect.x0, g.rect.y0, g.rect.x1, g.rect.y1], angle: g.angle }
+}
+
+pub(super) fn engine_geometry(g: ApiGeometry) -> lightcraft_geom::CropGeometry {
+    lightcraft_geom::CropGeometry { rect: lightcraft_geom::Rect::new(g.rect[0], g.rect[1], g.rect[2], g.rect[3]), angle: g.angle }
+}
+
+/// Screen and normalized display coordinates for one `CanvasMap`, including warp.
+pub(super) struct MapProjection<'a> {
+    pub(super) map: &'a CanvasMap,
+}
+
+impl Projection for MapProjection<'_> {
+    fn rect(&self) -> Rect {
+        self.map.rect
+    }
+
+    fn norm(&self, at: Pos2) -> ApiPoint {
+        api_point(self.map.norm(at))
+    }
+
+    fn screen(&self, point: ApiPoint) -> Pos2 {
+        self.map.screen(engine_point(point))
+    }
+
+    fn photo_point(&self, at: Pos2) -> ApiPoint {
+        api_point(self.map.photo_point(at))
+    }
+
+    fn mask_point(&self, at: Pos2) -> ApiPoint {
+        api_point(self.map.for_mask(true).norm(at))
+    }
+}
+
+/// Crop and Guided Upright coordinates over a [`CanvasMap`] and its render [`Frame`].
+pub(super) struct CropMapProjection<'a> {
+    base: MapProjection<'a>,
+    frame: &'a Frame,
+}
+
+impl<'a> CropMapProjection<'a> {
+    pub(super) fn new(map: &'a CanvasMap, frame: &'a Frame) -> Self {
+        Self { base: MapProjection { map }, frame }
+    }
+}
+
+impl Projection for CropMapProjection<'_> {
+    fn rect(&self) -> Rect {
+        self.base.rect()
+    }
+
+    fn norm(&self, at: Pos2) -> ApiPoint {
+        self.base.norm(at)
+    }
+
+    fn screen(&self, point: ApiPoint) -> Pos2 {
+        self.base.screen(point)
+    }
+
+    fn photo_point(&self, at: Pos2) -> ApiPoint {
+        self.base.photo_point(at)
+    }
+
+    fn mask_point(&self, at: Pos2) -> ApiPoint {
+        self.base.mask_point(at)
+    }
+}
+
+impl CropProjection for CropMapProjection<'_> {
+    fn to_straight(&self, point: ApiPoint, angle: f64) -> ApiPoint {
+        lightcraft_workspace_api::detail::crop::to_straight(point, angle, self.frame.ow, self.frame.oh)
+    }
+
+    fn crop_quad(&self, geometry: ApiGeometry) -> [Pos2; 4] {
+        let frame = Frame { crop: engine_geometry(geometry), ..self.frame.clone() };
+        frame.crop_quad_norm().map(|p| self.base.screen(api_point(p)))
+    }
+
+    fn corrected_to_transformed(&self, point: ApiPoint) -> ApiPoint {
+        api_point(self.frame.corrected_to_transformed(engine_point(point)))
+    }
+
+    fn transformed_to_corrected(&self, point: ApiPoint) -> ApiPoint {
+        api_point(self.frame.transformed_to_corrected(engine_point(point)))
     }
 }
 
