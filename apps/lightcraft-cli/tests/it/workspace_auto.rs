@@ -2,7 +2,12 @@
 //! libraries and compare the actual edit after the window's worker has finished.
 use lightcraft_engine::{Session, catalog::PhotoId};
 use lightcraft_mcp::{Headless as Mcp, call_tool};
-use lightcraft_ui_egui::{LightcraftApp, headless::Headless, tasks};
+use lightcraft_ui_egui::{
+    LightcraftApp,
+    headless::Headless,
+    tasks,
+    workspace::{Host, HostProfile, WorkspaceRuntime},
+};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -14,8 +19,13 @@ fn session() -> Session {
     s
 }
 
+fn workspace_from(session: Session) -> LightcraftApp {
+    let runtime = WorkspaceRuntime::for_host(session, HostProfile::Snapshot);
+    Host::Snapshot.attach_runtime(runtime, Default::default())
+}
+
 fn workspace() -> LightcraftApp {
-    LightcraftApp::new_workspace(session(), Default::default())
+    workspace_from(session())
 }
 
 fn check(params: Value) {
@@ -53,7 +63,7 @@ fn check(params: Value) {
             assert_eq!(direct.commits(), before);
         }
     }
-    for other in [&mut ui.session, &mut window.app.session, &mut mcp.session] {
+    for other in [ui.runtime_mut().session_mut(), window.app.runtime_mut().session_mut(), &mut mcp.session] {
         for id in photos {
             assert_eq!(other.develop_of(id), direct.develop_of(id), "{params}, photo {}", id.0);
         }
@@ -103,7 +113,7 @@ fn a_receipt_is_not_a_success_when_the_worker_finds_no_light() {
     };
     let mut direct = library();
     let mut mcp = Mcp::new(library());
-    let mut window = Headless::new(LightcraftApp::new_workspace(library(), Default::default()), [1000., 700.], 1.);
+    let mut window = Headless::new(workspace_from(library()), [1000., 700.], 1.);
     let before = direct.commits();
     // Named photos need no selection. Repeat the partial success without adding history.
     for ids in [vec![1], vec![1, 2], vec![1, 2]] {
@@ -128,7 +138,7 @@ fn a_receipt_is_not_a_success_when_the_worker_finds_no_light() {
             assert_eq!(completed, &json!({"ok":true,"result":report}));
             assert_eq!(direct.commits(), before + 1);
         }
-        for actual in [&window.app.session, &mcp.session] {
+        for actual in [window.app.runtime().session(), &mcp.session] {
             assert_eq!(actual.commits(), direct.commits());
             for id in [PhotoId(1), PhotoId(2)] {
                 assert_eq!(actual.develop_of(id), direct.develop_of(id));

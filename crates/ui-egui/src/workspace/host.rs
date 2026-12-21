@@ -33,6 +33,8 @@ impl Host {
     }
 
     pub fn attach_runtime(self, runtime: WorkspaceRuntime, services: Services) -> LightcraftApp {
+        // Re-wrap at the target profile so a mismatched runtime still gets its host's defaults.
+        let runtime = WorkspaceRuntime::for_host(runtime.into_session(), self.profile());
         let mut app = LightcraftApp::new_workspace_runtime(runtime, services);
         match self {
             Self::Desktop { native_menu, precision, hdr_disabled } => {

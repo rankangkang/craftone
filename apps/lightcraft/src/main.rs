@@ -62,7 +62,11 @@ mod window_gpu;
 use lightcraft_engine::Session;
 use lightcraft_ui_egui::panels::library_problem::{Launch, LibraryProblem};
 use lightcraft_ui_egui::panels::notices::{self as notices, Notice};
+#[cfg(not(target_os = "macos"))]
+use lightcraft_ui_egui::workspace::{HostProfile, WorkspaceRuntime};
 use lightcraft_ui_egui::{LightcraftApp, Services, UiState};
+#[cfg(target_os = "macos")]
+use lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime};
 
 mod gpu_crash;
 mod launch;
@@ -708,11 +712,11 @@ fn main() -> eframe::Result {
                 // the window's renderer is up (eframe calls this after creating it)
                 win_files_app.started(window_renderer);
                 came_up_app.store(true, std::sync::atomic::Ordering::Relaxed);
-                let (mut session, mut problem) = open_session(in_memory, &launch, seed_demo && files.is_empty());
+                let (session, mut problem) = open_session(in_memory, &launch, seed_demo && files.is_empty());
                 // AI masks: the SAM 3 checkpoint (facebook/sam3) in <config>/models/sam3, or LIGHTCRAFT_SAM3_DIR
                 // (never required: without it, AI masks offer to download it; see docs/ai-masks.md)
                 // and the user's own download locations, one base URL per line (LIGHTCRAFT_SAM3_MIRRORS too)
-                session = session.with_default_sam3_model();
+                let session = session.with_default_sam3_model();
                 // HDR display: SDR unless the surface, platform and display all allow HDR
                 hdr_display::report(cc.wgpu_render_state.as_ref().map(|r| r.target_format));
                 let host = lightcraft_ui_egui::workspace::Host::Desktop {
@@ -720,7 +724,8 @@ fn main() -> eframe::Result {
                     precision: cfg!(target_os = "macos"),
                     hdr_disabled: cfg!(target_os = "macos") && hdr_display::disabled(),
                 };
-                let mut app = host.attach(session, services(cc, app_log_file.as_deref()));
+                let runtime = WorkspaceRuntime::for_host(session, HostProfile::Desktop);
+                let mut app = host.attach_runtime(runtime, services(cc, app_log_file.as_deref()));
                 app.try_install_framework(&cc.egui_ctx)?;
                 if let Some(ui) = prefs {
                     app.restore_workspace(ui);

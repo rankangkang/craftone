@@ -3,6 +3,7 @@ use super::{Path, Session, Value, Write, expand_paths, json, library_error, read
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     use lightcraft_ui_egui::headless::Headless;
+    use lightcraft_ui_egui::workspace::{Host, HostProfile, WorkspaceRuntime};
     use std::time::{Duration, Instant};
     let mut demo = false;
     let mut library: Option<String> = None;
@@ -65,7 +66,8 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         })),
         ..Default::default()
     };
-    let app = lightcraft_ui_egui::workspace::Host::Snapshot.attach(session, services);
+    let runtime = WorkspaceRuntime::for_host(session, HostProfile::Snapshot);
+    let app = Host::Snapshot.attach_runtime(runtime, services);
     let mut h = Headless::new(app, size, scale);
     let timeout = Duration::from_secs(60);
     let mut shots = 0usize;

@@ -8,6 +8,49 @@ fn request(h: &mut Headless, method: &str, params: Value) {
 }
 
 #[test]
+fn attach_runtime_preserves_the_desktop_profile_and_applies_window_options() {
+    let mut session = Session::new();
+    session.media.preview_capacity = 5;
+    let runtime = WorkspaceRuntime::for_host(session, HostProfile::Desktop);
+    let app = Host::Desktop { native_menu: true, precision: true, hdr_disabled: true }.attach_runtime(runtime, Services::default());
+
+    assert_eq!(app.runtime().profile(), HostProfile::Desktop);
+    assert_eq!(app.runtime().session().media.preview_capacity, 5);
+    assert!(app.runtime().session().segmenter.background);
+    assert!(app.native_menu);
+    assert_eq!(app.integrated_titlebar, cfg!(target_os = "macos"));
+    assert!(app.precision.available);
+    assert!(app.precision.hdr_disabled);
+    assert!(app.gpu_notice && app.disk_space_notice);
+}
+
+#[test]
+fn attach_runtime_aligns_a_browser_runtime_to_browser_limits_and_font() {
+    let mut runtime = WorkspaceRuntime::new(Session::new());
+    runtime.session_mut().segmenter.background = false;
+    runtime.session_mut().media.preview_capacity = 8;
+    let app = Host::Browser { chinese_font: vec![1, 2, 3] }.attach_runtime(runtime, Services::default());
+
+    assert_eq!(app.runtime().profile(), HostProfile::Browser);
+    assert!(app.runtime().session().segmenter.background);
+    assert_eq!(app.runtime().session().media.preview_capacity, 3);
+    assert!(app.chinese_font.is_some());
+}
+
+#[test]
+fn attach_runtime_aligns_snapshot_without_dropping_its_preview_budget() {
+    let mut runtime = WorkspaceRuntime::new(Session::new());
+    runtime.session_mut().segmenter.background = false;
+    runtime.session_mut().media.preview_capacity = 7;
+    let app = Host::Snapshot.attach_runtime(runtime, Services::default());
+
+    assert_eq!(app.runtime().profile(), HostProfile::Snapshot);
+    assert!(app.runtime().session().segmenter.background);
+    assert_eq!(app.runtime().session().media.preview_capacity, 7);
+    assert!(!app.ui.settings.gpu);
+}
+
+#[test]
 fn the_navigator_follows_edits_without_a_grid_or_filmstrip() {
     let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
     app.run("workspace.develop", Value::Null).unwrap();

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use lightcraft_engine::Session;
 use lightcraft_engine::library::LibraryStores;
+use lightcraft_ui_egui::workspace::{Host, HostProfile, WorkspaceRuntime};
 use lightcraft_ui_egui::{LightcraftApp, Services, UiState, WriteFn};
 use serde_json::json;
 use wasm_bindgen::JsCast;
@@ -619,7 +620,8 @@ impl WebApp {
         // nothing is saved while the stored library couldn't be read
         let frozen = Rc::new(Cell::new(read_failed));
         let services = services(originals.clone(), backend.clone(), files.clone(), frozen.clone(), cc.egui_ctx.clone(), bridge.clone());
-        let mut app = lightcraft_ui_egui::workspace::Host::Browser { chinese_font }.attach(session, services);
+        let runtime = WorkspaceRuntime::for_host(session, HostProfile::Browser);
+        let mut app = Host::Browser { chinese_font }.attach_runtime(runtime, services);
         app.try_install_framework(&cc.egui_ctx)?;
         let ui_written = files.get("ui.json").unwrap_or_default();
         // an arrangement from an older docking version starts again from the default
