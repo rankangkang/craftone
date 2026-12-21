@@ -1,6 +1,19 @@
 //! Shared panel presentation. No panel can dispatch a host command.
 use crate::{hit_area::HitArea, theme::Tokens};
 use egui::{Align2, CornerRadius, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+
+pub(crate) fn announce_region(ui: &Ui, role: egui::accesskit::Role, name: impl Into<String>) {
+    if crate::form::measuring(ui) {
+        return;
+    }
+    let name = name.into();
+    let r = ui.max_rect();
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(role);
+        node.set_label(name);
+        node.set_bounds(egui::accesskit::Rect { x0: f64::from(r.min.x), y0: f64::from(r.min.y), x1: f64::from(r.max.x), y1: f64::from(r.max.y) });
+    });
+}
 pub fn divider(ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let (_, r) = ui.allocate_space(vec2(ui.available_width(), 1.));

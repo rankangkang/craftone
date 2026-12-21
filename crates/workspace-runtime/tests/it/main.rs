@@ -2,6 +2,7 @@
 mod denoise;
 mod dialogs;
 mod files;
+mod panels;
 mod presets_keyword;
 mod sidebar;
 mod surfaces;

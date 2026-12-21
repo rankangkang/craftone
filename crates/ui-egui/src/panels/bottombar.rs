@@ -1,544 +1,114 @@
-//! The bottom bar: view modes, sort, rating/flags pill, copy/paste settings, zoom and view toggles.
+//! Host adapter for the classic bottom bar.
+//!
+//! Pure snapshots, responsive layout and typed actions live in the workspace crates. This module
+//! maps host view state to the runtime snapshot and dispatches typed actions to registered commands.
 
-use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
-use craft::ui::controls::disclosure::DisclosureGlyph;
-use craft::ui::display::Divider;
-use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::value_drag::Slider;
-use egui::{Rect, pos2, vec2};
-use lightcraft_catalog::Flag;
-use serde_json::{Value, json};
+use egui::Rect;
+use serde_json::Value;
 
+use lightcraft_workspace_api::bottombar::{Action, Snapshot, ViewMode as ApiViewMode, Zoom as ApiZoom};
+use lightcraft_workspace_runtime::bottombar as bottombar_runtime;
+use lightcraft_workspace_ui::bottombar as bottombar_view;
+
+#[cfg(test)]
+use egui::{pos2, vec2};
+#[cfg(test)]
+use serde_json::json;
+
+use super::workspace_text::HostText;
 use crate::LightcraftApp;
-use crate::icons::{Icon, paint};
 use crate::state::{ViewMode, Zoom};
-use crate::theme::Tokens;
-use crate::widgets::icon_button;
 
-const VIEW_MODES: &[(&str, Icon, ViewMode, &str)] = &[
-    ("photoGrid", Icon::GridPhoto, ViewMode::PhotoGrid, "Photo Grid (G)"),
-    ("squareGrid", Icon::GridSquare, ViewMode::SquareGrid, "Square Grid (G toggles)"),
-    ("detail", Icon::Single, ViewMode::Detail, "Detail (D)"),
-    ("compare", Icon::Compare, ViewMode::Compare, "Compare (Shift+C)"),
-    ("survey", Icon::Survey, ViewMode::Survey, "Survey (N)"),
-    ("people", Icon::Subject, ViewMode::People, "People"),
-    ("map", Icon::MapPin, ViewMode::Map, "Map (Ctrl+Alt+3)"),
-];
+fn api_view(view: ViewMode) -> ApiViewMode {
+    match view {
+        ViewMode::PhotoGrid => ApiViewMode::PhotoGrid,
+        ViewMode::SquareGrid => ApiViewMode::SquareGrid,
+        ViewMode::Detail => ApiViewMode::Detail,
+        ViewMode::Compare => ApiViewMode::Compare,
+        ViewMode::Survey => ApiViewMode::Survey,
+        ViewMode::Reference => ApiViewMode::Reference,
+        ViewMode::People => ApiViewMode::People,
+        ViewMode::Map => ApiViewMode::Map,
+    }
+}
 
-/// The bottom bar's zoom dropdown, up to the detail view's 1600 % ceiling (`state::MAX_ZOOM`).
-const ZOOM_MENU: &[(&str, Zoom)] = &[
-    ("Fit", Zoom::Fit),
-    ("Fill", Zoom::Fill),
-    ("50%", Zoom::Percent(50.0)),
-    ("100%", Zoom::Percent(100.0)),
-    ("200%", Zoom::Percent(200.0)),
-    ("400%", Zoom::Percent(400.0)),
-    ("800%", Zoom::Percent(800.0)),
-    ("1600%", Zoom::Percent(1600.0)),
-];
+fn api_zoom(zoom: Zoom) -> ApiZoom {
+    match zoom {
+        Zoom::Fit => ApiZoom::Fit,
+        Zoom::Fill => ApiZoom::Fill,
+        Zoom::Percent(percent) => ApiZoom::Percent(percent),
+    }
+}
+
+fn active_target(app: &LightcraftApp) -> bool {
+    crate::panels::compare::culling(app) || (app.ui.presentation().workspace_controls && !crate::workspace::review::grid_batch(app))
+}
+
+fn runtime_state(app: &LightcraftApp) -> bottombar_runtime::State {
+    bottombar_runtime::State {
+        view: api_view(app.ui.view),
+        zoom: api_zoom(app.ui.zoom),
+        click_zoom: app.ui.click_zoom,
+        thumb_size: app.ui.thumb_size,
+        auto_advance: app.ui.auto_advance,
+        filmstrip: app.ui.filmstrip,
+        before_after: app.ui.before_after.is_layout(),
+        face_boxes: app.ui.face_boxes,
+        active_target: active_target(app),
+    }
+}
+
+fn snapshot(app: &LightcraftApp) -> Snapshot {
+    bottombar_runtime::snapshot(&app.session, runtime_state(app))
+}
+
+fn apply_actions(app: &mut LightcraftApp, ctx: &egui::Context, snapshot: &Snapshot, actions: Vec<Action>) {
+    for action in actions {
+        match bottombar_runtime::effect(&app.session, snapshot, &action) {
+            Ok(bottombar_runtime::Effect::Command((id, params))) => {
+                if matches!(action, Action::Transfer) {
+                    let has_clip = snapshot.has_clipboard;
+                    let result = app.run(id, params);
+                    let unmeasured = result
+                        .as_ref()
+                        .ok()
+                        .and_then(|value| value.get("notMeasured"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|measured| !measured.is_empty());
+                    if !unmeasured {
+                        let msg = if has_clip { "Settings pasted" } else { "Edit settings copied" };
+                        app.toast(ctx, crate::i18n::tr(msg));
+                    }
+                } else {
+                    let _ = app.run(id, params);
+                }
+            }
+            Ok(bottombar_runtime::Effect::ThumbSize(size)) => app.ui.thumb_size = size,
+            Err(_) => {}
+        }
+    }
+}
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    egui::Panel::bottom("bottom_bar")
-        .exact_size(t.bottom_bar_h)
-        .frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin { left: 12, right: 12, top: 0, bottom: 0 }))
-        .show(ui, |ui| {
-            crate::widgets::announce_region(ui, egui::accesskit::Role::Toolbar, crate::i18n::tr("Bottom bar"));
-            let full = ui.max_rect();
-            let compact_zoom = full.width() < 360.0;
-            let right_start = right_side(app, ui, full, compact_zoom);
-            let left_rect = Rect::from_min_max(full.min, pos2((right_start - 12.0).max(full.left()), full.bottom()));
-            let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect));
-            let left_end = left_ui
-                .horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    if left_rect.width() >= 270.0 {
-                        for &(id, icon, mode, tip) in VIEW_MODES {
-                            if icon_button(ui, id, icon, vec2(32.0, 32.0), app.ui.view == mode, true, tip).clicked() {
-                                let _ = app.run(&format!("view.{id}"), json!({}));
-                            }
-                        }
-                        ui.add_space(10.0);
-                        // a rule of its own size: one that fills its row would take part in sizing the row
-                        let (rule, _) = ui.allocate_exact_size(vec2(1.0, 22.0), egui::Sense::hover());
-                        Divider::vertical().id_salt("view-sort-rule").show_at(ui, rule);
-                        ui.add_space(10.0);
-                        let sort = icon_button(ui, "sort", Icon::Sort, vec2(30.0, 30.0), false, true, "Sort");
-                        let sort_enabled = ui.is_enabled();
-                        sort_menu(app, ui, &sort.response, sort_enabled);
-                    } else {
-                        let current_icon = VIEW_MODES.iter().find(|(_, _, mode, _)| *mode == app.ui.view).map_or(Icon::More, |(_, icon, _, _)| *icon);
-                        let more = icon_button(ui, "viewOptions", current_icon, vec2(40.0, 32.0), true, true, "View");
-                        paint(
-                            ui.painter(),
-                            Rect::from_center_size(more.rect.right_bottom() - vec2(5.0, 5.0), vec2(7.0, 7.0)),
-                            Icon::ChevronDown,
-                            t.text,
-                        );
-                        let sort_enabled = ui.is_enabled();
-                        view_menu(app, ui, &more.response, compact_zoom, sort_enabled);
-                    }
-                })
-                .response
-                .rect
-                .right();
-            centre(app, ui, full, left_end + 12.0, right_start - 12.0);
-        });
-}
-
-/// Five 19-point stars, three 22-point flags, seven 3-point gaps, a 6-point group gap
-/// and 10-point padding at both ends.
-const PILL_W: f32 = 208.0;
-
-/// The rating/flag pill and copy/paste settings, between `from` and `to` (the side groups): the
-/// copy buttons go first when there is no room (they are in the Edit menu too), then the pill.
-fn centre(app: &mut LightcraftApp, ui: &mut egui::Ui, full: Rect, from: f32, to: f32) {
-    let t = Tokens::get(ui.ctx());
-    let has_clip = app.session.clipboard.is_some();
-    let label = crate::i18n::tr(if has_clip { "Paste Edit Settings" } else { "Copy Edit Settings" });
-    let copy_width = (ui.painter().layout_no_wrap(label.to_string(), t.font(13.0), t.text_label).size().x + 24.0).max(136.0);
-    let centre_width = PILL_W + 10.0 + copy_width + 4.0 + 30.0;
-    let room = to - from;
-    if room < PILL_W {
-        return;
-    }
-    let with_copy = room >= centre_width;
-    let w = if with_copy { centre_width } else { PILL_W };
-    // where it sits with room to spare (slightly left of centre), kept between the side groups
-    let left = (full.center().x - 60.0 - PILL_W / 2.0).clamp(from, to - w);
-    let active = app.session.active().and_then(|id| app.session.catalog.photo(id).cloned());
-    let pill = Rect::from_min_size(pos2(left, full.center().y - 15.0), vec2(PILL_W, 30.0));
-    ui.painter().rect_filled(pill, 15.0, t.canvas);
-    let mut pill_ui =
-        ui.new_child(egui::UiBuilder::new().max_rect(pill.shrink2(vec2(10.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    pill_ui.spacing_mut().item_spacing.x = 3.0;
-    let rating = active.as_ref().map(|p| p.rating).unwrap_or(0);
-    if let Some(r) = crate::rating::Rating::new("bottom", rating).show(&mut pill_ui) {
-        let mut params = json!({"rating": r});
-        crate::panels::compare::target_active(app, &mut params);
-        let _ = app.run("photo.rate", params);
-    }
-    pill_ui.add_space(6.0);
-    let flag = active.as_ref().map(|p| p.flag).unwrap_or_default();
-    for (id, icon, f) in [("unflag", Icon::Circle, Flag::None), ("pick", Icon::FlagPick, Flag::Pick), ("reject", Icon::FlagReject, Flag::Reject)] {
-        let generation = app.session.library_generation();
-        let active = app.session.active();
-        let selection = app.session.selected();
-        let culling = crate::panels::compare::culling(app);
-        let owner = egui::Id::unique(("lc-bottom-flag", id, generation, active, &selection, culling));
-        // Keep the original allocation slot; the flag's sensing belongs to the framework button.
-        let (_, rect) = pill_ui.allocate_space(vec2(22.0, 22.0));
-        let real = !pill_ui.is_sizing_pass() && !craft::ui::runtime::measure::active(pill_ui.ctx());
-        let enabled = pill_ui.is_enabled();
-        let hovered = pill_ui.ctx().read_response(owner).is_some_and(|response| response.hovered());
-        // lit while the photo carries the flag; the unflag circle never lights
-        let on = flag == f && f != Flag::None;
-        let glyph = FlagGlyph {
-            // the Pick button shows the flag the photo carries: filled while it is a pick
-            icon: if on && f == Flag::Pick { Icon::FlagPickFilled } else { icon },
-            ink: if on {
-                if f == Flag::Reject { t.reject } else { t.pick }
-            } else if hovered {
-                t.text
-            } else {
-                t.icon
-            },
-        };
-        let label = crate::i18n::tr(match f {
-            Flag::None => "Unflagged",
-            Flag::Pick => "Pick",
-            Flag::Reject => "Reject",
-        });
-        // A measuring press must never arm a later real release: disable before framework sensing.
-        let shown = craft::ui::buttons::IconButton::new(craft::ui::primitives::IconSpec::glyph(&glyph))
-            .id(owner)
-            .label(label)
-            // (the unflag circle never lights: it stands for no flag, not a flag the photo carries)
-            .selected(on)
-            .enabled(real && enabled)
-            .show_at(&mut pill_ui, rect);
-        if real {
-            crate::widgets::register_response(format!("flag:{id}"), shown.response.rect, &shown.response);
-        }
-        if real
-            && enabled
-            && pill_ui.is_visible()
-            && pill_ui.clip_rect().intersects(shown.response.rect)
-            && shown.clicked()
-            && app.session.library_generation() == generation
-            && app.session.active() == active
-            && app.session.selected() == selection
-            && crate::panels::compare::culling(app) == culling
-        {
-            let mut params = json!({"flag": match f { Flag::Pick => "pick", Flag::Reject => "reject", Flag::None => "none" }});
-            crate::panels::compare::target_active(app, &mut params);
-            let _ = app.run("photo.flag", params);
-        }
-    }
-    // copy / paste settings
-    if !with_copy {
-        return;
-    }
-    let copy_r = Rect::from_min_size(pos2(pill.right() + 10.0, pill.top()), vec2(copy_width, 30.0));
-    let gear_r = Rect::from_min_size(pos2(copy_r.right() + 4.0, pill.top()), vec2(30.0, 30.0));
-    settings_transfer_sdk(app, ui, &t, copy_r, gear_r, label, active.is_some());
-}
-
-// A held transfer belongs to its library, active source, ordered selection, view context,
-// clipboard contents and chosen groups. Hash the existing values, not a fabricated UI epoch.
-fn settings_transfer_owner(app: &LightcraftApp) -> egui::Id {
-    egui::Id::unique((
-        "lc-bottom-settings-transfer",
-        app.session.library_generation(),
-        app.session.active(),
-        app.session.selected(),
-        crate::panels::compare::culling(app),
-        &app.session.clipboard,
-        &app.session.copy_groups,
-    ))
-}
-
-fn settings_transfer_sdk(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, copy_r: Rect, gear_r: Rect, label: &str, can_copy: bool) {
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    let enabled = ui.is_enabled();
-    let has_clip = app.session.clipboard.is_some();
-    let mut context = settings_transfer_owner(app);
-    // Disable before sensing: a measuring/sizing press must not arm an ordinary release.
-    let primary = craft::ui::buttons::Button::new(label.to_owned())
-        .id(context.with("primary"))
-        .variant(craft::theme::Variant::GHOST)
-        .enabled(real && enabled && can_copy)
-        .show_at(ui, copy_r);
-    crate::widgets::register_response("button:copySettings", primary.response.rect, &primary.response);
-    if real
-        && enabled
-        && can_copy
-        && ui.is_visible()
-        && ui.clip_rect().intersects(primary.response.rect)
-        && primary.clicked()
-        && settings_transfer_owner(app) == context
-    {
-        // Paste remains selection-wide in Compare. Do not use Pick's target_active adapter.
-        let r = if has_clip { app.run("develop.paste", json!({})) } else { app.run("develop.copy", json!({})) };
-        // (a paste that left frames unmeasured has said so already: its toast stays)
-        let unmeasured = r.as_ref().ok().and_then(|v| v.get("notMeasured")).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
-        if !unmeasured {
-            let msg = if has_clip { "Settings pasted" } else { "Edit settings copied" };
-            app.toast(ui.ctx(), crate::i18n::tr(msg));
-        }
-        context = settings_transfer_owner(app);
-    }
-    let glyph = SettingsGearGlyph { ink: t.icon };
-    let gear = craft::ui::buttons::IconButton::new(craft::ui::primitives::IconSpec::glyph(&glyph))
-        .id(context.with("gear"))
-        .label(crate::i18n::tr("Copy Settings…"))
-        // Keep the native gear's policy: it does not itself require an active photo.
-        .enabled(real && enabled)
-        .show_at(ui, gear_r);
-    crate::widgets::register_response("icon:copyGear", gear.response.rect, &gear.response);
-    if real
-        && enabled
-        && ui.is_visible()
-        && ui.clip_rect().intersects(gear.response.rect)
-        && gear.clicked()
-        && settings_transfer_owner(app) == context
-    {
-        let _ = app.run("dialog.copySettings", json!({}));
-    }
-}
-
-// Only the app's existing glyph ink/geometry is local; the SDK owns all interaction.
-#[derive(craft::ui::contract::MemoProps)]
-struct SettingsGearGlyph {
-    ink: egui::Color32,
-}
-impl craft::ui::primitives::Glyph for SettingsGearGlyph {
-    fn paint(&self, painter: &egui::Painter, _: &craft::ui::style::UiTokens, rect: Rect, _: egui::Color32, _: bool) {
-        paint(painter, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), Icon::Gear, self.ink);
-    }
-}
-
-// Preserve LightCraft's flag drawings (outlined, or filled for a pick) inside the public SDK
-// IconButton. This glyph has no sensing, event handling, component state or command binding.
-#[derive(craft::ui::contract::MemoProps)]
-struct FlagGlyph {
-    icon: Icon,
-    ink: egui::Color32,
-}
-impl craft::ui::primitives::Glyph for FlagGlyph {
-    fn paint(&self, painter: &egui::Painter, _: &craft::ui::style::UiTokens, rect: Rect, _: egui::Color32, _: bool) {
-        paint(painter, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), self.icon, self.ink);
-    }
+    let snapshot = snapshot(app);
+    let actions = bottombar_view::show(ui, &snapshot, &HostText);
+    apply_actions(app, ui.ctx(), &snapshot, actions);
 }
 
 /// The right-hand group (zoom, view toggles or thumbnail size); returns its left edge.
 pub(crate) fn right_side(app: &mut LightcraftApp, ui: &mut egui::Ui, full: Rect, compact_zoom: bool) -> f32 {
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(pos2((full.right() - 360.0).max(full.left()), full.top()), full.right_bottom()))
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    child.spacing_mut().item_spacing.x = 6.0;
-    if matches!(app.ui.view, ViewMode::Compare | ViewMode::Survey)
-        && icon_button(
-            &mut child,
-            "autoAdvance",
-            Icon::ChevronRight,
-            vec2(30.0, 30.0),
-            app.ui.auto_advance,
-            true,
-            "Auto Advance after rating or flagging",
-        )
-        .clicked()
-    {
-        let _ = app.run("view.autoAdvance", json!({}));
-    }
-    if app.ui.view == ViewMode::Survey {
-        // no zoom or thumbnail size in Survey
-    } else if app.ui.view == ViewMode::Map {
-        // the map has its own zoom; the grid's thumbnail size means nothing here, the filmstrip
-        // under the map (to drag photos onto it) does
-        if icon_button(&mut child, "filmstrip", Icon::Filmstrip, vec2(30.0, 30.0), app.ui.filmstrip, true, "Filmstrip (/)").clicked() {
-            let _ = app.run("view.filmstrip", json!({}));
-        }
-    } else if matches!(app.ui.view, ViewMode::Detail | ViewMode::Compare) {
-        if icon_button(&mut child, "beforeAfter", Icon::BeforeAfter, vec2(30.0, 30.0), app.ui.before_after.is_layout(), true, "Before/After (Y)")
-            .clicked()
-        {
-            let _ = app.run("view.beforeAfter", json!({}));
-        }
-        if app.ui.view == ViewMode::Detail
-            && icon_button(&mut child, "faceBoxes", Icon::FaceBox, vec2(30.0, 30.0), app.ui.face_boxes, true, "Face boxes").clicked()
-        {
-            let _ = app.run("view.faceBoxes", json!({}));
-        }
-        if icon_button(&mut child, "filmstrip", Icon::Filmstrip, vec2(30.0, 30.0), app.ui.filmstrip, true, "Filmstrip (/)").clicked() {
-            let _ = app.run("view.filmstrip", json!({}));
-        }
-        child.add_space(10.0);
-        let zoom_label = match app.ui.zoom {
-            Zoom::Fit => "Fit".to_string(),
-            Zoom::Fill => "Fill".to_string(),
-            Zoom::Percent(p) => format!("{p:.0}%"),
-        };
-        let zr = dropdown_face(&mut child, "zoom", crate::i18n::tr(&zoom_label));
-        let mut zoom_pick = None;
-        if !measuring(&child) {
-            Menu::new(crate::i18n::tr("Zoom")).id_salt("zoom-menu").values().opened_by(&zr, Trigger::Click).show(&mut child, |ui, _| {
-                for &(label, z) in ZOOM_MENU {
-                    if value_row(ui, ("zoom", label), crate::i18n::tr(label), app.ui.zoom == z) {
-                        zoom_pick = Some(z);
-                    }
-                }
-            });
-        }
-        if let Some(z) = zoom_pick {
-            app.ui.zoom = z;
-            app.ui.pan = (0.5, 0.5);
-        }
-        if !compact_zoom {
-            child.add_space(6.0);
-            let cz = dropdown_face(&mut child, "clickZoom", &crate::i18n::tr_format!("Click {}:1", app.ui.click_zoom / 100));
-            let mut ratio = None;
-            Menu::new(crate::i18n::tr("Click zoom")).id_salt("click-zoom-menu").values().opened_by(&cz, Trigger::Click).show(&mut child, |ui, _| {
-                ratio = click_zoom_rows(app.ui.click_zoom, ui);
-            });
-            if let Some(ratio) = ratio {
-                let _ = app.run("view.clickZoom", json!({"ratio": ratio}));
-            }
-        }
-    } else {
-        // thumbnail size slider
-        let (min, max) = (crate::state::THUMB_SIZE_MIN, crate::state::THUMB_SIZE_MAX);
-        let (rect, _) = child.allocate_exact_size(vec2(110.0, 20.0), egui::Sense::hover());
-        let mut size = f64::from(app.ui.thumb_size);
-        // The framework slider is the screen readers' slider with its value and range, which Increment /
-        // Decrement and the arrow keys move one step.
-        let shown = Slider::new(Bind::bound(&mut size), f64::from(min)..=f64::from(max))
-            .id_salt("thumb-size")
-            .label(crate::i18n::tr("Thumbnail size"))
-            // a key or a screen reader's nudge moves one step from the current size, not to a grid anchored at the minimum
-            .key_policy(craft::ui::runtime::keys::ScalarKeyPolicy::new(f64::from(crate::state::THUMB_SIZE_STEP)))
-            .wheel_step(f64::from(crate::state::THUMB_SIZE_STEP))
-            .show_at(&mut child, rect);
-        if !measuring(&child) {
-            crate::widgets::register_response("slider:thumbSize", rect, &shown.response);
-            if child.is_enabled() && size as f32 != app.ui.thumb_size {
-                app.ui.thumb_size = (size as f32).clamp(min, max);
-            }
-        }
-    }
-    if child.min_rect().width() > 0.0 { child.min_rect().left() } else { full.right() }
+    let snapshot = snapshot(app);
+    let (left, actions) = bottombar_view::right_side(ui, full, compact_zoom, &snapshot, &HostText);
+    apply_actions(app, ui.ctx(), &snapshot, actions);
+    left
 }
 
-/// Whether this pass draws nothing the user can reach: a sizing or measuring run publishes no
-/// automation names and runs no command.
-fn measuring(ui: &egui::Ui) -> bool {
-    ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
-}
-
-/// A dropdown face: the framework push button showing `text` and the menu chevron, published as
-/// `dropdown:<id>`. The caller hangs a framework menu from the returned response.
-fn dropdown_face(ui: &mut egui::Ui, id: &str, text: &str) -> egui::Response {
-    let mut button = Button::new(text.to_owned())
-        .id_salt(("bottom-dropdown", id))
-        .variant(craft::theme::Variant::GHOST)
-        // small, so the zoom group is as narrow as main's and the centre keeps its Copy Edit Settings beside Presets
-        .size(craft::theme::ControlSize::Sm)
-        .trailing_icon(DisclosureGlyph::dropdown());
-    // The face takes the room it measures and is shown there. Shown in the flow, a framework body that measures the
-    // shell's window first does not find it in what it kept, and asks for another pass every frame.
-    // (measured as a measuring run: a measure in a real run is checked against the body's kept transcript, which holds
-    // no face of ours)
-    let ctx = ui.ctx().clone();
-    let size = craft::ui::runtime::measure::run(&ctx, || button.measure_in(ui, craft::behavior::Proposal::Ideal));
-    let (_, room) = ui.allocate_space(size);
-    let shown = button.show_at(ui, room);
-    if !measuring(ui) {
-        crate::widgets::register_response(format!("dropdown:{id}"), shown.response.rect, &shown.response);
-    }
-    shown.response
-}
-
-/// One row of a value menu: radio-marked while `checked`, the lead when the menu opens. True when the row ran.
-fn value_row(ui: &mut egui::Ui, salt: impl egui::AsIdSalt, caption: &str, checked: bool) -> bool {
-    let row = MenuItem::new(caption.replace('&', "&&")).id_salt(salt).entry_checked(checked);
-    let row = if checked { row.default_stop() } else { row };
-    let out = row.show(ui);
-    !measuring(ui) && out.ran
-}
-
-/// The click-zoom ratios as value rows; the command that sets the one that ran.
-fn click_zoom_rows(current: u32, ui: &mut egui::Ui) -> Option<serde_json::Value> {
-    let mut ran = None;
-    for pct in crate::state::CLICK_ZOOMS {
-        if value_row(ui, ("click-zoom", pct), &format!("{}:1", pct / 100), current == pct) {
-            ran = Some(json!({"ratio": pct / 100}));
-        }
-    }
-    ran
-}
-
-/// One checked sort option in the Sort menu. The framework owns its focus and hit target.
-fn sort_choice(ui: &mut egui::Ui, id: &str, label: &str, checked: bool, enabled: bool) -> bool {
-    let measuring = measuring(ui);
-    let row = MenuItem::new(crate::i18n::tr(label).replace('&', "&&")).id_salt(id).entry_checked(checked).enabled(enabled && !measuring).show(ui);
-    if measuring {
-        return false;
-    }
-    crate::widgets::register_response(id, row.response.rect, &row.response);
-    enabled && row.ran
-}
-
-/// The rows of the Sort menu: what to sort by, direction and date groups. The row that ran is
-/// left in `pick` for the caller to dispatch once the menu is drawn.
-fn sort_rows(app: &LightcraftApp, ui: &mut egui::Ui, enabled: bool, pick: &mut Option<(&'static str, serde_json::Value)>) {
-    use lightcraft_catalog::GroupBy;
-    use lightcraft_catalog::SortKey::*;
-    let cur = app.session.sort;
-    MenuItem::heading(crate::i18n::tr("Sort by")).show(ui);
-    for (label, key, k) in [
-        ("Capture Date", CaptureDate, "captureDate"),
-        ("Import Date", ImportDate, "importDate"),
-        ("Modified Date", EditDate, "editDate"),
-        ("File Name", FileName, "fileName"),
-        ("Rating", Rating, "rating"),
-        ("Flag", Flag, "flag"),
-        ("File Size", FileSize, "fileSize"),
-        ("Random", Random, "random"),
-    ] {
-        if sort_choice(ui, &format!("sort:key:{k}"), label, cur.key == key, enabled) {
-            *pick = Some(("library.sort", json!({"key": k})));
-        }
-    }
-    if cur.key == Random {
-        let row = MenuItem::new(crate::i18n::tr("Reshuffle")).id_salt("sort-reshuffle").enabled(enabled).show(ui);
-        if !measuring(ui) && enabled && row.ran {
-            *pick = Some(("library.shuffle", json!({})));
-        }
-    }
-    // a view that holds its photos shows what matches now when asked to
-    if app.session.hold_view {
-        let row = MenuItem::new(crate::i18n::tr("Refresh View")).id_salt("sort-refresh-view").enabled(enabled).show(ui);
-        if !measuring(ui) {
-            crate::widgets::register_response("button:refreshView", row.response.rect, &row.response);
-            if enabled && row.ran {
-                *pick = Some(("library.refresh", json!({})));
-            }
-        }
-    }
-    Divider::horizontal().show(ui);
-    // a shuffle has no direction worth choosing
-    if sort_choice(ui, "sort:ascending", "Ascending", cur.key != Random && cur.ascending, enabled && cur.key != Random) {
-        *pick = Some(("library.sort", json!({"ascending": true})));
-    }
-    if sort_choice(ui, "sort:descending", "Descending", cur.key != Random && !cur.ascending, enabled && cur.key != Random) {
-        *pick = Some(("library.sort", json!({"ascending": false})));
-    }
-    Divider::horizontal().show(ui);
-    MenuItem::heading(crate::i18n::tr("Group by date")).show(ui);
-    for (label, g, k) in [
-        ("Automatic", GroupBy::Auto, "auto"),
-        ("Day", GroupBy::Day, "day"),
-        ("Month", GroupBy::Month, "month"),
-        ("Year", GroupBy::Year, "year"),
-        ("None", GroupBy::None, "none"),
-    ] {
-        if sort_choice(ui, &format!("sort:group:{k}"), label, cur.group == g, enabled) {
-            *pick = Some(("library.sort", json!({"group": k})));
-        }
-    }
-}
-
-/// The Sort menu hanging from the Sort button `opener`.
-fn sort_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, opener: &egui::Response, enabled: bool) {
-    // A measuring or sizing run shows no layer: its rows would claim the menu's ids a second time in the pass.
-    if measuring(ui) {
-        return;
-    }
-    let mut pick = None;
-    Menu::new(crate::i18n::tr("Sort")).id_salt("sort-menu").opened_by(opener, Trigger::Click).show(ui, |ui, _| {
-        sort_rows(app, ui, enabled, &mut pick);
-    });
-    if let Some((command, params)) = pick {
-        let _ = app.run(command, params);
-    }
-}
-
-/// The compact bar's View menu hanging from the view button `opener`: the view modes, then Sort and
-/// (when it is not on the bar) Click zoom as submenus.
-fn view_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, opener: &egui::Response, compact_zoom: bool, enabled: bool) {
-    if measuring(ui) {
-        return;
-    }
-    let mut pick: Option<(&'static str, serde_json::Value)> = None;
-    let mut view = None;
-    Menu::new(crate::i18n::tr("View")).id_salt("view-options-menu").opened_by(opener, Trigger::Click).show(ui, |ui, _| {
-        for &(id, _, mode, label) in VIEW_MODES {
-            let row = MenuItem::new(crate::i18n::tr(label).replace('&', "&&")).id_salt(("view-mode", id)).check(app.ui.view == mode).enabled(enabled);
-            let out = row.show(ui);
-            if !measuring(ui) && enabled && out.ran {
-                view = Some(id);
-            }
-        }
-        Divider::horizontal().show(ui);
-        Menu::submenu_row_enabled(ui, crate::i18n::tr("Sort"), enabled, |ui, _| sort_rows(app, ui, enabled, &mut pick));
-        if compact_zoom && matches!(app.ui.view, ViewMode::Detail | ViewMode::Compare) {
-            let label = crate::i18n::tr_format!("Click {}:1", app.ui.click_zoom / 100);
-            Menu::submenu_row_enabled(ui, label, enabled, |ui, _| {
-                if let Some(params) = click_zoom_rows(app.ui.click_zoom, ui) {
-                    pick = Some(("view.clickZoom", params));
-                }
-            });
-        }
-    });
-    if let Some(id) = view {
-        let _ = app.run(&format!("view.{id}"), json!({}));
-    }
-    if let Some((command, params)) = pick {
-        let _ = app.run(command, params);
-    }
+/// Compatibility seam for the pill's visual regression, routing through the standalone renderer.
+#[cfg(test)]
+fn centre(app: &mut LightcraftApp, ui: &mut egui::Ui, full: Rect, from: f32, to: f32) {
+    let snapshot = snapshot(app);
+    let actions = bottombar_view::centre(ui, full, from, to, &snapshot, &HostText);
+    apply_actions(app, ui.ctx(), &snapshot, actions);
 }
 
 #[cfg(test)]
@@ -706,13 +276,14 @@ mod tests {
 
     #[test]
     fn zoom_menu_reaches_the_zoom_ceiling() {
-        let percents: Vec<f32> = ZOOM_MENU.iter().filter_map(|(_, z)| if let Zoom::Percent(p) = z { Some(*p) } else { None }).collect();
+        use lightcraft_workspace_api::bottombar::{ZOOM_MENU, Zoom as ApiZoom};
+        let percents: Vec<f32> = ZOOM_MENU.iter().filter_map(|option| if let ApiZoom::Percent(p) = option.zoom { Some(p) } else { None }).collect();
         assert!(percents.windows(2).all(|w| w[0] < w[1]), "the entries climb: {percents:?}");
         assert!(percents.iter().all(|&p| p <= crate::state::MAX_ZOOM), "no entry past the zoom ceiling: {percents:?}");
         assert_eq!(percents.last().copied(), Some(crate::state::MAX_ZOOM), "the dropdown tops out at the zoom ceiling");
-        for (label, z) in ZOOM_MENU {
-            if let Zoom::Percent(p) = z {
-                assert_eq!(*label, format!("{p:.0}%"), "the entry's label matches the bar's zoom readout");
+        for option in ZOOM_MENU {
+            if let ApiZoom::Percent(p) = option.zoom {
+                assert_eq!(option.label, format!("{p:.0}%"), "the entry's label matches the bar's zoom readout");
             }
         }
     }
@@ -768,47 +339,7 @@ mod pick_flow_tests;
 mod copy_paste_flow_tests;
 
 pub(crate) fn workspace_sort_menu(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    use lightcraft_catalog::GroupBy;
-    use lightcraft_catalog::SortKey::*;
-    let cur = app.session.sort;
-    ui.label(egui::RichText::new(crate::i18n::tr("Sort by")).weak());
-    for &(label, key) in crate::menus::SORT_OPTIONS {
-        if ui.selectable_label(cur.key == key, crate::i18n::tr(label)).clicked() {
-            let _ = app.run("library.sort", json!({"key":key}));
-        }
-    }
-    if cur.key == Random && ui.button(crate::i18n::tr("Reshuffle")).clicked() {
-        let _ = app.run("library.shuffle", json!({}));
-    }
-    // a view that holds its photos shows what matches now when asked to
-    if app.session.hold_view {
-        let r = ui.button(crate::i18n::tr("Refresh View"));
-        crate::widgets::register(ui, "button:refreshView", r.rect);
-        if r.clicked() {
-            let _ = app.run("library.refresh", json!({}));
-        }
-    }
-    ui.separator();
-    // a shuffle has no direction worth choosing
-    ui.add_enabled_ui(cur.key != Random, |ui| {
-        if ui.selectable_label(cur.key != Random && cur.ascending, crate::i18n::tr("Ascending")).clicked() {
-            let _ = app.run("library.sort", json!({"ascending": true}));
-        }
-        if ui.selectable_label(cur.key != Random && !cur.ascending, crate::i18n::tr("Descending")).clicked() {
-            let _ = app.run("library.sort", json!({"ascending": false}));
-        }
-    });
-    ui.separator();
-    ui.label(egui::RichText::new(crate::i18n::tr("Group by date")).weak());
-    for (label, g, k) in [
-        ("Automatic", GroupBy::Auto, "auto"),
-        ("Day", GroupBy::Day, "day"),
-        ("Month", GroupBy::Month, "month"),
-        ("Year", GroupBy::Year, "year"),
-        ("None", GroupBy::None, "none"),
-    ] {
-        if ui.selectable_label(cur.group == g, crate::i18n::tr(label)).clicked() {
-            let _ = app.run("library.sort", json!({"group": k}));
-        }
-    }
+    let snapshot = snapshot(app);
+    let actions = bottombar_view::workspace_sort_menu(ui, &snapshot, &HostText);
+    apply_actions(app, ui.ctx(), &snapshot, actions);
 }

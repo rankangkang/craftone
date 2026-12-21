@@ -19,11 +19,6 @@ fn measuring(ui: &Ui) -> bool {
 /// is as wide as its widest entry. Returns the entry picked in this pass when it differs from `current`.
 pub(crate) use lightcraft_workspace_ui::form::picker as select;
 
-/// A framework dropdown whose list is a menu of rows the caller fills (choices with automation names of their own,
-/// actions after a divider): a field showing `face`, named `label`, registered as `name` with its real response;
-/// `rows` runs while the menu is open. `width` fixes the field's width.
-pub(crate) use lightcraft_workspace_ui::menus::menu_row;
-
 /// A button with a vector arrow beside its text, on the framework pipeline; the arrow takes the room an egui button
 /// gives an icon atom (16 points and the icon gap), and the face follows the ui's button visuals.
 pub fn arrow_button(ui: &mut Ui, text: &str, icon: Icon, leading: bool) -> HitAreaOutput {

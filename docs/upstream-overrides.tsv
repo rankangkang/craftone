@@ -396,6 +396,7 @@ M	panel	crates/ui-egui/src/panels/scopes/vectorscope.rs
 M	panel	crates/ui-egui/src/panels/scopes/waveform.rs
 M	panel	crates/ui-egui/src/panels/second.rs
 M	panel	crates/ui-egui/src/panels/slideshow.rs
+M	panel	crates/ui-egui/src/panels/strip.rs
 M	panel	crates/ui-egui/src/panels/topbar.rs
 M	panel	crates/ui-egui/src/panels/unnamed.rs
 M	test	crates/ui-egui/src/panels/unnamed_faces_port_tests.rs

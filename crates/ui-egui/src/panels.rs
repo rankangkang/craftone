@@ -40,6 +40,8 @@ pub mod strip;
 pub mod topbar;
 pub mod unnamed;
 
+pub(crate) mod workspace_text;
+
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::primitives::IconSpec;

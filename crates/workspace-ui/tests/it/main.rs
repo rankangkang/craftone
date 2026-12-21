@@ -553,4 +553,5 @@ mod edit;
 mod aux_panels;
 mod dialogs;
 mod monitors;
+mod panels;
 mod settings;

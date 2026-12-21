@@ -101,6 +101,7 @@ pub fn quick_filters<'a>(
 }
 
 pub mod bar;
+pub mod bottombar;
 pub mod compare;
 pub mod decisions;
 pub mod develop;
@@ -116,8 +117,12 @@ pub mod material;
 pub mod preview;
 pub mod settings;
 pub mod sheet;
+pub mod strip;
 pub mod survey;
 pub mod text;
+pub mod topbar;
+
+mod geometry;
 
 #[derive(Clone, Debug)]
 pub struct Palette {

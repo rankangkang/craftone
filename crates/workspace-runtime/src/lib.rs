@@ -143,6 +143,7 @@ pub mod channel_mixer;
 
 pub mod editor;
 
+pub mod bottombar;
 pub mod bursts;
 pub mod crop;
 pub mod histogram;
@@ -154,4 +155,6 @@ pub mod red_eye;
 pub mod remove;
 pub mod scopes;
 pub mod settings;
+pub mod strip;
 pub mod tool_overlay;
+pub mod topbar;

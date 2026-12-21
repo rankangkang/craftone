@@ -1,273 +1,102 @@
-//! The vertical tool strip at the far right (Presets, Edit, Crop, Remove, Masking, Red Eye …).
+//! Host adapter for the vertical tool strip at the far right (Presets, Edit, Crop, Remove, Masking, Red Eye …).
+//!
+//! Pure snapshots, layout thresholds and typed actions live in the workspace crates. This module
+//! maps host panel/docking state to the runtime snapshot and dispatches typed actions to commands.
 
+use lightcraft_workspace_api::strip::{Action, RightPanel as ApiRightPanel, Snapshot};
+use lightcraft_workspace_runtime::strip as strip_runtime;
+use lightcraft_workspace_ui::strip as strip_view;
+
+#[cfg(test)]
 use egui::vec2;
-use serde_json::json;
+#[cfg(test)]
+use lightcraft_workspace_api::strip::{GAP, TOP_H};
 
+use super::workspace_text::HostText;
 use crate::LightcraftApp;
-use crate::docking::Panel;
-use crate::icons::Icon;
 use crate::state::RightPanel;
+#[cfg(test)]
 use crate::theme::Tokens;
-use crate::widgets::icon_button;
-
-/// Height of one tool button.
-const BUTTON_H: f32 = 40.0;
-/// Space between tool buttons.
-const GAP: f32 = 6.0;
-
-/// Keep one definition of the actual Panel frame for drawing and its intrinsic reservation.
-fn panel_frame(t: &Tokens) -> egui::Frame {
-    egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin { left: 0, right: 0, top: 8, bottom: 8 }).stroke(egui::Stroke::new(1.0, t.divider))
-}
-
-/// Panel's documented separator is outside the frame, in its inner-facing outer margin.
-/// Resolve that public style metric without drawing controls or creating an egui hit owner.
-fn frame_with_separator(mut frame: egui::Frame, style: &egui::Style) -> egui::Frame {
-    let separator = style.visuals.widgets.noninteractive.bg_stroke.width.round() as i8;
-    frame.outer_margin.left = frame.outer_margin.left.saturating_add(separator);
-    frame
-}
-
-fn centered_reservation(outer_width: f32, child_width: f32, frame: egui::Frame) -> f32 {
-    let content_width = (outer_width - frame.total_margin().sum().x).max(0.0);
-    let centered_overflow = (child_width - content_width).max(0.0) / 2.0;
-    (outer_width - centered_overflow).max(0.0)
-}
 
 /// The room the existing fixed-width, centered-content Panel actually leaves unavailable to
 /// its neighbor. Its frame response can extend past the host; shell reservation must not
 /// confuse this consumed extent with the Panel's requested presentation width.
 pub(crate) fn shell_extent(ctx: &egui::Context) -> f32 {
-    let t = Tokens::get(ctx);
-    let frame = frame_with_separator(panel_frame(&t), &ctx.global_style());
-    centered_reservation(t.strip_w, t.strip_w, frame)
-}
-
-fn presentation_rect(mut slot: egui::Rect, width: f32, rtl: bool) -> egui::Rect {
-    if rtl {
-        slot.max.x = slot.min.x + width;
-    } else {
-        slot.min.x = slot.max.x - width;
-    }
-    slot
+    strip_view::shell_extent(ctx)
 }
 
 /// Draw exactly once in the original presentation footprint, independently of the consumed
-/// extent. Merely narrowing the parent would narrow the content again and move every button.
-/// The outside edge stays fixed in both directions; only the inside clip grows to the same
-/// footprint the old declared-width slot supplied. The viewport still bounds every hit/paint.
+/// extent.
 pub(crate) fn show_in_shell(app: &mut LightcraftApp, ui: &mut egui::Ui, rtl: bool) {
-    let width = Tokens::get(ui.ctx()).strip_w;
-    let rect = presentation_rect(ui.max_rect(), width, rtl);
-    let mut clip = ui.clip_rect();
-    if rtl {
-        clip.max.x = clip.max.x.max(rect.max.x);
-    } else {
-        clip.min.x = clip.min.x.min(rect.min.x);
-    }
-    let clip = clip.intersect(rect).intersect(ui.ctx().content_rect());
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("legacy-tool-strip-frame").max_rect(rect));
-    child.set_clip_rect(clip);
-    show(app, &mut child);
+    let snapshot = snapshot(app);
+    let actions = strip_view::show_in_shell(ui, rtl, &snapshot, &HostText);
+    apply_actions(app, ui.ctx(), &snapshot, actions);
 }
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    egui::Panel::right("tool_strip").exact_size(t.strip_w).resizable(false).frame(panel_frame(&t)).show(ui, |ui| {
-        crate::widgets::announce_region(ui, egui::accesskit::Role::Toolbar, crate::i18n::tr("Tool strip"));
-        let has_photo = app.session.active().is_some();
-        // Keywords and Info sit at the bottom, ending at the bottom margin as Presets starts at the top one.
-        // When the strip is too short for both groups (a short window, a large interface zoom: issue #4711),
-        // they follow More instead, and the strip scrolls, so no button covers another or is out of reach.
-        // A strip that comes back to scrolling (the window was made short again) starts at the top.
-        let scrolled_id = ui.scope_id().with("tool-strip-scrolls");
-        let was_scrolling = ui.data(|d| d.get_temp::<bool>(scrolled_id)).unwrap_or(false);
-        let scrolls = TOP_H + GAP + BOTTOM_H > ui.available_height();
-        ui.data_mut(|d| d.insert_temp(scrolled_id, scrolls));
-        if !scrolls {
-            top_group(app, ui, &t, has_photo);
-            let bottom = ui.max_rect().bottom();
-            let mut child = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), bottom - BOTTOM_H), ui.max_rect().right_bottom())),
-            );
-            bottom_group(app, &mut child, &t, has_photo);
-        } else {
-            let mut area = egui::ScrollArea::vertical()
-                .id_salt("tool-strip")
-                .auto_shrink([false, false])
-                // (a bar would cover the buttons' right edge; the wheel and the keyboard focus scroll the strip)
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-            if !was_scrolling {
-                area = area.vertical_scroll_offset(0.0);
-            }
-            area.show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = GAP;
-                top_group(app, ui, &t, has_photo);
-                bottom_group(app, ui, &t, has_photo);
-                reveal_focused_button(ui);
-            });
-        }
-    });
+    let snapshot = snapshot(app);
+    let actions = strip_view::show(ui, &snapshot, &HostText);
+    apply_actions(app, ui.ctx(), &snapshot, actions);
 }
 
-/// Scrolls the strip to a button the keyboard focus has just moved to, when it is out of view: whether the focus
-/// came from another strip button or from outside the strip (Shift+Tab into Info from the region after it, Tab into
-/// Presets after the strip was scrolled down). Call it last in the strip's scroll body.
-fn reveal_focused_button(ui: &mut egui::Ui) {
-    let ctx = ui.ctx().clone();
-    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(&ctx) {
-        return;
-    }
-    let key = egui::Id::unique("tool-strip-focus");
-    let now = craft::ui::runtime::focus::focused_rec(&ctx).map(|rec| rec.stop.id);
-    let before = ui.data(|d| d.get_temp::<Option<egui::Id>>(key)).flatten();
-    ui.data_mut(|d| d.insert_temp(key, now));
-    // only a focus that has just moved, without a press (a click focuses what is under the pointer, on screen
-    // already); a button that keeps the focus while the wheel scrolls it away stays scrolled away
-    let Some(id) = now else { return };
-    if before == Some(id) || ui.input(|i| i.pointer.any_down()) {
-        return;
-    }
-    let Some(response) = ctx.read_response(id) else { return };
-    let rect = response.rect;
-    // only a button of this strip: drawn on its layer, inside what its body laid out
-    if response.layer_id != ui.layer_id() || !rect.is_finite() || !ui.min_rect().expand(1.0).contains_rect(rect) || ui.clip_rect().contains_rect(rect)
-    {
-        return;
-    }
-    ui.scroll_to_rect(rect, None);
-    ctx.request_discard("the keyboard focus moved to a tool-strip button out of view");
-}
-
-/// Height of the top group (Presets to More): nine buttons, two separators and the gaps between those eleven.
-const TOP_H: f32 = 9.0 * BUTTON_H + 2.0 * SEPARATOR_H + 10.0 * GAP;
-/// Height of a separator line.
-const SEPARATOR_H: f32 = 1.0;
-
-/// Height of the bottom group (Keywords and Info): two buttons and one gap.
-const BOTTOM_H: f32 = 2.0 * BUTTON_H + GAP;
-
-/// Presets to More, from the top ([`TOP_H`] high).
-fn top_group(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, has_photo: bool) {
-    ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = GAP;
-        let sz = vec2(t.strip_w, BUTTON_H);
-        let presets = icon_button(ui, "presets", Icon::Presets, sz, app.ui.presets, has_photo || app.ui.presets, "Presets (Shift+P)");
-        panel_menu(app, ui, &presets, Panel::Presets);
-        if presets.clicked() {
-            run_panel(app, ui, "panel.presets");
-        }
-        for (id, icon, panel, tip) in [
-            ("edit", Icon::Sliders, RightPanel::Edit, "Edit (E)"),
-            ("crop", Icon::Crop, RightPanel::Crop, "Crop & Rotate (C)"),
-            ("remove", Icon::Eraser, RightPanel::Remove, "Remove (H)"),
-            ("masking", Icon::Mask, RightPanel::Masking, "Masking (M)"),
-            ("redeye", Icon::Eye, RightPanel::RedEye, "Red Eye"),
-        ] {
-            let on = app.ui.right == panel || (panel == RightPanel::Edit && app.ui.right == RightPanel::Profiles);
-            let response = icon_button(ui, id, icon, sz, on, has_photo || on, tip);
-            panel_menu(app, ui, &response, Panel::Tools);
-            if response.clicked() {
-                run_panel(app, ui, &format!("panel.{id}"));
-            }
-            if id == "edit" {
-                separator(ui, t);
-            }
-        }
-        separator(ui, t);
-        let response = icon_button(
-            ui,
-            "versions",
-            Icon::Versions,
-            sz,
-            app.ui.right == RightPanel::Versions,
-            has_photo || app.ui.right == RightPanel::Versions,
-            "Versions (Shift+V)",
-        );
-        panel_menu(app, ui, &response, Panel::Tools);
-        if response.clicked() {
-            run_panel(app, ui, "panel.versions");
-        }
-        let response = icon_button(ui, "activity", Icon::Activity, sz, app.ui.right == RightPanel::Activity, true, "History & Activity (Y)");
-        panel_menu(app, ui, &response, Panel::Tools);
-        if response.clicked() {
-            run_panel(app, ui, "panel.activity");
-        }
-        if icon_button(ui, "more", Icon::More, sz, false, true, "More").clicked() {
-            app.ui.dialog = Some(crate::state::Dialog::About);
-        }
-    });
-}
-
-/// Keywords and Info.
-fn bottom_group(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, has_photo: bool) {
-    ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = GAP;
-        let sz = vec2(t.strip_w, BUTTON_H);
-        let response = icon_button(
-            ui,
-            "keywords",
-            Icon::Tag,
-            sz,
-            app.ui.right == RightPanel::Keywords,
-            has_photo || app.ui.right == RightPanel::Keywords,
-            "Keywords (K)",
-        );
-        panel_menu(app, ui, &response, Panel::Tools);
-        if response.clicked() {
-            run_panel(app, ui, "panel.keywords");
-        }
-        let response =
-            icon_button(ui, "info", Icon::Info, sz, app.ui.right == RightPanel::Info, has_photo || app.ui.right == RightPanel::Info, "Info (I)");
-        panel_menu(app, ui, &response, Panel::Tools);
-        if response.clicked() {
-            run_panel(app, ui, "panel.info");
-        }
-    });
-}
-
-/// A click on a strip icon: its panel command, whose refusal (a locked workspace keeps its panels) is said in a toast.
-fn run_panel(app: &mut LightcraftApp, ui: &egui::Ui, command: &str) {
-    if let Err(error) = app.run(command, json!({})) {
-        app.toast_error(ui.ctx(), error);
+fn api_right_panel(panel: RightPanel) -> ApiRightPanel {
+    match panel {
+        RightPanel::None => ApiRightPanel::None,
+        RightPanel::Edit => ApiRightPanel::Edit,
+        RightPanel::Crop => ApiRightPanel::Crop,
+        RightPanel::Remove => ApiRightPanel::Remove,
+        RightPanel::Masking => ApiRightPanel::Masking,
+        RightPanel::RedEye => ApiRightPanel::RedEye,
+        RightPanel::Versions => ApiRightPanel::Versions,
+        RightPanel::Activity => ApiRightPanel::Activity,
+        RightPanel::Keywords => ApiRightPanel::Keywords,
+        RightPanel::Info => ApiRightPanel::Info,
+        RightPanel::Profiles => ApiRightPanel::Profiles,
+        RightPanel::Bursts => ApiRightPanel::Bursts,
+        RightPanel::Negative => ApiRightPanel::Negative,
     }
 }
 
-/// The fixed tool rail remains reachable when a panel is an icon, a background tab or floating.
-/// Reuse the docking commands so closing keeps the other panel and grouping remembers its place.
-fn panel_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, response: &egui::Response, panel: Panel) {
-    let (label, open, target, target_open, target_label) = match panel {
-        Panel::Presets => ("Presets", app.ui.presets, Panel::Tools, app.ui.right != RightPanel::None, "Tools"),
-        _ => ("Tools", app.ui.right != RightPanel::None, Panel::Presets, app.ui.presets, "Presets"),
+fn snapshot(app: &LightcraftApp) -> Snapshot {
+    let state = strip_runtime::State {
+        right: api_right_panel(app.ui.right),
+        presets: app.ui.presets,
+        locked: app.ui.docking.as_ref().is_some_and(|workspace| workspace.locked),
     };
-    let can_close = open && app.ui.docking.as_ref().is_none_or(|workspace| !workspace.locked);
-    let mut action = None;
-    crate::panels::detail::host::context_menu(ui, response, crate::i18n::tr(label), |ui| {
-        let close_name = format!("menu:panel-close-{}", panel.id());
-        if crate::widgets::menu_row(ui, &close_name, Some(&close_name), crate::i18n::tr("Close panel"), None, false, can_close) {
-            action = Some(json!({"operation": "close", "panel": panel}));
-        }
-        let group = craft::ui::menu::Menu::submenu_row_enabled(ui, crate::i18n::tr("Move to group"), can_close && target_open, |ui, _| {
-            let target_name = format!("menu:panel-target-{}", target.id());
-            if crate::widgets::menu_row(ui, &target_name, Some(&target_name), crate::i18n::tr(target_label), None, false, can_close && target_open) {
-                action = Some(json!({"operation": "move", "panel": panel, "target": target, "zone": "center"}));
+    strip_runtime::snapshot(&app.session, state)
+}
+
+fn apply_actions(app: &mut LightcraftApp, ctx: &egui::Context, snapshot: &Snapshot, actions: Vec<Action>) {
+    for action in actions {
+        let toast = matches!(action, Action::Open(_) | Action::Dock(_));
+        match strip_runtime::command(&app.session, snapshot, &action) {
+            Ok((id, params)) => {
+                if let Err(error) = app.run(id, params)
+                    && toast
+                {
+                    app.toast_error(ctx, error);
+                }
             }
-        });
-        if crate::panels::detail::host::live(ui) {
-            crate::widgets::register_response(format!("menu:panel-group-{}", panel.id()), group.response.rect, &group.response);
+            Err(error) if toast => app.toast_error(ctx, error),
+            Err(_) => {}
         }
-    });
-    if let Some(params) = action
-        && let Err(error) = app.run("ui.dock", params)
-    {
-        app.toast_error(ui.ctx(), error);
     }
 }
 
-fn separator(ui: &mut egui::Ui, t: &Tokens) {
-    let (r, _) = ui.allocate_exact_size(vec2(t.strip_w - 16.0, SEPARATOR_H), egui::Sense::hover());
-    ui.painter().rect_filled(r, 0.0, t.button_border.gamma_multiply(0.7));
+/// Panel's documented separator is outside the frame, in its inner-facing outer margin.
+#[cfg(test)]
+fn frame_with_separator(frame: egui::Frame, style: &egui::Style) -> egui::Frame {
+    strip_view::frame_with_separator(frame, style)
+}
+
+#[cfg(test)]
+fn centered_reservation(outer_width: f32, child_width: f32, frame: egui::Frame) -> f32 {
+    strip_view::centered_reservation(outer_width, child_width, frame)
+}
+
+#[cfg(test)]
+fn presentation_rect(slot: egui::Rect, width: f32, rtl: bool) -> egui::Rect {
+    strip_view::presentation_rect(slot, width, rtl)
 }
 
 #[cfg(test)]

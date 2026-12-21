@@ -414,7 +414,8 @@ fn field_edges(ui: &Ui, response: &Response, edges: Option<Edges>) {
 pub fn search(ui: &mut Ui, text: &mut String, rect: Rect, label: &str, focus_requested: bool, carrying: bool, menu: [&str; 4]) {
     use craft::ui::runtime::keys::{Intent, intents_of, settle};
     let key = "field:search";
-    if focus_requested {
+    let real = !crate::form::measuring(ui);
+    if focus_requested && real {
         focus(ui.ctx(), key);
     }
     let (shown, record) = craft::ui::runtime::inspect::record(ui, id(key).with("inspect"), |ui| {
@@ -425,7 +426,7 @@ pub fn search(ui: &mut Ui, text: &mut String, rect: Rect, label: &str, focus_req
         field.show_at(ui, rect)
     });
     register_field(ui, key, &shown.response, record.as_deref(), menu);
-    let left_escape = if !shown.escaped && !craft::ui::runtime::measure::active(ui.ctx()) {
+    let left_escape = if real && !shown.escaped {
         craft::ui::runtime::focus::focused_rec(ui.ctx()).filter(|rec| rec.stop.id == id(key) || rec.stop.root == id(key)).is_some_and(|rec| {
             let mut intents = intents_of(ui.ctx(), Some(rec.stop.id), false);
             let took = intents.take(Intent::Cancel);
@@ -437,7 +438,7 @@ pub fn search(ui: &mut Ui, text: &mut String, rect: Rect, label: &str, focus_req
     } else {
         false
     };
-    if shown.escaped || shown.submitted || left_escape {
+    if real && (shown.escaped || shown.submitted || left_escape) {
         blur(ui.ctx(), key);
     }
 }
