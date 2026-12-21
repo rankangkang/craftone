@@ -658,7 +658,7 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
         }
         let action = match app.ui.view {
             crate::state::ViewMode::Compare if !over_slider(app, ctx) => Some((Key::ArrowUp, "compare.makeSelect")),
-            crate::state::ViewMode::Survey if app.session.selection.ids.len() > 1 => Some((Key::Slash, "workspace.removeCandidate")),
+            crate::state::ViewMode::Survey if app.runtime().session().selection.ids.len() > 1 => Some((Key::Slash, "workspace.removeCandidate")),
             _ => None,
         };
         if let Some((key, cmd)) = action
@@ -839,7 +839,7 @@ fn pressed_in(
     {
         // Enter opens the active grid photo; widgets, popups and custom bindings keep the key.
         if grid
-            && app.session.active().is_some()
+            && app.runtime().active_photo_id().is_some()
             && !popup_open
             && !native("Enter")
             && !taken.contains(&(Modifiers::NONE, Key::Enter))
@@ -940,7 +940,7 @@ fn cull(app: &mut LightcraftApp, id: &str, mut params: serde_json::Value, advanc
     }
     use crate::panels::compare;
     compare::target_active(app, &mut params);
-    let was = app.session.active();
+    let was = app.runtime().active_photo_id();
     let ok = app.run(id, params).is_ok();
     if ok && (advance || app.ui.auto_advance) {
         compare::advance(app, was);
@@ -965,7 +965,7 @@ fn fire_alias(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, params: se
     }
     // in the library grid, Space opens the active photo in Detail, as in Lightroom Classic (issue
     // #4417); there it toggles the zoom again. Z, Toggle Zoom's own key, keeps toggling.
-    if id == "view.zoomToggle" && library_grid(app) && !app.ui.fullscreen && app.session.active().is_some() {
+    if id == "view.zoomToggle" && library_grid(app) && !app.ui.fullscreen && app.runtime().active_photo_id().is_some() {
         // fitted to the window, whatever the zoom was left at (it is shared with Detail)
         app.ui.zoom = crate::state::Zoom::Fit;
         fire_command(app, ctx, "view.detail", false);
@@ -1081,7 +1081,7 @@ fn fire_rating_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> boo
 /// photo has that label already, so a second press takes it off, as in Lightroom and as the Info
 /// panel's colour circles do (issue #3081); else `label`.
 pub(crate) fn toggled_label(app: &LightcraftApp, label: &str) -> String {
-    let s = &app.session;
+    let s = app.runtime().session();
     let current = s.active().and_then(|id| s.catalog.photo(id)).and_then(|p| p.label);
     if current.is_some() && current == lightcraft_catalog::ColorLabel::parse(label) { "none".to_string() } else { label.to_string() }
 }
@@ -1100,7 +1100,7 @@ fn fire_grid_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool 
         ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<f32>>(egui::Id::unique("grid-page-scroll")).push(step));
     } else if f == "grid:first" || f == "grid:last" {
         // Home / End in a grid: make the first / last photo of the view the active, selected one
-        let vis = app.session.visible_shared().1;
+        let vis = app.runtime_mut().session_mut().visible_shared().1;
         let edge = if f == "grid:first" { vis.first() } else { vis.last() };
         if let Some(id) = edge {
             let _ = app.run("library.select", json!({"ids": [id.0], "active": id.0}));
@@ -1123,10 +1123,10 @@ fn fire_grid_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool 
 /// Shift+← / Shift+→ in a grid: the neighbour of the active photo joins the selection and
 /// becomes the active one. At either end of the view the key does nothing.
 fn extend_selection(app: &mut LightcraftApp, step: i64) {
-    let vis = app.session.visible_shared().1;
+    let vis = app.runtime_mut().session_mut().visible_shared().1;
     let neighbour = app
-        .session
-        .active()
+        .runtime()
+        .active_photo_id()
         .and_then(|active| vis.iter().position(|p| *p == active))
         .and_then(|pos| i64::try_from(pos).ok())
         .and_then(|pos| pos.checked_add(step))
@@ -1141,9 +1141,9 @@ fn extend_selection(app: &mut LightcraftApp, step: i64) {
 fn fire_flag_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool {
     if matches!(f, "photo.cycleFlag" | "photo.increaseFlag" | "photo.decreaseFlag") {
         // `, ⌘↑, ⌘↓: step the flag; the toast names the active photo's new state (read before Auto Advance moves on)
-        let active = app.session.active();
+        let active = app.runtime().active_photo_id();
         cull(app, f, json!({}), false);
-        if let Some(flag) = active.and_then(|id| app.session.catalog.photo(id)).map(|p| p.flag) {
+        if let Some(flag) = active.and_then(|id| app.runtime().session().catalog.photo(id)).map(|p| p.flag) {
             flag_toast(app, ctx, flag);
         }
         true
@@ -1192,12 +1192,12 @@ fn delete_key(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
     if tool_takes_delete(app) {
         match tool_panel(app) {
             R::Masking => {
-                if app.session.active_mask.is_some() {
+                if app.runtime().session().active_mask.is_some() {
                     crate::panels::masking::delete_mask(app, None);
                 }
             }
             R::Remove => {
-                if app.session.active_spot.is_some() {
+                if app.runtime().session().active_spot.is_some() {
                     let _ = app.run("spot.delete", json!({}));
                 }
             }
@@ -1232,7 +1232,7 @@ fn delete_key(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
 
 /// The selected photos, when there are some and every one of them is in Recently Deleted.
 fn deleted_selection(app: &LightcraftApp) -> Option<Vec<u64>> {
-    let s = &app.session;
+    let s = app.runtime().session();
     let ids = s.selected();
     let deleted = !ids.is_empty() && ids.iter().all(|id| s.catalog.photo(*id).is_some_and(|p| p.deleted));
     deleted.then(|| ids.iter().map(|id| id.0).collect())
@@ -1243,15 +1243,15 @@ fn deleted_selection(app: &LightcraftApp) -> Option<Vec<u64>> {
 /// gives `None`: Delete then moves photos to Recently Deleted as anywhere else, and never deletes
 /// a photo that is not there permanently.
 fn trashed_selection(app: &LightcraftApp) -> Option<Vec<u64>> {
-    deleted_selection(app).filter(|_| app.session.source == lightcraft_engine::LibrarySource::RecentlyDeleted)
+    deleted_selection(app).filter(|_| app.runtime().session().source == lightcraft_engine::LibrarySource::RecentlyDeleted)
 }
 
 /// Delete removes the selected guide alone; with none selected it removes nothing (the photo itself is never deleted
 /// while the tool is open).
 fn delete_selected_guide(app: &mut LightcraftApp) {
-    let (Some((photo, i)), Some(active)) = (app.ui.selected_guide, app.session.active()) else { return };
+    let (Some((photo, i)), Some(active)) = (app.ui.selected_guide, app.runtime().active_photo_id()) else { return };
     if photo == active.0
-        && let Some(d) = app.session.develop_of(active)
+        && let Some(d) = app.runtime().session().develop_of(active)
         && i < d.geometry.guides.len()
     {
         let guides: Vec<[f64; 4]> = d.geometry.guides.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, (a, b))| [a.x, a.y, b.x, b.y]).collect();
@@ -1301,7 +1301,7 @@ fn context_key_skipped(app: &mut LightcraftApp, f: &str, rotate_fires: bool) -> 
         "view.visualizeSpots" => right == R::Crop,
         "crop.lockAspect" => right != R::Crop,
         // / refreshes the selected spot's source in the Remove tool (the filmstrip elsewhere)
-        "view.filmstrip" if right == R::Remove && app.session.active_spot.is_some() => {
+        "view.filmstrip" if right == R::Remove && app.runtime().session().active_spot.is_some() => {
             let _ = app.run("spot.refreshSource", json!({}));
             true
         }

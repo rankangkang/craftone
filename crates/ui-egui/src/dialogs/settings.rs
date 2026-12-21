@@ -163,7 +163,7 @@ impl view::Pages for HostPages<'_> {
         let read_for = format!(
             "{}|{}|{:?}",
             self.app.ui.language.code(),
-            self.app.session.library.as_ref().map(|l| l.dir.display().to_string()).unwrap_or_default(),
+            self.app.runtime().session().library.as_ref().map(|l| l.dir.display().to_string()).unwrap_or_default(),
             self.app.renderer.display_id()
         );
         let cache_id = egui::Id::unique("settings-sections-index");

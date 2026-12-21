@@ -65,7 +65,7 @@ fn act(
 /// The Templates section.
 pub fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let labels = super::labels(ui.ctx());
-    let mut listing = runtime_settings::template_listing(&mut app.session);
+    let mut listing = runtime_settings::template_listing(app.runtime_mut().session_mut());
     listing.can_import = app.services.pick_slideshow_templates.is_some();
     listing.can_export = app.services.save_slideshow_template.is_some();
     let actions = view::section(ui, t, &labels, super::chrome(ui.ctx()), &listing);
@@ -96,7 +96,7 @@ pub fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 }
             }
             TemplateAction::Export(id) => {
-                let Ok(template) = app.session.slide_template(&id) else { continue };
+                let Ok(template) = app.runtime_mut().session_mut().slide_template(&id) else { continue };
                 let file =
                     format!("{}.json", lightcraft_engine::slide_template::file_stem(&template.name).unwrap_or_else(|| "Slideshow Template".into()));
                 if let Some(path) = app.services.save_slideshow_template.as_mut().and_then(|save| save(&file)) {

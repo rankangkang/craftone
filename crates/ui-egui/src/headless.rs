@@ -329,7 +329,7 @@ pub(crate) fn coverage_run() -> bool {
 impl Drop for Headless {
     fn drop(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.app.session.wait_for_photos_imports();
+        self.app.runtime().session().wait_for_photos_imports();
     }
 }
 
@@ -457,7 +457,7 @@ impl Headless {
             || self.app.sync_run.is_some()
             || self.app.import.is_some()
             || self.app.export.is_some()
-            || self.app.session.denoise_busy()
+            || self.app.runtime().session().denoise_busy()
             // a watermark preview's render, on its own thread: not a render the renderer counts
             || crate::dialogs::export::previews_rendering(&self.view.ctx)
             || self.app.survey_motion.moving(self.time)

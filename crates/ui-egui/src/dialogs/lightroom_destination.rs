@@ -50,7 +50,7 @@ pub fn decide(setting: LightroomImport, on_disk: bool, photos: usize, into: Opti
 
 /// Where a new library goes by default: next to the open one (its parent folder).
 pub fn default_location(app: &LightcraftApp) -> Option<PathBuf> {
-    runtime::default_location(&app.session)
+    runtime::default_location(app.runtime().session())
 }
 
 fn free_name(location: &Path, stem: &str) -> PathBuf {
@@ -83,7 +83,7 @@ pub fn import(app: &mut LightcraftApp, path: &str, req: &Request) -> Result<Valu
         return app.run("library.importLightroom", runtime::merge_params(path));
     }
     let setting = import_setting(app.ui.settings.lightroom_import);
-    match runtime::decide(setting, &app.session, req.into) {
+    match runtime::decide(setting, app.runtime().session(), req.into) {
         Plan::Merge => app.run("library.importLightroom", runtime::merge_params(path)),
         Plan::NewLibrary => into_new_library(app, path, req),
         Plan::Ask { new_library } => {
@@ -97,12 +97,12 @@ pub fn import(app: &mut LightcraftApp, path: &str, req: &Request) -> Result<Valu
             app.ui.dialog = Some(Dialog::LightroomDestination {
                 catalog: path.to_string(),
                 library: crate::panels::settings::open_library_name(app).unwrap_or_default(),
-                photos: runtime::library_photos(&app.session),
+                photos: runtime::library_photos(app.runtime().session()),
                 new_library,
                 name,
                 location,
                 dont_ask: false,
-                generation: app.session.library_generation(),
+                generation: app.runtime().library_generation(),
                 then: Vec::new(),
             });
             Ok(json!({"asking": true, "path": path, "into": if new_library { "new" } else { "open" }}))
@@ -134,7 +134,7 @@ pub fn confirm(app: &mut LightcraftApp, dialog: &Dialog) -> Result<Value, String
     let Dialog::LightroomDestination { catalog, new_library, name, location, dont_ask, generation, then, .. } = dialog else {
         return Err("not the Lightroom catalog destination window".into());
     };
-    runtime::check_generation(app.session.library_generation(), *generation).map_err(|error| crate::i18n::tr(error).to_owned())?;
+    runtime::check_generation(app.runtime().library_generation(), *generation).map_err(|error| crate::i18n::tr(error).to_owned())?;
     let params = runtime::confirm_params(catalog, *new_library, name, location, then);
     let result = app.run("file.importLightroom", params)?;
     if !*new_library && *dont_ask {
@@ -146,7 +146,7 @@ pub fn confirm(app: &mut LightcraftApp, dialog: &Dialog) -> Result<Value, String
 /// After a failed confirm the window stays open to be corrected, unless the library it named has
 /// gone.
 pub fn keeps_open_on_error(app: &LightcraftApp, dialog: &Dialog) -> bool {
-    matches!(dialog, Dialog::LightroomDestination { generation, .. } if runtime::check_generation(app.session.library_generation(), *generation).is_ok())
+    matches!(dialog, Dialog::LightroomDestination { generation, .. } if runtime::check_generation(app.runtime().library_generation(), *generation).is_ok())
 }
 
 /// The confirm button's label.

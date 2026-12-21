@@ -67,7 +67,7 @@ pub fn open_library(app: &mut LightcraftApp, p: &Value) -> Result<Value, String>
 /// library is opened again (both errors are reported if that fails too).
 fn switch_library(app: &mut LightcraftApp, path: &str) -> Result<Value, String> {
     use lightcraft_workspace_runtime::lifecycle::{self, Switch};
-    let opened = lifecycle::switch(&mut app.session, path)?;
+    let opened = lifecycle::switch(app.runtime_mut().session_mut(), path)?;
     app.lightroom_last = None;
     app.lightroom_results.clear();
     if matches!(app.ui.dialog.as_ref(), Some(crate::state::Dialog::LightroomResult { .. })) {
@@ -126,7 +126,7 @@ pub fn library_name(dir: &std::path::Path) -> String {
 
 /// The open library's name (`None`: in memory, nothing is saved).
 pub fn open_library_name(app: &LightcraftApp) -> Option<String> {
-    app.session.library.as_ref().filter(|l| l.on_disk).map(|l| library_name(&l.dir))
+    app.runtime().session().library.as_ref().filter(|l| l.on_disk).map(|l| library_name(&l.dir))
 }
 
 /// `app.newLibrary {path?, name?}`: create a library and switch to it. With `name`, the library
@@ -218,7 +218,7 @@ pub fn recent_libraries(app: &mut LightcraftApp, p: &Value) -> Result<Value, Str
         }
         app.ui.settings.recent_opened.clear();
     }
-    let open = app.session.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.clone());
+    let open = app.runtime().session().library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.clone());
     let (settings, checks) = (&app.ui.settings, &app.recent_checks);
     let list: Vec<Value> = settings
         .recent_libraries

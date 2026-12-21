@@ -21,7 +21,7 @@ use crate::control::{self, Outcome};
 pub const LABEL: &str = "Find Similar Photos";
 
 fn start(app: &mut LightcraftApp, p: &Value, reply: Option<Sender<Value>>) -> Result<usize, String> {
-    let job = Search::prepare(&mut app.session, p)?;
+    let job = Search::prepare(app.runtime_mut().session_mut(), p)?;
     let count = job.count();
     crate::tasks::submit(app, LABEL, crate::tasks::Work::Similar(job), crate::tasks::Presentation { reply, ..Default::default() })?;
     Ok(count)
@@ -63,8 +63,8 @@ pub(crate) fn present(app: &mut LightcraftApp, ctx: &egui::Context, end: End, re
 /// Another library was opened: stop a search of the one before, which has nothing left to find (it
 /// could go on reading for hours). Its row goes when the photo being read is done.
 pub fn library_changed(app: &LightcraftApp) {
-    for row in app.session.activity.list().into_iter().filter(|r| r.kind == similar::KIND) {
+    for row in app.runtime().session().activity.list().into_iter().filter(|r| r.kind == similar::KIND) {
         // (a row that has just ended can't be stopped: nothing to do)
-        let _ = app.session.activity.cancel(row.id);
+        let _ = app.runtime().session().activity.cancel(row.id);
     }
 }

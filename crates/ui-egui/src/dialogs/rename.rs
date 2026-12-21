@@ -73,11 +73,12 @@ pub(crate) fn rename_preview(
 ) -> (Option<Vec<lightcraft_engine::rename::RenamePlan>>, usize) {
     use std::hash::{Hash, Hasher};
     type Rows = std::sync::Arc<std::sync::Mutex<Option<Vec<lightcraft_engine::rename::RenamePlan>>>>;
-    let ids = app.session.selected();
-    let photos = lightcraft_engine::rename::rename_photos(&app.session.catalog, &ids);
+    let session = app.runtime().session();
+    let ids = session.selected();
+    let photos = lightcraft_engine::rename::rename_photos(&session.catalog, &ids);
     let total = photos.len();
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (template, start, app.session.catalog.revision, &ids).hash(&mut h);
+    (template, start, session.catalog.revision, &ids).hash(&mut h);
     let key = h.finish();
     let id = egui::Id::unique("rename-preview-rows");
     let read = |rows: &Rows| rows.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
@@ -89,7 +90,7 @@ pub(crate) fn rename_preview(
     let rows: Rows = Default::default();
     let first: Vec<_> = photos.into_iter().take(RENAME_PREVIEW_ROWS).collect();
     let (out, template, repaint) = (rows.clone(), template.to_string(), ctx.clone());
-    let exists = app.session.media.availability.probe();
+    let exists = app.runtime().session().media.availability.probe();
     let work = move || {
         let plans = lightcraft_engine::rename::plan_rename_photos(&first, &template, start, &|f| exists(f));
         *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(plans);
@@ -114,10 +115,11 @@ pub(super) fn person_rename_plan(cat: &lightcraft_catalog::Catalog, from: &str, 
 pub(super) fn rename_body(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, dlg: &mut Dialog) {
     let Dialog::Rename { template, start } = dlg else { return };
     let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
-    let n = app.session.selected().len();
+    let n = app.runtime().session().selected().len();
     let (preview, total) = if measuring {
-        let ids = app.session.selected();
-        (None, lightcraft_engine::rename::rename_photos(&app.session.catalog, &ids).len())
+        let session = app.runtime().session();
+        let ids = session.selected();
+        (None, lightcraft_engine::rename::rename_photos(&session.catalog, &ids).len())
     } else {
         rename_preview(app, ui.ctx(), template, *start as usize)
     };
@@ -142,8 +144,9 @@ pub(super) fn rename_person_body(app: &mut LightcraftApp, ui: &mut egui::Ui, _t:
     let labels = labels(ui.ctx());
     let mut draft_to = to.clone();
     let mut draft_merge = *merge;
+    let catalog = &app.runtime().session().catalog;
     let outcome = view::person_body(ui, &labels, field_edges(ui), &mut draft_to, &mut draft_merge, |draft| {
-        lightcraft_workspace_runtime::dialogs::rename::person_plan(&app.session.catalog, from, draft)
+        lightcraft_workspace_runtime::dialogs::rename::person_plan(catalog, from, draft)
     });
     if !measuring {
         *to = draft_to;
@@ -158,8 +161,9 @@ pub(super) fn rename_person_body(app: &mut LightcraftApp, ui: &mut egui::Ui, _t:
 pub(super) fn rename_keyword_body(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, confirm: &mut bool, dlg: &mut Dialog) {
     let Dialog::RenameKeyword { from, to } = dlg else { return };
     let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
-    let n = app.caches.dialog_count(&app.session.catalog, ("renameKeyword", from.as_str()), || {
-        lightcraft_workspace_runtime::dialogs::rename::keyword_count(&app.session.catalog, from)
+    let (runtime, caches) = app.split_runtime_caches();
+    let n = caches.dialog_count(&runtime.session().catalog, ("renameKeyword", from.as_str()), || {
+        lightcraft_workspace_runtime::dialogs::rename::keyword_count(&runtime.session().catalog, from)
     });
     let labels = labels(ui.ctx());
     let mut draft = to.clone();

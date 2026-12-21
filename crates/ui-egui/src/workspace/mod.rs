@@ -1,6 +1,8 @@
 //! Default photo workspace. The host opts into this shell at construction. Its two
 //! workspaces exchange panel arrangements around the same engine session.
+mod compat;
 mod host;
+pub use compat::CompatSession;
 pub use host::Host;
 pub use lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime};
 mod actions;
@@ -237,14 +239,14 @@ fn review_shortcuts(ui: &mut UiState) {
 pub(crate) fn switch(app: &mut LightcraftApp, mode: Mode) -> Result<Value, String> {
     use lightcraft_workspace_ui::layout::{Mode as Target, Switch};
     let convert = |m| if m == Mode::Develop { Target::Develop } else { Target::Library };
-    let active = app.session.active().map(|id| lightcraft_workspace_runtime::photos::key(&app.session, id));
+    let active = app.runtime().active_photo_ref();
     let grid = matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid);
     let plan = Switch::plan(
         convert(self::mode(&app.ui).unwrap_or(Mode::Library)),
         convert(mode),
         active.is_some(),
         grid,
-        app.session.interaction.is_some(),
+        app.runtime().session().interaction.is_some(),
         app.ui.all_panels_hidden(),
     )
     .ok_or_else(|| crate::i18n::tr("No photo selected").to_string())?;
@@ -263,7 +265,7 @@ pub(crate) fn switch(app: &mut LightcraftApp, mode: Mode) -> Result<Value, Strin
     workflow.navigation.switch(plan, active, app.grid_scroll);
     if plan.exchange {
         if plan.remember_grid {
-            workflow.grid_source = Some(lightcraft_workspace_runtime::photos::source(&app.session));
+            workflow.grid_source = Some(lightcraft_workspace_runtime::photos::source(app.runtime().session()));
         }
         app.ui.left_panel |= std::mem::take(&mut workflow.shelf_was_open);
         if std::mem::take(&mut workflow.folded_info) && app.ui.right == RightPanel::None {
@@ -275,7 +277,7 @@ pub(crate) fn switch(app: &mut LightcraftApp, mode: Mode) -> Result<Value, Strin
         workflow.panel_notice = None;
         if mode == Mode::Library
             && app.ui.view == ViewMode::Compare
-            && let Some(active) = app.session.active()
+            && let Some(active) = app.runtime().active_photo_id()
         {
             // The candidate can change in Develop. Returning must not reselect the old pair.
             if let Some((left, right)) = &mut app.ui.compare
@@ -286,7 +288,7 @@ pub(crate) fn switch(app: &mut LightcraftApp, mode: Mode) -> Result<Value, Strin
         }
     }
     app.ui.workflow = Some(workflow);
-    if mode == Mode::Library && app.ui.view == ViewMode::Compare && app.session.filter != Default::default() {
+    if mode == Mode::Library && app.ui.view == ViewMode::Compare && app.runtime().session().filter != Default::default() {
         follow_results(app)?;
     }
     Ok(json!({"mode":mode}))
@@ -323,16 +325,20 @@ pub(crate) fn prepare_frame(app: &mut LightcraftApp, ctx: &egui::Context) {
     let extra = auxiliary::prepare(app, ctx);
     let fit_browser = (extra || matches!(app.ui.right, RightPanel::Masking | RightPanel::Profiles))
         && mode(&app.ui) == Some(Mode::Develop)
-        && app.session.active().is_some()
+        && app.runtime().active_photo_id().is_some()
         && !arranging(&app.ui)
         && app.ui.docking.as_ref().is_none_or(|d| crate::docking::standard_columns(app, d))
         && edges::body_width(ctx) < app.ui.right_width + app.ui.left_width + if extra { 880. } else { 790. };
     let hidden = app.ui.all_panels_hidden();
+    let filtered = app.runtime().session().filter != Default::default();
+    let active = app.runtime().active_photo_ref();
+    let active_id = app.runtime().active_photo_id();
+    let empty = crate::panels::empty_library::shown(app.runtime().session());
     if let Some(w) = app.ui.workflow.as_mut() {
-        if w.filter_groups.is_empty() && app.session.filter != Default::default() {
+        if w.filter_groups.is_empty() && filtered {
             w.filter_groups.push(FilterPage::Text);
         }
-        w.navigation.strip.follow(ctx, app.session.active().map(|id| lightcraft_workspace_runtime::photos::key(&app.session, id)));
+        w.navigation.strip.follow(ctx, active);
         use lightcraft_workspace_ui::layout::{Fit, Folding, Inspector, Surface, restore_focus};
         let mut folding = Folding {
             compact: w.navigation.compact,
@@ -346,7 +352,7 @@ pub(crate) fn prepare_frame(app: &mut LightcraftApp, ctx: &egui::Context) {
             library: w.mode == Mode::Library,
             arranging: w.navigation.arrange,
             wide_view: matches!(app.ui.view, ViewMode::Compare | ViewMode::Survey | ViewMode::People | ViewMode::Reference),
-            empty: crate::panels::empty_library::shown(&app.session),
+            empty,
             hidden,
             standard,
         };
@@ -367,7 +373,7 @@ pub(crate) fn prepare_frame(app: &mut LightcraftApp, ctx: &egui::Context) {
         w.folded_info = folding.folded_info;
         w.navigation.room_for_pair = folding.room_for_pair;
         if std::mem::take(&mut w.navigation.focus_photo)
-            && let Some(id) = app.session.active()
+            && let Some(id) = active_id
         {
             let surface = match app.ui.view {
                 ViewMode::PhotoGrid | ViewMode::SquareGrid => Surface::Grid,
@@ -382,12 +388,13 @@ pub(crate) fn prepare_frame(app: &mut LightcraftApp, ctx: &egui::Context) {
 }
 
 pub(crate) fn restore_grid_offset(app: &mut LightcraftApp) -> Option<f32> {
+    let active = app.runtime().active_photo_ref();
+    let source = lightcraft_workspace_runtime::photos::source(app.runtime().session());
     let w = app.ui.workflow.as_mut()?;
     if w.mode != Mode::Library {
         return None;
     }
-    let active = app.session.active().map(|id| lightcraft_workspace_runtime::photos::key(&app.session, id));
-    w.navigation.restore(active, w.grid_source.take() == Some(lightcraft_workspace_runtime::photos::source(&app.session)))
+    w.navigation.restore(active, w.grid_source.take() == Some(source))
 }
 
 pub(crate) fn reset_library(app: &mut LightcraftApp) {
@@ -460,7 +467,7 @@ pub(crate) fn photo_has_focus(app: &LightcraftApp, ctx: &egui::Context) -> bool 
     let Some(focus) = ctx.memory(|m| m.focused()) else { return false };
     focus == egui::Id::unique("loupe")
         || ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("workspace-tile-focus"))) == Some(focus)
-        || app.session.active().is_some_and(|id| focus == egui::Id::unique(("cell", id.0)) || focus == egui::Id::unique(("film", id.0)))
+        || app.runtime().active_photo_id().is_some_and(|id| focus == egui::Id::unique(("cell", id.0)) || focus == egui::Id::unique(("film", id.0)))
 }
 
 pub(crate) use readout::filter_has_focus;

@@ -7,8 +7,11 @@ pub(crate) use lightcraft_workspace_ui::form::field_escape_closes;
 
 /// Open a one-field dialog that runs `command` with `params` + `{key: typed value}`.
 pub fn prompt(app: &mut LightcraftApp, title: &str, hint: &str, value: &str, command: &str, params: serde_json::Value, key: &str) {
-    let scope =
-        (command == "version.rename").then(|| app.session.active().map(|id| lightcraft_workspace_runtime::saved::stamp(&app.session, id))).flatten();
+    let scope = if command == "version.rename" {
+        app.runtime().active_photo_id().map(|id| lightcraft_workspace_runtime::saved::stamp(app.runtime().session(), id))
+    } else {
+        None
+    };
     app.ui.dialog = Some(Dialog::TextPrompt {
         title: title.into(),
         hint: hint.into(),

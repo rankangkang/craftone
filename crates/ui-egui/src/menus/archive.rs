@@ -10,11 +10,11 @@ pub(super) fn start(app: &mut LightcraftApp, cmd: &str) -> Result<Value, String>
     if cmd != "file.restoreLibrary" && !super::desktop_library(app) {
         return Err(tr("Open a desktop library first").into());
     }
-    if app.session.activity.any_of(&["archive"]) {
+    if app.runtime().session().activity.any_of(&["archive"]) {
         return Err(tr("A library copy is already running").into());
     }
     crate::panels::settings::can_switch_library(app)?;
-    let context = json!({"generation":app.session.library_generation(),"command":cmd});
+    let context = json!({"generation":app.runtime().library_generation(),"command":cmd});
     ask(app, &context)
 }
 fn ask(app: &mut LightcraftApp, context: &Value) -> Result<Value, String> {
@@ -34,7 +34,7 @@ fn ask(app: &mut LightcraftApp, context: &Value) -> Result<Value, String> {
 }
 pub(crate) fn chosen(app: &mut LightcraftApp, context: &Value, paths: &[String]) -> Result<Value, String> {
     let Some(folder) = paths.first().cloned() else { return Ok(Value::Null) };
-    if context["generation"].as_u64() != Some(app.session.library_generation()) || app.session.activity.any_of(&["archive"]) {
+    if context["generation"].as_u64() != Some(app.runtime().library_generation()) || app.runtime().session().activity.any_of(&["archive"]) {
         return Err(tr("The library changed. Choose the destination again.").into());
     }
     crate::panels::settings::can_switch_library(app)?;
@@ -54,7 +54,7 @@ pub(crate) fn chosen(app: &mut LightcraftApp, context: &Value, paths: &[String])
     } else {
         "Archiving library"
     };
-    let plan = CopyPlan::prepare(&mut app.session, command, source, folder)?;
+    let plan = CopyPlan::prepare(app.runtime_mut().session_mut(), command, source, folder)?;
     let action = if restoring {
         Action::Restore
     } else if backup {

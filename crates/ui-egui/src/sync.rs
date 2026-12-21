@@ -51,7 +51,7 @@ pub(crate) fn set_mode(app: &mut LightcraftApp, p: &Value) -> Result<Value, Stri
 pub fn open(app: &mut LightcraftApp, path: &str, name: &str, disk: bool) -> Result<(), String> {
     cancel(app);
     let mode = app.ui.settings.sync_mode;
-    app.sync = Some(SyncTask::scan(&mut app.session, path, name, disk, mode)?);
+    app.sync = Some(SyncTask::scan(app.runtime_mut().session_mut(), path, name, disk, mode)?);
     let d = SyncChoice::default();
     app.ui.dialog = Some(Dialog::SynchronizeFolder {
         path: path.to_string(),
@@ -73,7 +73,7 @@ fn cancel(app: &mut LightcraftApp) {
         t.progress.files.cancel.store(true, Ordering::Relaxed);
     }
     if std::mem::take(&mut app.sync_owns_changes) {
-        app.session.folder_changes = None;
+        app.runtime_mut().session_mut().folder_changes = None;
     }
 }
 
@@ -95,7 +95,7 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
         cancel(app);
         return;
     }
-    if task.library != app.session.library_generation() || task.guard.is_cancelled() {
+    if task.library != app.runtime().library_generation() || task.guard.is_cancelled() {
         // ✕ on its row: a scan stopped part-way has nothing to show
         cancel(app);
         app.ui.dialog = None;
@@ -129,7 +129,7 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
         metadata: changes.metadata.len(),
         moved: changes.moved.len(),
     };
-    app.session.folder_changes = Some(changes);
+    app.runtime_mut().session_mut().folder_changes = Some(changes);
     app.sync_owns_changes = true;
     if let Some(Dialog::SynchronizeFolder { counts, .. }) = &mut app.ui.dialog {
         *counts = Some(c);
@@ -282,7 +282,7 @@ pub fn confirm(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, String> {
     }
     let choice = SyncChoice { import_new: *import_new, relink_moved: *relink_moved, remove_missing: *remove_missing, read_metadata: *read_metadata };
     app.sync_owns_changes = false;
-    match SyncRun::start(&mut app.session, path, name, choice, counts.mode) {
+    match SyncRun::start(app.runtime_mut().session_mut(), path, name, choice, counts.mode) {
         Ok(run) => app.sync_run = Some(run),
         Err(e) => {
             // look again, in the background, keeping what was ticked
@@ -326,14 +326,15 @@ pub(crate) fn ending_run(
 /// Commit what the worker readied (called every frame); when it is done, one undo step and a
 /// word on what happened.
 pub fn poll_run(app: &mut LightcraftApp, ctx: &egui::Context) {
-    let Some(run) = app.sync_run.as_mut() else { return };
+    let Some(mut run) = app.sync_run.take() else { return };
     ctx.request_repaint_after(std::time::Duration::from_millis(100));
-    if !run.current(&app.session) {
-        app.sync_run = None;
+    if !run.current(app.runtime().session()) {
         return;
     }
-    let Some(SyncEnd { name, stopped, crashed, not_saved, report: r }) = run.advance(&mut app.session) else { return };
-    app.sync_run = None;
+    let Some(SyncEnd { name, stopped, crashed, not_saved, report: r }) = run.advance(app.runtime_mut().session_mut()) else {
+        app.sync_run = Some(run);
+        return;
+    };
     for (path, e) in &r.failed {
         log::warn!("synchronize {name}: {path}: {e}");
     }

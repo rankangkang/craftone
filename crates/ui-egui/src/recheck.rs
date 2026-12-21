@@ -12,12 +12,12 @@ pub const LABEL: &str = "Checking raw files";
 
 /// Once per opened library (called every frame): start the recheck when it has stale photos.
 pub fn tick(app: &mut LightcraftApp) {
-    let library = app.session.library_generation();
+    let library = app.runtime().library_generation();
     if app.ui.rechecked_library == Some(library) {
         return;
     }
     app.ui.rechecked_library = Some(library);
-    let Some(work) = Check::raw(&mut app.session) else { return };
+    let Some(work) = Check::raw(app.runtime_mut().session_mut()) else { return };
     if let Err(e) = crate::tasks::submit(app, LABEL, work, Default::default()) {
         log::warn!("{e}");
     }

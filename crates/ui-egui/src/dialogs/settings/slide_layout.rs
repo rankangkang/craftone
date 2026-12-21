@@ -30,7 +30,7 @@ pub const PREVIEW_MIN_H: f32 = view::PREVIEW_MIN_H;
 fn apply_layout_actions(app: &mut LightcraftApp, state: &lightcraft_workspace_api::settings::SlideSettings, actions: Vec<LayoutAction>) {
     for action in actions {
         if let LayoutAction::Preview(key, value) = action {
-            if let Err(error) = runtime_settings::apply_layout_preview(&mut app.session, key, value) {
+            if let Err(error) = runtime_settings::apply_layout_preview(app.runtime_mut().session_mut(), key, value) {
                 log::warn!("settings: {error}");
             }
             continue;
@@ -46,15 +46,16 @@ fn apply_layout_actions(app: &mut LightcraftApp, state: &lightcraft_workspace_ap
 }
 
 fn background_name(app: &LightcraftApp, background_image: Option<u64>) -> Option<String> {
-    background_image.and_then(|bid| app.session.catalog.photo(lightcraft_catalog::PhotoId(bid)).map(|photo| photo.file_name.clone()))
+    background_image.and_then(|bid| app.runtime().session().catalog.photo(lightcraft_catalog::PhotoId(bid)).map(|photo| photo.file_name.clone()))
 }
 
 /// The Layout, Options and Backdrop sections.
 pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let labels = super::labels(ui.ctx());
-    let s = app.session.slide_layout.clone();
+    let s = app.runtime().session().slide_layout.clone();
     let mut state = runtime_settings::layout_from_engine(&s);
-    let host = view::LayoutHost { active_photo: app.session.active().map(|id| id.0), background_name: background_name(app, s.background_image) };
+    let host =
+        view::LayoutHost { active_photo: app.runtime().active_photo_id().map(|id| id.0), background_name: background_name(app, s.background_image) };
     let actions = view::sections(ui, t, &labels, super::chrome(ui.ctx()), &mut state, &host);
     apply_layout_actions(app, &state, actions);
 }
@@ -94,16 +95,16 @@ pub fn preview(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, max_h: f3
     let labels = super::labels(ui.ctx());
     let ctx = ui.ctx().clone();
     // the template the pointer is over in the Template Browser, else the settings
-    let template = super::slide_templates::hovered(&ctx).and_then(|id| app.session.slide_template(&id).ok());
-    let engine_look = template.as_ref().map_or_else(|| SlideLook::of(&app.session), |template| template.look.clone());
+    let template = super::slide_templates::hovered(&ctx).and_then(|id| app.runtime_mut().session_mut().slide_template(&id).ok());
+    let engine_look = template.as_ref().map_or_else(|| SlideLook::of(app.runtime().session()), |template| template.look.clone());
     let api_look: SlideshowLook = match &template {
         Some(template) => runtime_settings::template_preview(template, String::new()).look,
-        None => runtime_settings::look_from_session(&app.session),
+        None => runtime_settings::look_from_session(app.runtime().session()),
     };
-    let session_layout = runtime_settings::layout_from_engine(&app.session.slide_layout);
+    let session_layout = runtime_settings::layout_from_engine(&app.runtime().session().slide_layout);
     let own_aspect = session_layout.aspect;
     let screen = screen_aspect(&ctx);
-    let active_photo = app.session.active().map(|id| id.0);
+    let active_photo = app.runtime().active_photo_id().map(|id| id.0);
     let template_note = template.as_ref().map(|tpl| {
         let name = if tpl.builtin { crate::i18n::tr(&tpl.name).to_string() } else { tpl.name.clone() };
         let mut said = crate::i18n::tr_format!("Template preview: {name}", name = name).to_string();
@@ -138,10 +139,10 @@ pub fn preview(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, max_h: f3
             }
             return app.renderer.textures.get(&Slot::SlidePreview).filter(|tex| tex.photo == lightcraft_catalog::PhotoId(0)).and_then(preview_frame);
         }
-        let id = app.session.active()?;
+        let id = app.runtime().active_photo_id()?;
         let s = &engine_look.layout;
         let overlays = &engine_look.overlays;
-        let shown = app.session.catalog.photo(id).filter(|_| overlays.any()).map_or(0, |photo| {
+        let shown = app.runtime().session().catalog.photo(id).filter(|_| overlays.any()).map_or(0, |photo| {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             photo.rating.hash(&mut hasher);
@@ -160,7 +161,7 @@ pub fn preview(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, max_h: f3
         if !reading && (!has_current || still >= DEBOUNCE) {
             let side = crate::panels::detail::texture_side(&ctx);
             let edge = app.ui.settings.loupe_edge(request.width.max(request.height) as f32, usize::MAX, side);
-            if let Some(job) = app.session.slide_job_look(s, overlays, id, request.width, request.height, Some(edge), false) {
+            if let Some(job) = app.runtime_mut().session_mut().slide_job_look(s, overlays, id, request.width, request.height, Some(edge), false) {
                 app.renderer.request(Slot::SlidePreview, job, 90);
             }
         } else if !reading {

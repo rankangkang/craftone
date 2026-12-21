@@ -47,7 +47,7 @@ impl LightcraftApp {
         let focused = ctx.input(|i| i.focused);
         if focused && !self.ui.was_focused && !self.ui.external_edits.is_empty() {
             let ids = self.ui.external_edits.clone();
-            if let Ok(r) = self.session.execute("photo.reload", &serde_json::json!({"ids": ids})) {
+            if let Ok(r) = self.runtime_mut().session_mut().execute("photo.reload", &serde_json::json!({"ids": ids})) {
                 if r["reloaded"].as_array().is_some_and(|a| !a.is_empty()) {
                     self.toast(ctx, crate::i18n::tr("Updated the edits saved in the external editor"));
                 }
@@ -67,7 +67,8 @@ impl LightcraftApp {
     pub(super) fn apply_settings(&mut self, ctx: &egui::Context) {
         if self.gpu_applied != Some(self.ui.settings.gpu) {
             self.gpu_applied = Some(self.ui.settings.gpu);
-            let _ = self.session.execute("app.gpu", &serde_json::json!({"enabled": self.ui.settings.gpu, "wait": false}));
+            let enabled = self.ui.settings.gpu;
+            let _ = self.runtime_mut().session_mut().execute("app.gpu", &serde_json::json!({"enabled": enabled, "wait": false}));
             // GPU device + kernels off the UI thread, once the window is up and only when GPU
             // rendering is on: a broken driver must not keep the window from appearing (issue #136)
             if self.ui.settings.gpu {
@@ -78,14 +79,14 @@ impl LightcraftApp {
         // automatic at startup: leave the engine's default alone
         if self.memory_applied != Some(mb) && (mb > 0 || self.memory_applied.is_some()) {
             // 0 = automatic: the default may be under the 64 MB an explicit budget needs
-            let _ = self.session.execute("app.memoryBudget", &serde_json::json!({"mb": mb}));
+            let _ = self.runtime_mut().session_mut().execute("app.memoryBudget", &serde_json::json!({"mb": mb}));
         }
         self.memory_applied = Some(mb);
         let limit = self.ui.settings.hot_pixel_limit;
         if self.hot_pixels_applied != Some(limit) {
             self.hot_pixels_applied = Some(limit);
             // (a value the engine refuses, from a hand-edited file, leaves its limit as it was)
-            let _ = self.session.execute("app.hotPixelLimit", &serde_json::json!({"percent": limit}));
+            let _ = self.runtime_mut().session_mut().execute("app.hotPixelLimit", &serde_json::json!({"percent": limit}));
         }
         // the monitor profile (Settings ▸ Display): previews follow it from the next frame
         if self.display_applied.as_ref() != Some(&self.ui.settings.display_profile) {

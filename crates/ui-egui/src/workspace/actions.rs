@@ -31,9 +31,11 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
         "workspace.compareScope" => super::review::change_scope(app),
         "workspace.removeCandidate" => super::review::drop_candidate(app),
         "workspace.compareLink" => {
+            let active = app.runtime().active_photo_id();
+            let compare = app.ui.compare;
             let review = &mut app.ui.workflow.as_mut()?.review;
             if review.unlocked {
-                let side = usize::from(app.ui.compare.is_some_and(|(_, b)| app.session.active().is_some_and(|p| p.0 == b)));
+                let side = usize::from(compare.is_some_and(|(_, b)| active.is_some_and(|p| p.0 == b)));
                 if let Some(zoom) = review.zoom[side] {
                     app.ui.zoom = zoom;
                 }
@@ -42,21 +44,19 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
             review.unlocked = !review.unlocked;
             Ok(json!({"linked":!review.unlocked}))
         }
-        "workspace.syncSelection" => match app.session.active().filter(|_| app.session.selection.ids.len() > 1) {
+        "workspace.syncSelection" => match app.runtime().active_photo_id().filter(|_| app.runtime().session().selection.ids.len() > 1) {
             Some(source) => {
-                let groups = app
-                    .session
-                    .copy_groups
-                    .iter()
-                    .filter_map(|g| serde_json::to_value(g).ok().and_then(|v| v.as_str().map(str::to_string)))
-                    .collect();
+                let (groups, selection, generation) = {
+                    let session = app.runtime().session();
+                    let groups = session
+                        .copy_groups
+                        .iter()
+                        .filter_map(|g| serde_json::to_value(g).ok().and_then(|v| v.as_str().map(str::to_string)))
+                        .collect();
+                    (groups, session.selection.ids.clone(), session.library_generation())
+                };
                 app.ui.replace_local_edits = false;
-                app.ui.dialog = Some(Dialog::SyncSelection {
-                    groups,
-                    source,
-                    selection: app.session.selection.ids.clone(),
-                    generation: app.session.library_generation(),
-                });
+                app.ui.dialog = Some(Dialog::SyncSelection { groups, source, selection, generation });
                 Ok(Value::Null)
             }
             None => Err(crate::i18n::tr("Select at least two photos").into()),
@@ -89,8 +89,12 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, params: &Value) -> Opti
                 _ if super::review::developing_group(app) => compare::survey_step(app, step),
                 _ => {
                     let order = super::review::view(app, false).model;
-                    lightcraft_workspace_runtime::photos::command(&mut app.session, order, lightcraft_workspace_api::Request::Step { forward })
-                        .and_then(|(cmd, p)| app.run(cmd, p))
+                    lightcraft_workspace_runtime::photos::command(
+                        app.runtime_mut().session_mut(),
+                        order,
+                        lightcraft_workspace_api::Request::Step { forward },
+                    )
+                    .and_then(|(cmd, params)| app.run(cmd, params))
                 }
             }
         }
@@ -106,20 +110,20 @@ pub(crate) fn mark(app: &mut LightcraftApp, id: &str, params: Value, advance: bo
 
 pub(crate) fn mark_result(app: &mut LightcraftApp, id: &str, mut params: Value, advance: bool) -> Result<Value, String> {
     compare::target_active(app, &mut params);
-    let was = app.session.active();
+    let was = app.runtime().active_photo_id();
     let advance = advance || app.ui.auto_advance || params.get("advance").and_then(Value::as_bool).unwrap_or(false);
     if let Some(o) = params.as_object_mut() {
         o.remove("advance");
     }
-    let before = app.session.visible_shared();
+    let before = app.runtime_mut().session_mut().visible_shared();
     let result = app.run(id, params)?;
-    let after = app.session.visible_shared();
+    let after = app.runtime_mut().session_mut().visible_shared();
     if super::review::stack(app).is_some() {
         compare::refresh_stack(app)?;
     } else if before.0 != after.0 && was.is_some_and(|id| !after.1.contains(&id)) {
         reconcile(app, Some(&before.1))?;
     }
-    if advance && was.is_some() && was == app.session.active() {
+    if advance && was.is_some() && was == app.runtime().active_photo_id() {
         app.run("workspace.next", json!({}))?;
     }
     Ok(result)
@@ -137,7 +141,7 @@ fn reconcile(app: &mut LightcraftApp, before: Option<&[lightcraft_catalog::Photo
     let comparing = app.ui.view == ViewMode::Compare;
     let pair = app.ui.compare.filter(|_| comparing).map(|(a, b)| (PhotoId(a), PhotoId(b)));
     let scoped = comparing && super::review::scoped(app);
-    let result = lightcraft_workspace_runtime::review::follow(&mut app.session, pair, scoped, before);
+    let result = lightcraft_workspace_runtime::review::follow(app.runtime_mut().session_mut(), pair, scoped, before);
     if let Some(selection) = result.selection {
         super::review::select(app, selection)?;
     }
@@ -164,7 +168,7 @@ fn select_filter_page(app: &mut LightcraftApp, id: &str, extend: bool, toggle: b
     let mut groups = app.ui.workflow.as_ref().map(|w| w.filter_groups.clone()).unwrap_or_default();
     if page == FilterPage::Off {
         groups.clear();
-    } else if app.session.filters_off() || (!extend && !toggle) {
+    } else if app.runtime().filters_off() || (!extend && !toggle) {
         groups = vec![page];
     } else if groups.contains(&page) && (extend || groups.len() == 1) {
         groups.retain(|g| *g != page);
@@ -174,7 +178,7 @@ fn select_filter_page(app: &mut LightcraftApp, id: &str, extend: bool, toggle: b
         groups = vec![page];
     }
     let off = groups.is_empty();
-    if off != app.session.filters_off() {
+    if off != app.runtime().filters_off() {
         app.run("library.toggleFilters", json!({}))?;
     }
     app.ui.focus_search = page == FilterPage::Text && groups.contains(&page);

@@ -53,16 +53,20 @@ fn constructors_apply_profiles_browser_preview_limit_and_background_segmentation
 #[test]
 fn execute_supports_undo_redo_and_rejects_cross_generation_cancellation() {
     let mut runtime = WorkspaceRuntime::new(Session::with_demo());
+    assert!(!runtime.can_undo() && !runtime.can_redo());
     let id = runtime.active_photo_id().unwrap();
     let before = runtime.session().develop_of(id).unwrap().light.exposure;
     let changed = if before < 2.0 { before + 0.5 } else { before - 0.5 };
 
     runtime.execute("develop.set", &json!({"control": "light.exposure", "value": changed})).unwrap();
     assert_eq!(runtime.session().develop_of(id).unwrap().light.exposure, changed);
+    assert!(runtime.can_undo() && !runtime.can_redo());
     runtime.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(runtime.session().develop_of(id).unwrap().light.exposure, before);
+    assert!(!runtime.can_undo() && runtime.can_redo());
     runtime.execute("edit.redo", &json!({})).unwrap();
     assert_eq!(runtime.session().develop_of(id).unwrap().light.exposure, changed);
+    assert!(runtime.can_undo() && !runtime.can_redo());
     assert!(runtime.execute("no.such.command", &json!({})).is_err());
 
     let mut other = WorkspaceRuntime::new(Session::with_demo());
@@ -75,6 +79,28 @@ fn execute_supports_undo_redo_and_rejects_cross_generation_cancellation() {
     let current = Cancel { library: other.library_generation(), id: guard.id() };
     other.cancel_task(current).unwrap();
     assert!(guard.is_cancelled());
+}
+
+#[test]
+fn lightweight_queries_reflect_session_state() {
+    let mut runtime = WorkspaceRuntime::new(Session::with_demo());
+    assert!(!runtime.auto_sync());
+    assert!(!runtime.filters_off());
+    assert_eq!(runtime.interaction_serial(), None);
+
+    runtime.execute("develop.autoSync", &json!({"on": true})).unwrap();
+    assert!(runtime.auto_sync());
+    runtime.execute("library.filter", &json!({"rating": 4})).unwrap();
+    runtime.execute("library.toggleFilters", &json!({})).unwrap();
+    assert!(runtime.filters_off());
+    runtime.execute("library.toggleFilters", &json!({})).unwrap();
+    assert!(!runtime.filters_off());
+
+    runtime.execute("develop.beginInteraction", &json!({"label": "Exposure"})).unwrap();
+    let serial = runtime.interaction_serial();
+    assert!(serial.is_some());
+    runtime.execute("develop.endInteraction", &json!({})).unwrap();
+    assert_eq!(runtime.interaction_serial(), None);
 }
 
 #[test]

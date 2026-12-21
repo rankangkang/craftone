@@ -16,7 +16,7 @@ fn desktop_picker(app: &LightcraftApp) -> bool {
 }
 
 fn desktop_library(app: &LightcraftApp) -> bool {
-    desktop_picker(app) && app.session.library.as_ref().is_some_and(|l| l.on_disk)
+    desktop_picker(app) && app.runtime().session().library.as_ref().is_some_and(|l| l.on_disk)
 }
 
 mod run;
@@ -60,84 +60,96 @@ fn thumb_size_view(app: &LightcraftApp) -> bool {
 pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
     match id {
         "workspace.topBar" | "workspace.bottomBar" => app.ui.presentation().workspace_controls,
-        "workspace.syncSelection" => app.session.selection.ids.len() > 1,
+        "workspace.syncSelection" => app.runtime().session().selection.ids.len() > 1,
         "workspace.filmstrip" => crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop),
-        "workspace.develop" | "workspace.editActive" | "workspace.loupe" => app.session.active().is_some(),
-        "library.selectOnlyActive" => app.session.active().is_some(),
+        "workspace.develop" | "workspace.editActive" | "workspace.loupe" => app.runtime().active_photo_id().is_some(),
+        "library.selectOnlyActive" => app.runtime().active_photo_id().is_some(),
         "view.thumbSizeUp" | "view.thumbSizeDown" => thumb_size_view(app),
         "dialog.contactSheet" | "app.contactSheet" | "dialog.print" | "app.print" => {
-            !cfg!(target_arch = "wasm32") && app.session.active().is_some() && app.export.is_none()
+            !cfg!(target_arch = "wasm32") && app.runtime().active_photo_id().is_some() && app.export.is_none()
         }
         "dialog.slideshowExport" | "app.slideshowExport" => {
-            !cfg!(target_arch = "wasm32") && !app.session.slideshow_export.as_ref().is_some_and(|r| r.running())
+            !cfg!(target_arch = "wasm32") && !app.runtime().session().slideshow_export.as_ref().is_some_and(|r| r.running())
         }
-        "photo.showInMap" | "photo.convertNegative" => app.session.active().is_some(),
+        "photo.showInMap" | "photo.convertNegative" => app.runtime().active_photo_id().is_some(),
         "map.copyCoordinates" => app
-            .session
-            .active()
-            .and_then(|id| app.session.catalog.photo(id))
+            .runtime()
+            .active_photo_id()
+            .and_then(|id| app.runtime().session().catalog.photo(id))
             .is_some_and(|ph| lightcraft_catalog::rules::valid_gps(ph.meta.gps).is_some()),
         // the selection, or the active photo when nothing is selected (what the command falls back to)
-        "map.pasteCoordinates" => app.ui.map.copied_gps.is_some() && (!app.session.selection.ids.is_empty() || app.session.active().is_some()),
+        "map.pasteCoordinates" => {
+            app.ui.map.copied_gps.is_some() && (!app.runtime().session().selection.ids.is_empty() || app.runtime().active_photo_id().is_some())
+        }
         "panel.map" | "map.navigator" | "map.filterBar" | "map.legend" | "map.lock" => true,
-        s if s.starts_with("panel.") || s.starts_with("tool.") || s.starts_with("section.") => app.session.active().is_some() || s == "panel.close",
+        s if s.starts_with("panel.") || s.starts_with("tool.") || s.starts_with("section.") => {
+            app.runtime().active_photo_id().is_some() || s == "panel.close"
+        }
         "dialog.exportHistory" => {
-            app.session.library.as_ref().is_some_and(|l| l.on_disk) && app.export.is_none() && !app.session.activity.any_of(&["multiExport"])
+            app.runtime().session().library.as_ref().is_some_and(|l| l.on_disk)
+                && app.export.is_none()
+                && !app.runtime().session().activity.any_of(&["multiExport"])
         }
-        "dialog.exportVariants" => app.session.active().is_some() && app.export.is_none() && !app.session.activity.any_of(&["multiExport"]),
+        "dialog.exportVariants" => {
+            app.runtime().active_photo_id().is_some() && app.export.is_none() && !app.runtime().session().activity.any_of(&["multiExport"])
+        }
         "app.export" | "dialog.export" | "dialog.createPreset" | "dialog.rename" | "dialog.captureTime" | "dialog.copySettings" => {
-            app.session.active().is_some()
+            app.runtime().active_photo_id().is_some()
         }
-        "photo.tagFromTracklog" => app.session.active().is_some() && app.services.pick_tracklog.is_some(),
-        "photo.editInPhotoCraft" | "photo.editInExternal" => app.session.active().is_some() && app.services.open_with.is_some(),
-        "app.exportPrevious" => app.session.active().is_some() && app.session.last_export.is_some(),
-        "dialog.pasteSettings" => app.session.active().is_some() && app.session.clipboard.is_some(),
+        "photo.tagFromTracklog" => app.runtime().active_photo_id().is_some() && app.services.pick_tracklog.is_some(),
+        "photo.editInPhotoCraft" | "photo.editInExternal" => app.runtime().active_photo_id().is_some() && app.services.open_with.is_some(),
+        "app.exportPrevious" => app.runtime().active_photo_id().is_some() && app.runtime().session().last_export.is_some(),
+        "dialog.pasteSettings" => app.runtime().active_photo_id().is_some() && app.runtime().session().clipboard.is_some(),
         "photo.openOriginalInExternal" => {
             // only a file type LightCraft reads can be handed over (#2135); the extension alone
             // decides, so no disk or share is touched while a menu is drawn
             app.services.open_with.is_some()
-                && app.session.active().and_then(|id| app.session.catalog.photo(id)).is_some_and(|p| match &p.source {
+                && app.runtime().active_photo_id().and_then(|id| app.runtime().session().catalog.photo(id)).is_some_and(|p| match &p.source {
                     lightcraft_engine::catalog::Source::File { path } => lightcraft_engine::open_path::is_media(std::path::Path::new(path)),
                     _ => false,
                 })
         }
         "app.showInFinder" => {
             (app.services.reveal.is_some() || app.services.reveal_many.is_some())
-                && app.caches.menu_selection.facts(&app.session, app.selection_seen.1).file
+                && app.caches.menu_selection.facts(app.runtime().session(), app.selection_seen.1).file
         }
         "app.showInFolders" => show_in_folders_enabled(app, None),
-        "app.openSamModelFolder" => app.session.segmenter.dir.is_some() && app.services.open_with.is_some(),
-        "file.exportPresets" => app.session.presets.iter().any(|p| !p.builtin),
-        "file.exportMaskEffects" => !app.session.mask_effects.is_empty(),
-        "dialog.saveMaskEffect" => app.session.active().is_some() && app.session.active_mask.is_some(),
+        "app.openSamModelFolder" => app.runtime().session().segmenter.dir.is_some() && app.services.open_with.is_some(),
+        "file.exportPresets" => app.runtime().session().presets.iter().any(|p| !p.builtin),
+        "file.exportMaskEffects" => !app.runtime().session().mask_effects.is_empty(),
+        "dialog.saveMaskEffect" => app.runtime().active_photo_id().is_some() && app.runtime().session().active_mask.is_some(),
         "view.maskEffects" => app.mask_preview_photo().is_some(),
-        "file.exportCurvePresets" => !app.session.curve_presets.is_empty(),
-        "view.compare" => app.session.catalog.len() > 1,
-        "dialog.removeRejected" => app.session.source != lightcraft_engine::LibrarySource::RecentlyDeleted,
-        "view.compareStack" => app.session.active().is_some_and(|id| app.session.catalog.stack_of(id).is_some()),
+        "file.exportCurvePresets" => !app.runtime().session().curve_presets.is_empty(),
+        "view.compare" => app.runtime().session().catalog.len() > 1,
+        "dialog.removeRejected" => app.runtime().session().source != lightcraft_engine::LibrarySource::RecentlyDeleted,
+        "view.compareStack" => app.runtime().active_photo_id().is_some_and(|id| app.runtime().session().catalog.stack_of(id).is_some()),
         "compare.previousStack" => crate::panels::compare::tour(app).is_some_and(|t| t.group.previous),
         "compare.nextStack" => crate::panels::compare::tour(app).is_some_and(|t| t.group.next),
         "compare.finishStack" => crate::panels::compare::tour(app).is_some(),
         "dialog.cameraCheck" => {
-            !lightcraft_workspace_runtime::menu::targets(&app.session).is_empty()
+            !lightcraft_workspace_runtime::menu::targets(app.runtime().session()).is_empty()
                 && app.ui.camera_report.is_none()
-                && !app.session.activity.any_of(&["cameraCheck"])
+                && !app.runtime().session().activity.any_of(&["cameraCheck"])
         }
-        "view.fullScreenPreview" | "view.infoOverlay" | "view.navigator" => app.session.active().is_some() || app.ui.fullscreen,
+        "view.fullScreenPreview" | "view.infoOverlay" | "view.navigator" => app.runtime().active_photo_id().is_some() || app.ui.fullscreen,
         "app.openLibrary" | "app.newLibrary" => app.services.pick_folder.is_some() && crate::panels::settings::can_switch_library(app).is_ok(),
         "file.addFolder" => app.services.pick_folder.is_some() && !crate::lightroom_import::is_running(app),
-        "file.archiveLibrary" => desktop_library(app) && !app.session.activity.any_of(&["archive"]),
-        "file.backupLibrary" => app.services.backup_library.is_some() || (desktop_library(app) && !app.session.activity.any_of(&["archive"])),
+        "file.archiveLibrary" => desktop_library(app) && !app.runtime().session().activity.any_of(&["archive"]),
+        "file.backupLibrary" => {
+            app.services.backup_library.is_some() || (desktop_library(app) && !app.runtime().session().activity.any_of(&["archive"]))
+        }
         // a host with no catalog dialog has it off, as its empty library leaves the button out; the
         // browser build can't read a catalog at all, whatever picker its host offers (#3655)
         "file.importLightroom" => !cfg!(target_arch = "wasm32") && (app.services.pick_lightroom_catalog.is_some() || app.services.picker.is_some()),
         "app.openLogFolder" => app.services.reveal.is_some() && app.services.log_file.is_some(),
-        "file.restoreLibrary" => app.services.restore_library.is_some() || (desktop_picker(app) && !app.session.activity.any_of(&["archive"])),
+        "file.restoreLibrary" => {
+            app.services.restore_library.is_some() || (desktop_picker(app) && !app.runtime().session().activity.any_of(&["archive"]))
+        }
         "app.clearRecentLibraries" => !app.ui.settings.recent_libraries.is_empty(),
         "compare.swap" | "compare.makeSelect" | "compare.set" | "compare.topBottom" => app.ui.view == ViewMode::Compare,
         "slideshow.togglePause" | "slideshow.next" | "slideshow.previous" | "slideshow.end" => app.ui.slideshow.is_some(),
         s if s.starts_with("dialog.merge") || (s.starts_with("merge.") && s.ends_with("Last")) => {
-            app.session.selection.ids.len() >= 2 && app.merge.final_task.is_none()
+            app.runtime().session().selection.ids.len() >= 2 && app.merge.final_task.is_none()
         }
         _ => true,
     }
@@ -171,7 +183,7 @@ pub fn menu_entries(app: &LightcraftApp) -> Vec<MenuEntry> {
                 label: c.label.into(),
                 menu: c.menu.iter().map(|s| s.to_string()).collect(),
                 shortcut: crate::shortcuts::shortcut_of(&app.ui.settings.keymap, c.id).map(str::to_string),
-                enabled: app.caches.menu_selection.enabled(&app.session, app.selection_seen.1, c),
+                enabled: app.caches.menu_selection.enabled(app.runtime().session(), app.selection_seen.1, c),
             });
         }
     }

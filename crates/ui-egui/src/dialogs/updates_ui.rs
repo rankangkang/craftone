@@ -196,7 +196,7 @@ pub(crate) fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
             return;
         }
         // The close for a ready update waits until nothing is unsaved.
-        let clean = app.session.unsaved().is_none();
+        let clean = app.runtime().session().unsaved().is_none();
         match app.updates_rt.updater.show_if(ctx, clean) {
             craft_update::updater::Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             craft_update::updater::Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

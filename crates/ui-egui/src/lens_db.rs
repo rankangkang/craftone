@@ -27,7 +27,7 @@ fn start_download(app: &mut LightcraftApp) {
     if app.ui.lens_download_checked {
         return;
     }
-    if !app.session.lens_auto_download {
+    if !app.runtime().session().lens_auto_download {
         app.ui.lens_download_checked = true;
         return;
     }
@@ -35,7 +35,7 @@ fn start_download(app: &mut LightcraftApp) {
         return;
     }
     app.ui.lens_download_checked = true;
-    let start = lensfun_download::fetch_on_start(app.session.lens_auto_download, app.ui.settings.lens_database);
+    let start = lensfun_download::fetch_on_start(app.runtime().session().lens_auto_download, app.ui.settings.lens_database);
     begin(app, start, lensfun_download::mirrors());
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn begin(app: &mut LightcraftApp, start: lensfun_download::Start, mir
 /// Download the database into `dir` from `mirrors` (the offer's Download, Settings' button): remembered as the
 /// user's yes, shown in the activity stack, and read once it is in place.
 pub(crate) fn download(app: &mut LightcraftApp, dir: &std::path::Path, mirrors: Vec<String>) -> Result<(), String> {
-    lens_refresh::start_download(&mut app.session, dir, mirrors, lensfun_download::FILES)?;
+    lens_refresh::start_download(app.runtime_mut().session_mut(), dir, mirrors, lensfun_download::FILES)?;
     // a yes only once it started: a download that couldn't start isn't fetched again at the next start
     app.ui.settings.lens_database = lensfun_download::Offer::Accepted;
     Ok(())
@@ -103,7 +103,7 @@ pub fn to_look_up(session: &lightcraft_engine::Session, id: lightcraft_catalog::
 /// What a lookup's results belong to: the library, the lens database in use and how often its files were replaced.
 /// Results for another key are stale.
 pub(crate) fn lookup_key(app: &LightcraftApp) -> (u64, u64, u64) {
-    lightcraft_workspace_runtime::maintenance::lens_key(&app.session)
+    lightcraft_workspace_runtime::maintenance::lens_key(app.runtime().session())
 }
 
 /// Whether this lookup also reads the photos that have a database profile or no lens name
@@ -128,7 +128,7 @@ fn refresh(app: &mut LightcraftApp) {
     let ids = (app.ui.lens_refreshed == Some(key)).then_some(asked);
     let again = ids.is_none() && look_up_again(app.ui.lens_refreshed, key);
     app.ui.lens_refreshed = Some(key);
-    let Some(work) = lightcraft_workspace_runtime::maintenance::Check::lenses(&app.session, key, ids.as_deref(), again) else { return };
+    let Some(work) = lightcraft_workspace_runtime::maintenance::Check::lenses(app.runtime().session(), key, ids.as_deref(), again) else { return };
     if let Err(e) = crate::tasks::submit(app, LABEL, work, Default::default()) {
         log::warn!("{e}");
     }
@@ -146,7 +146,7 @@ pub(crate) fn finish(app: &mut LightcraftApp, ctx: &egui::Context, result: Optio
 /// What the Optics panel says about photo `p`'s lens profile: which one is loaded and from where, or why there is
 /// none.
 pub fn readout(app: &LightcraftApp, p: &lightcraft_catalog::Photo) -> String {
-    let readout = lightcraft_workspace_runtime::optics::readout(&app.session, p);
+    let readout = lightcraft_workspace_runtime::optics::readout(app.runtime().session(), p);
     let text = crate::panels::optics::labels();
     lightcraft_workspace_ui::optics::readout_text(&readout, &text)
 }

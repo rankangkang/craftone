@@ -245,8 +245,10 @@ M	test	crates/ui-egui/examples/drag_latency.rs
 M	test	crates/ui-egui/examples/grid_bench.rs
 M	bridge	crates/ui-egui/src/agents.rs
 M	bridge	crates/ui-egui/src/app.rs
+M	bridge	crates/ui-egui/src/app/control.rs
 M	bridge	crates/ui-egui/src/app/frame.rs
 M	bridge	crates/ui-egui/src/app/prefs.rs
+M	bridge	crates/ui-egui/src/app/screenshot.rs
 M	bridge	crates/ui-egui/src/auto_settings.rs
 M	bridge	crates/ui-egui/src/caches.rs
 M	bridge	crates/ui-egui/src/channel.rs
@@ -301,6 +303,7 @@ M	panel	crates/ui-egui/src/dialogs/updates_ui.rs
 M	panel	crates/ui-egui/src/docking.rs
 M	bridge	crates/ui-egui/src/export_task.rs
 M	bridge	crates/ui-egui/src/find_similar.rs
+M	bridge	crates/ui-egui/src/focus_scan.rs
 M	bridge	crates/ui-egui/src/headless.rs
 M	test	crates/ui-egui/src/headless/tests.rs
 M	locale	crates/ui-egui/src/i18n.rs
@@ -416,6 +419,7 @@ M	scheduler	crates/ui-egui/src/render.rs
 M	test	crates/ui-egui/src/render/thumbnail_tests.rs
 M	bridge	crates/ui-egui/src/services.rs
 M	bridge	crates/ui-egui/src/shortcuts.rs
+M	bridge	crates/ui-egui/src/space_hand.rs
 M	bridge	crates/ui-egui/src/state.rs
 M	bridge	crates/ui-egui/src/state/dialog.rs
 M	bridge	crates/ui-egui/src/sync.rs

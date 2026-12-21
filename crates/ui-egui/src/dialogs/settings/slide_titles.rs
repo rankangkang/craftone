@@ -33,7 +33,7 @@ pub fn preview_choice(ui: &mut egui::Ui) {
 fn apply_title_actions(app: &mut LightcraftApp, actions: Vec<TitleAction>) {
     for action in actions {
         if matches!(action, TitleAction::SetScale { preview: true, .. } | TitleAction::SetDuration { preview: true, .. }) {
-            if let Err(error) = runtime_settings::apply_titles_preview(&mut app.session, &action) {
+            if let Err(error) = runtime_settings::apply_titles_preview(app.runtime_mut().session_mut(), &action) {
                 log::warn!("settings: {error}");
             }
             continue;
@@ -86,9 +86,9 @@ fn screen_content(
 /// The Titles section.
 pub fn sections(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let labels = super::labels(ui.ctx());
-    let mut state = runtime_settings::titles_from_engine(&app.session.slide_titles);
-    let slide_duration = app.session.slideshow.slide_duration;
-    let warnings = runtime_settings::title_warnings(&app.session);
+    let mut state = runtime_settings::titles_from_engine(&app.runtime().session().slide_titles);
+    let slide_duration = app.runtime().session().slideshow.slide_duration;
+    let warnings = runtime_settings::title_warnings(app.runtime().session());
     let actions = view::sections(ui, t, &labels, super::chrome(ui.ctx()), &mut state, slide_duration, &warnings);
     apply_title_actions(app, actions);
 }

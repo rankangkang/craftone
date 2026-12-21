@@ -11,7 +11,7 @@ fn finish(app: &mut LightcraftApp, cancel: bool) {
     if app.ui.dragging_control.as_deref() == Some(g.control.as_str()) {
         app.ui.dragging_control = None;
     }
-    if edit::owns(&app.session, &g) {
+    if edit::owns(app.runtime().session(), &g) {
         let command = if cancel { "develop.cancelInteraction" } else { "develop.endInteraction" };
         if let Err(e) = app.run(command, json!({})) {
             app.ui.status = e;
@@ -20,17 +20,17 @@ fn finish(app: &mut LightcraftApp, cancel: bool) {
 }
 
 pub(crate) fn begin(app: &mut LightcraftApp, control: &str, label: &str, object: Object) -> bool {
-    let Some(target) = edit::target(&app.session, object) else {
+    let Some(target) = edit::target(app.runtime().session(), object) else {
         return false;
     };
-    if !edit::current(&app.session, target, app.ui.eye) {
+    if !edit::current(app.runtime().session(), target, app.ui.eye) {
         return false;
     }
     if let Err(e) = app.run("develop.beginInteraction", json!({"label":label})) {
         app.ui.status = e;
         return false;
     }
-    let Some(serial) = app.session.interaction_serial() else {
+    let Some(serial) = app.runtime().interaction_serial() else {
         return false;
     };
     app.caches.parameter_drag = Some(Gesture { target, control: control.to_owned(), serial });
@@ -38,10 +38,8 @@ pub(crate) fn begin(app: &mut LightcraftApp, control: &str, label: &str, object:
     true
 }
 pub(crate) fn live(app: &LightcraftApp, control: &str) -> bool {
-    app.caches
-        .parameter_drag
-        .as_ref()
-        .is_some_and(|g| g.control == control && edit::owns(&app.session, g) && edit::current(&app.session, g.target, app.ui.eye))
+    let session = app.runtime().session();
+    app.caches.parameter_drag.as_ref().is_some_and(|g| g.control == control && edit::owns(session, g) && edit::current(session, g.target, app.ui.eye))
 }
 pub(crate) fn close(app: &mut LightcraftApp, control: &str, cancel: bool) {
     if app.caches.parameter_drag.as_ref().is_some_and(|g| g.control == control) {
@@ -54,7 +52,7 @@ pub(crate) fn reconcile(app: &mut LightcraftApp, ctx: &egui::Context) {
         return;
     }
     if let Some(g) = app.caches.parameter_drag.as_ref() {
-        if !edit::owns(&app.session, g) || !edit::current(&app.session, g.target, app.ui.eye) {
+        if !edit::owns(app.runtime().session(), g) || !edit::current(app.runtime().session(), g.target, app.ui.eye) {
             finish(app, true);
         } else if ctx.input(|i| i.pointer.any_released()) {
             // The row may have scrolled out or folded before pointer-up.
@@ -76,16 +74,17 @@ pub(crate) fn apply(app: &mut LightcraftApp, spec: &ControlSpec, out: SliderOut,
         return;
     }
     let Some(g) = app.caches.parameter_drag.as_ref().filter(|g| g.control == control && g.target.object == request.object()).cloned() else { return };
-    if out.cancelled || !edit::owns(&app.session, &g) || !edit::current(&app.session, g.target, app.ui.eye) {
+    if out.cancelled || !edit::owns(app.runtime().session(), &g) || !edit::current(app.runtime().session(), g.target, app.ui.eye) {
         finish(app, true);
         return;
     }
-    if let Some(value) = out.value
-        && let Err(e) = edit::change(&app.session, &g, request, app.ui.eye, value).and_then(|(cmd, p)| app.run(cmd, p))
-    {
-        finish(app, true);
-        app.ui.status = e;
-        return;
+    if let Some(value) = out.value {
+        let changed = edit::change(app.runtime().session(), &g, request, app.ui.eye, value);
+        if let Err(e) = changed.and_then(|(cmd, p)| app.run(cmd, p)) {
+            finish(app, true);
+            app.ui.status = e;
+            return;
+        }
     }
     if out.drag_stopped {
         finish(app, false);
@@ -97,7 +96,8 @@ pub(crate) fn local(
     photo: lightcraft_workspace_api::PhotoRef,
     action: lightcraft_workspace_api::tools::Local<'_>,
 ) -> Result<serde_json::Value, String> {
-    let (cmd, p) = lightcraft_workspace_runtime::tools::local(&app.session, lightcraft_workspace_api::tools::LocalRequest { photo, action })?;
+    let (cmd, p) =
+        lightcraft_workspace_runtime::tools::local(app.runtime().session(), lightcraft_workspace_api::tools::LocalRequest { photo, action })?;
     app.run(cmd, p)
 }
 
@@ -106,7 +106,7 @@ pub(crate) fn saved(
     stamp: lightcraft_workspace_api::saved::Stamp,
     action: lightcraft_workspace_api::saved::Action<'_>,
 ) -> Result<serde_json::Value, String> {
-    let (cmd, p) = lightcraft_workspace_runtime::saved::command(&app.session, stamp, action)?;
+    let (cmd, p) = lightcraft_workspace_runtime::saved::command(app.runtime().session(), stamp, action)?;
     app.run(cmd, p)
 }
 #[cfg(test)]

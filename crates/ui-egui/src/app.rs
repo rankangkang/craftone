@@ -78,7 +78,7 @@ impl LightcraftApp {
     /// Build the app around an existing workspace runtime, preserving its host profile and session.
     pub fn from_runtime(runtime: WorkspaceRuntime, services: Services) -> Self {
         Self {
-            session: runtime,
+            session: crate::workspace::CompatSession::new(runtime),
             ui: UiState::default(),
             services,
             renderer: render::Renderer::default(),
@@ -222,12 +222,37 @@ impl LightcraftApp {
 
     /// The workspace runtime owning this app's engine session.
     pub fn runtime(&self) -> &WorkspaceRuntime {
-        &self.session
+        self.session.runtime()
     }
 
     /// Mutable access to the workspace runtime owning this app's engine session.
     pub fn runtime_mut(&mut self) -> &mut WorkspaceRuntime {
-        &mut self.session
+        self.session.runtime_mut()
+    }
+
+    /// Borrow the runtime and its cache container separately for cache reads that update their entries.
+    pub(crate) fn split_runtime_caches(&mut self) -> (&mut WorkspaceRuntime, &mut Caches) {
+        (self.session.runtime_mut(), &mut self.caches)
+    }
+
+    /// Borrow the runtime and renderer separately while polling renderer work against the session.
+    pub(crate) fn split_runtime_renderer(&mut self) -> (&mut WorkspaceRuntime, &mut render::Renderer) {
+        (self.session.runtime_mut(), &mut self.renderer)
+    }
+
+    /// Borrow the runtime and background task list separately while polling a running task.
+    pub(crate) fn split_runtime_tasks(&mut self) -> (&mut WorkspaceRuntime, &mut tasks::Tasks) {
+        (self.session.runtime_mut(), &mut self.tasks)
+    }
+
+    /// Borrow the runtime and host services separately while an export writes through the host.
+    pub(crate) fn split_runtime_services(&mut self) -> (&mut WorkspaceRuntime, &mut Services) {
+        (self.session.runtime_mut(), &mut self.services)
+    }
+
+    /// Borrow the runtime and scans waiting to stop separately while collecting finished scans.
+    pub(crate) fn split_runtime_scans_stopping(&mut self) -> (&mut WorkspaceRuntime, &mut import::StoppingScans) {
+        (self.session.runtime_mut(), &mut self.scans_stopping)
     }
 
     /// Supply the browser's separately downloaded Simplified Chinese font before the first frame.
@@ -310,7 +335,7 @@ impl LightcraftApp {
     /// (`run_command`, not `run`: the command this is part of notes the panels and the selection once, at its end)
     pub(crate) fn end_drag(&mut self) {
         // (with none open the command would do nothing but add an entry to the command journal)
-        if self.session.interaction.is_none() {
+        if self.runtime().session().interaction.is_none() {
             return;
         }
         let _ = self.run_command("develop.endInteraction", serde_json::json!({}));
@@ -340,7 +365,7 @@ impl LightcraftApp {
         // (seen before and after each command, so a selection changed and changed back between two
         // UI passes still counts as changed)
         self.selection_changes();
-        let mask = self.session.active_mask;
+        let mask = self.runtime().session().active_mask;
         let replaces_print = lightcraft_workspace_runtime::print_view::replaces_document(id, &params);
         let r = self.run_command(id, params);
         if r.is_ok() {
@@ -382,7 +407,7 @@ impl LightcraftApp {
         }
         // a gradient picked to draw a component goes into the mask selected when it was picked: selecting another
         // mask (or another photo) puts it down, so the drag can't add it to a mask nobody chose it for
-        if self.session.active_mask != mask && crate::panels::detail::gradient_tool(&self.ui.tool).is_some_and(|(_, op)| op.is_some()) {
+        if self.runtime().session().active_mask != mask && crate::panels::detail::gradient_tool(&self.ui.tool).is_some_and(|(_, op)| op.is_some()) {
             self.ui.tool.clear();
         }
         // the panel a command left on show is noted now, not at the next frame, success or not: the next command
@@ -410,7 +435,7 @@ impl LightcraftApp {
     /// How many times the selection has been seen to change, counting a change to other photos and
     /// back as two. Each command and each finished UI pass looks at the selection.
     pub(crate) fn selection_changes(&mut self) -> u64 {
-        let s = &self.session.selection;
+        let s = &self.runtime().session().selection;
         let key = if s.ids.is_empty() { crate::key_of(s.active.as_slice()) } else { crate::key_of(s.ids.as_slice()) };
         if key != self.selection_seen.0 {
             self.selection_seen = (key, self.selection_seen.1.wrapping_add(1));
@@ -421,7 +446,7 @@ impl LightcraftApp {
     // Component indices are local to a mask. Never carry a brush or a colour
     // sampler into a different photo, or reuse an index after a structural edit.
     fn sync_mask_target(&mut self, previous: (Option<lightcraft_catalog::PhotoId>, Option<u32>), id: &str, params: &Value) {
-        let now = (self.session.active(), self.session.active_mask);
+        let now = (self.runtime().session().active(), self.runtime().session().active_mask);
         let reindexed = id == "mask.component" && (params["action"] == "delete" || params["action"] == "duplicate");
         let restored = matches!(id, "edit.undo" | "edit.redo" | "develop.reset" | "history.restore");
         if previous != now || reindexed || restored || matches!(id, "mask.delete" | "mask.add" | "mask.addComponent") {
@@ -483,7 +508,12 @@ impl LightcraftApp {
         if id == "crop.aspect"
             && params.get("aspect").and_then(Value::as_str) == Some("toggle")
             && self.crop_tool_aspect().is_some()
-            && self.session.active().and_then(|id| self.session.develop_of(id)).is_some_and(|d| d.crop == lightcraft_develop::Crop::default())
+            && self
+                .runtime()
+                .session()
+                .active()
+                .and_then(|id| self.runtime().session().develop_of(id))
+                .is_some_and(|d| d.crop == lightcraft_develop::Crop::default())
         {
             serde_json::json!({"aspect": "free"})
         } else {
@@ -492,14 +522,16 @@ impl LightcraftApp {
     }
 
     fn remember_crop_aspect(&mut self, id: &str, params: &Value) {
-        self.ui.crop_default_aspect = if id == "crop.aspect" && params.get("aspect").and_then(Value::as_str) == Some("original") {
+        let aspect = if id == "crop.aspect" && params.get("aspect").and_then(Value::as_str) == Some("original") {
             Some(serde_json::json!("original"))
         } else {
-            self.session
+            self.runtime()
+                .session()
                 .active()
-                .and_then(|photo| self.session.develop_of(photo))
+                .and_then(|photo| self.runtime().session().develop_of(photo))
                 .map(|d| d.crop.aspect.map_or(serde_json::json!("free"), |(w, h)| serde_json::json!([w as f64 / 100.0, h as f64 / 100.0])))
         };
+        self.ui.crop_default_aspect = aspect;
     }
 
     fn run_command(&mut self, id: &str, params: Value) -> Result<Value, CommandError> {
@@ -513,9 +545,9 @@ impl LightcraftApp {
             return r;
         }
         let params = self.crop_command_params(id, params);
-        let previous = (self.session.active(), self.session.active_mask);
+        let previous = (self.runtime().session().active(), self.runtime().session().active_mask);
         // Keep EngineError::kind for UI classification; WorkspaceRuntime::execute is string-facing.
-        let r = self.session.session_mut().execute(id, &params).map_err(CommandError::from);
+        let r = self.runtime_mut().session_mut().execute(id, &params).map_err(CommandError::from);
         if r.is_ok() && self.ui.presentation().workspace_controls {
             self.sync_mask_target(previous, id, &params);
         }
@@ -531,7 +563,8 @@ impl LightcraftApp {
         }
         if r.is_ok() && id == "library.toggleFilters" {
             // the search field shows the text filter: empty while the filters are off, back with them
-            self.ui.search = self.session.filter.text.clone();
+            let search = self.runtime().session().filter.text.clone();
+            self.ui.search = search;
         }
         if r.is_ok() && id == "library.clearFilter" {
             // the search field shows the text filter: cleared from anywhere (the loupe's pill, the
@@ -580,8 +613,13 @@ impl LightcraftApp {
             let label = params.get("label").and_then(Value::as_str).and_then(lightcraft_catalog::ColorLabel::parse).filter(|_| id == "photo.label");
             let text = match label {
                 Some(label) => {
-                    let name =
-                        self.session.catalog.custom_label_name(label).map(str::to_owned).unwrap_or_else(|| i18n::tr(&format!("{label:?}")).into());
+                    let name = self
+                        .runtime()
+                        .session()
+                        .catalog
+                        .custom_label_name(label)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| i18n::tr(&format!("{label:?}")).into());
                     i18n::tr_format!("{name} Label", name = name)
                 }
                 None => i18n::tr("Color label cleared").into(),
@@ -643,7 +681,7 @@ impl LightcraftApp {
         let completed = match id {
             "library.compact" => Some(format!("✓ {}", i18n::tr("Optimize Library"))),
             "library.clearPreviews" => Some(format!("✓ {}", i18n::tr("Discard Preview Cache"))),
-            "develop.autoSync" => Some(format!("{}: {}", i18n::tr("Auto Sync"), i18n::tr(if self.session.auto_sync { "On" } else { "Off" }))),
+            "develop.autoSync" => Some(format!("{}: {}", i18n::tr("Auto Sync"), i18n::tr(if self.runtime().auto_sync() { "On" } else { "Off" }))),
             _ => None,
         };
         if let Some(message) = completed {
@@ -654,8 +692,9 @@ impl LightcraftApp {
 
     /// The remembered ratio belongs to the tool until the user starts editing the crop.
     pub(crate) fn crop_tool_aspect(&self) -> Option<(u32, u32)> {
-        let photo = self.session.active()?;
-        let d = self.session.develop_of(photo)?;
+        let session = self.runtime().session();
+        let photo = session.active()?;
+        let d = session.develop_of(photo)?;
         if d.crop != lightcraft_develop::Crop::default() {
             return d.crop.aspect;
         }
@@ -664,7 +703,7 @@ impl LightcraftApp {
         let remembered = self.ui.crop_default_aspect.clone().unwrap_or_else(|| Value::String("original".into()));
         match &remembered {
             Value::String(s) if s == "original" => {
-                let p = self.session.catalog.photo(photo)?;
+                let p = session.catalog.photo(photo)?;
                 let (w, h) = (p.width.max(1).saturating_mul(100), p.height.max(1).saturating_mul(100));
                 Some(if d.orientation.swaps_axes() { (h, w) } else { (w, h) })
             }
@@ -682,13 +721,14 @@ impl LightcraftApp {
     /// The box the crop tool shows on an untouched photo with a remembered ratio (issue #3029): fitted
     /// as `begin_crop` (and Return) will apply it, so the box matches the dropdown before any edit.
     pub(crate) fn crop_tool_preview(&self) -> Option<lightcraft_geom::CropGeometry> {
-        let photo = self.session.active()?;
-        let d = self.session.develop_of(photo)?;
+        let session = self.runtime().session();
+        let photo = session.active()?;
+        let d = session.develop_of(photo)?;
         if d.crop != lightcraft_develop::Crop::default() || !matches!(self.ui.crop_default_aspect, Some(Value::Array(_))) {
             return None;
         }
         let (aw, ah) = self.crop_tool_aspect()?;
-        let p = self.session.catalog.photo(photo)?;
+        let p = session.catalog.photo(photo)?;
         let (w, h) = (f64::from(p.width.max(1)), f64::from(p.height.max(1)));
         let (w, h) = if d.orientation.swaps_axes() { (h, w) } else { (w, h) };
         // turned like the photo's full-frame crop, as `crop.aspect` with `orientation: "crop"` does
@@ -700,7 +740,7 @@ impl LightcraftApp {
     pub(crate) fn apply_crop_preview(&mut self) {
         if self.crop_tool_preview().is_some()
             && let Some(aspect) = self.ui.crop_default_aspect.clone()
-            && let Err(e) = self.session.execute("crop.aspect", &serde_json::json!({"aspect": aspect, "orientation": "crop"}))
+            && let Err(e) = self.runtime_mut().session_mut().execute("crop.aspect", &serde_json::json!({"aspect": aspect, "orientation": "crop"}))
         {
             self.ui.status = e.to_string();
         }
@@ -710,11 +750,16 @@ impl LightcraftApp {
     pub(crate) fn begin_crop(&mut self) -> Result<(), String> {
         // nothing chosen yet: the photo's own shape, as `crop_tool_aspect` shows it
         let aspect = self.ui.crop_default_aspect.clone().unwrap_or_else(|| serde_json::json!("original"));
-        if self.session.interaction.is_some()
-            && self.session.active().and_then(|id| self.session.develop_of(id)).is_some_and(|d| d.crop == lightcraft_develop::Crop::default())
+        if self.runtime().session().interaction.is_some()
+            && self
+                .runtime()
+                .session()
+                .active()
+                .and_then(|id| self.runtime().session().develop_of(id))
+                .is_some_and(|d| d.crop == lightcraft_develop::Crop::default())
             && aspect != serde_json::json!("free")
             // the remembered ratio, turned like the new photo's crop (as a named ratio is)
-            && let Err(e) = self.session.execute("crop.aspect", &serde_json::json!({"aspect": aspect, "orientation": "crop"}))
+            && let Err(e) = self.runtime_mut().session_mut().execute("crop.aspect", &serde_json::json!({"aspect": aspect, "orientation": "crop"}))
         {
             // A remembered value the command refuses (a hand-edited settings file) would refuse
             // every crop drag on an untouched photo: forget it and let this drag go ahead.
@@ -757,7 +802,7 @@ impl LightcraftApp {
     /// A task waiting in line whose lane freed while nothing was asked starts now (commands start them too); then the
     /// run in progress is looked at, so that one started here is polled for its end from this frame on.
     pub(crate) fn tick_preview_builds(&mut self, ctx: &egui::Context) {
-        self.session.start_waiting();
+        self.runtime_mut().session_mut().start_waiting();
         self.preview_build_status(ctx);
     }
 
@@ -765,8 +810,8 @@ impl LightcraftApp {
     /// (in one toast, oldest first). A build is announced once: its `reported` flag says so, not where it lives.
     fn preview_build_status(&mut self, ctx: &egui::Context) {
         use std::sync::atomic::Ordering;
-        let mut ended = self.session.take_unreported_builds();
-        match self.session.preview_build.clone() {
+        let mut ended = self.runtime_mut().session_mut().take_unreported_builds();
+        match self.runtime().session().preview_build.clone() {
             Some(b) if b.finished.load(Ordering::Relaxed) => ended.push(b),
             Some(_) => {
                 // The activity stack shows the run while it works; poll for the end.
@@ -803,7 +848,7 @@ impl LightcraftApp {
     /// Announce when saving the library starts failing (changes then live only in memory and are
     /// retried) and when it works again; the top bar's cloud icon shows the state meanwhile.
     fn save_status(&mut self, ctx: &egui::Context) {
-        let unsaved = self.session.unsaved().map(|(n, e)| (n, e.to_string()));
+        let unsaved = self.runtime().session().unsaved().map(|(n, e)| (n, e.to_string()));
         match (unsaved, self.ui.unsaved_seen) {
             (Some((n, e)), false) => {
                 self.ui.unsaved_seen = true;
@@ -853,11 +898,12 @@ impl LightcraftApp {
     /// Reverse geocoding: say how a place-names download ended (a failure stays readable, with what to do).
     fn place_names_outcome(&mut self, ctx: &egui::Context) {
         use lightcraft_engine::cmd::geocode::DownloadOutcome;
-        match self.session.place_names.take_outcome() {
+        let outcome = self.runtime_mut().session_mut().place_names.take_outcome();
+        match outcome {
             Some(DownloadOutcome::Done(_)) => self.toast(ctx, crate::i18n::tr("Place names downloaded")),
             Some(DownloadOutcome::Cancelled) => self.toast(ctx, crate::i18n::tr("Place names download cancelled")),
             Some(DownloadOutcome::Failed(e)) => self.toast_error(ctx, e),
-            None if self.session.place_names.downloading() => ctx.request_repaint_after(std::time::Duration::from_millis(500)),
+            None if self.runtime().session().place_names.downloading() => ctx.request_repaint_after(std::time::Duration::from_millis(500)),
             None => {}
         }
     }
@@ -868,10 +914,14 @@ impl LightcraftApp {
     /// the fonts are ready and the window is drawn).
     fn sync_prep_settings(&mut self) {
         if !self.prep_synced {
-            self.session.prep.app = self.ui.settings.background_prep.sanitized();
+            let configured = self.ui.settings.background_prep.sanitized();
+            self.runtime_mut().session_mut().prep.app = configured;
             self.prep_synced = true;
-        } else if self.session.prep.app != self.ui.settings.background_prep {
-            self.ui.settings.background_prep = self.session.prep.app;
+        } else {
+            let current = self.runtime().session().prep.app;
+            if current != self.ui.settings.background_prep {
+                self.ui.settings.background_prep = current;
+            }
         }
     }
 
@@ -885,18 +935,18 @@ impl LightcraftApp {
         }
         let mode = panels::detail::prep_mode(self);
         let loupe = self.ui.fullscreen || self.ui.view == state::ViewMode::Detail;
-        let at = if loupe { self.session.active() } else { None };
+        let at = if loupe { self.runtime().session().active() } else { None };
         let backward = self.look_ahead.backward();
-        self.session.prep_tick(mode, at, backward);
-        if self.session.preview_build.as_ref().is_some_and(|b| b.running()) {
+        self.runtime_mut().session_mut().prep_tick(mode, at, backward);
+        if self.runtime().session().preview_build.as_ref().is_some_and(|b| b.running()) {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         // the build's photos are planned a slice a frame: the next frame goes on with them
-        if self.session.prep_planning() {
+        if self.runtime().session().prep_planning() {
             ctx.request_repaint();
         }
         // a build that couldn't start tries again at its time, also when nothing else draws a frame
-        if let Some(wait) = self.session.prep_retry_in() {
+        if let Some(wait) = self.runtime().session().prep_retry_in() {
             ctx.request_repaint_after(wait);
         }
     }
@@ -905,7 +955,7 @@ impl LightcraftApp {
     /// run after this pass's denoise pump, it asks for the pass at the next pump, also when nothing
     /// else draws a frame. Once the index is made, that pass looks at the view and the wait ends.
     pub(crate) fn prep_index_wake(&self, ctx: &egui::Context, now: f64) {
-        if self.session.prep_waits_for_denoise_index() {
+        if self.runtime().session().prep_waits_for_denoise_index() {
             ctx.request_repaint_after(panels::denoise::next_pump_in(self, now));
         }
     }
@@ -914,7 +964,7 @@ impl LightcraftApp {
     /// show their errors; start a zoomed-in detail pass once the clicking stops
     /// (`ui.detail_due`); watch the model download. Never waits for the model.
     fn ai_mask_detail(&mut self, ctx: &egui::Context, now: f64) {
-        let polled = self.session.segment_poll();
+        let polled = self.runtime_mut().session_mut().segment_poll();
         if polled.changed {
             ctx.request_repaint();
         }
@@ -926,7 +976,7 @@ impl LightcraftApp {
         if let Some(e) = polled.messages.into_iter().last() {
             self.ai_error(ctx, e, None);
         }
-        let seg = &self.session.segmenter;
+        let seg = &self.runtime().session().segmenter;
         if seg.busy() || seg.pending_clicks().is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -946,7 +996,7 @@ impl LightcraftApp {
             }
         }
         if let Some((due, mask)) = self.ui.detail_due {
-            if now >= due && !self.session.segmenter.busy() && !self.session.segmenter.detail_busy() {
+            if now >= due && !self.runtime().session().segmenter.busy() && !self.runtime().session().segmenter.detail_busy() {
                 self.ui.detail_due = None;
                 if let Err(e) = self.run("mask.refineDetail", serde_json::json!({"id": mask})) {
                     log::warn!("detail pass: {e}");
@@ -955,7 +1005,7 @@ impl LightcraftApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(150));
             }
         }
-        if self.session.segmenter.detail_busy() {
+        if self.runtime().session().segmenter.detail_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
     }

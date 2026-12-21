@@ -487,7 +487,8 @@ fn failure_mark(app: &LightcraftApp, ui: &mut egui::Ui, th: &Thumb, t: &Tokens, 
     paint(&clipped(ui, th), icon, mark, t.text);
     let target = icon.expand(4.0).intersect(th.rect);
     register(ui, th.surface.widget(Mark::Failed, id), target);
-    let offline = matches!(&th.photo.source, lightcraft_catalog::Source::File { path } if app.session.media.availability.is_offline(path));
+    let offline =
+        matches!(&th.photo.source, lightcraft_catalog::Source::File { path } if app.runtime().session().media.availability.is_offline(path));
     let text = failure_text(offline, error);
     let resp = ui.interact(target, egui::Id::unique((th.surface, "thumb-failed", id.0)), Sense::hover()).on_hover_text(&text);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.replace('\n', ": ")));
@@ -521,11 +522,11 @@ fn visible_marks(th: &Thumb, only_label: bool) -> Marks {
 /// online) and, when it is, whether a smart preview stands in for it.
 pub(crate) fn offline_original(app: &LightcraftApp, photo: &Photo) -> Option<bool> {
     let lightcraft_catalog::Source::File { path } = &photo.source else { return None };
-    let avail = &app.session.media.availability;
+    let avail = &app.runtime().session().media.availability;
     if !avail.is_offline(path) {
         return None;
     }
-    Some(app.session.media.smart_dir.as_ref().is_some_and(|d| {
+    Some(app.runtime().session().media.smart_dir.as_ref().is_some_and(|d| {
         let shard = lightcraft_engine::smart::sharded_file_path(d, photo);
         let legacy = d.join(lightcraft_engine::smart::file_name(photo));
         avail.exists(&shard.to_string_lossy()) == Some(true) || avail.exists(&legacy.to_string_lossy()) == Some(true)
@@ -636,7 +637,7 @@ fn marks_row(ctx: &egui::Context, p: &Painter, t: &Tokens, m: &Metrics, th: &Thu
 /// Returns the badge's rectangle (as laid out, before clipping) and its response.
 fn stack_badge(app: &mut LightcraftApp, ui: &mut egui::Ui, th: &Thumb, t: &Tokens, sid: StackId, pos: usize) -> Option<(Rect, egui::Response)> {
     let m = th.surface.metrics();
-    let st = app.session.catalog.stack(sid)?;
+    let st = app.runtime().session().catalog.stack(sid)?;
     let (n, collapsed) = (st.photos.len(), st.collapsed);
     let id = th.photo.id;
     let p = clipped(ui, th);

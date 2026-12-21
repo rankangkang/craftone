@@ -98,7 +98,8 @@ fn wrap(r: Result<Value, String>) -> Outcome {
 pub fn all_commands(app: &LightcraftApp) -> Value {
     let keymap = &app.ui.settings.keymap;
     let mut v: Vec<Value> = app
-        .session
+        .runtime()
+        .session()
         .commands()
         .into_iter()
         .map(|c| {
@@ -122,6 +123,7 @@ fn rect_json(r: egui::Rect) -> Value {
 
 pub fn inspect(app: &LightcraftApp, ctx: &egui::Context) -> Value {
     let r = ctx.content_rect();
+    let session = app.runtime().session();
     json!({
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
         "window": [r.width(), r.height()],
@@ -130,11 +132,11 @@ pub fn inspect(app: &LightcraftApp, ctx: &egui::Context) -> Value {
         "imageRect": app.image_rect.map(rect_json),
         "scroll": {"grid": app.grid_scroll, "filmstrip": app.film_scroll},
         "secondWindow": crate::panels::second::inspect(app),
-        "active": app.session.active().map(|p| p.0),
-        "selection": app.session.selection.ids.iter().map(|p| p.0).collect::<Vec<_>>(),
-        "activeMask": app.session.active_mask,
+        "active": session.active().map(|p| p.0),
+        "selection": session.selection.ids.iter().map(|p| p.0).collect::<Vec<_>>(),
+        "activeMask": session.active_mask,
         "widgetCount": app.widgets.len(),
-        "perf": {"viewFollowed": app.session.view_followed, "viewWorkedOut": app.session.view_worked_out, "frameMs": app.perf.frame_ms, "logicMs": app.perf.logic_ms, "updateMs": app.perf.update_ms, "maxUpdateMs": app.perf.max_update_ms, "fps": app.perf.fps, "lastRenderMs": app.renderer.last_main_ms, "renderQueue": app.renderer.queued(), "rendersInFlight": app.renderer.in_flight(), "pendingSlots": app.renderer.pending_slots(), "mergeRunning": app.merge.busy(), "lastMerge": app.merge.last_result, "rendersDone": app.renderer.completed, "thumbTextures": app.renderer.thumb_textures(), "thumbsMade": app.renderer.thumbs_made, "variantTextures": app.renderer.variant_textures(), "gpu": (lightcraft_engine::gpu::ready() && lightcraft_engine::gpu::available()).then(lightcraft_engine::gpu::adapter_name).flatten(), "gpuReason": lightcraft_engine::gpu::unavailable_reason(), "gpuFallback": lightcraft_engine::gpu::last_fallback(), "gpuWindowDevice": lightcraft_engine::gpu::on_window_device(), "screenTextures": app.renderer.has_screen_textures(), "mainOnGpu": app.renderer.textures.get(&crate::render::Slot::Main).is_some_and(|t| t.native.is_some()), "loupeSteps": app.loupe_timing.to_json(), "previewCache": preview_cache_json(app)},
+        "perf": {"viewFollowed": session.view_followed, "viewWorkedOut": session.view_worked_out, "frameMs": app.perf.frame_ms, "logicMs": app.perf.logic_ms, "updateMs": app.perf.update_ms, "maxUpdateMs": app.perf.max_update_ms, "fps": app.perf.fps, "lastRenderMs": app.renderer.last_main_ms, "renderQueue": app.renderer.queued(), "rendersInFlight": app.renderer.in_flight(), "pendingSlots": app.renderer.pending_slots(), "mergeRunning": app.merge.busy(), "lastMerge": app.merge.last_result, "rendersDone": app.renderer.completed, "thumbTextures": app.renderer.thumb_textures(), "thumbsMade": app.renderer.thumbs_made, "variantTextures": app.renderer.variant_textures(), "gpu": (lightcraft_engine::gpu::ready() && lightcraft_engine::gpu::available()).then(lightcraft_engine::gpu::adapter_name).flatten(), "gpuReason": lightcraft_engine::gpu::unavailable_reason(), "gpuFallback": lightcraft_engine::gpu::last_fallback(), "gpuWindowDevice": lightcraft_engine::gpu::on_window_device(), "screenTextures": app.renderer.has_screen_textures(), "mainOnGpu": app.renderer.textures.get(&crate::render::Slot::Main).is_some_and(|t| t.native.is_some()), "loupeSteps": app.loupe_timing.to_json(), "previewCache": preview_cache_json(app)},
         "loupe": app.loupe_shown.map(|(p, src)| json!({
             "photo": p.0,
             "source": src,
@@ -156,7 +158,7 @@ pub fn inspect(app: &LightcraftApp, ctx: &egui::Context) -> Value {
         "quitPrompt": app.quit_prompt.as_ref().map(crate::QuitPrompt::text),
         // how hard the background face scan may work right now, and why it is judged so (see `panels::faces::scan_pace`)
         "faceScan": {"pace": app.caches.faces_pace, "focused": app.caches.faces_in_front, "pending": app.caches.faces_pending, "indexed": app.caches.faces_indexed},
-        "unsaved": app.session.unsaved().map(|(n, e)| json!({"ops": n, "error": e})),
+        "unsaved": session.unsaved().map(|(n, e)| json!({"ops": n, "error": e})),
         "libraryProblem": app.library_problem.as_ref().map(crate::panels::library_problem::LibraryProblem::to_json),
         "scan": app.scan.as_ref().map(crate::import::ScanTask::status),
         "export": {"running": app.export.as_ref().map(crate::export_task::ExportTask::status), "last": app.last_export_result},
@@ -164,7 +166,7 @@ pub fn inspect(app: &LightcraftApp, ctx: &egui::Context) -> Value {
         "tasks": app.tasks.labels(),
         "autoSettings": crate::auto_settings::status(app),
         // every long-running task in flight and every task waiting in line (`activity.list`); the stack draws the running ones
-        "activity": app.session.activity.list(),
+        "activity": session.activity.list(),
         // commands waiting on a native file dialog shown off the UI thread (`pick`)
         "fileDialogs": app.pending_picks.iter().map(|p| p.command.clone()).collect::<Vec<_>>(),
         "memory": memory(app),
@@ -185,7 +187,7 @@ fn agents_json(_: &LightcraftApp) -> Value {
 
 /// Bytes held by the engine's caches and the renderer's (`ui.inspect` → `memory`).
 pub fn memory(app: &LightcraftApp) -> Value {
-    let mut v = serde_json::to_value(app.session.memory_report()).unwrap_or_default();
+    let mut v = serde_json::to_value(app.runtime().session().memory_report()).unwrap_or_default();
     if let (Some(o), Value::Object(r)) = (v.as_object_mut(), app.renderer.memory()) {
         o.extend(r);
     }
@@ -543,7 +545,7 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
             // revalidates it after the (possibly lengthy) capture and never replaces a path that
             // was absent at admission but appeared meanwhile.
             let target = match s("path") {
-                Some(path) => match app.session.pin_write_target(path) {
+                Some(path) => match app.runtime().session().pin_write_target(path) {
                     Ok(t) => Some(t),
                     Err(e) => return err(e),
                 },
@@ -558,14 +560,14 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                     Some(n) => Some(lightcraft_catalog::PhotoId(n)),
                     None => return err("`id` must be a photo id (a whole number)"),
                 },
-                None => app.session.active(),
+                None => app.runtime().session().active(),
             };
             let Some(id) = id else { return err("no photo") };
-            if let Some(Err(e)) = s("path").map(|path| app.session.check_write_target(path)) {
+            if let Some(Err(e)) = s("path").map(|path| app.runtime().session().check_write_target(path)) {
                 return err(e);
             }
             let size = p.get("size").and_then(Value::as_u64).unwrap_or(1600) as usize;
-            match app.session.render_now(id, size, size) {
+            match app.runtime_mut().session_mut().render_now(id, size, size) {
                 Ok(r) => match (s("path"), app.services.png.as_ref()) {
                     (Some(path), Some(png)) => {
                         let bytes = png(&r.image);
@@ -605,14 +607,15 @@ pub fn default_export_dir() -> String {
 
 /// The selection in export order, used for both immediate and deferred exports.
 pub(crate) fn export_selection(app: &mut LightcraftApp) -> Vec<lightcraft_catalog::PhotoId> {
-    if app.session.selection.ids.is_empty() {
-        return app.session.active().into_iter().collect();
+    let session = app.runtime_mut().session_mut();
+    if session.selection.ids.is_empty() {
+        return session.active().into_iter().collect();
     }
     // Batch order (and `{seq}`) follows the grid order.
-    let sel: std::collections::HashSet<_> = app.session.selection.ids.iter().copied().collect();
-    let mut ids: Vec<_> = app.session.visible().iter().copied().filter(|id| sel.contains(id)).collect();
+    let sel: std::collections::HashSet<_> = session.selection.ids.iter().copied().collect();
+    let mut ids: Vec<_> = session.visible().iter().copied().filter(|id| sel.contains(id)).collect();
     let shown: std::collections::HashSet<_> = ids.iter().copied().collect();
-    ids.extend(app.session.selection.ids.iter().filter(|id| !shown.contains(id)));
+    ids.extend(session.selection.ids.iter().filter(|id| !shown.contains(id)));
     ids
 }
 
@@ -921,7 +924,7 @@ pub fn save_screenshot(app: &mut LightcraftApp, image: &egui::ColorImage, target
     };
     // Re-check the pinned destination immediately before encoding/writing. This is the point the
     // asynchronous renderer callback and the CPU fallback share.
-    if let Err(error) = app.session.revalidate_write_target(target) {
+    if let Err(error) = app.runtime().session().revalidate_write_target(target) {
         return json!({"ok": false, "error": error});
     }
     // Rgba8's buffer is the only extra full-image allocation while encoding (the PNG bytes are
@@ -958,8 +961,8 @@ pub fn save_screenshot(app: &mut LightcraftApp, image: &egui::ColorImage, target
 /// disk cache's hits, misses and writes this session (notes 47 and 48: are built previews used?).
 fn preview_cache_json(app: &crate::LightcraftApp) -> serde_json::Value {
     use std::sync::atomic::Ordering;
-    let (entries, bytes) = app.session.media.rendered.mem_usage();
-    let disk = app.session.media.rendered.disk();
+    let (entries, bytes) = app.runtime().session().media.rendered.mem_usage();
+    let disk = app.runtime().session().media.rendered.disk();
     serde_json::json!({
         "memEntries": entries,
         "memBytes": bytes,
@@ -967,7 +970,7 @@ fn preview_cache_json(app: &crate::LightcraftApp) -> serde_json::Value {
         "diskMisses": disk.map(|d| d.misses.load(Ordering::Relaxed)),
         "diskWrites": disk.map(|d| d.writes.load(Ordering::Relaxed)),
         "diskBudget": disk.map(|d| d.budget()),
-        "loupeEdge": app.session.loupe_edge,
+        "loupeEdge": app.runtime().session().loupe_edge,
     })
 }
 

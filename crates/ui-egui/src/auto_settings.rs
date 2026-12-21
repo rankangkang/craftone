@@ -6,16 +6,16 @@ use serde_json::{Value, json};
 const LABEL: &str = "Auto Settings";
 
 pub(crate) fn status(app: &LightcraftApp) -> Option<&Value> {
-    app.auto_result.as_ref().filter(|(library, _)| *library == app.session.library_generation()).map(|(_, reply)| reply)
+    app.auto_result.as_ref().filter(|(library, _)| *library == app.runtime().library_generation()).map(|(_, reply)| reply)
 }
 
 pub(crate) fn command(app: &mut LightcraftApp, params: &Value) -> Result<Value, CommandError> {
     if app.tasks.is_running(LABEL) {
         return Err("Auto Settings is already running".into());
     }
-    let plan = auto::prepare(&mut app.session, params)?;
+    let plan = auto::prepare(app.runtime_mut().session_mut(), params)?;
     let count = plan.photo_count();
-    let library = app.session.library_generation();
+    let library = app.runtime().library_generation();
     crate::tasks::submit(app, LABEL, crate::tasks::Work::Auto(Box::new(plan)), Default::default())?;
     let pending = json!({"pending":true,"photos":count});
     app.auto_result = Some((library, pending.clone()));
@@ -23,7 +23,7 @@ pub(crate) fn command(app: &mut LightcraftApp, params: &Value) -> Result<Value, 
 }
 
 pub(crate) fn present(app: &mut LightcraftApp, ctx: &egui::Context, result: lightcraft_engine::Result<Value>) {
-    let library = app.session.library_generation();
+    let library = app.runtime().library_generation();
     let reply = match result {
         Ok(report) => {
             let skipped = report["skipped"].as_array().map_or(0, Vec::len);
@@ -81,7 +81,7 @@ mod tests {
         assert!(done.finish(&mut app.session).is_err());
         assert_eq!(app.session.commits(), before);
         let done = auto::prepare(&mut app.session, &json!({})).unwrap().run(None).unwrap();
-        app.session = lightcraft_workspace_runtime::WorkspaceRuntime::new(lightcraft_engine::Session::with_demo());
+        app.session = lightcraft_workspace_runtime::WorkspaceRuntime::new(lightcraft_engine::Session::with_demo()).into();
         assert!(done.finish(&mut app.session).is_err());
     }
 
@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(status(&app).unwrap()["ok"], false);
         assert_eq!(app.session.catalog.to_snapshot(), before);
         app.run(auto::COMMAND, json!({})).unwrap();
-        app.session = lightcraft_workspace_runtime::WorkspaceRuntime::new(lightcraft_engine::Session::with_demo());
+        app.session = lightcraft_workspace_runtime::WorkspaceRuntime::new(lightcraft_engine::Session::with_demo()).into();
         let replacement = app.session.catalog.to_snapshot();
         assert!(status(&app).is_none());
         assert!(crate::tasks::wait_for(&mut app, &ctx, LABEL, Duration::from_secs(30)));

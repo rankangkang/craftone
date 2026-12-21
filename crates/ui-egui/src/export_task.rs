@@ -7,25 +7,31 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, atomic::Ordering, mpsc::channel};
 
 fn available(app: &LightcraftApp) -> Result<(), String> {
-    if app.export.is_some() || app.session.activity.any_of(&["multiExport"]) {
+    if app.export.is_some() || app.runtime().session().activity.any_of(&["multiExport"]) {
         return Err("an export is already running".into());
     }
     Ok(())
 }
 
 pub(crate) fn images(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    let plan = delivery::Images::prepare(&mut app.session, p, crate::control::default_export_dir(), app.services.write_shared.is_some())?;
+    let shared = app.services.write_shared.is_some();
+    let plan = delivery::Images::prepare(app.runtime_mut().session_mut(), p, crate::control::default_export_dir(), shared)?;
     let create = plan.create_new();
-    let writer = if plan.background {
+    if plan.background {
         available(app)?;
-        delivery::Output::Worker {
-            write: app.services.export_worker(create).ok_or("no background writer")?,
-            adding: crate::i18n::tr("Adding to Apple Photos…").to_string(),
-        }
-    } else {
-        delivery::Output::Inline(app.services.export_writer(create)?.as_mut())
+    }
+    let (out, task) = {
+        let (runtime, services) = app.split_runtime_services();
+        let writer = if plan.background {
+            delivery::Output::Worker {
+                write: services.export_worker(create).ok_or("no background writer")?,
+                adding: crate::i18n::tr("Adding to Apple Photos…").to_string(),
+            }
+        } else {
+            delivery::Output::Inline(services.export_writer(create)?.as_mut())
+        };
+        plan.deliver(runtime.session_mut(), writer)?
     };
-    let (out, task) = plan.deliver(&mut app.session, writer)?;
     if let Some(task) = task {
         app.export = Some(task)
     } else if app.ui.workflow.is_some() {
@@ -35,10 +41,10 @@ pub(crate) fn images(app: &mut LightcraftApp, p: &Value) -> Result<Value, String
 }
 
 pub(crate) fn variants(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    if app.export.is_some() || app.session.activity.any_of(&["multiExport"]) {
+    if app.export.is_some() || app.runtime().session().activity.any_of(&["multiExport"]) {
         return Err("An export is running".into());
     }
-    let plan = delivery::Variants::prepare(&mut app.session, p)?;
+    let plan = delivery::Variants::prepare(app.runtime_mut().session_mut(), p)?;
     if p.get("background").and_then(Value::as_bool) != Some(true) || app.services.write_shared.is_none() {
         let writer = app.services.export_writer(true)?;
         return plan.inline(writer.as_mut());
@@ -84,12 +90,14 @@ fn started(app: &mut LightcraftApp, task: ExportTask) -> Value {
 }
 pub fn start_contact_sheet(app: &mut LightcraftApp, params: &Value) -> Result<Value, String> {
     available(app)?;
-    let task = delivery::start_contact_sheet(&mut app.session, params, app.services.write_shared.clone())?;
+    let write = app.services.write_shared.clone();
+    let task = delivery::start_contact_sheet(app.runtime_mut().session_mut(), params, write)?;
     Ok(started(app, task))
 }
 pub fn start_print(app: &mut LightcraftApp, params: &Value) -> Result<Value, String> {
     available(app)?;
-    let task = delivery::start_print(&mut app.session, params, app.services.write_shared.clone())?;
+    let write = app.services.write_shared.clone();
+    let task = delivery::start_print(app.runtime_mut().session_mut(), params, write)?;
     Ok(started(app, task))
 }
 
@@ -119,7 +127,7 @@ pub fn apple_photos_note(outcome: &Value) -> String {
 /// without `background`, `export.addToPhotos`), say how it went.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll_photos(app: &mut LightcraftApp, ctx: &egui::Context) {
-    let jobs = app.session.apple_photos_imports.all();
+    let jobs = app.runtime().session().apple_photos_imports.all();
     if jobs.iter().any(|j| !j.finished()) {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -174,7 +182,7 @@ fn export_summary(files: &[Value], photos: Option<&Value>, total: usize, cancell
 /// Per frame: keep the activity row up to date; when the batch finishes, report it.
 pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(task) = &app.export else { return };
-    if !task.current(&app.session) {
+    if !task.current(app.runtime().session()) {
         task.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         app.export = None;
         return;

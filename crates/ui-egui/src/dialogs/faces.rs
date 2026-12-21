@@ -147,7 +147,8 @@ fn dispatch_settings(app: &mut LightcraftApp, ctx: &egui::Context, list: &Value,
 pub fn settings_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let measuring_now = measuring(ui);
     let list = if measuring_now { cached_models(ui.ctx()).unwrap_or(Value::Null) } else { models(app, ui.ctx()) };
-    let snapshot = if measuring_now { runtime::parse_models_list(&list, &Value::Null) } else { runtime::snapshot(&mut app.session, &list) };
+    let snapshot =
+        if measuring_now { runtime::parse_models_list(&list, &Value::Null) } else { runtime::snapshot(app.runtime_mut().session_mut(), &list) };
     let scan = ScanProgress {
         active: app.caches.faces_active,
         pending: app.caches.faces_pending,
@@ -212,7 +213,7 @@ pub fn open_download_dialog(app: &mut LightcraftApp, m: &Value) {
 
 /// Photo ▸ Metadata ▸ Detect Faces without the detector: offer to download it (its terms first), the same as in Settings.
 pub fn offer_detector(app: &mut LightcraftApp) {
-    let list = runtime::read_models(&mut app.session);
+    let list = runtime::read_models(app.runtime_mut().session_mut());
     if let Some(m) = list["models"].as_array().and_then(|models| models.iter().find(|m| m["role"] == "detector" && m["installed"] != true)) {
         open_download_dialog(app, m);
     }
@@ -261,13 +262,13 @@ pub fn hints_for(app: &mut LightcraftApp, photo: u64) -> Option<std::sync::Arc<H
     if !app.caches.faces_active {
         return None;
     }
-    let (rev, indexed) = (app.session.catalog.revision, app.caches.faces_indexed);
+    let (rev, indexed) = (app.runtime().session().catalog.revision, app.caches.faces_indexed);
     if let Some((p, r, i, h)) = &app.caches.face_hints
         && (*p, *r, *i) == (photo, rev, indexed)
     {
         return Some(h.clone());
     }
-    let answer = app.session.execute("faces.suggest", &runtime::suggest_params(photo)).ok()?;
+    let answer = app.runtime_mut().session_mut().execute("faces.suggest", &runtime::suggest_params(photo)).ok()?;
     let hints = std::sync::Arc::new(runtime::parse_suggestions(&answer));
     app.caches.face_hints = Some((photo, rev, indexed, hints.clone()));
     Some(hints)
@@ -320,7 +321,7 @@ pub fn pump_background(app: &mut LightcraftApp, ctx: &egui::Context, now: f64) {
     let (pace, in_front) = scan_pace(app, ctx, now);
     app.caches.faces_pace = pace;
     app.caches.faces_in_front = in_front;
-    let Ok(value) = app.session.execute("faces.pump", &runtime::pump_params(pace)) else { return };
+    let Ok(value) = app.runtime_mut().session_mut().execute("faces.pump", &runtime::pump_params(pace)) else { return };
     let snapshot = runtime::parse_pump(&value);
     app.caches.faces_active = snapshot.active;
     app.caches.faces_indexed = snapshot.indexed_faces;
@@ -352,7 +353,7 @@ fn watch_downloads(app: &mut LightcraftApp, ctx: &egui::Context) {
     if craft::ui::runtime::measure::active(ctx) || app.caches.faces_dl_watch.is_empty() {
         return;
     }
-    let Ok(value) = app.session.execute("faces.models.downloads", &runtime::list_downloads_params()) else {
+    let Ok(value) = app.runtime_mut().session_mut().execute("faces.models.downloads", &runtime::list_downloads_params()) else {
         app.caches.faces_dl_watch.clear();
         return;
     };
@@ -360,10 +361,10 @@ fn watch_downloads(app: &mut LightcraftApp, ctx: &egui::Context) {
     let (installed, keep) = due(&rows, std::mem::take(&mut app.caches.faces_dl_watch));
     app.caches.faces_dl_watch = keep;
     for id in installed {
-        let list = runtime::read_models(&mut app.session);
+        let list = runtime::read_models(app.runtime_mut().session_mut());
         let model = list["models"].as_array().and_then(|models| models.iter().find(|model| model["id"] == id.as_str()));
         let name = model.and_then(|m| m["name"].as_str().map(str::to_owned)).unwrap_or_else(|| id.clone());
-        let _ = app.session.execute("faces.models.downloadCancel", &runtime::cancel_params(&id));
+        let _ = app.runtime_mut().session_mut().execute("faces.models.downloadCancel", &runtime::cancel_params(&id));
         app.caches.faces_epoch += 1;
         let detector = model.is_some_and(|m| runtime::parse_model(m).role.is_detector());
         let text = if detector { format!("{name} is installed") } else { format!("{name} is installed and in use: face recognition is on") };

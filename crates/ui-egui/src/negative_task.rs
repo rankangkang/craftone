@@ -15,7 +15,7 @@ pub const ROLL_LABEL: &str = "Measuring the roll";
 /// is not a conversion of several photos.
 pub(crate) fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
     let busy = app.tasks.is_running(CONVERT_LABEL) || app.tasks.is_running(ROLL_LABEL);
-    let job = match negative::prepare(&mut app.session, id, p, busy) {
+    let job = match negative::prepare(app.runtime_mut().session_mut(), id, p, busy) {
         Ok(Start::Background(job)) => *job,
         Ok(Start::Inline) => return None,
         Ok(Start::Busy) => {

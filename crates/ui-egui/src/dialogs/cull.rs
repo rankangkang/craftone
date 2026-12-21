@@ -87,8 +87,10 @@ pub(super) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &crate::theme
         similarity: *similarity,
         reset_bursts: *reset_bursts,
     };
-    let selected = app.session.selection.ids.len();
-    let visible = app.session.visible().len();
+    let (selected, visible) = {
+        let session = app.runtime_mut().session_mut();
+        (session.selection.ids.len(), session.visible().len())
+    };
     let kind = crate::theme::current(ui.ctx()).unwrap_or_else(|| app.ui.settings.theme(app.system_theme(ui.ctx())));
     let mode = if kind.is_dark() { craft::theme::Mode::Dark } else { craft::theme::Mode::Light };
     let labels = labels(ui.ctx());

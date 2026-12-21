@@ -44,7 +44,7 @@ fn gesture_key(key: PlaybackKey) -> &'static str {
 /// Export: PDF, JPEG sequence or video of the slideshow (View ▸ Slideshow ▸ Export Slideshow…).
 fn export_section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let labels = super::labels(ui.ctx());
-    let running = app.session.slideshow_export.as_ref().is_some_and(|run| run.running());
+    let running = app.runtime().session().slideshow_export.as_ref().is_some_and(|run| run.running());
     #[cfg(test)]
     let mut controls = Vec::new();
     let formats = view::export_section(ui, t, &labels, super::chrome(ui.ctx()), running, |response, launch| {
@@ -78,20 +78,20 @@ fn export_section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
 
 fn playback_section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let labels = super::labels(ui.ctx());
-    let mut state = runtime_settings::playback_from_engine(&app.session.slideshow);
+    let mut state = runtime_settings::playback_from_engine(&app.runtime().session().slideshow);
     let actions = view::playback(ui, t, &labels, super::chrome(ui.ctx()), &mut state);
     for action in actions {
         match &action {
             PlaybackAction::Slider { key, step } => {
                 let start_key = shared_controls::owner(gesture_key(*key)).with("gesture-start");
                 let mut start: Option<PlaybackSettings> = ui.data(|data| data.get_temp::<PlaybackSettings>(start_key));
-                match runtime_settings::apply_playback_step(&mut app.session, *key, *step, &mut start) {
+                match runtime_settings::apply_playback_step(app.runtime_mut().session_mut(), *key, *step, &mut start) {
                     Ok(Some((id, params))) => {
                         let needs_save = runtime_settings::playback_step_needs_save(*key, *step);
                         let result = app.run(id, params);
                         if needs_save
                             && result.is_ok()
-                            && let Err(error) = app.session.save_prefs()
+                            && let Err(error) = app.runtime_mut().session_mut().save_prefs()
                         {
                             log::warn!("slideshow: {error}");
                         }

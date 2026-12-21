@@ -21,7 +21,8 @@ pub(super) struct Host<'a> {
 impl ExportHost for Host<'_> {
     fn presets(&self) -> Vec<api::ExportPresetEntry> {
         self.app
-            .session
+            .runtime()
+            .session()
             .all_export_presets()
             .into_iter()
             .map(|(preset, builtin)| api::ExportPresetEntry {
@@ -34,7 +35,7 @@ impl ExportHost for Host<'_> {
     }
 
     fn load_preset(&mut self, name: &str) -> Option<api::ExportOptions> {
-        let params = self.app.session.export_params(&json!({"preset": name})).ok()?;
+        let params = self.app.runtime().session().export_params(&json!({"preset": name})).ok()?;
         Some(runtime::options_from_engine(&ExportOptions::from_json(&params)))
     }
 
@@ -88,12 +89,16 @@ impl ExportHost for Host<'_> {
     }
 
     fn naming_examples(&mut self, draft: &ExportDraft) -> Vec<NameExample> {
-        let ids = self.app.caches.photos.selected(&mut self.app.session, self.app.selection_seen.1);
+        let ids = {
+            let epoch = self.app.selection_seen.1;
+            let (runtime, caches) = self.app.split_runtime_caches();
+            caches.photos.selected(runtime.session_mut(), epoch)
+        };
         if ids.is_empty() {
             return Vec::new();
         }
         let options = runtime::options_to_engine(&draft.options);
-        delivery::examples(&self.app.session, &options, &ids).collect()
+        delivery::examples(self.app.runtime().session(), &options, &ids).collect()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -101,12 +106,16 @@ impl ExportHost for Host<'_> {
         use lightcraft_workspace_runtime::delivery::ReviewResult;
         let options = runtime::options_to_engine(&draft.options);
         let cache = ui.make_persistent_id("file-check");
+        let (generation, revision, source, visible_generation) = {
+            let session = self.app.runtime_mut().session_mut();
+            (session.library_generation(), session.catalog.revision, format!("{:?}", session.source), session.visible_shared().0)
+        };
         let key = egui::Id::unique((
-            self.app.session.library_generation(),
-            self.app.session.catalog.revision,
-            format!("{:?}", self.app.session.source),
+            generation,
+            revision,
+            source,
             self.app.selection_seen.1,
-            self.app.session.visible_shared().0,
+            visible_generation,
             options.to_json().to_string(),
             &draft.dir,
         ));
@@ -121,7 +130,7 @@ impl ExportHost for Host<'_> {
         let result = if let Some((_, result)) = stored.filter(|(id, _)| *id == key && !refresh) {
             result
         } else {
-            let result = delivery::preflight(&mut self.app.session, &options, &draft.dir, crate::tasks::waker(ui.ctx()));
+            let result = delivery::preflight(self.app.runtime_mut().session_mut(), &options, &draft.dir, crate::tasks::waker(ui.ctx()));
             ui.data_mut(|data| data.insert_temp(cache, (key, result.clone())));
             result
         };
@@ -168,23 +177,26 @@ fn first_export_photo(app: &mut LightcraftApp, ui: &egui::Ui) -> Option<lightcra
     use lightcraft_catalog::PhotoId;
     use std::sync::Arc;
     let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
-    match app.session.selection.ids.as_slice() {
-        [] => return app.session.active(),
-        [id] => return Some(*id),
-        ids if measuring => return ids.first().copied(),
-        _ => {}
+    {
+        let session = app.runtime().session();
+        match session.selection.ids.as_slice() {
+            [] => return session.active(),
+            [id] => return Some(*id),
+            ids if measuring => return ids.first().copied(),
+            _ => {}
+        }
     }
-    let generation = app.session.visible_shared().0;
+    let generation = app.runtime_mut().session_mut().visible_shared().0;
     let key = egui::Id::unique("export-watermark-first-photo");
     type First = (u64, Arc<[PhotoId]>, PhotoId);
     if let Some((grid, ids, first)) = ui.data(|data| data.get_temp::<First>(key))
         && grid == generation
-        && ids.as_ref() == app.session.selection.ids.as_slice()
+        && ids.as_ref() == app.runtime().session().selection.ids.as_slice()
     {
         return Some(first);
     }
     let first = *crate::control::export_selection(app).first()?;
-    let ids = Arc::<[PhotoId]>::from(app.session.selection.ids.as_slice());
+    let ids = Arc::<[PhotoId]>::from(app.runtime().session().selection.ids.as_slice());
     ui.data_mut(|data| data.insert_temp(key, (generation, ids, first)));
     Some(first)
 }
@@ -203,16 +215,17 @@ pub(super) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog)
         dir: dir.clone(),
     };
     let engine_options: ExportOptions = runtime::options_to_engine(&draft.options);
-    let selected_count = photos.as_ref().map_or_else(|| app.session.selection.ids.len().max(1), |(_, ids)| ids.len());
+    let selected_count = photos.as_ref().map_or_else(|| app.runtime().session().selection.ids.len().max(1), |(_, ids)| ids.len());
     let subfolder_warning = (!draft.options.subfolder.trim().is_empty())
-        .then(|| lightcraft_engine::export::subfolder_album_warning(&app.session, &engine_options, None, 0))
+        .then(|| lightcraft_engine::export::subfolder_album_warning(app.runtime().session(), &engine_options, None, 0))
         .flatten();
     let template_help = lightcraft_workspace_runtime::intake::template_help();
     let unknown_tokens = lightcraft_workspace_runtime::intake::unknown_tokens(&draft.options.naming);
     let workspace_info = if workspace {
-        let n = app.session.selection.ids.len().max(1);
+        let session = app.runtime().session();
+        let n = session.selection.ids.len().max(1);
         let summary = crate::i18n::tr_format!("{n} photo{}", if n == 1 { "" } else { "s" }, n = n);
-        let active = app.session.active().and_then(|id| app.session.catalog.photo(id));
+        let active = session.active().and_then(|id| session.catalog.photo(id));
         let output_size = if engine_options.format.is_rendered() {
             active.map(|photo| {
                 let mut effective = engine_options.clone();
@@ -222,8 +235,7 @@ pub(super) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog)
         } else {
             None
         };
-        let previews =
-            app.session.selection.ids.iter().filter_map(|id| app.session.catalog.photo(*id)).filter(|photo| photo.preview_only.is_some()).count();
+        let previews = session.selection.ids.iter().filter_map(|id| session.catalog.photo(*id)).filter(|photo| photo.preview_only.is_some()).count();
         api::ExportWorkspaceInfo {
             summary,
             extension: engine_options.format.extension().to_uppercase(),

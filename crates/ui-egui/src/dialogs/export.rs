@@ -86,7 +86,7 @@ pub(super) fn watermark_preview(
     // (pictures received so far: 1 the thumbnail, 2 the sharp render; the latest, or why none came)
     type Base = std::sync::Arc<std::sync::Mutex<(u8, Option<Result<lightcraft_raster::Rgba8, String>>)>>;
     type Shown = (u64, u8, lightcraft_engine::export::Watermark, usize, egui::TextureHandle);
-    let Some(photo) = app.session.catalog.photo(id).cloned() else { return view::WatermarkPreview::None };
+    let Some(photo) = app.runtime().session().catalog.photo(id).cloned() else { return view::WatermarkPreview::None };
     let (base_id, shown_id) = (egui::Id::unique("export-wm-preview-base"), egui::Id::unique("export-wm-preview-shown"));
     // The measuring pass starts no render and publishes nothing, but takes the room the real pass
     // will: the picture last shown, at this width, or a line of text while none has come.
@@ -113,7 +113,7 @@ pub(super) fn watermark_preview(
     let step = 128.0;
     let px = ((ui.available_width() * ui.ctx().pixels_per_point() / step).ceil() * step).clamp(step, 2048.0) as usize;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (id, app.session.catalog.revision, px).hash(&mut h);
+    (id, app.runtime().session().catalog.revision, px).hash(&mut h);
     let key = h.finish();
     let ctx = ui.ctx().clone();
     let base = match ctx.data(|d| d.get_temp::<(u64, Base)>(base_id)) {
@@ -121,7 +121,11 @@ pub(super) fn watermark_preview(
         _ => {
             let base: Base = Default::default();
             // the thumbnail, then as wide as the dialog (a tall photo up to three times that high)
-            let jobs: Vec<_> = [app.session.thumb_job(id, 512), app.session.render_job(id, px, px * 3, false, true)].into_iter().flatten().collect();
+            let (thumb, render) = {
+                let session = app.runtime_mut().session_mut();
+                (session.thumb_job(id, 512), session.render_job(id, px, px * 3, false, true))
+            };
+            let jobs: Vec<_> = [thumb, render].into_iter().flatten().collect();
             // the web build has no worker thread: a full render there would hold up the page
             #[cfg(target_arch = "wasm32")]
             let jobs: Vec<_> = jobs.into_iter().take(1).collect();
@@ -437,7 +441,7 @@ pub(super) fn variants(
     use lightcraft_workspace_api::dialogs::export as api;
     let measuring = ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx());
     let sets: Vec<api::VariantSet> =
-        app.session.export_sets.iter().map(lightcraft_workspace_runtime::dialogs::export::variant_set_from_engine).collect();
+        app.runtime().session().export_sets.iter().map(lightcraft_workspace_runtime::dialogs::export::variant_set_from_engine).collect();
     let mut draft = api::ExportVariantsDraft {
         dir: dir.clone(),
         variants: variants.iter().map(lightcraft_workspace_runtime::dialogs::export::variant_from_engine).collect(),
@@ -467,7 +471,7 @@ pub(super) fn variants(
 
 pub(super) fn history(app: &mut LightcraftApp, ui: &mut egui::Ui, records: &serde_json::Value) {
     let Some(history) = lightcraft_workspace_runtime::dialogs::export::history(records) else { return };
-    let running = app.session.activity.any_of(&["export", "multiExport"]);
+    let running = app.runtime().session().activity.any_of(&["export", "multiExport"]);
     let labels = labels(ui.ctx());
     let ctx = ui.ctx().clone();
     let mut resume = |job: &lightcraft_workspace_api::dialogs::export::ExportJob| {

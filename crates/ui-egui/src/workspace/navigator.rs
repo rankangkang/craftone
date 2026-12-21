@@ -74,8 +74,8 @@ fn heading(ui: &mut Ui, title: &str, default: bool, trailing: f32) -> (bool, Rec
 }
 
 pub(crate) fn navigator(app: &mut LightcraftApp, ui: &mut Ui) {
-    let Some(id) = app.session.active() else { return };
-    let Some(photo) = app.session.catalog.photo(id) else { return };
+    let Some(id) = app.runtime().active_photo_id() else { return };
+    let Some(photo) = app.runtime().session().catalog.photo(id) else { return };
     let caption = photo.file_name.clone();
     let t = Tokens::get(ui.ctx());
     let fit = app.ui.zoom == Zoom::Fit;
@@ -102,7 +102,7 @@ pub(crate) fn navigator(app: &mut LightcraftApp, ui: &mut Ui) {
         if !open {
             return;
         }
-        let photo = lightcraft_workspace_api::PhotoRef { library: app.session.library_generation(), id: id.0 };
+        let photo = lightcraft_workspace_api::PhotoRef { library: app.runtime().library_generation(), id: id.0 };
         let Some(frame) = lightcraft_workspace_ui::preview::navigator(ui, photo, |request| {
             crate::panels::grid::request_thumbnail(app, request, 10);
             app.renderer.thumb(id).map(|tex| (tex.id(), tex.size))
@@ -253,8 +253,13 @@ pub(crate) fn develop_shelf(app: &mut LightcraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let height = ui.available_height();
     use lightcraft_workspace_api::saved::Action;
-    let Some(id) = app.session.active() else { return };
-    let Some(photo) = app.caches.timeline.read(&app.session, id) else { return };
+    let Some(id) = app.runtime().active_photo_id() else { return };
+    let Some(photo) = ({
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.timeline.read(runtime.session(), id)
+    }) else {
+        return;
+    };
     egui::ScrollArea::vertical().id_salt("edit-shelf").auto_shrink([false, false]).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 2.;
@@ -293,8 +298,12 @@ pub(crate) fn develop_shelf(app: &mut LightcraftApp, ui: &mut Ui) {
                 crate::panels::right::earlier_edits(app, ui, &photo);
                 egui::ScrollArea::vertical().id_salt("shelf-history").max_height(154.).show(ui, |ui| {
                     for (i, h) in photo.history.iter().enumerate().rev() {
-                        let response =
-                            saved_row(ui, &i18n::history_label(&h.label, &app.session.presets), photo.cursor == Some(i), crate::icons::Icon::Clock);
+                        let response = saved_row(
+                            ui,
+                            &i18n::history_label(&h.label, &app.runtime().session().presets),
+                            photo.cursor == Some(i),
+                            crate::icons::Icon::Clock,
+                        );
                         crate::widgets::context_menu(&response, |ui| crate::panels::right::copy_saved(app, ui, id, i, true));
                         if response.clicked()
                             && let Err(e) = super::editing::saved(app, photo.stamp, Action::Restore(i))

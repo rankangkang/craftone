@@ -6,7 +6,7 @@ use serde_json::json;
 
 fn filters(app: &mut LightcraftApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    let keys = lightcraft_workspace_runtime::quick_filters(&app.session).map(|key| {
+    let keys = app.runtime().quick_filters().map(|key| {
         let label = match key.filter {
             QuickFilter::Picks => "Picks",
             QuickFilter::FourOrMore => "★★★★+",
@@ -38,7 +38,7 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut Ui, library: bool) {
         return;
     }
     if grid {
-        if focus && (!super::expanded(&app.ui, super::FilterPage::Text) || app.session.filters_off() || !app.ui.filter_bar) {
+        if focus && (!super::expanded(&app.ui, super::FilterPage::Text) || app.runtime().filters_off() || !app.ui.filter_bar) {
             super::bar::execute(app, ui, "workspace.filterText");
         }
         if app.ui.filter_bar {
@@ -65,7 +65,7 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut Ui, library: bool) {
             super::console::comparison_tools(app, &mut row);
             return;
         }
-        if let Some(p) = lightcraft_workspace_runtime::photos::heading(&app.session) {
+        if let Some(p) = lightcraft_workspace_runtime::photos::heading(app.runtime().session()) {
             let title = p.title;
             let galley = widgets::one_line(row.painter(), title, t.semibold(12.), super::material::mat_ink(ui), width * 0.7);
             let rr = row.label(galley).on_hover_text(title);
@@ -113,7 +113,7 @@ fn filter_focus(ui: &Ui, commands: &[&str]) {
 
 fn grid_header(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) {
     use super::FilterPage;
-    let off = app.session.filters_off() || super::filter_page(&app.ui) == Some(FilterPage::Off);
+    let off = app.runtime().filters_off() || super::filter_page(&app.ui) == Some(FilterPage::Off);
     let search = !off && super::expanded(&app.ui, FilterPage::Text);
     let frame = Frame::NONE.fill(t.chrome).inner_margin(Margin::symmetric(12, 0));
     egui::Panel::top("workspace-source").exact_size(if search { 68. } else { 34. }).frame(frame).show(ui, |ui| {
@@ -151,7 +151,7 @@ fn grid_header(app: &mut LightcraftApp, ui: &mut Ui, t: &Tokens) {
         }
         let side = bank.left() - r.left() - 10.;
         if side > 44. {
-            let title = i18n::source_title(&app.session);
+            let title = i18n::source_title(app.runtime().session());
             let g = widgets::one_line(ui.painter(), &title, t.semibold(12.), t.text_label, side);
             let rr =
                 ui.put(Rect::from_min_size(pos2(r.left(), bank.center().y - g.size().y / 2.), g.size()), egui::Label::new(g)).on_hover_text(title);

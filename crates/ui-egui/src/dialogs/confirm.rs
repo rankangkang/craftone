@@ -69,7 +69,7 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, St
             Ok(Value::Null)
         }
         Dialog::SamModel { then, .. } => {
-            if app.session.segmenter.installed() {
+            if app.runtime().session().segmenter.installed() {
                 if let Some((kind, op)) = then {
                     crate::panels::masking::begin_ai(app, kind, op)?;
                 }
@@ -88,14 +88,14 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, St
                 parent: *parent,
                 include_selected: *include_selected,
                 ids: ids.clone(),
-                selected: app.session.selected().len(),
+                selected: app.runtime().session().selected().len(),
             };
             run_plan(app, plan::new_album(&draft))
         }
         Dialog::RenameAlbum { id, name } => run_plan(app, plan::rename_album(*id, name)),
         Dialog::TextPrompt { value, command, params, key, scope, .. } => {
             let request = TextPromptRequest { value, command, params, key, scope: *scope };
-            run_plan(app, plan::text_prompt(&app.session, &request).map_err(error_text)?)
+            run_plan(app, plan::text_prompt(app.runtime().session(), &request).map_err(error_text)?)
         }
         Dialog::CaptureTime { mode, time, days, hours, minutes, zone, each } => {
             let draft =
@@ -130,7 +130,7 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, St
                 export_synonyms: *export_synonyms,
                 person: *person,
                 add_to_selected: *add_to_selected,
-                has_selection: !app.session.selection.ids.is_empty(),
+                has_selection: !app.runtime().session().selection.ids.is_empty(),
             };
             let keyword = plan::keyword_tag(&draft, *reveal);
             let made = run_plan(app, keyword.plan)?;
@@ -143,7 +143,7 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, St
         }
         Dialog::DeleteKeyword { keyword, .. } => run_plan(app, plan::delete_keyword(keyword)),
         Dialog::KeywordSet { replaces, name, slots, as_new } => {
-            let command = plan::keyword_set(&app.session, replaces.as_deref(), name, slots, *as_new).map_err(error_text)?;
+            let command = plan::keyword_set(app.runtime().session(), replaces.as_deref(), name, slots, *as_new).map_err(error_text)?;
             run_plan(app, command)
         }
         Dialog::MoveKeyword { keyword, parent } => {
@@ -168,7 +168,7 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, St
             run_plan(app, plan::cull(*reject_below, *pick_best, *stack_groups, *burst_gap, *similarity, *reset_bursts))
         }
         Dialog::SmartRules { id, name, rules, parent, allow_matching, .. } => {
-            let planned = plan::smart_rules(&app.session, *id, name, rules, *parent, *allow_matching).map_err(error_text)?;
+            let planned = plan::smart_rules(app.runtime().session(), *id, name, rules, *parent, *allow_matching).map_err(error_text)?;
             run_plan(app, planned)
         }
         Dialog::NewSmartAlbum { name, parent } => run_plan(app, plan::new_smart_album(name, *parent)),
@@ -188,7 +188,7 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, St
         Dialog::Export { opts, full_size, resize, limit_kb, dir, photos, .. } => {
             let ids: Vec<u64> = photos.as_ref().map(|(_, photos)| photos.iter().map(|id| id.0).collect()).unwrap_or_default();
             let selected = photos.as_ref().map(|(library, _)| (*library, ids.as_slice()));
-            let planned = plan::export(opts, *full_size, resize, *limit_kb, dir, selected, app.session.library_generation()).map_err(error_text)?;
+            let planned = plan::export(opts, *full_size, resize, *limit_kb, dir, selected, app.runtime().library_generation()).map_err(error_text)?;
             run_plan(app, planned)
         }
         Dialog::Merge { opts } => crate::merge::start_final(app, opts),
@@ -196,11 +196,12 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, St
         Dialog::ConfirmRejected { review } => run_plan(app, plan::confirm_rejected(review)),
         Dialog::ConfirmDelete { .. } => run_plan(app, plan::confirm_delete()),
         Dialog::EmptyRecentlyDeleted { ids, paths, library, .. } => {
-            let planned = plan::empty_recently_deleted(&app.session, ids, paths.as_ref(), *library, dlg.waits_for_path_copy()).map_err(error_text)?;
+            let planned = plan::empty_recently_deleted(app.runtime().session(), ids, paths.as_ref(), *library, dlg.waits_for_path_copy())
+                .map_err(error_text)?;
             run_plan(app, planned)
         }
         Dialog::MovePhotos { ids, folder, dont_ask, library, .. } => {
-            plan::move_photos_check(&app.session, *library).map_err(error_text)?;
+            plan::move_photos_check(app.runtime().session(), *library).map_err(error_text)?;
             let moved = crate::panels::left::move_photos(app, Some(ids), folder)?;
             if *dont_ask && moved > 0 {
                 app.ui.settings.ask_before_move = false;
@@ -217,7 +218,7 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, St
         }
         Dialog::DeleteEffects { names } => run_plan(app, plan::delete_effects(names)),
         Dialog::DeletePresetGroup { name, ids, library } => {
-            let planned = plan::delete_preset_group(&app.session, name, ids, *library).map_err(error_text)?;
+            let planned = plan::delete_preset_group(app.runtime().session(), name, ids, *library).map_err(error_text)?;
             run_plan(app, planned)
         }
         Dialog::RemoveFolder { path, disk, .. } => run_plan(app, plan::remove_folder(path, *disk)),

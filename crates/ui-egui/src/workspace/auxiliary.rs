@@ -30,9 +30,9 @@ pub(super) fn prepare(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
     let Some(key) = app.ui.workflow.as_ref().and_then(|w| w.auxiliary) else { return false };
     let valid = if key == "spots" {
         app.ui.right == RightPanel::Remove
-            && app.session.active().is_some_and(|id| {
+            && app.runtime().active_photo_id().is_some_and(|id| {
                 app.ui.workflow.as_ref().and_then(|w| w.review.restore_view).is_some_and(|s| s.0 == id)
-                    && app.session.develop_of(id).is_some_and(|d| !d.spots.is_empty())
+                    && app.runtime().session().develop_of(id).is_some_and(|d| !d.spots.is_empty())
             })
     } else {
         app.ui.right == RightPanel::Edit
@@ -45,10 +45,11 @@ pub(super) fn prepare(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
 }
 
 pub(crate) fn close(app: &mut LightcraftApp) {
+    let active = app.runtime().active_photo_id();
     let Some(w) = app.ui.workflow.as_mut() else { return };
     if let Some(key) = w.auxiliary.take() {
         if let Some((id, zoom, pan)) = w.review.restore_view.take() {
-            if app.session.active() == Some(id) {
+            if active == Some(id) {
                 app.ui.zoom = zoom;
                 app.ui.pan = pan;
             }
@@ -64,10 +65,12 @@ pub(crate) fn toggle(app: &mut LightcraftApp, key: &'static str) {
     if was {
         return;
     }
+    let active = app.runtime().active_photo_id();
+    let (zoom, pan) = (app.ui.zoom, app.ui.pan);
     if let Some(w) = app.ui.workflow.as_mut() {
         w.auxiliary = Some(key);
         if key == "spots" {
-            w.review.restore_view = app.session.active().map(|id| (id, app.ui.zoom, app.ui.pan));
+            w.review.restore_view = active.map(|id| (id, zoom, pan));
         } else if !app.ui.flyout_open(key) {
             app.ui.toggle_flyout(key);
         }
@@ -77,7 +80,7 @@ pub(crate) fn toggle(app: &mut LightcraftApp, key: &'static str) {
 pub(super) fn show(app: &mut LightcraftApp, ui: &mut Ui, id: PhotoId, key: &str) {
     ui.spacing_mut().item_spacing.y = 0.;
     let t = Tokens::get(ui.ctx());
-    let d = app.session.develop_of(id).unwrap_or_default();
+    let d = app.runtime().session().develop_of(id).unwrap_or_default();
     let title = if key == "mixer" && crate::is_bw(&d) { "B&W Mixer" } else { title(key) };
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -100,7 +103,7 @@ pub(super) fn show(app: &mut LightcraftApp, ui: &mut Ui, id: PhotoId, key: &str)
 }
 
 fn spots(app: &mut LightcraftApp, ui: &mut Ui, id: PhotoId, d: &lightcraft_develop::DevelopSettings) {
-    let Some(photo) = app.session.catalog.photo(id) else { return };
+    let Some(photo) = app.runtime().session().catalog.photo(id) else { return };
     let frame = lightcraft_pipeline::geometry::Frame::with_lens(
         photo.width.max(1) as usize,
         photo.height.max(1) as usize,
@@ -111,7 +114,7 @@ fn spots(app: &mut LightcraftApp, ui: &mut Ui, id: PhotoId, d: &lightcraft_devel
     let transform = frame.norm_to_out(1000, 1000);
     let t = Tokens::get(ui.ctx());
     let n = d.spots.len();
-    let current = app.session.active_spot.filter(|i| *i < n);
+    let current = app.runtime().session().active_spot.filter(|i| *i < n);
     let mut pick = None;
     egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -126,7 +129,7 @@ fn spots(app: &mut LightcraftApp, ui: &mut Ui, id: PhotoId, d: &lightcraft_devel
     });
     crate::panels::grid::request_thumb(app, id, 512, 10);
     let position = |i: usize| d.spots.get(i)?.points.first().map(|p| transform.apply(*p)).map(|q| pos2((q.x / 1000.) as f32, (q.y / 1000.) as f32));
-    let key = lightcraft_workspace_runtime::photos::key(&app.session, id);
+    let key = lightcraft_workspace_runtime::photos::key(app.runtime().session(), id);
     let previous = ui.make_persistent_id(("active-spot", key));
     let reveal = ui.data_mut(|m| {
         let old = m.get_temp::<Option<usize>>(previous);

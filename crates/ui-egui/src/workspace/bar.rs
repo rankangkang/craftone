@@ -91,7 +91,7 @@ fn title_action(app: &mut LightcraftApp, ui: &Ui, action: Action, shown: Shown) 
 }
 
 pub(super) fn tool_key(app: &mut LightcraftApp, ui: &mut Ui, id: &str, label: &str, active: bool, width: f32, index: usize) {
-    let enabled = app.session.active().is_some();
+    let enabled = app.runtime().active_photo_id().is_some();
     let (_, resp) = ui.allocate_exact_size(vec2(width, 34.), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let label = i18n::tr(label);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, label));
@@ -130,7 +130,7 @@ pub(crate) fn title(app: &mut LightcraftApp, ui: &mut Ui, mode: Mode) {
     let style = super::sheet::palette(ui, &t);
     let model = bar::Title {
         library: mode == Mode::Library,
-        has_photo: app.session.active().is_some(),
+        has_photo: app.runtime().active_photo_id().is_some(),
         arranging: super::arranging(&app.ui),
         library_label: i18n::tr("Library"),
         develop_label: i18n::tr("Develop"),
@@ -153,23 +153,25 @@ pub(crate) fn title(app: &mut LightcraftApp, ui: &mut Ui, mode: Mode) {
     } else {
         crate::menubar::show_in_window(app, ui, 50.);
     }
-    if ui.available_width() > 270. && app.session.unsaved().is_none() {
+    if ui.available_width() > 270. && !app.runtime().has_unsaved_changes() {
         wordmark(ui);
     }
     let name = (mode == Mode::Library).then(|| crate::panels::settings::open_library_name(app).unwrap_or_else(|| i18n::tr("Library").into()));
-    let preview = app
-        .session
-        .active()
-        .filter(|_| mode == Mode::Develop)
-        .and_then(|id| app.session.catalog.photo(id))
-        .and_then(|photo| photo.preview_only.as_deref())
-        .map(|why| (i18n::tr("Preview only"), why));
+    let preview = {
+        let session = app.runtime().session();
+        session
+            .active()
+            .filter(|_| mode == Mode::Develop)
+            .and_then(|id| session.catalog.photo(id))
+            .and_then(|photo| photo.preview_only.as_deref())
+            .map(|why| (i18n::tr("Preview only"), why))
+    };
     let model = bar::Identity {
         library_name: name.as_deref(),
         left: app.ui.left_panel,
         import_enabled: !app.ui.left_panel && crate::menus::ui_enabled(app, "file.addPhotos"),
         import_label: i18n::tr("Import Photos…"),
-        unsaved: app.session.unsaved().map(|(_, why)| (i18n::tr("Not saved"), why)),
+        unsaved: app.runtime().session().unsaved().map(|(_, why)| (i18n::tr("Not saved"), why)),
         preview,
     };
     if let Some(shown) = bar::identity(ui, &style, model) {

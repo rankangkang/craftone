@@ -20,13 +20,13 @@ struct Owner {
 
 pub(crate) fn set_photo(app: &LightcraftApp, ctx: &egui::Context) {
     let owner = super::mode(&app.ui).map(|mode| Owner {
-        library: app.session.library_generation(),
-        photo: app.session.active().map(|id| lightcraft_workspace_runtime::photos::key(&app.session, id)),
-        spot: app.session.active_spot,
+        library: app.runtime().library_generation(),
+        photo: app.runtime().active_photo_ref(),
+        spot: app.runtime().session().active_spot,
         eye: app.ui.eye,
         component: crate::panels::masking::focused(app),
         inspector: app.ui.right,
-        mask: app.session.active_mask,
+        mask: app.runtime().session().active_mask,
         mode,
     });
     ctx.data_mut(|d| {

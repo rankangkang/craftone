@@ -30,7 +30,7 @@ pub(crate) fn standard_layout(app: &mut LightcraftApp, ui: &mut Ui, canvas: &mut
     // selection nor the number of entries affects horizontal space.
     let aux = app.ui.workflow.as_ref().and_then(|w| w.auxiliary);
     let secondary = super::mode(&app.ui) == Some(super::Mode::Develop)
-        && app.session.active().is_some()
+        && app.runtime().active_photo_id().is_some()
         && (aux.is_some() || matches!(app.ui.right, RightPanel::Masking | RightPanel::Profiles))
         && fits_browser(mat.width(), aux.is_some(), left, app.ui.right_width);
     let widths = [app.ui.left_width, app.ui.right_width];
@@ -61,7 +61,7 @@ pub(crate) fn standard_layout(app: &mut LightcraftApp, ui: &mut Ui, canvas: &mut
             let t = Tokens::get(ui.ctx());
             ui.painter().rect_filled(browser, 0., t.chrome);
             ui.painter().vline(browser.left() - 1., browser.y_range(), Stroke::new(2., t.divider));
-            if let Some(id) = app.session.active() {
+            if let Some(id) = app.runtime().active_photo_id() {
                 if let Some(k) = aux {
                     widgets::register(&side, format!("panel:{k}_browser"), browser);
                     super::auxiliary::show(app, &mut side, id, k);

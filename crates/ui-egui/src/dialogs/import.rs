@@ -195,7 +195,7 @@ impl ImportDialog {
 
     /// Whether the library the scan was made in is still the open one (a review that names none counts).
     fn in_library(&self, app: &LightcraftApp) -> bool {
-        runtime::in_library(&app.session, self.library)
+        runtime::in_library(app.runtime().session(), self.library)
     }
 
     /// Mark the candidates whose photo is in Recently Deleted. They are checked when the choice

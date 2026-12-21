@@ -61,7 +61,7 @@ pub fn example_destination(app: &LightcraftApp, d: &ImportDialog) -> Option<Stri
     let snap = d.snapshot();
     let selection = d.selection();
     let selected = selection.first_selected(&snap);
-    runtime::example_destination(&app.session, selected, &d.destination, &d.organize, &d.folder_template, &d.rename)
+    runtime::example_destination(app.runtime().session(), selected, &d.destination, &d.organize, &d.folder_template, &d.rename)
 }
 
 /// Where the backup of that photo would go: the same folders and name, in the backup folder.
@@ -69,7 +69,7 @@ fn example_backup(app: &LightcraftApp, d: &ImportDialog) -> Option<String> {
     let snap = d.snapshot();
     let selection = d.selection();
     let selected = selection.first_selected(&snap);
-    runtime::example_backup(&app.session, selected, &d.backup, &d.organize, &d.folder_template, &d.rename)
+    runtime::example_backup(app.runtime().session(), selected, &d.backup, &d.organize, &d.folder_template, &d.rename)
 }
 
 /// The import review's preset choices: None (""), then the presets under their group headings.
@@ -104,7 +104,7 @@ fn preset_entries(app: &mut LightcraftApp, ui: &egui::Ui, measuring_now: bool) -
 fn album_entries(app: &LightcraftApp, ui: &egui::Ui, measuring_now: bool) -> Arc<Vec<AlbumEntry>> {
     let key = egui::Id::unique("import-album-choices");
     let mut cache = ui.data(|data| data.get_temp::<intake::AlbumChoices>(key)).unwrap_or_default();
-    let albums = runtime::albums(&app.session, &mut cache);
+    let albums = runtime::albums(app.runtime().session(), &mut cache);
     if !measuring_now {
         ui.data_mut(|data| data.insert_temp(key, cache));
     }
@@ -120,7 +120,8 @@ impl Host for PreviewHost<'_, '_> {
     fn thumbnail(&mut self, index: usize, edge: usize) -> Option<(TextureId, [usize; 2])> {
         let candidate = self.candidates.get(index)?;
         let slot = u32::try_from(index).ok()?;
-        self.app.renderer.import_preview(&mut self.app.session, candidate, slot, edge);
+        let (runtime, renderer) = self.app.split_runtime_renderer();
+        renderer.import_preview(runtime.session_mut(), candidate, slot, edge);
         self.app.renderer.textures.get(&Slot::Import(slot)).map(|tex| (tex.id(), tex.size))
     }
 
@@ -144,7 +145,7 @@ fn pick_folder(app: &mut LightcraftApp, target: &mut String, library: u64) {
 pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
     let measuring_now = measuring(ui);
     let library = app.current_library_id();
-    let live_library = runtime::in_library(&app.session, d.library);
+    let live_library = runtime::in_library(app.runtime().session(), d.library);
     let joined = d.sources.join("\n");
     let source_summary = if !measuring_now && live_library && !d.sources.is_empty() {
         crate::panels::left::fs_cached(ui, "import-source", &joined, f64::INFINITY, |s| {
@@ -155,14 +156,14 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
     };
     let presets = preset_entries(app, ui, measuring_now);
     let albums = album_entries(app, ui, measuring_now);
-    let metadata = runtime::metadata_presets(&app.session);
+    let metadata = runtime::metadata_presets(app.runtime().session());
     let folder_error = intake::folder_error(&d.folder_template);
     let unknown_folder = intake::unknown_tokens(&d.folder_template);
     let unknown_rename = intake::unknown_tokens(&d.rename);
     let destination = d.copy.then(|| example_destination(app, d)).flatten();
     let backup = destination.as_ref().and_then(|_| example_backup(app, d));
     let field_edges = crate::text_field::options(ui.ctx()).edges;
-    let can_copy = app.session.library.as_ref().is_some_and(|l| l.on_disk) || app.services.pick_folder.is_some();
+    let can_copy = app.runtime().session().library.as_ref().is_some_and(|l| l.on_disk) || app.services.pick_folder.is_some();
     let pick_folder_available = app.services.pick_folder.is_some();
     let workspace = app.ui.workflow.is_some();
     let thumb_size = app.ui.import_thumb_size;
@@ -222,7 +223,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
                 if app.current_library_id() != library {
                     break;
                 }
-                let command = intake::recipe_command(&app.session, SaveImportRecipe { library, name: &d.recipe_name, recipe: &d.recipe });
+                let command = intake::recipe_command(app.runtime().session(), SaveImportRecipe { library, name: &d.recipe_name, recipe: &d.recipe });
                 match command.and_then(|(id, params)| app.run(id, params)) {
                     Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Saved as a preset")),
                     Err(e) => app.toast_error(ui.ctx(), e),

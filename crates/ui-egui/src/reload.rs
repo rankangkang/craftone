@@ -35,7 +35,7 @@ pub fn command(app: &mut LightcraftApp, p: &Value) -> Option<Result<Value, Strin
     if p.get("wait").and_then(Value::as_bool) == Some(true) {
         return None;
     }
-    let job = match Reload::prepare(&mut app.session, p) {
+    let job = match Reload::prepare(app.runtime_mut().session_mut(), p) {
         Ok(ReloadStart::Worker(job)) => job,
         Ok(ReloadStart::Complete(v)) => return Some(Ok(v)),
         Err(e) => return Some(Err(e)),

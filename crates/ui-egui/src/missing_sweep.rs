@@ -65,11 +65,11 @@ impl State {
 /// waited for, or start the check, or join the one running for this library. The answer goes to
 /// `reply` when the check ends.
 pub fn ask(app: &mut LightcraftApp, reply: Sender<Value>) -> Outcome {
-    let library = app.session.library_generation();
+    let library = app.runtime().library_generation();
     if let Some(kept) = app.missing.kept.take()
         && kept.library == library
         && kept.at.elapsed() < KEEP
-        && kept.snapshot == missing::fingerprint(&app.session.catalog)
+        && kept.snapshot == missing::fingerprint(&app.runtime().session().catalog)
     {
         return Outcome::Done(kept.answer);
     }
@@ -77,7 +77,7 @@ pub fn ask(app: &mut LightcraftApp, reply: Sender<Value>) -> Outcome {
     if app.tasks.is_running(LABEL) && app.missing.waiting.iter().filter(|(l, _)| *l == library).count() > 1 {
         return Outcome::Later;
     }
-    let work = lightcraft_workspace_runtime::maintenance::Check::missing(&app.session);
+    let work = lightcraft_workspace_runtime::maintenance::Check::missing(app.runtime().session());
     if let Err(e) = crate::tasks::submit(app, LABEL, work, Default::default()) {
         app.missing.fail(library, &e);
     }

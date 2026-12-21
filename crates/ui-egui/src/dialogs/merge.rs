@@ -190,13 +190,13 @@ fn spawn(app: &LightcraftApp, options: &MergeDialog, ids: &[PhotoId], preview: b
     let api_options = options.to_api();
     runtime::validate(&api_options)?;
     let params = runtime::params(&api_options);
-    let work = Merge::start(&app.session, &options.command, &params, ids, preview, options.inspect_source)?;
+    let work = Merge::start(app.runtime().session(), &options.command, &params, ids, preview, options.inspect_source)?;
     Ok(MergeTask { preview, work, options: options.clone(), ids: ids.to_vec() })
 }
 
 /// The options of the last merge of kind `command` started, or the defaults the first time.
 pub fn last_options(app: &LightcraftApp, command: &str) -> MergeDialog {
-    MergeDialog::from_api(runtime::last_options(command, app.session.last_merge.get(command)))
+    MergeDialog::from_api(runtime::last_options(command, app.runtime().session().last_merge.get(command)))
 }
 
 /// Set the photos the dialog merges. A preview of other photos is dropped and cancelled.
@@ -212,9 +212,10 @@ fn set_ids(app: &mut LightcraftApp, ids: Vec<PhotoId>) {
 
 /// Open the merge dialog for the selection, with the options of the last merge of this kind.
 pub fn open(app: &mut LightcraftApp, command: &str) -> Result<Value, String> {
-    let mut ids = app.session.selected();
+    let mut ids = app.runtime().session().selected();
     if command == "merge.stack" {
-        let order: std::collections::HashMap<_, _> = app.session.visible().iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let visible = app.runtime_mut().session_mut().visible().to_vec();
+        let order: std::collections::HashMap<_, _> = visible.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
     }
     if ids.len() < 2 {
@@ -224,7 +225,7 @@ pub fn open(app: &mut LightcraftApp, command: &str) -> Result<Value, String> {
 }
 
 pub fn reopen(app: &mut LightcraftApp) -> Result<Value, String> {
-    let project = app.session.execute("merge.project", &json!({})).map_err(|e| e.to_string())?;
+    let project = app.runtime_mut().session_mut().execute("merge.project", &json!({})).map_err(|e| e.to_string())?;
     let ids = serde_json::from_value(project["ids"].clone()).map_err(|e| e.to_string())?;
     let mut options = MergeDialog::from_api(runtime::options_from_json(&project["params"])?);
     options.command = project["command"].as_str().ok_or("Missing project type")?.to_owned();
@@ -258,8 +259,8 @@ pub fn start_final(app: &mut LightcraftApp, opts: &MergeDialog) -> Result<Value,
     let ids = app.merge.ids.clone();
     let task = spawn(app, opts, &ids, false)?;
     app.merge.final_task = Some(task);
-    app.session.last_merge.insert(opts.command.clone(), runtime::defaults_to_save(&opts.to_api()));
-    if let Err(error) = app.session.save_prefs() {
+    app.runtime_mut().session_mut().last_merge.insert(opts.command.clone(), runtime::defaults_to_save(&opts.to_api()));
+    if let Err(error) = app.runtime_mut().session_mut().save_prefs() {
         log::warn!("merge: {error}");
     }
     Ok(json!({"started": true, "photos": ids.len()}))
@@ -267,7 +268,7 @@ pub fn start_final(app: &mut LightcraftApp, opts: &MergeDialog) -> Result<Value,
 
 /// Merge the selection without the dialog, with the options last used for `command`.
 pub fn start_last(app: &mut LightcraftApp, command: &str) -> Result<Value, String> {
-    let ids = app.session.selected();
+    let ids = app.runtime().session().selected();
     if ids.len() < 2 {
         return Err("select at least 2 photos to merge".into());
     }
@@ -281,8 +282,9 @@ pub fn start_batch(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> 
     if app.merge.final_task.is_some() {
         return Err("a merge is already running".into());
     }
-    let ids = app.session.targets(p).map_err(|e| e.to_string())?;
-    let sets = app.session.catalog.bracket_sets(&ids);
+    let session = app.runtime().session();
+    let ids = session.targets(p).map_err(|e| e.to_string())?;
+    let sets = session.catalog.bracket_sets(&ids);
     if sets.is_empty() {
         return Err(lightcraft_engine::merge::NO_BRACKET_SETS.into());
     }
@@ -301,7 +303,7 @@ fn next_in_batch(app: &mut LightcraftApp) -> Result<(), String> {
 
 /// Per frame: keep the preview in sync with the dialog's options, collect finished jobs.
 pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
-    if app.merge.final_task.iter().chain(app.merge.preview_task.iter()).any(|task| !task.work.current(&app.session)) {
+    if app.merge.final_task.iter().chain(app.merge.preview_task.iter()).any(|task| !task.work.current(app.runtime().session())) {
         app.merge = MergeState::default();
         if matches!(app.ui.dialog, Some(crate::state::Dialog::Merge { .. })) {
             app.ui.dialog = None
@@ -399,7 +401,7 @@ fn poll_final(app: &mut LightcraftApp, ctx: &egui::Context) {
                 } else {
                     "HDR"
                 });
-                match task.work.finish(&mut app.session, result) {
+                match task.work.finish(app.runtime_mut().session_mut(), result) {
                     Ok(info) => finished(app, ctx, what, info),
                     Err(_) if task.work.cancel.load(Ordering::Relaxed) => {
                         app.merge.batch.clear();
@@ -528,7 +530,7 @@ fn body_view(app: &LightcraftApp, opts: &MergeDialog) -> api::ViewState {
 /// The dialog body: preview/canvas on the left, options on the right.
 pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) {
     let real = !measuring(ui);
-    let sources = runtime::source_snapshot(&app.session, &app.merge.ids);
+    let sources = runtime::source_snapshot(app.runtime().session(), &app.merge.ids);
     let host_text = super::text::HostText;
     let mut state = body_view(app, opts);
     let image = if app.merge.inspect.images.is_some() {

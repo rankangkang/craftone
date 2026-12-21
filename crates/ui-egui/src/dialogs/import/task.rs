@@ -13,14 +13,14 @@ pub fn start(app: &mut LightcraftApp, d: &ImportDialog) -> Result<Value, String>
     runtime::start_preflight(
         app.sync_run.is_some(),
         app.lightroom.is_some(),
-        runtime::in_library(&app.session, d.library),
+        runtime::in_library(app.runtime().session(), d.library),
         app.import.is_some(),
         app.scan.as_ref().is_some_and(|t| t.browse),
     )
     .map_err(|blocker| crate::i18n::tr(blocker.message()).to_string())?;
     let selection = d.selection();
     let draft = d.draft();
-    let mut task = runtime::start_task(&mut app.session, &d.candidates, &selection, &draft, d.library)?;
+    let mut task = runtime::start_task(app.runtime_mut().session_mut(), &d.candidates, &selection, &draft, d.library)?;
     let total = task.total;
     task.set_listing(app.review_listed.take());
     app.import = Some(task);
@@ -32,9 +32,9 @@ pub fn start(app: &mut LightcraftApp, d: &ImportDialog) -> Result<Value, String>
 pub fn start_paths(app: &mut LightcraftApp, paths: Vec<String>) -> Result<Value, String> {
     runtime::start_paths_preflight(app.sync_run.is_some(), app.import.is_some(), app.scan.is_some(), app.review_pending.is_some())
         .map_err(|blocker| crate::i18n::tr(blocker.message()).to_string())?;
-    let undo0 = app.session.undo.len();
+    let undo0 = app.runtime().session().undo.len();
     let total = paths.len();
-    app.import = Some(ImportTask::new(&app.session, paths, json!({"mode": "add"}), undo0, false));
+    app.import = Some(ImportTask::new(app.runtime().session(), paths, json!({"mode": "add"}), undo0, false));
     Ok(json!({"importing": total}))
 }
 
@@ -44,7 +44,7 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(mut task) = app.import.take() else { return };
     let wake = if task.listed() { None } else { Some(crate::tasks::waker(ctx)) };
     let warnings_before = task.warnings.len();
-    let state = task.advance(&mut app.session, wake.as_ref().unwrap_or(std::task::Waker::noop()));
+    let state = task.advance(app.runtime_mut().session_mut(), wake.as_ref().unwrap_or(std::task::Waker::noop()));
     log_warnings(&task.warnings[warnings_before..]);
     for diagnostic in task.diagnostics.drain(..) {
         log::warn!("{diagnostic}");
@@ -189,7 +189,7 @@ fn undo_label(task: &ImportTask) -> String {
 /// The import is done (or cancelled): one undo step, show and select the first photo (unless the
 /// user chose another meanwhile), say what happened.
 fn finish(app: &mut LightcraftApp, ctx: &egui::Context, task: ImportTask) {
-    task.finish_history(&mut app.session, &undo_label(&task));
+    task.finish_history(app.runtime_mut().session_mut(), &undo_label(&task));
     if task.auto || task.browse {
         quiet_finish(app, ctx, &task);
         return;
@@ -197,7 +197,7 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, task: ImportTask) {
     if let Some(f) = task.first.filter(|_| !task.moved_on) {
         // a view the new photos aren't in (an album, Picks, a Local folder) would leave the active
         // photo off screen: show All Photos, as Lightroom shows the import's own collection (#1446)
-        if !app.session.visible().contains(&lightcraft_catalog::PhotoId(f)) {
+        if !app.runtime_mut().session_mut().visible().contains(&lightcraft_catalog::PhotoId(f)) {
             let _ = app.run("library.source", json!({"kind": "all"}));
         }
         let _ = app.run("library.select", json!({"ids": [f]}));
@@ -274,7 +274,7 @@ fn import_summary(app: &LightcraftApp, task: &ImportTask) -> String {
 /// The photos among `ids` that are in Recently Deleted (each once).
 fn deleted_of(app: &LightcraftApp, ids: &[u64]) -> Vec<u64> {
     let mut v: Vec<u64> =
-        ids.iter().copied().filter(|&id| app.session.catalog.photo(lightcraft_catalog::PhotoId(id)).is_some_and(|p| p.deleted)).collect();
+        ids.iter().copied().filter(|&id| app.runtime().session().catalog.photo(lightcraft_catalog::PhotoId(id)).is_some_and(|p| p.deleted)).collect();
     v.sort_unstable();
     v.dedup();
     v
@@ -287,7 +287,7 @@ fn show_existing(app: &mut LightcraftApp, ctx: &egui::Context, existing: &[u64])
     let (kind, mut ids) = if deleted.is_empty() { ("all", existing.to_vec()) } else { ("recentlyDeleted", deleted) };
     ids.sort_unstable();
     ids.dedup();
-    ids.retain(|&id| app.session.catalog.photo(lightcraft_catalog::PhotoId(id)).is_some());
+    ids.retain(|&id| app.runtime().session().catalog.photo(lightcraft_catalog::PhotoId(id)).is_some());
     if ids.is_empty() || app.run("library.source", json!({"kind": kind})).is_err() {
         return false;
     }

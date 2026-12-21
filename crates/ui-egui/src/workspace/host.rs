@@ -61,62 +61,62 @@ impl Host {
 /// precision surface. No host needs a mutable catalog or selection.
 impl LightcraftApp {
     pub fn storage(&mut self) -> host::Storage<'_> {
-        self.session.storage()
+        self.runtime_mut().storage()
     }
     pub(crate) fn open_library_id(&self) -> Option<u64> {
-        self.session.open_library_id()
+        self.runtime().open_library_id()
     }
     pub(crate) fn workspace_runtime(&self) -> &lightcraft_workspace_runtime::WorkspaceRuntime {
-        &self.session
+        self.runtime()
     }
     pub(crate) fn current_library_id(&self) -> u64 {
-        self.session.library_generation()
+        self.runtime().library_generation()
     }
     pub(crate) fn upgrade_files(&self, text: &str) -> Option<Vec<&str>> {
-        self.session.upgrade_files(text)
+        self.runtime().upgrade_files(text)
     }
     pub fn library_dir(&self) -> Option<&std::path::Path> {
-        self.session.library_dir()
+        self.runtime().library_dir()
     }
     pub fn has_unsaved_changes(&self) -> bool {
-        self.session.has_unsaved_changes()
+        self.runtime().has_unsaved_changes()
     }
     pub fn active_original(&self) -> Option<&str> {
-        self.session.active_original()
+        self.runtime().active_original()
     }
     pub(crate) fn active_photo_ref(&self) -> Option<PhotoRef> {
-        self.session.active_photo_ref()
+        self.runtime().active_photo_ref()
     }
     pub(crate) fn active_photo_id(&self) -> Option<lightcraft_catalog::PhotoId> {
-        self.session.active_photo_id()
+        self.runtime().active_photo_id()
     }
     pub(crate) fn photo_ref(&self, id: lightcraft_catalog::PhotoId) -> PhotoRef {
-        self.session.photo_ref(id)
+        self.runtime().photo_ref(id)
     }
     pub(crate) fn photo_exists(&self, id: lightcraft_catalog::PhotoId) -> bool {
-        self.session.photo_exists(id)
+        self.runtime().photo_exists(id)
     }
     pub(crate) fn photo_file_name(&self, id: lightcraft_catalog::PhotoId) -> Option<&str> {
-        self.session.photo_file_name(id)
+        self.runtime().photo_file_name(id)
     }
     pub fn first_visible(&mut self) -> Option<PhotoRef> {
-        self.session.first_visible()
+        self.runtime_mut().first_visible()
     }
     pub fn cache_budget(&self) -> u64 {
-        self.session.cache_budget()
+        self.runtime().cache_budget()
     }
     pub fn preview_cache(&self) -> std::sync::Arc<lightcraft_engine::media::PreviewCache> {
-        self.session.preview_cache()
+        self.runtime().preview_cache()
     }
     pub fn begin_precision(&mut self, request: PrecisionRequest) -> Result<PrecisionJob, String> {
-        self.session.begin_precision(request)
+        self.runtime_mut().begin_precision(request)
     }
     pub fn accept_precision<T>(&mut self, frame: Ready<T>, key: PrecisionKey) -> Option<T> {
-        self.session.accept_precision(frame, key)
+        self.runtime_mut().accept_precision(frame, key)
     }
     /// Open an empty library on a grid with the sidebar, where the import paths are offered.
     pub fn open_on_empty_library(&mut self) {
-        if lightcraft_workspace_runtime::empty_library::is_empty(&self.session) {
+        if lightcraft_workspace_runtime::empty_library::is_empty(self.runtime().session()) {
             if self.ui.view != crate::state::ViewMode::SquareGrid {
                 self.ui.view = crate::state::ViewMode::PhotoGrid;
             }
@@ -174,13 +174,15 @@ impl LightcraftApp {
         )
     }
     pub(crate) fn take_workspace_notices(&mut self) -> Notices {
-        lightcraft_workspace_runtime::notices::take(&mut self.session, self.disk_space_notice, self.gpu_notice && self.gpu_applied == Some(true))
+        let disk_space = self.disk_space_notice;
+        let gpu = self.gpu_notice && self.gpu_applied == Some(true);
+        self.runtime_mut().take_notices(disk_space, gpu)
     }
     pub(crate) fn check_workspace_close(&mut self) -> Close {
         let unlisted = self.import.as_ref().is_some_and(|t| !t.listed()) || !self.waiting_import.files.is_empty();
-        lightcraft_workspace_runtime::notices::check_close(&mut self.session, unlisted)
+        self.runtime_mut().check_close(unlisted)
     }
     pub(crate) fn cancel_workspace_tasks(&mut self) -> Result<(), String> {
-        lightcraft_workspace_runtime::notices::cancel_for_close(&mut self.session)
+        self.runtime_mut().cancel_for_close()
     }
 }

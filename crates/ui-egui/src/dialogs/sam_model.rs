@@ -14,11 +14,11 @@ pub(super) fn sam_by_hand(sam: &lightcraft_engine::segment::Segmenter) -> bool {
 
 /// Open the configured SAM 3 folder itself; revealing a file opens its parent instead.
 pub(crate) fn show_model_folder(app: &mut LightcraftApp) -> Result<serde_json::Value, String> {
-    let dir = app.session.segmenter.dir.as_ref().ok_or("no folder is set for the SAM 3 model")?;
+    let dir = app.runtime().session().segmenter.dir.clone().ok_or("no folder is set for the SAM 3 model")?;
     let path = dir.to_str().ok_or("the model folder path is not valid UTF-8")?;
     let open = app.services.open_with.as_mut().ok_or("opening model folders is not available here")?;
     // Create only after the host action is available. Existing model files are left alone.
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     #[cfg(target_os = "linux")]
     if let Some(open_folder) = app.services.open_model_folder.clone() {
         let path = path.to_string();
@@ -38,12 +38,12 @@ fn sam_download(ui: &mut egui::Ui, d: &lightcraft_engine::segment::DownloadStatu
 /// The SAM 3 dialog: what the model is, its size and licence, and the download's progress.
 pub(super) fn sam_model_body(app: &mut LightcraftApp, ui: &mut egui::Ui, error: Option<&str>) {
     let can_open_folder = crate::menus::ui_enabled(app, "app.openSamModelFolder");
-    let snapshot = lightcraft_workspace_runtime::dialogs::sam_model::snapshot(&app.session, can_open_folder);
+    let snapshot = lightcraft_workspace_runtime::dialogs::sam_model::snapshot(app.runtime().session(), can_open_folder);
     let folder_label = crate::menus::reveal_label();
     let action = lightcraft_workspace_ui::dialogs::sam_model::body(ui, &snapshot, error, folder_label, &HostText);
     match action {
         Some(SamAction::CancelDownload) => {
-            app.session.segmenter.cancel_download();
+            app.runtime_mut().session_mut().segmenter.cancel_download();
         }
         Some(SamAction::OpenLicense) => {
             let _ = crate::links::open(app, &snapshot.license_url);

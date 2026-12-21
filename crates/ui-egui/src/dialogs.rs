@@ -570,7 +570,7 @@ fn dialog_title(app: &LightcraftApp, dlg: &Dialog) -> String {
         Dialog::RemoveFolder { .. } => "Remove Folder from Library",
         Dialog::SynchronizeFolder { .. } => "Synchronize Folder",
         // (nothing to download from in this build: the dialog explains the manual install)
-        Dialog::SamModel { .. } if sam_by_hand(&app.session.segmenter) => "Install the SAM 3 Model",
+        Dialog::SamModel { .. } if sam_by_hand(&app.runtime().session().segmenter) => "Install the SAM 3 Model",
         Dialog::SamModel { .. } => "Download the SAM 3 Model?",
         Dialog::About => "About Craftone",
         Dialog::Shortcuts => "Keyboard Shortcuts",
@@ -597,7 +597,7 @@ struct SamState {
 
 impl SamState {
     fn of(app: &LightcraftApp) -> Self {
-        let sam = &app.session.segmenter;
+        let sam = &app.runtime().session().segmenter;
         SamState {
             installed: sam.installed(),
             running: sam.download_status().running,
@@ -621,9 +621,9 @@ fn cancel_label(dlg: &Dialog, sam: &SamState) -> &'static str {
 fn ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool, sam: &SamState) -> String {
     match dlg {
         Dialog::Import { opts } => import_ok_label(opts),
-        Dialog::ExportVariants { .. } => photos_ok_label("Export", app.session.selection.ids.len().max(1)),
+        Dialog::ExportVariants { .. } => photos_ok_label("Export", app.runtime().session().selection.ids.len().max(1)),
         Dialog::Export { photos, .. } => {
-            photos_ok_label("Export", photos.as_ref().map_or_else(|| app.session.selection.ids.len().max(1), |(_, ids)| ids.len()))
+            photos_ok_label("Export", photos.as_ref().map_or_else(|| app.runtime().session().selection.ids.len().max(1), |(_, ids)| ids.len()))
         }
         Dialog::SamModel { .. } => sam_ok_label(dlg, sam).to_string(),
         _ => fixed_ok_label(app, dlg, informational).to_string(),
@@ -674,7 +674,7 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
         | Dialog::SmartRules { id: None, .. }
         | Dialog::CreatePreset { .. } => "Create",
         Dialog::SmartRules { .. } | Dialog::LabelNames { .. } => "Save",
-        Dialog::RenameKeyword { from, to } if app.session.catalog.has_keyword(to) && !lightcraft_catalog::keywords::same(from, to) => {
+        Dialog::RenameKeyword { from, to } if app.runtime().session().catalog.has_keyword(to) && !lightcraft_catalog::keywords::same(from, to) => {
             "Merge Keywords"
         }
         Dialog::RenameAlbum { .. } | Dialog::Rename { .. } | Dialog::RenameKeyword { .. } => "Rename",
@@ -698,7 +698,7 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
         Dialog::LensDatabase { .. } => "Download",
         Dialog::SynchronizeFolder { .. } if informational => "Close",
         Dialog::SynchronizeFolder { .. } => "Synchronize",
-        Dialog::RenamePerson { from, to, .. } if person_rename_plan(&app.session.catalog, from, to).needs_merge => "Merge",
+        Dialog::RenamePerson { from, to, .. } if person_rename_plan(&app.runtime().session().catalog, from, to).needs_merge => "Merge",
         Dialog::RenamePerson { .. } => "Rename",
         // the dialogs that only show something, or a model file that can't be used
         Dialog::About
@@ -733,10 +733,10 @@ fn sam_ok_label(dlg: &Dialog, sam: &SamState) -> &'static str {
 fn transfer_warning(app: &LightcraftApp, dlg: &Dialog) -> Option<&'static str> {
     match dlg {
         Dialog::SyncSelection { selection, generation, source, .. } => {
-            lightcraft_workspace_runtime::dialogs::confirm::sync_warning(&app.session, *generation, *source, selection)
+            lightcraft_workspace_runtime::dialogs::confirm::sync_warning(app.runtime().session(), *generation, *source, selection)
         }
         Dialog::PasteSettings { selection, generation, clipboard, .. } => {
-            lightcraft_workspace_runtime::dialogs::confirm::paste_warning(&app.session, *generation, *clipboard, selection)
+            lightcraft_workspace_runtime::dialogs::confirm::paste_warning(app.runtime().session(), *generation, *clipboard, selection)
         }
         _ => None,
     }
@@ -747,7 +747,7 @@ fn transfer_warning(app: &LightcraftApp, dlg: &Dialog) -> Option<&'static str> {
 fn can_confirm(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> bool {
     let rename_blocked = match dlg {
         Dialog::RenamePerson { from, to, merge } => {
-            let plan = person_rename_plan(&app.session.catalog, from, to);
+            let plan = person_rename_plan(&app.runtime().session().catalog, from, to);
             plan.block.is_some() || (plan.needs_merge && !*merge)
         }
         _ => false,
@@ -760,7 +760,8 @@ fn can_confirm(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> bool {
         Dialog::DenoiseModel { accepted: false, .. } | Dialog::FaceModel { accepted: false, .. } | Dialog::SynchronizeFolder { counts: None, .. }
     );
     let bad_rules = matches!(dlg, Dialog::SmartRules { id, rules, .. }
-        if no_match_album(app, *id).is_none() && !rules.check_for(&app.session.catalog, id.map(lightcraft_catalog::AlbumId)).is_empty());
+        if no_match_album(app, *id).is_none()
+            && !rules.check_for(&app.runtime().session().catalog, id.map(lightcraft_catalog::AlbumId)).is_empty());
     !dlg.waits_for_path_copy() && !rename_blocked && (informational || (!waiting && !bad_rules))
 }
 
@@ -814,7 +815,7 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
         Err(e)
             if matches!(&dlg, Dialog::TextPrompt { command, params, .. }
                 if command == "preset.renameGroup"
-                    && params.get("library").is_some_and(|l| l.as_u64() != Some(app.session.library_generation()))) =>
+                    && params.get("library").is_some_and(|l| l.as_u64() != Some(app.runtime().library_generation()))) =>
         {
             app.toast_error(ctx, e);
             closed = true;
@@ -870,7 +871,7 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
 /// Whether a dialog stays open after its action succeeded (the SAM 3 dialog while the model
 /// downloads).
 pub fn keeps_open(app: &LightcraftApp, dlg: &Dialog) -> bool {
-    matches!(dlg, Dialog::SamModel { .. }) && !app.session.segmenter.installed()
+    matches!(dlg, Dialog::SamModel { .. }) && !app.runtime().session().segmenter.installed()
 }
 
 /// The body of the AutoStack dialog.
@@ -886,8 +887,12 @@ fn auto_stack_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: 
         1.0..=86400.0,
         false,
     );
-    let preview = app.session.execute("stack.auto", &json!({"gap": *gap, "preview": true})).unwrap_or_default();
-    let scope = if app.session.selection.ids.len() > 1 { "the selected photos" } else { "the photos in view" };
+    let (preview, scope) = {
+        let session = app.runtime_mut().session_mut();
+        let preview = session.execute("stack.auto", &json!({"gap": *gap, "preview": true})).unwrap_or_default();
+        let scope = if session.selection.ids.len() > 1 { "the selected photos" } else { "the photos in view" };
+        (preview, scope)
+    };
     ui.label(
         egui::RichText::new({
             let (stacks, photos) = (preview["stacks"].as_u64().unwrap_or(0), preview["photos"].as_u64().unwrap_or(0));
@@ -999,7 +1004,7 @@ fn all_metadata_body(ui: &mut egui::Ui, dlg: &mut Dialog) {
 
 /// A saved view that matches nothing regardless of its stored criteria.
 fn no_match_album(app: &LightcraftApp, id: Option<u64>) -> Option<&lightcraft_catalog::Filter> {
-    id.and_then(|id| app.session.catalog.album(lightcraft_catalog::AlbumId(id)))
+    id.and_then(|id| app.runtime().session().catalog.album(lightcraft_catalog::AlbumId(id)))
         .and_then(|album| album.smart.as_deref())
         .filter(|filter| filter.only_none)
 }
@@ -1037,11 +1042,12 @@ fn smart_rules_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, clos
     }
     // the folder an album made from a folder view carries is not in the editor, but it counts
     let folder = id
-        .and_then(|id| app.session.catalog.album(lightcraft_catalog::AlbumId(id)))
+        .and_then(|id| app.runtime().session().catalog.album(lightcraft_catalog::AlbumId(id)))
         .and_then(|a| a.smart.as_deref().and_then(|f| f.library_folder.clone()));
     // problems, count and albums: cached until the catalog or the rules change (not per frame)
-    let now = (app.session.clock)();
-    let view = app.caches.rules_view(&app.session.catalog, rules, *id, folder, &now);
+    let (runtime, caches) = app.split_runtime_caches();
+    let now = (runtime.session().clock)();
+    let view = caches.rules_view(&runtime.session().catalog, rules, *id, folder, &now);
     let env = crate::panels::rules_editor::Env { problems: view.problems.clone(), today: now, albums: view.albums.clone() };
     // a drag that began in another dialog is not this one's, whatever its rules say
     egui::ScrollArea::vertical().max_height(list_height(ui, 360.0)).auto_shrink([false, true]).show(ui, |ui| {
@@ -1080,11 +1086,12 @@ fn smart_filter_preview_count(app: &mut LightcraftApp, rules: &lightcraft_catalo
         return 0;
     }
     // counted when the library or the rules change (or, for "in the last…" rules, the minute), not every frame
-    let now = (app.session.clock)();
+    let now = (app.runtime().session().clock)();
     let minute = if rules.depends_on_now() { now.get(..16).unwrap_or(&now) } else { "" };
-    app.caches.dialog_count(&app.session.catalog, ("smartAlbum", format!("{rules:?}"), minute), || {
+    let (runtime, caches) = app.split_runtime_caches();
+    caches.dialog_count(&runtime.session().catalog, ("smartAlbum", format!("{rules:?}"), minute), || {
         lightcraft_catalog::rules::set_now(Some(now.clone()));
-        app.session.catalog.query(rules, &Default::default()).len()
+        runtime.session().catalog.query(rules, &Default::default()).len()
     })
 }
 
@@ -1094,10 +1101,11 @@ fn new_smart_album_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, 
     if dialog_field(ui, "field:smartAlbumName", name, "Name") {
         *confirm = true;
     }
-    let rules = app.session.view_rules();
+    let rules = app.runtime().session().view_rules();
     let n = smart_filter_preview_count(app, &rules);
     ui.label(
-        egui::RichText::new(crate::i18n::tr_format!("Matches: {}", crate::i18n::filter_label(&rules, &app.session.catalog))).color(t.text_label),
+        egui::RichText::new(crate::i18n::tr_format!("Matches: {}", crate::i18n::filter_label(&rules, &app.runtime().session().catalog)))
+            .color(t.text_label),
     );
     ui.label(
         egui::RichText::new(crate::i18n::tr_format!(
@@ -1114,7 +1122,7 @@ fn capture_time_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialo
     let Dialog::CaptureTime { mode, time, days, hours, minutes, zone, each } = dlg else { return };
     let mut draft =
         CaptureTimeDraft { mode: mode.clone(), time: time.clone(), days: *days, hours: *hours, minutes: *minutes, zone: *zone, each: *each };
-    let snapshot = lightcraft_workspace_runtime::dialogs::confirm::capture_time_snapshot(&app.session, &draft);
+    let snapshot = lightcraft_workspace_runtime::dialogs::confirm::capture_time_snapshot(app.runtime().session(), &draft);
     let ctx = ui.ctx().clone();
     let options = crate::text_field::options(&ctx);
     small_dialogs::capture_time(ui, &mut draft, &snapshot, &HostText, options);
@@ -1134,7 +1142,7 @@ fn label_names_body(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, dlg
     let Dialog::LabelNames { names, save_as } = dlg else {
         return false;
     };
-    let sets = lightcraft_workspace_runtime::dialogs::confirm::label_sets(&app.session);
+    let sets = lightcraft_workspace_runtime::dialogs::confirm::label_sets(app.runtime().session());
     let mut draft = LabelNamesDraft::new(names, save_as);
     let escaped = small_dialogs::label_names(ui, &mut draft, &sets, &HostText);
     if !measuring(ui) && ui.is_enabled() {
@@ -1155,13 +1163,11 @@ fn merge_keywords_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, c
     if dialog_field(ui, "field:keywordInto", into, "Keyword") {
         *confirm = true;
     }
-    let options: Vec<String> = app
-        .caches
-        .suggestions(&app.session.catalog, from, into, 12)
-        .iter()
-        .filter(|k| !from.iter().any(|f| lightcraft_catalog::keywords::is_under(k, f)))
-        .cloned()
-        .collect();
+    let suggestions = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.suggestions(&runtime.session().catalog, from, into, 12)
+    };
+    let options: Vec<String> = suggestions.iter().filter(|k| !from.iter().any(|f| lightcraft_catalog::keywords::is_under(k, f))).cloned().collect();
     ui.horizontal_wrapped(|ui| {
         for k in options {
             use craft::ui::contract::{Props as _, Show as _};
@@ -1188,7 +1194,7 @@ fn new_album_body(app: &mut LightcraftApp, ui: &mut egui::Ui, confirm: &mut bool
         parent: *parent,
         include_selected: *include_selected,
         ids: ids.clone(),
-        selected: app.session.selected().len(),
+        selected: app.runtime().session().selected().len(),
     };
     let submitted = small_dialogs::new_album(ui, &mut draft, &HostText);
     if !measuring(ui) {
@@ -1205,11 +1211,11 @@ fn local_preview_key(app: &LightcraftApp, ui: &egui::Ui, action: Transfer, group
         action,
         groups,
         replace,
-        app.session.catalog.revision,
-        app.session.library_generation(),
-        app.session.clipboard_generation(),
+        app.runtime().session().catalog.revision,
+        app.runtime().library_generation(),
+        app.runtime().session().clipboard_generation(),
         app.selection_seen.1,
-        app.session.active(),
+        app.runtime().active_photo_id(),
     ))
 }
 
@@ -1285,7 +1291,11 @@ fn sync_settings_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dial
     let action = Transfer::Sync;
     let key = local_preview_key(app, ui, action, groups, app.ui.replace_local_edits);
     let preview = local_preview_data(ui, key);
-    let source_name = app.caches.photos.row(&app.session, app.selection_seen.1, *source).map(|photo| photo.name.to_owned());
+    let epoch = app.selection_seen.1;
+    let source_name = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.photos.row(runtime.session(), epoch, *source).map(|photo| photo.name.to_owned())
+    };
     let mut draft = SelectionSettingsDraft { groups: groups.clone(), selected: selection.len(), replace_local_edits: app.ui.replace_local_edits };
     let view = preview.as_ref().map(|(summary, photos)| LocalPreview { key, summary: summary.as_str(), photos: photos.as_slice() });
     let workspace = crate::workspace::in_workspace(ui.ctx());
@@ -1304,7 +1314,7 @@ fn sync_settings_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dial
 fn contact_sheet_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
     let Dialog::ContactSheet { options } = dlg else { return };
     let mut draft = lightcraft_workspace_runtime::dialogs::confirm::contact_sheet_draft(options);
-    let selected = app.session.selected().len();
+    let selected = app.runtime().session().selected().len();
     small_dialogs::contact_sheet(ui, &mut draft, selected, &HostText);
     if !measuring(ui) {
         *options = lightcraft_workspace_runtime::dialogs::confirm::contact_sheet_options(&draft);
@@ -1352,7 +1362,7 @@ fn keyword_tag_body(app: &mut LightcraftApp, ui: &mut egui::Ui, confirm: &mut bo
         export_synonyms: *export_synonyms,
         person: *person,
         add_to_selected: *add_to_selected,
-        has_selection: !app.session.selection.ids.is_empty(),
+        has_selection: !app.runtime().session().selection.ids.is_empty(),
     };
     let submitted = small_dialogs::keyword_tag(ui, &mut draft, &HostText, &mut observe_keyword_option);
     if !measuring(ui) {
@@ -1415,7 +1425,7 @@ fn lightroom_catalog_body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut 
         crate::state::LightroomImport::Ask => LightroomImportMode::Ask,
         crate::state::LightroomImport::AlwaysMerge => LightroomImportMode::AlwaysMerge,
     };
-    let on_disk = app.session.library.as_ref().is_some_and(|l| l.on_disk);
+    let on_disk = app.runtime().session().library.as_ref().is_some_and(|l| l.on_disk);
     let snapshot = lightcraft_workspace_runtime::dialogs::confirm::lightroom_catalog_snapshot(folder, catalog.as_deref(), mode, on_disk);
     small_dialogs::lightroom_catalog(ui, &snapshot, &HostText);
 }

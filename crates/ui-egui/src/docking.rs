@@ -919,7 +919,7 @@ pub fn show(app: &mut crate::LightcraftApp, ui: &mut egui::Ui) {
         crate::workspace::standard_layout(app, ui, &mut canvas);
         app.map_drawn = Default::default();
         draw_canvas(app, canvas, &t);
-        crate::panels::map::tiles::end_frame(&app.session, ui.ctx());
+        crate::panels::map::tiles::end_frame(app.runtime().session(), ui.ctx());
         remember_rendered(ui.ctx(), app);
         return;
     }
@@ -950,7 +950,7 @@ pub fn show(app: &mut crate::LightcraftApp, ui: &mut egui::Ui) {
     register_column_widths(ui.ctx(), &output.columns);
     draw_canvas(app, canvas, &t);
     // no map drawn for two frames: the tile service stops fetching (only what is in view)
-    crate::panels::map::tiles::end_frame(&app.session, ui.ctx());
+    crate::panels::map::tiles::end_frame(app.runtime().session(), ui.ctx());
 
     let rendered = workspace;
     let mut workspace = current(app);

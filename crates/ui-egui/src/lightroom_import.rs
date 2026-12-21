@@ -182,7 +182,7 @@ fn terminal(app: &mut LightcraftApp, ctx: &egui::Context, task: &LightroomTask, 
     let kind = task.kind;
     if let Some(o) = value.as_object_mut() {
         o.entry("path").or_insert_with(|| json!(task.path));
-        if let Some(library) = app.session.library.as_ref().filter(|l| l.on_disk) {
+        if let Some(library) = app.runtime().session().library.as_ref().filter(|l| l.on_disk) {
             o.entry("library").or_insert_with(|| json!(library.dir.to_string_lossy()));
         }
     }
@@ -223,7 +223,7 @@ fn terminal(app: &mut LightcraftApp, ctx: &egui::Context, task: &LightroomTask, 
         }
     };
     if matches!(kind, Kind::Import) && value.get("cancelled") != Some(&Value::Bool(true)) {
-        app.lightroom_results.push(result_dialog(&value, &message, &app.session.catalog));
+        app.lightroom_results.push(result_dialog(&value, &message, &app.runtime().session().catalog));
         show_result(app);
     }
     let imported = matches!(kind, Kind::Import) && value.get("cancelled") != Some(&Value::Bool(true)) && value.get("error").is_none();
@@ -234,7 +234,7 @@ fn terminal(app: &mut LightcraftApp, ctx: &egui::Context, task: &LightroomTask, 
     // import, or another library open by now, ends the batch. Only the end of the import the batch follows moves it.
     let batch = if matches!(kind, Kind::Import) { app.lightroom_queue.take_if(|b| std::path::Path::new(&b.after) == task.path) } else { None };
     if let Some(batch) = batch.filter(|_| imported) {
-        if batch.library != app.session.library_generation() {
+        if batch.library != app.runtime().library_generation() {
             app.toast_for(ctx, crate::i18n::tr("Another library was opened: the other Lightroom catalogs were not imported").to_string(), 6.0);
         } else if let Some((next, rest)) = batch.rest.split_first() {
             let req = crate::lightroom_destination::Request { into: Some(crate::lightroom_destination::Destination::Open), ..Default::default() };
@@ -266,7 +266,7 @@ pub(crate) fn import_batch(
     let r = crate::lightroom_destination::import(app, first, req)?;
     if !rest.is_empty() {
         if app.lightroom.as_ref().is_some_and(|t| t.path == std::path::Path::new(first)) {
-            app.lightroom_queue = Some(Batch { after: first.to_string(), library: app.session.library_generation(), rest: rest.to_vec() });
+            app.lightroom_queue = Some(Batch { after: first.to_string(), library: app.runtime().library_generation(), rest: rest.to_vec() });
         } else if let Some(crate::state::Dialog::LightroomDestination { catalog, then, .. }) = app.ui.dialog.as_mut()
             && catalog == first
         {
@@ -350,23 +350,24 @@ fn start_inspect(app: &mut LightcraftApp, path: PathBuf, ctx: &egui::Context) ->
     let cancel = Arc::new(AtomicBool::new(false));
     let progress = LightroomProgress::default();
     let (tx, rx) = mpsc::channel();
-    let temp = lightcraft_engine::lightroom_catalog::backup_temp_root(&app.session);
+    let temp = lightcraft_engine::lightroom_catalog::backup_temp_root(app.runtime().session());
     spawn_inspect(path.clone(), temp, cancel.clone(), progress.clone(), tx, crate::tasks::waker(ctx))?;
     app.lightroom_last = None;
-    app.lightroom = Some(LightroomTask::new(&app.session, Kind::Inspect, path.clone(), cancel, progress, rx));
+    app.lightroom = Some(LightroomTask::new(app.runtime().session(), Kind::Inspect, path.clone(), cancel, progress, rx));
     Ok(json!({"running": true, "kind": "inspect", "path": path}))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn start_import(app: &mut LightcraftApp, path: PathBuf, update_existing: bool, ctx: &egui::Context) -> Result<Value, String> {
     busy(app)?;
-    let job = lightcraft_engine::lightroom_job::LightroomJob::new(&mut app.session, path.clone(), update_existing).map_err(|e| e.to_string())?;
+    let job = lightcraft_engine::lightroom_job::LightroomJob::new(app.runtime_mut().session_mut(), path.clone(), update_existing)
+        .map_err(|e| e.to_string())?;
     let cancel = Arc::new(AtomicBool::new(false));
     let progress = job.progress();
     let (tx, rx) = mpsc::channel();
     spawn_prepare(job, cancel.clone(), tx, crate::tasks::waker(ctx))?;
     app.lightroom_last = None;
-    app.lightroom = Some(LightroomTask::new(&app.session, Kind::Import, path.clone(), cancel, progress, rx));
+    app.lightroom = Some(LightroomTask::new(app.runtime().session(), Kind::Import, path.clone(), cancel, progress, rx));
     Ok(json!({"running": true, "kind": "import", "path": path}))
 }
 
@@ -410,7 +411,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value, ctx: &egui::Context
 pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
     show_result(app);
     let Some(mut task) = app.lightroom.take() else { return };
-    if task.library != app.session.library_generation() {
+    if task.library != app.runtime().library_generation() {
         task.cancel.store(true, Ordering::Relaxed);
         app.lightroom_last = None;
         app.lightroom_queue = None;
@@ -450,11 +451,12 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
                 }
             };
             task.enter(Phase::Committing);
-            let Committed { finalization, report, commit_error } = match catalog_import::apply(&mut app.session, prepared, &task.cancel) {
-                Ok(Some(ready)) => ready,
-                Ok(None) => return terminal(app, ctx, &task, json!({"cancelled":true})),
-                Err(e) => return terminal(app, ctx, &task, json!({"error":e})),
-            };
+            let Committed { finalization, report, commit_error } =
+                match catalog_import::apply(app.runtime_mut().session_mut(), prepared, &task.cancel) {
+                    Ok(Some(ready)) => ready,
+                    Ok(None) => return terminal(app, ctx, &task, json!({"cancelled":true})),
+                    Err(e) => return terminal(app, ctx, &task, json!({"error":e})),
+                };
             task.enter(Phase::Finalizing);
             let (tx, rx) = mpsc::channel();
             if let Err(e) = spawn_finalize(finalization, tx, crate::tasks::waker(ctx)) {

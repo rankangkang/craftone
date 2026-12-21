@@ -11,7 +11,7 @@ use crate::pick::{PickKind, PickRequest, Picked};
 /// `app.slideshowExport {format, size?, quality?, fps?, container?, fullScreen?, speed?, path?}`:
 /// without a path, a save dialog asks for one first.
 pub fn start(app: &mut LightcraftApp, id: &str, p: &Value) -> Result<Value, String> {
-    if app.session.slideshow_export.as_ref().is_some_and(|r| r.running()) {
+    if app.runtime().session().slideshow_export.as_ref().is_some_and(|r| r.running()) {
         return Err("a slideshow export is already running".into());
     }
     let mut params = p.clone();
@@ -47,7 +47,7 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     if app.slideshow_export_reported {
         return;
     }
-    let Some(run) = app.session.slideshow_export.clone() else { return };
+    let Some(run) = app.runtime().session().slideshow_export.clone() else { return };
     if run.running() {
         return;
     }
@@ -86,9 +86,10 @@ pub(super) fn slideshow_export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, 
 
 /// How many photos are in view, how many slides they make with the intro and ending screens, and how long it plays.
 fn slideshow_counts(app: &mut LightcraftApp) -> (usize, usize, f64) {
-    let photos = app.session.visible().len();
-    let slide = app.session.slideshow.slide_duration;
-    let (intro, ending) = app.session.slide_titles.durations(slide);
+    let session = app.runtime_mut().session_mut();
+    let photos = session.visible().len();
+    let slide = session.slideshow.slide_duration;
+    let (intro, ending) = session.slide_titles.durations(slide);
     let titles = usize::from(intro.is_some()) + usize::from(ending.is_some());
     (photos, photos + titles, photos as f64 * slide + intro.unwrap_or(0.0) + ending.unwrap_or(0.0))
 }

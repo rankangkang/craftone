@@ -14,15 +14,15 @@ pub(super) fn import_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens)
     let labels = super::labels(ui.ctx());
     let mut state = {
         let auto_import_error = app.ui.auto_import_error.as_ref().map(|(folder, error)| (folder.as_str(), error.as_str()));
-        let preset_cache_key = runtime_settings::preset_cache_key(app.session.presets.generation(), crate::i18n::language().code());
+        let preset_cache_key = runtime_settings::preset_cache_key(app.runtime().session().presets.generation(), crate::i18n::language().code());
         let host = runtime_settings::ImportHost {
             import_dropped_directly: app.ui.settings.import_dropped_directly,
             can_pick_folder: app.services.pick_folder.is_some(),
             auto_import_error,
-            draft_scope: app.session.library_generation(),
+            draft_scope: app.runtime().library_generation(),
             preset_cache_key,
         };
-        runtime_settings::import_settings(&app.session, host)
+        runtime_settings::import_settings(app.runtime().session(), host)
     };
     let actions = view::show(ui, t, &labels, super::chrome(ui.ctx()), &mut state);
     for action in actions {

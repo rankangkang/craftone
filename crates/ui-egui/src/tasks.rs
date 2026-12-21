@@ -70,7 +70,7 @@ pub(crate) fn submit(app: &mut LightcraftApp, label: &str, work: Work, presentat
     #[cfg(test)]
     let delay =
         if matches!(&work, Work::Check(lightcraft_workspace_runtime::maintenance::Check::Find(..))) { app.ui.find_missing_test_delay } else { None };
-    let running = work.start(&app.session, label, app.tasks.repaint.as_ref().map(waker))?;
+    let running = work.start(app.runtime().session(), label, app.tasks.repaint.as_ref().map(waker))?;
     app.tasks.running.push(Task {
         #[cfg(test)]
         ready_at: delay.map(|duration| web_time::Instant::now() + duration),
@@ -82,7 +82,7 @@ pub(crate) fn submit(app: &mut LightcraftApp, label: &str, work: Work, presentat
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn watch(app: &mut LightcraftApp, label: &str, folder: String) -> Result<(), String> {
-    let running = Running::watch(&app.session, label, folder, app.tasks.repaint.as_ref().map(waker))?;
+    let running = Running::watch(app.runtime().session(), label, folder, app.tasks.repaint.as_ref().map(waker))?;
     app.tasks.running.push(Task {
         #[cfg(test)]
         ready_at: None,
@@ -151,7 +151,7 @@ pub(crate) fn system(app: &mut LightcraftApp, label: &str, work: System) -> Resu
         #[cfg(test)]
         System::Blocked(..) => None,
     };
-    let guard = kind.map(|k| app.session.activity.start(k, label, lightcraft_engine::activity::Cancel::No));
+    let guard = kind.map(|k| app.runtime().session().activity.start(k, label, lightcraft_engine::activity::Cancel::No));
     let (tx, rx) = channel::<Finish>();
     let repaint = app.tasks.repaint.clone();
     let job = move || {
@@ -201,9 +201,12 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
             Host(Finish),
             Workspace(Update, Presentation),
         }
-        let result = match &mut app.tasks.running[i].receipt {
-            Receipt::Host(rx, _guard) => rx.try_recv().map(Ready::Host),
-            Receipt::Workspace(job, route) => job.poll(&mut app.session).map(|update| Ready::Workspace(update, std::mem::take(route))),
+        let result = {
+            let (runtime, tasks) = app.split_runtime_tasks();
+            match &mut tasks.running[i].receipt {
+                Receipt::Host(rx, _guard) => rx.try_recv().map(Ready::Host),
+                Receipt::Workspace(job, route) => job.poll(runtime.session_mut()).map(|update| Ready::Workspace(update, std::mem::take(route))),
+            }
         };
         match result {
             Ok(ready) => {

@@ -29,7 +29,7 @@ impl LightcraftApp {
             // "is the original there?" (grid, Info panel, Missing Photos) answers from a cache a
             // worker fills: a sleeping NAS or a dropped share never stalls a frame
             let repaint = ctx.clone();
-            self.session.media.availability.run_in_background(std::sync::Arc::new(move || repaint.request_repaint()));
+            self.runtime_mut().session_mut().media.availability.run_in_background(std::sync::Arc::new(move || repaint.request_repaint()));
             self.styled = true;
             self.font_language = self.ui.language;
         } else if self.font_language != self.ui.language {
@@ -90,7 +90,8 @@ impl LightcraftApp {
             ctx.request_repaint();
         }
         self.renderer.measure_scope = self.ui.scopes.front();
-        self.renderer.poll(ctx, &mut self.session);
+        let (runtime, renderer) = self.split_runtime_renderer();
+        renderer.poll(ctx, runtime.session_mut());
         merge::poll(self, ctx);
         import::poll_scan(self, ctx);
         sync::poll(self, ctx);
@@ -127,11 +128,11 @@ impl LightcraftApp {
         // auto import: list the watched folder every few seconds (on a worker thread: it may be on
         // a network share), then import what's new like any import (also on a worker thread)
         // a folder that couldn't be read stops being one once another is watched (or none)
-        if self.ui.auto_import_error.as_ref().is_some_and(|(f, _)| self.session.import_defaults.auto_folder.as_ref() != Some(f)) {
+        if self.ui.auto_import_error.as_ref().is_some_and(|(f, _)| self.runtime().session().import_defaults.auto_folder.as_ref() != Some(f)) {
             self.ui.auto_import_error = None;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(folder) = self.session.import_defaults.auto_folder.clone() {
+        if let Some(folder) = self.runtime().session().import_defaults.auto_folder.clone() {
             const LABEL: &str = "Auto Import";
             if now - self.ui.auto_import_at >= 3.0
                 && !import::running(self)
@@ -151,15 +152,15 @@ impl LightcraftApp {
         // are reachable, and said once when they start waiting and once when they're written
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if self.session.unsaved_sidecars() > 0 {
+            if self.runtime().session().unsaved_sidecars() > 0 {
                 if now - self.ui.sidecar_retry_at >= 10.0 {
                     self.ui.sidecar_retry_at = now;
-                    self.session.retry_unsaved_sidecars();
+                    self.runtime_mut().session_mut().retry_unsaved_sidecars();
                 }
                 ctx.request_repaint_after(std::time::Duration::from_secs(10));
             }
-            let waiting = self.session.unsaved_sidecars();
-            let library = self.session.library_generation();
+            let waiting = self.runtime().session().unsaved_sidecars();
+            let library = self.runtime().library_generation();
             let was_waiting = self.ui.sidecars_waiting_in == Some(library);
             if waiting > 0 && !was_waiting {
                 self.toast_for(
@@ -177,7 +178,7 @@ impl LightcraftApp {
         }
         // Settings → Import: open the import review when a camera or card is connected
         #[cfg(not(target_arch = "wasm32"))]
-        if self.session.import_defaults.show_on_card {
+        if self.runtime().session().import_defaults.show_on_card {
             if let Some(now) = lightcraft_engine::devices::devices_scanned() {
                 import::cards_seen(self, now);
             }
@@ -185,7 +186,7 @@ impl LightcraftApp {
         } else {
             self.ui.known_cards = None;
         }
-        self.session.persist_if_dirty();
+        self.runtime_mut().session_mut().persist_if_dirty();
         self.expire_gestures();
         self.collect_screenshots(ctx);
         self.issue_screenshots(ctx);
@@ -304,7 +305,7 @@ impl LightcraftApp {
     /// Once per library opened (at launch too): name it in the window title, so nobody edits in
     /// the wrong one, and put it first in File ▸ Open Recent Library.
     pub(crate) fn library_changed(&mut self, ctx: &egui::Context) {
-        let generation = self.session.library_generation();
+        let generation = self.runtime().library_generation();
         if self.shown_library == Some(generation) {
             return;
         }
@@ -314,14 +315,15 @@ impl LightcraftApp {
             self.ui.second_follow = crate::state::SecondFollow::Normal;
         }
         self.shown_library = Some(generation);
-        if let Some(l) = self.session.library.as_ref().filter(|l| l.on_disk) {
-            let path = l.dir.to_string_lossy().into_owned();
+        let opened = self.runtime().session().library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.to_string_lossy().into_owned());
+        if let Some(path) = opened {
+            let now = (self.runtime().session().clock)();
             panels::settings::remember_library(&mut self.ui.settings.recent_libraries, &path);
             // it is open: whatever an earlier check said about it is over
             self.recent_checks.opened(&path);
             // when, for the launch window (issue #1290); only the listed libraries keep a time
             let settings = &mut self.ui.settings;
-            settings.recent_opened.insert(path, (self.session.clock)());
+            settings.recent_opened.insert(path, now);
             settings.recent_opened.retain(|p, _| settings.recent_libraries.contains(p));
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title()));
@@ -338,7 +340,7 @@ impl LightcraftApp {
     /// document a drop opened and whether it is saved (issue #2397).
     pub fn page_title(&self, unsaved: bool) -> String {
         let dot = if unsaved { " •" } else { "" };
-        match self.session.active().and_then(|id| self.session.catalog.photo(id)) {
+        match self.runtime().session().active().and_then(|id| self.runtime().session().catalog.photo(id)) {
             Some(p) => format!("{}{dot} — {}", p.file_name, crate::channel::name()),
             None => format!("{}{dot}", self.window_title()),
         }
@@ -671,7 +673,7 @@ impl LightcraftApp {
         let app = self;
         let folder = &listing.folder;
         // the watched folder changed while this one was listed: its result is for nothing on screen
-        if app.session.import_defaults.auto_folder.as_ref() != Some(folder) {
+        if app.runtime().session().import_defaults.auto_folder.as_ref() != Some(folder) {
             return;
         }
         match &listing.files {
@@ -701,7 +703,8 @@ impl LightcraftApp {
         }
 
         if app.import.is_none() {
-            app.import = listing.import(&mut app.session);
+            let import = listing.import(app.runtime_mut().session_mut());
+            app.import = import;
         }
     }
 }

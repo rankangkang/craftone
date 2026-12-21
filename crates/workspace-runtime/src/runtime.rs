@@ -1,5 +1,4 @@
 //! Unified ownership of the workspace's engine session and host profile.
-use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -62,6 +61,26 @@ impl WorkspaceRuntime {
 
     pub fn execute(&mut self, command: &str, params: &Value) -> Result<Value, String> {
         self.session.execute(command, params).map_err(|e| e.to_string())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.session.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.session.redo.is_empty()
+    }
+
+    pub fn auto_sync(&self) -> bool {
+        self.session.auto_sync
+    }
+
+    pub fn filters_off(&self) -> bool {
+        self.session.filters_off()
+    }
+
+    pub fn interaction_serial(&self) -> Option<u64> {
+        self.session.interaction_serial()
     }
 
     pub fn status(&mut self) -> (Status, Vec<Task>) {
@@ -158,27 +177,5 @@ impl WorkspaceRuntime {
 
     pub fn cancel_for_close(&mut self) -> Result<(), String> {
         lifecycle::cancel_for_close(&mut self.session)
-    }
-}
-
-/// Transitional compatibility bridge for the upstream `ui-egui` frontend and tests.
-///
-/// New hosts should call [`WorkspaceRuntime`]'s explicit methods instead of dereferencing into
-/// `Session` fields or engine-only helpers.
-impl Deref for WorkspaceRuntime {
-    type Target = Session;
-
-    fn deref(&self) -> &Self::Target {
-        &self.session
-    }
-}
-
-/// Transitional compatibility bridge for the upstream `ui-egui` frontend and tests.
-///
-/// New hosts should call [`WorkspaceRuntime`]'s explicit methods instead of mutably
-/// dereferencing into `Session` fields or engine-only helpers.
-impl DerefMut for WorkspaceRuntime {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.session
     }
 }

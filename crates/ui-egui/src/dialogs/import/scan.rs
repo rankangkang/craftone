@@ -33,7 +33,7 @@ pub struct ScanTask {
 fn stop_scan(app: &mut LightcraftApp) {
     if let Some(t) = app.scan.take() {
         t.progress.cancel.store(true, Ordering::Relaxed);
-        if t.library == app.session.library_generation() {
+        if t.library == app.runtime().library_generation() {
             app.scans_stopping.stop(t.library, t.rx);
         }
     }
@@ -42,7 +42,7 @@ fn stop_scan(app: &mut LightcraftApp) {
 /// The activity row of a scan: the review's ("Scanning folder") or the Local view's ("Reading folder").
 fn scan_guard(app: &LightcraftApp, progress: &ScanProgress, browse: bool) -> lightcraft_engine::activity::TaskGuard {
     let label = if browse { "Reading folder" } else { "Scanning folder" };
-    app.session.activity.start("scan", label, lightcraft_engine::activity::Cancel::Flag(progress.cancel.clone()))
+    app.runtime().session().activity.start("scan", label, lightcraft_engine::activity::Cancel::Flag(progress.cancel.clone()))
 }
 
 /// Settings → Import → "Show the import review when a camera or card is connected", called with
@@ -71,10 +71,10 @@ pub(crate) fn cards_seen(app: &mut LightcraftApp, now: Vec<lightcraft_engine::de
 pub fn open(app: &mut LightcraftApp, paths: Vec<String>) -> Result<Value, String> {
     runtime::open_preflight(app.scan.is_some(), app.review_pending.is_some()).map_err(|blocker| blocker.message().to_string())?;
     let sources = paths;
-    let (progress, rx) = scan::review(&mut app.session, &sources)?;
+    let (progress, rx) = scan::review(app.runtime_mut().session_mut(), &sources)?;
     let guard = scan_guard(app, &progress, false);
     app.scan = Some(ScanTask {
-        library: app.session.library_generation(),
+        library: app.runtime().library_generation(),
         errors: None,
         progress,
         rx,
@@ -100,20 +100,22 @@ pub fn browse(app: &mut LightcraftApp, path: &str, subfolders: Option<bool>) -> 
     runtime::browse_preflight(app.scan.as_ref().is_some_and(|t| !t.browse), app.import.as_ref().is_some_and(|t| !t.browse))
         .map_err(|blocker| blocker.message().to_string())?;
     let dir_s = dir.to_string_lossy().trim_end_matches(['/', '\\']).to_string();
-    let subfolders = subfolders.unwrap_or_else(|| app.session.browse.as_ref().is_some_and(|b| b.subfolders));
+    let subfolders = subfolders.unwrap_or_else(|| app.runtime().session().browse.as_ref().is_some_and(|b| b.subfolders));
     let running = app.scan.as_ref().is_some_and(|t| t.browse) || app.import.as_ref().is_some_and(|t| t.browse);
     // (a path through `..` can name another folder than its spelling, past a link: only the worker can tell, so it
     // browses again; CodeRabbit on #3583)
     let through_dotdot = std::path::Path::new(path).components().any(|c| c == std::path::Component::ParentDir);
-    if running && !through_dotdot && app.session.browse.as_ref().is_some_and(|b| b.path == dir_s && b.subfolders == subfolders) {
+    if running && !through_dotdot && app.runtime().session().browse.as_ref().is_some_and(|b| b.path == dir_s && b.subfolders == subfolders) {
         // already reading this folder: clicking it again must not restart the progress
-        app.session.source = lightcraft_engine::LibrarySource::Folder;
-        app.session.keep_active_in_view();
+        let session = app.runtime_mut().session_mut();
+        session.source = lightcraft_engine::LibrarySource::Folder;
+        session.keep_active_in_view();
         return Ok(json!({"path": dir_s, "subfolders": subfolders, "scanning": true}));
     }
     stop_scan(app);
     app.import = None;
-    let (worker, scan::Listing { progress, rx, resolved, errors }) = scan::Browse::prepare(&mut app.session, dir_s.clone(), path, subfolders);
+    let (worker, scan::Listing { progress, rx, resolved, errors }) =
+        scan::Browse::prepare(app.runtime_mut().session_mut(), dir_s.clone(), path, subfolders);
     #[cfg(test)]
     let given = path.to_owned();
     let job = move || {
@@ -127,7 +129,7 @@ pub fn browse(app: &mut LightcraftApp, path: &str, subfolders: Option<bool>) -> 
     job();
     let guard = scan_guard(app, &progress, true);
     app.scan = Some(ScanTask {
-        library: app.session.library_generation(),
+        library: app.runtime().library_generation(),
         errors: Some(errors),
         progress,
         rx,
@@ -158,10 +160,14 @@ fn held_resolve(given: &str) {
 /// Collect a finished scan and open the review (called every frame).
 pub fn poll_scan(app: &mut LightcraftApp, ctx: &egui::Context) {
     show_pending_review(app, ctx);
-    if app.scans_stopping.collect(&mut app.session) {
+    let collected = {
+        let (runtime, stopping) = app.split_runtime_scans_stopping();
+        stopping.collect(runtime.session_mut())
+    };
+    if collected {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    if app.scan.as_ref().is_some_and(|task| task.library != app.session.library_generation()) {
+    if app.scan.as_ref().is_some_and(|task| task.library != app.runtime().library_generation()) {
         stop_scan(app);
         return;
     }
@@ -169,11 +175,12 @@ pub fn poll_scan(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(task) = app.scan.as_ref() else { return };
     ctx.request_repaint_after(std::time::Duration::from_millis(100));
     // the worker resolved the browsed folder: the view takes its spelling (before its listing, sent after it)
-    if let Some(root) = task.resolved.as_ref().and_then(|r| r.try_recv().ok())
-        && let Some(b) = app.session.browse.as_mut().filter(|b| b.path != root)
-    {
-        b.path = root;
-        app.session.keep_active_in_view();
+    if let Some(root) = task.resolved.as_ref().and_then(|r| r.try_recv().ok()) {
+        let session = app.runtime_mut().session_mut();
+        if let Some(b) = session.browse.as_mut().filter(|b| b.path != root) {
+            b.path = root;
+            session.keep_active_in_view();
+        }
     }
     let Some(task) = app.scan.as_ref() else { return };
     let end = match task.rx.try_recv() {
@@ -210,7 +217,7 @@ pub fn poll_scan(app: &mut LightcraftApp, ctx: &egui::Context) {
     let out = match end {
         ScanEnd::Done(out) => out,
         ScanEnd::Stopped { probes, failed } => {
-            app.session.import_probes.extend(probes);
+            app.runtime_mut().session_mut().import_probes.extend(probes);
             if failed && !cancelled {
                 app.toast(ctx, crate::i18n::tr("Scan failed"));
             }
@@ -218,12 +225,12 @@ pub fn poll_scan(app: &mut LightcraftApp, ctx: &egui::Context) {
         }
     };
     // the probes go back to the session however the scan ended (the ones of a scan stopped earlier may be there)
-    app.session.import_probes.extend(out.probes);
+    app.runtime_mut().session_mut().import_probes.extend(out.probes);
     if cancelled {
         return;
     }
     if task.browse {
-        if let Some(import) = scan::local_import(&mut app.session, out.candidates) {
+        if let Some(import) = scan::local_import(app.runtime_mut().session_mut(), out.candidates) {
             app.import = Some(import);
         }
         return;
@@ -242,11 +249,11 @@ pub fn poll_scan(app: &mut LightcraftApp, ctx: &egui::Context) {
     app.renderer.forget_imports();
     let mut d = ImportDialog::new(out.candidates);
     (d.scan_limited, d.unreadable, d.unsupported) = (out.truncated, out.unreadable, out.unsupported);
-    let state = runtime::scan_state(&app.session, &d.candidates, task.copy, task.album);
+    let state = runtime::scan_state(app.runtime().session(), &d.candidates, task.copy, task.album);
     d.commit_selection(state.selection);
     d.album = state.album;
     d.sources = task.sources;
-    d.library = Some(app.session.library_generation());
+    d.library = Some(app.runtime().library_generation());
     app.review_pending_listed = Some(out.listed);
     app.review_pending = Some(crate::state::Dialog::Import { opts: Box::new(d) });
     show_pending_review(app, ctx);

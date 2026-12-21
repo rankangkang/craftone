@@ -24,16 +24,12 @@ pub(crate) fn comparison_tools(app: &mut LightcraftApp, ui: &mut Ui) {
     } else {
         None
     };
-    let name = app.session.active().and_then(|id| app.caches.photos.row(&app.session, app.selection_seen.1, id)).map(|p| p.name);
-    let model = Toolbar {
-        labels: ["Selected only", "100%", "Fit", "Link views"].map(i18n::tr),
-        scoped,
-        linked,
-        position,
-        name,
-        fit: app.ui.zoom == crate::state::Zoom::Fit,
-        actual: matches!(app.ui.zoom, crate::state::Zoom::Percent(100.)),
-    };
+    let epoch = app.selection_seen.1;
+    let fit = app.ui.zoom == crate::state::Zoom::Fit;
+    let actual = matches!(app.ui.zoom, crate::state::Zoom::Percent(100.));
+    let (runtime, caches) = app.split_runtime_caches();
+    let name = runtime.active_photo_id().and_then(|id| caches.photos.row(runtime.session(), epoch, id)).map(|p| p.name);
+    let model = Toolbar { labels: ["Selected only", "100%", "Fit", "Link views"].map(i18n::tr), scoped, linked, position, name, fit, actual };
     let style = super::sheet::palette(ui, &Tokens::get(ui.ctx()));
     let (keys, title) = toolbar(ui, &style, model);
     for (action, r) in keys {
@@ -138,7 +134,8 @@ fn decision(app: &mut LightcraftApp, ui: &Ui, value: lightcraft_workspace_api::M
     let model = super::review::view(app, false).model;
     let Some(active) = model.active else { return };
     let req = lightcraft_workspace_api::Request::Mark { active, batch: super::review::grid_batch(app), value };
-    let result = lightcraft_workspace_runtime::photos::command(&mut app.session, model, req).and_then(|(id, p)| super::mark(app, id, p, false));
+    let result =
+        lightcraft_workspace_runtime::photos::command(app.runtime_mut().session_mut(), model, req).and_then(|(id, p)| super::mark(app, id, p, false));
     if let Err(error) = result {
         app.toast_error(ui.ctx(), error);
     }
@@ -229,7 +226,7 @@ fn options(app: &mut LightcraftApp, ui: &mut Ui, lib: bool, strip: bool, w: f32)
                 let focused = app.ui.workflow.as_ref().is_some_and(|w| w.review.shelves.is_some());
                 key(app, ui, "workspace.focusReview", "Focus review", Some(focused), true);
                 if app.ui.view == ViewMode::Survey {
-                    key(app, ui, "workspace.removeCandidate", "Remove from survey", None, app.session.selection.ids.len() > 1);
+                    key(app, ui, "workspace.removeCandidate", "Remove from survey", None, app.runtime().session().selection.ids.len() > 1);
                 }
                 views(app, ui);
                 if app.ui.view == ViewMode::Compare {
@@ -257,9 +254,9 @@ fn options(app: &mut LightcraftApp, ui: &mut Ui, lib: bool, strip: bool, w: f32)
                     key(app, ui, "workspace.filmstrip", "Filmstrip", Some(strip), true);
                 }
                 key(app, ui, "view.filmstrip", "Pin Filmstrip", Some(app.ui.filmstrip), true);
-                if app.session.selection.ids.len() > 1 {
+                if app.runtime().session().selection.ids.len() > 1 {
                     key(app, ui, "workspace.syncSelection", "Synchronize", None, true);
-                    key(app, ui, "develop.autoSync", "Auto Sync", Some(app.session.auto_sync), true);
+                    key(app, ui, "develop.autoSync", "Auto Sync", Some(app.runtime().auto_sync()), true);
                 }
             }
             for (id, l) in [
@@ -285,7 +282,7 @@ fn options(app: &mut LightcraftApp, ui: &mut Ui, lib: bool, strip: bool, w: f32)
 
 fn toolbar(app: &mut LightcraftApp, ui: &mut Ui, lib: bool) {
     let w = ui.available_width();
-    let has = app.session.active().is_some();
+    let has = app.runtime().active_photo_id().is_some();
     let strip = app.ui.workflow.as_ref().is_some_and(|s| s.navigation.strip.manual_strip) || app.ui.filmstrip;
     ui.spacing_mut().item_spacing.x = 2.;
     ui.spacing_mut().interact_size.y = 26.;
@@ -365,8 +362,8 @@ fn toolbar(app: &mut LightcraftApp, ui: &mut Ui, lib: bool) {
                     super::bar::command_key(app, ui, "view.zoom100", "100%", Some(matches!(app.ui.zoom, Zoom::Percent(100.))), has, Some(62.));
                     super::bar::command_key(app, ui, "view.zoomFit", "Fit", Some(matches!(app.ui.zoom, Zoom::Fit)), has, Some(55.));
                 }
-                if app.session.selection.ids.len() > 1 && ui.available_width() > 110. {
-                    key(app, ui, "develop.autoSync", "Auto Sync", Some(app.session.auto_sync), true);
+                if app.runtime().session().selection.ids.len() > 1 && ui.available_width() > 110. {
+                    key(app, ui, "develop.autoSync", "Auto Sync", Some(app.runtime().auto_sync()), true);
                 }
             }
         });
@@ -374,7 +371,7 @@ fn toolbar(app: &mut LightcraftApp, ui: &mut Ui, lib: bool) {
 }
 
 fn grid_controls(app: &mut LightcraftApp, ui: &mut Ui) {
-    let has = app.session.active().is_some();
+    let has = app.runtime().active_photo_id().is_some();
     let width = ui.available_width();
     ui.spacing_mut().item_spacing = vec2(2., 0.);
     ui.allocate_ui_with_layout(vec2(width, 34.), egui::Layout::left_to_right(Align::Center), |ui| {
@@ -427,8 +424,8 @@ pub(crate) fn console(app: &mut LightcraftApp, ui: &mut Ui, mode: Mode) {
     let lib = mode == Mode::Library;
     if lib
         && matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid)
-        && crate::panels::empty_library::shown(&app.session)
-        && app.session.filter == Default::default()
+        && crate::panels::empty_library::shown(app.runtime().session())
+        && app.runtime().session().filter == Default::default()
         && !app.ui.focus_search
         && !super::arranging(&app.ui)
     {
@@ -474,7 +471,7 @@ pub(crate) fn footer(app: &mut LightcraftApp, ui: &mut Ui, left: bool) {
             let r = ui.max_rect().expand2(vec2(10., 0.));
             super::material::rail(ui, r, &t);
             ui.horizontal_centered(|ui| {
-                let has = app.session.active().is_some();
+                let has = app.runtime().active_photo_id().is_some();
                 ui.spacing_mut().item_spacing.x = 5.;
                 let width = ui.available_width();
                 if left {
@@ -485,11 +482,19 @@ pub(crate) fn footer(app: &mut LightcraftApp, ui: &mut Ui, left: bool) {
                     }
                     let w = Some((width - 5.) / 2.);
                     super::bar::command_key(app, ui, "develop.copy", "Copy Edit Settings", None, has, w);
-                    super::bar::command_key(app, ui, "dialog.pasteSettings", "Paste Settings", None, has && app.session.clipboard.is_some(), w);
+                    super::bar::command_key(
+                        app,
+                        ui,
+                        "dialog.pasteSettings",
+                        "Paste Settings",
+                        None,
+                        has && app.runtime().session().clipboard.is_some(),
+                        w,
+                    );
                 } else {
                     let short = (width * 0.16).clamp(40., 58.);
                     for (command, label, enabled) in
-                        [("edit.undo", "Undo", !app.session.undo.is_empty()), ("edit.redo", "Redo", !app.session.redo.is_empty())]
+                        [("edit.undo", "Undo", app.runtime().can_undo()), ("edit.redo", "Redo", app.runtime().can_redo())]
                     {
                         super::bar::command_key(app, ui, command, label, None, enabled, Some(short));
                     }
@@ -503,14 +508,19 @@ pub(crate) fn footer(app: &mut LightcraftApp, ui: &mut Ui, left: bool) {
                             }
                             return;
                         }
-                        let multi = app.session.selection.ids.len() > 1;
-                        let prior = app.session.previous_active.is_some_and(|id| app.session.catalog.photo(id).is_some_and(|ph| !ph.deleted));
+                        let (multi, prior) = {
+                            let session = app.runtime().session();
+                            (
+                                session.selection.ids.len() > 1,
+                                session.previous_active.is_some_and(|id| session.catalog.photo(id).is_some_and(|ph| !ph.deleted)),
+                            )
+                        };
                         let w = ui.available_width().min(158.);
                         if w >= 48. {
-                            if multi && app.session.auto_sync {
+                            if multi && app.runtime().auto_sync() {
                                 let title = match app.ui.right {
                                     RightPanel::Masking | RightPanel::Remove | RightPanel::RedEye => i18n::tr("Auto Sync").to_string(),
-                                    _ => i18n::tr_format!("Auto Sync · {n}", n = app.session.selection.ids.len()),
+                                    _ => i18n::tr_format!("Auto Sync · {n}", n = app.runtime().session().selection.ids.len()),
                                 };
                                 super::bar::command_key(app, ui, "develop.autoSync", &title, Some(true), true, Some(w));
                                 return;
@@ -563,7 +573,7 @@ pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
     egui::Panel::bottom("workspace-status-line").exact_size(25.).frame(Frame::NONE.fill(t.inset).inner_margin(Margin::symmetric(10, 0))).show(
         ui,
         |ui| {
-            let (status, tasks) = lightcraft_workspace_runtime::status(&mut app.session);
+            let (status, tasks) = app.runtime_mut().status();
             let selection = selection_text(status, app.ui.right);
             let notice = app
                 .ui
@@ -578,9 +588,9 @@ pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
             let running = summary.as_ref().zip(text.as_ref()).map(|((_, count), label)| (label.as_str(), count.as_str()));
             let line = lightcraft_workspace_ui::status_line(ui, status, &status_style(&t), labels, running);
             if let (Some(button), Some((hover, _))) = (line.running, summary)
-                && let Some(cancel) = super::bar::activity(&tasks, app.session.library_generation(), button, &t, hover)
+                && let Some(cancel) = super::bar::activity(&tasks, app.runtime().library_generation(), button, &t, hover)
             {
-                let _ = lightcraft_workspace_runtime::cancel(&mut app.session, cancel);
+                let _ = app.runtime_mut().cancel_task(cancel);
             }
             widgets::register_response("workspace:selection", line.selection.rect, &line.selection);
             if super::mode(&app.ui) == Some(Mode::Library) {

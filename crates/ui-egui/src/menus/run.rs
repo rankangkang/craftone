@@ -137,7 +137,11 @@ fn color_mixer_layout(app: &mut LightcraftApp, p: &Value) -> Result<Value, Strin
         app.ui.toggle_flyout("mixer");
     }
     // (a B&W photo shows its B&W mix, never the Point Color tab; the choice is kept for colour photos)
-    let bw = app.session.active().and_then(|id| app.session.develop_of(id)).is_some_and(|d| lightcraft_workspace_runtime::mixer::is_bw(&d));
+    let bw = app
+        .runtime()
+        .active_photo_id()
+        .and_then(|id| app.runtime().session().develop_of(id))
+        .is_some_and(|d| lightcraft_workspace_runtime::mixer::is_bw(&d));
     let tab = if bw { "mixer" } else { app.ui.mixer_tab.as_str() };
     // (the band the panel shows: a value from before the bands, such as "hue", shows the first)
     let band = lightcraft_develop::MIXER_BANDS.iter().copied().find(|b| *b == app.ui.mixer_mode).unwrap_or("red");
@@ -157,7 +161,7 @@ fn remove_brush(app: &mut LightcraftApp) {
 /// (and its selected spot's) or the Masking brush's.
 pub(crate) fn adjust_brush(app: &mut LightcraftApp, k: f32, df: f32) -> Value {
     let v = resize_brush(app, k, df);
-    if app.ui.right == RightPanel::Remove && app.session.active_spot.is_some() {
+    if app.ui.right == RightPanel::Remove && app.runtime().session().active_spot.is_some() {
         let mut p = json!({});
         if k != 1.0 {
             p["size"] = json!(app.ui.remove_size);
@@ -453,7 +457,7 @@ fn ui_commands_1(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             // {keyword?}: paint that keyword onto photos in the grid by clicking them; no keyword stops
             let keyword = p.get("keyword").and_then(Value::as_str).map(str::trim).filter(|k| !k.is_empty()).map(str::to_string);
             // a new keyword ending in `*` is refused before painting starts, so no click fails unseen
-            if let Some(Err(e)) = keyword.as_deref().map(|k| app.session.catalog.check_keyword_name(k)) {
+            if let Some(Err(e)) = keyword.as_deref().map(|k| app.runtime().session().catalog.check_keyword_name(k)) {
                 let e = format!("tool.keywordPainter: {e}");
                 app.toast_error(ctx, e.clone());
                 return Some(Err(e));
@@ -556,7 +560,7 @@ fn ui_commands_1(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         "view.appearance" => appearance_command(app, p),
         "view.theme" => theme_command(app, p),
         "library.selectOnlyActive" => {
-            let Some(active) = app.session.active() else { return Some(Err("no active photo".into())) };
+            let Some(active) = app.runtime().active_photo_id() else { return Some(Err("no active photo".into())) };
             app.run("library.select", json!({"ids": [active.0], "active": active.0}))
         }
         "view.gridToggle" => {
@@ -616,7 +620,7 @@ fn ui_commands_2(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             }
             app.ui.person_from = None;
             app.ui.view = ViewMode::People;
-            Ok(json!({"people": app.session.catalog.people().len()}))
+            Ok(json!({"people": app.runtime().session().catalog.people().len()}))
         }
         "view.map" | "panel.map" => {
             app.ui.view = ViewMode::Map;
@@ -668,11 +672,11 @@ fn ui_commands_2(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         // the view, the pins drawn last frame (with how many of their photos are selected), a drop
         "map.state" => Ok(crate::panels::map::state(app)),
         "photo.showInMap" => {
-            let target_id = p.get("id").and_then(Value::as_u64).map(lightcraft_catalog::PhotoId).or(app.session.selection.active);
+            let target_id = p.get("id").and_then(Value::as_u64).map(lightcraft_catalog::PhotoId).or(app.runtime().session().selection.active);
             if let Some(id) = target_id {
                 let _ = app.run("library.select", json!({"ids": [id.0]}));
                 app.ui.view = ViewMode::Map;
-                if let Some(ph) = app.session.catalog.photo(id) {
+                if let Some(ph) = app.runtime().session().catalog.photo(id) {
                     if let Some(pos) = lightcraft_engine::map::from_gps(ph.meta.gps) {
                         app.ui.map.center_lat = pos.lat.clamp(-lightcraft_engine::map::MAX_LATITUDE, lightcraft_engine::map::MAX_LATITUDE);
                         app.ui.map.center_lon = pos.lon;
@@ -694,13 +698,14 @@ fn ui_commands_2(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         // {id?} (default: the active photo): its position, kept for Paste Coordinates and copied as "lat, lon"
         "map.copyCoordinates" => {
             let photo = match p.get("id") {
-                None | Some(Value::Null) => app.session.selection.active,
+                None | Some(Value::Null) => app.runtime().session().selection.active,
                 Some(v) => match v.as_u64() {
                     Some(id) => Some(lightcraft_catalog::PhotoId(id)),
                     None => return Some(Err(format!("map.copyCoordinates: `id` is a photo id, not {v}"))),
                 },
             };
-            let pos = photo.and_then(|id| app.session.catalog.photo(id)).and_then(|ph| lightcraft_catalog::rules::valid_gps(ph.meta.gps));
+            let pos =
+                photo.and_then(|id| app.runtime().session().catalog.photo(id)).and_then(|ph| lightcraft_catalog::rules::valid_gps(ph.meta.gps));
             match pos {
                 Some((lat, lon)) => {
                     app.ui.map.copied_gps = Some((lat, lon));
@@ -747,7 +752,13 @@ fn ui_commands_2(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             Ok(json!({"photos": crate::panels::compare::survey_photos(app).len()}))
         }
         "view.reference" => {
-            let (reference,next)=match lightcraft_workspace_runtime::review::reference(&mut app.session,app.ui.reference,app.ui.presentation().workspace_controls){
+            let current = app.ui.reference;
+            let workspace_controls = app.ui.presentation().workspace_controls;
+            let (reference, next) = match lightcraft_workspace_runtime::review::reference(
+                app.runtime_mut().session_mut(),
+                current,
+                workspace_controls,
+            ) {
                 Ok(pair)=>pair,
                 Err(e)=>return Some(Err(e)),
             };
@@ -755,7 +766,7 @@ fn ui_commands_2(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             let r=reference.0;
             app.ui.reference=Some(r);
             app.ui.view = ViewMode::Reference;
-            Ok(json!({"reference": r, "active": app.session.active().map(|a| a.0)}))
+            Ok(json!({"reference": r, "active": app.runtime().active_photo_id().map(|a| a.0)}))
         }
         "photo.setReference" => {
             // only an absent (or null) `id` means the active photo; any other non-id is refused
@@ -764,10 +775,10 @@ fn ui_commands_2(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
                     Some(id) => Some(id),
                     None => return Some(Err(format!("photo.setReference: `id` must be a photo id, not {v}"))),
                 },
-                None => app.session.active().map(|a| a.0),
+                None => app.runtime().active_photo_id().map(|a| a.0),
             };
             let Some(id) = id else { return Some(Err("select a photo to use as the reference".into())) };
-            match app.session.catalog.photo(lightcraft_catalog::PhotoId(id)) {
+            match app.runtime().session().catalog.photo(lightcraft_catalog::PhotoId(id)) {
                 None => return Some(Err(format!("no photo {id}"))),
                 Some(p) if p.deleted => return Some(Err(format!("photo {id} is in Recently Deleted: restore it to use it as the reference"))),
                 Some(_) => {}
@@ -1090,7 +1101,7 @@ fn ui_commands_4(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             app.ui.zoom_anim = true;
             if zoom_in
                 && app.ui.settings.zoom_to_focus
-                && let Some(pan) = app.session.active().and_then(|id| crate::panels::detail::focus_pan(app, id))
+                && let Some(pan) = app.runtime().active_photo_id().and_then(|id| crate::panels::detail::focus_pan(app, id))
             {
                 app.ui.pan = pan;
                 return Some(Ok(json!({"focus": [pan.0, pan.1]})));
@@ -1213,15 +1224,16 @@ fn ui_commands_5(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         "view.maskOverlay" => {
             // O shows or hides what is on screen now: an overlay that showed by itself (a mask
             // without settings yet) is hidden for that mask
-            let selected = app.session.active().and_then(|id| app.session.develop_of(id)).and_then(|d| {
-                app.session
+            let selected = app.runtime().active_photo_id().and_then(|id| app.runtime().session().develop_of(id)).and_then(|d| {
+                app.runtime()
+                    .session()
                     .active_mask
                     .and_then(|mid| d.masks.iter().find(|m| m.id == mid).map(|m| (mid, crate::panels::detail::overlay_shown(app, m))))
             });
             let shown = selected.is_some_and(|s| s.1) || (selected.is_none() && app.ui.mask_overlay);
             let show = p.get("show").and_then(Value::as_bool).unwrap_or(!shown);
             app.ui.mask_overlay = show;
-            let photo = app.session.active();
+            let photo = app.runtime().active_photo_id();
             if let Some(key) = selected.and_then(|s| photo.map(|p| (p, s.0))) {
                 // each hidden mask stays hidden until O shows it again (not until another is hidden)
                 app.ui.mask_overlay_hidden.retain(|k| *k != key);
@@ -1427,7 +1439,7 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         "panel.redeye" => panel(app, ctx, RightPanel::RedEye, "Red Eye"),
         "panel.negative" => panel(app, ctx, RightPanel::Negative, "Convert Negative"),
         "photo.convertNegative" => {
-            if app.session.active().is_none() {
+            if app.runtime().active_photo_id().is_none() {
                 return Some(Err("no photo selected".into()));
             }
             // (a targeted-adjustment drag in progress is finished first: its release would never be
@@ -1439,10 +1451,13 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             // switched on and shown (its section's eye is on), and measured when it has no
             // measurement yet (a pasted or old conversion)
             let ready = |photo: lightcraft_catalog::PhotoId| {
-                app.session.develop_of(photo).is_some_and(|d| d.negative.enabled && d.section_enabled("negative") && d.negative.measured.is_some())
+                app.runtime()
+                    .session()
+                    .develop_of(photo)
+                    .is_some_and(|d| d.negative.enabled && d.section_enabled("negative") && d.negative.measured.is_some())
             };
             // (the selection is converted, each frame measured on its own scan: the ones that are ready are left as they are)
-            let selected = app.session.selected();
+            let selected = app.runtime().session().selected();
             let todo: Vec<u64> = selected.iter().filter(|photo| !ready(**photo)).map(|photo| photo.0).collect();
             // (a scan that can't be measured is converted without a measurement: the reason goes on to the result)
             let mut not_measured = None;
@@ -1492,7 +1507,7 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
                 return Some(Err(e));
             }
             app.ui.folded_sections.retain(|s| s != "keywordList");
-            if let Some(k) = app.ui.keyword_list_selected.clone().filter(|k| app.session.catalog.has_keyword(k)) {
+            if let Some(k) = app.ui.keyword_list_selected.clone().filter(|k| app.runtime().session().catalog.has_keyword(k)) {
                 app.ui.dialog = Some(crate::panels::keyword_list::edit_dialog(app, &k));
             }
             Ok(Value::Null)
@@ -1585,7 +1600,7 @@ fn ui_commands_8(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
                 Some(other) => return Some(Err(format!("{s}: unknown op {other} (add|subtract|intersect)"))),
             };
             // (and a component with no mask to go into, as `mask.addComponent` refuses it)
-            if draw_op.is_some() && app.session.active_mask.is_none() {
+            if draw_op.is_some() && app.runtime().session().active_mask.is_none() {
                 return Some(Err(format!("{s}: no mask selected")));
             }
             // a Brush stroke ends before another tool takes over (its release would go unseen: the next
@@ -1610,9 +1625,9 @@ fn ui_commands_8(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
                     app.ui.right = RightPanel::Crop;
                     app.ui.view = ViewMode::Detail;
                     let guided = app
-                        .session
-                        .active()
-                        .and_then(|id| app.session.develop_of(id))
+                        .runtime()
+                        .active_photo_id()
+                        .and_then(|id| app.runtime().session().develop_of(id))
                         .is_some_and(|d| d.geometry.upright == lightcraft_develop::Upright::Guided);
                     if !guided && let Err(e) = app.run("geometry.upright", json!({"mode": "guided"})) {
                         return Some(Err(e));
@@ -1644,7 +1659,7 @@ fn ui_commands_8(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
                     app.ui.right = RightPanel::Masking;
                     app.ui.view = ViewMode::Detail;
                     app.ui.tool.clear();
-                    return Some(app.session.execute("mask.add", &json!({"kind": tool})).map_err(|e| e.to_string()));
+                    return Some(app.runtime_mut().session_mut().execute("mask.add", &json!({"kind": tool})).map_err(|e| e.to_string()));
                 }
                 "linear" | "radial" => {
                     // {draw: true, op?: add | subtract | intersect}: nothing is made yet; the next drag on the
@@ -1750,11 +1765,16 @@ fn ui_commands_8(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         }),
         "dialog.cameraCheck" => camera_check(app, p),
         "dialog.allMetadata" => {
-            let r = match app.session.execute("photo.allMetadata", p) {
+            let r = match app.runtime_mut().session_mut().execute("photo.allMetadata", p) {
                 Ok(r) => r,
                 Err(e) => return Some(Err(e.to_string())),
             };
-            let title = app.session.active().and_then(|id| app.session.catalog.photo(id)).map(|p| p.file_name.clone()).unwrap_or_default();
+            let title = app
+                .runtime()
+                .active_photo_id()
+                .and_then(|id| app.runtime().session().catalog.photo(id))
+                .map(|p| p.file_name.clone())
+                .unwrap_or_default();
             app.ui.dialog = Some(Dialog::AllMetadata { title, rows: r, search: String::new() });
             Ok(Value::Null)
         }
@@ -1774,9 +1794,9 @@ fn ui_commands_9(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
         "dialog.captureTime" => {
             // a time that doesn't fully read isn't offered as the starting point (`10:0` would read as midnight)
             let time = app
-                .session
-                .active()
-                .and_then(|id| app.session.catalog.photo(id))
+                .runtime()
+                .active_photo_id()
+                .and_then(|id| app.runtime().session().catalog.photo(id))
                 .map(|p| p.date())
                 .filter(|d| lightcraft_catalog::dates::shift_iso(d, 0).is_some())
                 .map(|d| d.replace('T', " "))
@@ -1794,8 +1814,10 @@ fn ui_commands_9(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             Ok(Value::Null)
         }
         "dialog.labelNames" => {
-            let names =
-                lightcraft_catalog::ColorLabel::ALL.iter().map(|l| app.session.catalog.custom_label_name(*l).unwrap_or("").to_string()).collect();
+            let names = lightcraft_catalog::ColorLabel::ALL
+                .iter()
+                .map(|l| app.runtime().session().catalog.custom_label_name(*l).unwrap_or("").to_string())
+                .collect();
             app.ui.dialog = Some(Dialog::LabelNames { names, save_as: String::new() });
             Ok(Value::Null)
         }
@@ -1809,15 +1831,18 @@ fn ui_commands_9(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             Ok(Value::Null)
         }
         "dialog.pasteSettings" => {
-            let groups =
-                app.session.copy_groups.iter().filter_map(|g| serde_json::to_value(g).ok().and_then(|v| v.as_str().map(str::to_string))).collect();
+            let groups = app
+                .runtime()
+                .session()
+                .copy_groups
+                .iter()
+                .filter_map(|g| serde_json::to_value(g).ok().and_then(|v| v.as_str().map(str::to_string)))
+                .collect();
+            let selection = app.runtime().session().selected();
+            let generation = app.runtime().library_generation();
+            let clipboard = app.runtime().session().clipboard_generation();
             app.ui.replace_local_edits = false;
-            app.ui.dialog = Some(Dialog::PasteSettings {
-                groups,
-                selection: app.session.selected(),
-                generation: app.session.library_generation(),
-                clipboard: app.session.clipboard_generation(),
-            });
+            app.ui.dialog = Some(Dialog::PasteSettings { groups, selection, generation, clipboard });
             Ok(Value::Null)
         }
         "view.focusSearch" => {
@@ -1831,8 +1856,13 @@ fn ui_commands_9(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
             Ok(Value::Null)
         }
         "dialog.copySettings" => {
-            let groups =
-                app.session.copy_groups.iter().filter_map(|g| serde_json::to_value(g).ok().and_then(|v| v.as_str().map(str::to_string))).collect();
+            let groups = app
+                .runtime()
+                .session()
+                .copy_groups
+                .iter()
+                .filter_map(|g| serde_json::to_value(g).ok().and_then(|v| v.as_str().map(str::to_string)))
+                .collect();
             app.ui.dialog = Some(Dialog::CopySettings { groups });
             Ok(Value::Null)
         }
@@ -1942,7 +1972,8 @@ fn ui_commands_10(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
         }),
         "dialog.exportVariants" => {
             let dir = app
-                .session
+                .runtime()
+                .session()
                 .last_export
                 .as_ref()
                 .and_then(|p| p["dir"].as_str())
@@ -1953,7 +1984,7 @@ fn ui_commands_10(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
             Ok(Value::Null)
         }
         "dialog.export" => {
-            let prev = app.session.last_export.clone().unwrap_or_default();
+            let prev = app.runtime().session().last_export.clone().unwrap_or_default();
             let dir = prev.get("dir").and_then(Value::as_str).map(str::to_string).unwrap_or_else(crate::control::default_export_dir);
             open_export_dialog(app, &prev, dir, None);
             Ok(Value::Null)
@@ -2116,7 +2147,7 @@ fn ui_commands_11(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
             Ok(Value::Null)
         }
         "dialog.keywordShortcut" => {
-            let now = app.session.catalog.keyword_shortcut().join(", ");
+            let now = app.runtime().session().catalog.keyword_shortcut().join(", ");
             crate::panels::dialogs::prompt(app, "Set Keyword Shortcut", "Separated by commas", &now, "keyword.setShortcut", json!({}), "keywords");
             Ok(Value::Null)
         }
@@ -2162,7 +2193,7 @@ fn ui_commands_11(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
         "file.importKeywords" => file_import_keywords_command(app, ctx, id, p),
         "file.exportKeywords" => file_export_keywords_command(app, ctx, id, p),
         "dialog.saveMaskEffect" => {
-            if app.session.active_mask.is_none() {
+            if app.runtime().session().active_mask.is_none() {
                 return Some(Err("select a mask first".into()));
             }
             crate::panels::mask_effects::open_save(app);
@@ -2195,7 +2226,7 @@ fn ui_commands_11(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
             if let Some(ids) = p.get("ids") {
                 params["ids"] = ids.clone();
             }
-            let r = app.session.execute("preset.export", &params).map_err(|e| e.to_string());
+            let r = app.runtime_mut().session_mut().execute("preset.export", &params).map_err(|e| e.to_string());
             if let Ok(v) = &r {
                 app.toast(ctx, crate::i18n::tr_format!("Exported {} preset{}", v["count"], if v["count"] == 1 { "" } else { "s" }));
             }
@@ -2219,7 +2250,7 @@ fn ui_commands_12(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
             let url = crate::links::url_of(id).unwrap_or(crate::links::GITHUB);
             crate::links::open(app, url)
         }
-        "app.exportPrevious" => match app.session.last_export.clone() {
+        "app.exportPrevious" => match app.runtime().session().last_export.clone() {
             Some(prev) => export_previous(app, ctx, prev),
             None => Err("nothing exported yet — use Export…".into()),
         },
@@ -2231,7 +2262,7 @@ fn ui_commands_12(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
 fn export_previous(app: &mut LightcraftApp, ctx: &egui::Context, previous: Value) -> Result<Value, String> {
     let params = lightcraft_engine::export::ExportOptions::known_keys_only(&previous);
     let Some(dir) = previous_export_folder(&previous).map(str::to_owned) else { return export_and_warn(app, ctx, &params) };
-    let library = app.session.library_generation();
+    let library = app.runtime().library_generation();
     let photos = crate::control::export_selection(app);
     if photos.is_empty() {
         return Err("no photo selected".into());
@@ -2251,14 +2282,14 @@ fn export_previous(app: &mut LightcraftApp, ctx: &egui::Context, previous: Value
     if app.tasks.is_running(TASK) {
         return Err(crate::i18n::tr("The previous export folder is already being checked. Try again when the check finishes.").to_string());
     }
-    let job = lightcraft_workspace_runtime::jobs::ExportFolder::new(&app.session, previous, params, photos, dir);
+    let job = lightcraft_workspace_runtime::jobs::ExportFolder::new(app.runtime().session(), previous, params, photos, dir);
     crate::tasks::submit(app, TASK, crate::tasks::Work::ExportFolder(job), Default::default())?;
     Ok(json!({"background": true}))
 }
 
 pub(crate) fn export_previous_present(app: &mut LightcraftApp, ctx: &egui::Context, result: lightcraft_workspace_runtime::jobs::ExportFolderResult) {
     let lightcraft_workspace_runtime::jobs::ExportFolderResult { library, previous, params, photos, missing } = result;
-    if app.session.library_generation() != library || app.session.last_export.as_ref() != Some(&previous) {
+    if app.runtime().library_generation() != library || app.runtime().session().last_export.as_ref() != Some(&previous) {
         app.toast_error(
             ctx,
             crate::i18n::tr("The export settings or library changed while the previous export folder was being checked. Nothing was exported."),
@@ -2464,7 +2495,7 @@ fn dialog_smart_album_command(app: &mut LightcraftApp, _id: &str, p: &Value) -> 
     let album = p
         .get("id")
         .and_then(Value::as_u64)
-        .and_then(|id| app.session.catalog.album(lightcraft_catalog::AlbumId(id)).filter(|a| a.is_smart()).cloned());
+        .and_then(|id| app.runtime().session().catalog.album(lightcraft_catalog::AlbumId(id)).filter(|a| a.is_smart()).cloned());
     app.ui.dialog = Some(match album {
         Some(a) => Dialog::smart_rules(
             Some(a.id.0),
@@ -2491,18 +2522,18 @@ fn dialog_smart_album_command(app: &mut LightcraftApp, _id: &str, p: &Value) -> 
 }
 
 fn camera_check(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    if app.session.activity.any_of(&["cameraCheck"]) || app.ui.camera_report.is_some() {
+    if app.runtime().session().activity.any_of(&["cameraCheck"]) || app.ui.camera_report.is_some() {
         return Err("A camera check is already pending".into());
     }
-    let ids = app.session.targets(p).map_err(|e| e.to_string())?;
-    let plan = lightcraft_engine::camera_check::Check::selected(&app.session, &ids)?;
+    let ids = app.runtime().session().targets(p).map_err(|e| e.to_string())?;
+    let plan = lightcraft_engine::camera_check::Check::selected(app.runtime().session(), &ids)?;
     crate::tasks::submit(app, "Checking RAW compatibility", crate::tasks::Work::Camera(plan), Default::default())?;
     Ok(json!({"started":true}))
 }
 
 /// The `app.systemInfo` command.
 fn app_system_info_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    let info = app.session.execute("library.info", &json!({})).unwrap_or_default();
+    let info = app.runtime_mut().session_mut().execute("library.info", &json!({})).unwrap_or_default();
     let gpu = (lightcraft_engine::gpu::ready() && lightcraft_engine::gpu::available()).then(lightcraft_engine::gpu::adapter_name).flatten();
     let mb = |b: u64| format!("{:.0} MB", b as f64 / (1u64 << 20) as f64);
     let mut rows = vec![
@@ -2631,7 +2662,7 @@ pub(crate) fn find_missing_for_control(app: &mut LightcraftApp, folder: String, 
     if app.tasks.is_running(LABEL) {
         return Outcome::Done(failure("Find Missing Photos is already searching"));
     }
-    let work = lightcraft_workspace_runtime::maintenance::Check::find(&app.session, folder, None);
+    let work = lightcraft_workspace_runtime::maintenance::Check::find(app.runtime().session(), folder, None);
     match crate::tasks::submit(app, LABEL, work, crate::tasks::Presentation { reply: Some(reply), ..Default::default() }) {
         Ok(()) => Outcome::Later,
         Err(e) => Outcome::Done(failure(e)),
@@ -2640,7 +2671,7 @@ pub(crate) fn find_missing_for_control(app: &mut LightcraftApp, folder: String, 
 
 /// The `photo.locate` command.
 fn photo_locate_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    let Some(id) = app.session.active() else { return Err("no photo selected".into()) };
+    let Some(id) = app.runtime().active_photo_id() else { return Err("no photo selected".into()) };
     let path = match p.get("path").and_then(Value::as_str) {
         Some(x) => Some(x.to_string()),
         None => {
@@ -2674,7 +2705,7 @@ fn file_find_missing_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Re
     if app.tasks.is_running(LABEL) {
         return Err("Find Missing Photos is already searching".into());
     }
-    let work = lightcraft_workspace_runtime::maintenance::Check::find(&app.session, folder, within.as_deref());
+    let work = lightcraft_workspace_runtime::maintenance::Check::find(app.runtime().session(), folder, within.as_deref());
     app.ui.last_find_missing = None;
     app.ui.last_find_missing_result = None;
     crate::tasks::submit(app, LABEL, work, Default::default())?;
@@ -2782,7 +2813,7 @@ fn failed_files(v: &Value) -> impl Iterator<Item = String> + '_ {
 
 /// Import the `.cube` LUTs (and those inside zips / folders) as profiles; the answer to report back.
 fn import_luts(app: &mut LightcraftApp, lut_paths: &[&String], news: &mut ImportNews) -> Value {
-    match app.session.execute("profile.import", &json!({"paths": lut_paths})) {
+    match app.runtime_mut().session_mut().execute("profile.import", &json!({"paths": lut_paths})) {
         Ok(v) => {
             let all = v["imported"].as_array().map_or(0, Vec::len);
             let already = v["imported"].as_array().into_iter().flatten().filter(|i| i["existing"] == true).count();
@@ -2850,7 +2881,7 @@ fn import_preset_files(app: &mut LightcraftApp, preset_paths: &[&String], news: 
     if preset_paths.is_empty() {
         return Ok(json!({"imported": [], "failed": [], "skipped": 0}));
     }
-    let r = app.session.execute("preset.import", &json!({"paths": preset_paths})).map_err(|e| e.to_string());
+    let r = app.runtime_mut().session_mut().execute("preset.import", &json!({"paths": preset_paths})).map_err(|e| e.to_string());
     if let Ok(v) = &r {
         // Lightroom local adjustment presets land in the Masking panel's Effect menu: part of the same toast
         if v["effects"].as_array().is_some_and(|e| !e.is_empty()) {
@@ -2939,7 +2970,7 @@ fn file_import_keywords_command(app: &mut LightcraftApp, ctx: &egui::Context, id
             }
         }
     };
-    let r = app.session.execute("keyword.import", &json!({"path": path})).map_err(|e| e.to_string());
+    let r = app.runtime_mut().session_mut().execute("keyword.import", &json!({"path": path})).map_err(|e| e.to_string());
     match &r {
         Ok(v) => {
             let (added, updated) = (v["added"].as_u64().unwrap_or(0), v["updated"].as_u64().unwrap_or(0));
@@ -2971,7 +3002,7 @@ fn file_export_keywords_command(app: &mut LightcraftApp, ctx: &egui::Context, id
             }
         }
     };
-    let r = app.session.execute("keyword.export", &json!({"path": path})).map_err(|e| e.to_string());
+    let r = app.runtime_mut().session_mut().execute("keyword.export", &json!({"path": path})).map_err(|e| e.to_string());
     if let Err(e) = &r {
         app.toast(ctx, e.clone());
     }
@@ -3022,7 +3053,7 @@ fn file_export_mask_effects_command(app: &mut LightcraftApp, ctx: &egui::Context
             params[k] = v.clone();
         }
     }
-    let r = app.session.execute("mask.exportEffects", &params).map_err(|e| e.to_string());
+    let r = app.runtime_mut().session_mut().execute("mask.exportEffects", &params).map_err(|e| e.to_string());
     match &r {
         Ok(v) => app.toast(ctx, crate::i18n::tr_format!("Exported {} effect preset{}", v["count"], if v["count"] == 1 { "" } else { "s" })),
         Err(e) => app.toast_error(ctx, e.clone()),
@@ -3041,7 +3072,7 @@ fn file_import_curve_presets_command(app: &mut LightcraftApp, ctx: &egui::Contex
         Ok(paths) => paths,
         Err(answer) => return answer,
     };
-    let r = app.session.execute("curve.importPresets", &json!({"paths": paths})).map_err(|e| e.to_string());
+    let r = app.runtime_mut().session_mut().execute("curve.importPresets", &json!({"paths": paths})).map_err(|e| e.to_string());
     if let Ok(v) = &r {
         app.toast(ctx, curve_import_message(v));
     }
@@ -3090,7 +3121,7 @@ fn file_export_curve_presets_command(app: &mut LightcraftApp, ctx: &egui::Contex
     if let Some(n) = p.get("names") {
         params["names"] = n.clone();
     }
-    let r = app.session.execute("curve.exportPresets", &params).map_err(|e| e.to_string());
+    let r = app.runtime_mut().session_mut().execute("curve.exportPresets", &params).map_err(|e| e.to_string());
     if let Ok(v) = &r {
         app.toast(ctx, crate::i18n::tr_format!("Exported {} point curve preset{}", v["count"], if v["count"] == 1 { "" } else { "s" }));
     }
@@ -3132,8 +3163,9 @@ fn show_right_panel(app: &mut LightcraftApp, to_detail: bool) {
 fn browser_storage(app: &mut LightcraftApp, command: &str) -> Result<Value, String> {
     match command {
         "file.backupLibrary" => {
-            let backup = app.services.backup_library.as_mut().ok_or("No library backup service is available")?;
-            let started = backup(app.session.backup_request())?;
+            let (runtime, services) = app.split_runtime_services();
+            let backup = services.backup_library.as_mut().ok_or("No library backup service is available")?;
+            let started = backup(runtime.backup_request())?;
             let mut result = json!({"started":true});
             if let Some(n) = started.photos {
                 result["photos"] = json!(n)

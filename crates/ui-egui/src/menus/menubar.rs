@@ -449,7 +449,7 @@ const HIDDEN: &[&str] = &[
 
 /// The selection includes a photo in Recently Deleted.
 pub(crate) fn selection_deleted(app: &LightcraftApp) -> bool {
-    app.caches.menu_selection.facts(&app.session, app.selection_seen.1).deleted
+    app.caches.menu_selection.facts(app.runtime().session(), app.selection_seen.1).deleted
 }
 
 /// Items only some hosts have are left out of the others' menus (the web build's library backup);
@@ -468,15 +468,15 @@ fn host_supports(app: &LightcraftApp, id: &str) -> bool {
         // only in an album that holds its photos (not a smart one)
         "album.removePhotos" => in_normal_album(app) && !selection_deleted(app),
         // only where the trash is on screen
-        "library.emptyRecentlyDeleted" => app.session.source == lightcraft_engine::LibrarySource::RecentlyDeleted,
+        "library.emptyRecentlyDeleted" => app.runtime().session().source == lightcraft_engine::LibrarySource::RecentlyDeleted,
         _ => true,
     }
 }
 
 /// The library shows an album that holds its photos (not a smart album, not a folder of albums).
 pub(crate) fn in_normal_album(app: &LightcraftApp) -> bool {
-    match app.session.source {
-        lightcraft_engine::LibrarySource::Album(a) => app.session.catalog.album(a).is_some_and(|a| !a.folder && !a.is_smart()),
+    match app.runtime().session().source {
+        lightcraft_engine::LibrarySource::Album(a) => app.runtime().session().catalog.album(a).is_some_and(|a| !a.folder && !a.is_smart()),
         _ => false,
     }
 }
@@ -498,7 +498,7 @@ fn map_menu(app: &LightcraftApp) -> Vec<MenuNode> {
         .into_iter()
         .map(|(mode, label)| item("map.locationFilter", json!({"mode": mode.id()}), label, None, in_map, Some(u.map.filter == mode)))
         .collect();
-    let track = app.session.map.track.is_some();
+    let track = app.runtime().session().map.track.is_some();
     vec![
         entry("map.fit", "Fit to Photos", Some("Cmd+0"), in_map),
         entry("map.zoomIn", "Zoom In on Map", Some("="), in_map),
@@ -540,7 +540,7 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
     let u = &app.ui;
     let panel = |p: RightPanel| Some(u.right == p);
     match id {
-        "develop.autoSync" => Some(app.session.auto_sync),
+        "develop.autoSync" => Some(app.runtime().auto_sync()),
         "view.photoCounts" => Some(u.show_counts),
         "view.secondWindow" => Some(u.second_window),
         "workspace.arrange" => Some(crate::workspace::arranging(u)),
@@ -589,11 +589,11 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         "view.beforeAfterSplit" => Some(u.before_after == crate::state::BeforeAfter::Split),
         "view.autoAdvance" => Some(u.auto_advance),
         "view.filterBar" => Some(u.filter_bar),
-        "library.toggleFilters" => Some(!app.session.filters_off()),
+        "library.toggleFilters" => Some(!app.runtime().filters_off()),
         "view.soloSections" => Some(u.single_panel),
         "view.navigator" => Some(u.navigator),
         "view.layoutImage" => Some(u.layout_image.show && !u.layout_image.path.trim().is_empty()),
-        "library.holdView" => Some(app.session.hold_view),
+        "library.holdView" => Some(app.runtime().session().hold_view),
         "view.fullScreenPreview" => Some(u.fullscreen),
         "view.lightsOut" => Some(u.lights_out != crate::state::LightsOut::On),
         "view.enterFullScreen" => Some(app.window_is_fullscreen),
@@ -610,21 +610,29 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         "panel.keywords" => panel(RightPanel::Keywords),
         "panel.bursts" => panel(RightPanel::Bursts),
         "panel.presets" => Some(crate::workspace::showing_presets(app)),
-        "library.toggleAutoWriteXmp" => Some(app.session.xmp.auto_write),
+        "library.toggleAutoWriteXmp" => Some(app.runtime().session().xmp.auto_write),
         _ => None,
     }
 }
 
 /// Labels that follow the state ("Undo Exposure", "Delete 3 Photos").
 fn live_label(app: &LightcraftApp, id: &str, label: &str) -> String {
-    let n = app.session.selection.ids.len();
+    let n = app.runtime().session().selection.ids.len();
     match id {
-        "edit.undo" => {
-            app.session.undo.last().map(|e| crate::i18n::tr_format!("Undo {}", crate::i18n::tr(&e.label))).unwrap_or_else(|| "Undo".into())
-        }
-        "edit.redo" => {
-            app.session.redo.last().map(|e| crate::i18n::tr_format!("Redo {}", crate::i18n::tr(&e.label))).unwrap_or_else(|| "Redo".into())
-        }
+        "edit.undo" => app
+            .runtime()
+            .session()
+            .undo
+            .last()
+            .map(|e| crate::i18n::tr_format!("Undo {}", crate::i18n::tr(&e.label)))
+            .unwrap_or_else(|| "Undo".into()),
+        "edit.redo" => app
+            .runtime()
+            .session()
+            .redo
+            .last()
+            .map(|e| crate::i18n::tr_format!("Redo {}", crate::i18n::tr(&e.label)))
+            .unwrap_or_else(|| "Redo".into()),
         "photo.delete" if n > 1 => crate::i18n::tr_format!("Delete {n} Photos", n = n),
         "photo.virtualCopy" if n > 1 => crate::i18n::tr_format!("Create {n} Virtual Copies", n = n),
         "dialog.rename" if n > 1 => crate::i18n::tr_format!("Rename {n} Photos…", n = n),
@@ -646,15 +654,15 @@ pub(crate) fn standard_build_params(settings: &crate::state::AppSettings, loupe_
 }
 
 pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>> {
-    let active = app.session.active().and_then(|id| app.session.catalog.photo(id).cloned());
+    let active = app.runtime().active_photo_id().and_then(|id| app.runtime().session().catalog.photo(id).cloned());
     let has = active.is_some();
     Some(match name {
         "Previews" => {
             // (the background preparation's build gives way to one asked for here)
-            let running = app.session.preview_build.as_ref().is_some_and(|b| b.running() && !b.background);
-            let stoppable = app.session.preview_build.as_ref().is_some_and(|b| b.running());
-            let standard = standard_build_params(&app.ui.settings, app.session.loupe_edge);
-            let scope = if app.session.selection.ids.len() > 1 { "Selected" } else { "Visible" };
+            let running = app.runtime().session().preview_build.as_ref().is_some_and(|b| b.running() && !b.background);
+            let stoppable = app.runtime().session().preview_build.as_ref().is_some_and(|b| b.running());
+            let standard = standard_build_params(&app.ui.settings, app.runtime().session().loupe_edge);
+            let scope = if app.runtime().session().selection.ids.len() > 1 { "Selected" } else { "Visible" };
             vec![
                 item(
                     "library.buildPreviews",
@@ -680,7 +688,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
                     json!({"background": true}),
                     crate::i18n::tr_format!("Build Smart Previews ({scope})", scope = crate::i18n::tr(scope)),
                     None,
-                    app.session.media.smart_dir.is_some() && !running,
+                    app.runtime().session().media.smart_dir.is_some() && !running,
                     None,
                 ),
                 item(
@@ -688,7 +696,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
                     json!({"discard": true, "background": true}),
                     crate::i18n::tr_format!("Discard Smart Previews ({scope})", scope = crate::i18n::tr(scope)),
                     None,
-                    app.session.media.smart_dir.is_some() && !running,
+                    app.runtime().session().media.smart_dir.is_some() && !running,
                     None,
                 ),
                 MenuNode::Separator,
@@ -725,7 +733,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
                 .zip([Some("6"), Some("7"), Some("8"), Some("9"), None])
                 .map(|(l, sc)| {
                     let name = format!("{l:?}");
-                    let label = match app.session.catalog.custom_label_name(*l) {
+                    let label = match app.runtime().session().catalog.custom_label_name(*l) {
                         Some(custom) => format!("{custom} ({})", crate::i18n::tr(&name)),
                         None => name.clone(),
                     };
@@ -745,7 +753,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             v.push(item("photo.clearLabel", Value::Null, "None", clear_key, has, Some(active.as_ref().is_some_and(|p| p.label.is_none()))));
             v.push(MenuNode::Separator);
             // label sets: each a checkable item; Edit… names them
-            let sets = lightcraft_engine::cmd::manage::label_sets_json(&app.session);
+            let sets = lightcraft_engine::cmd::manage::label_sets_json(app.runtime().session());
             let current = sets["current"].as_str().map(str::to_string);
             for set in sets["sets"].as_array().into_iter().flatten() {
                 let name = set["name"].as_str().unwrap_or_default();
@@ -879,7 +887,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             .collect(),
         "Sort" => {
             use lightcraft_catalog::SortKey::*;
-            let cur = app.session.sort;
+            let cur = app.runtime().session().sort;
             let mut v: Vec<MenuNode> = super::SORT_OPTIONS
                 .iter()
                 .map(|&(label, key)| item("library.sort", json!({"key":key}), label, None, true, Some(cur.key == key)))
@@ -917,7 +925,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
         }
         "Open Recent Library" => {
             let can = crate::panels::settings::can_switch_library(app).is_ok();
-            let open = app.session.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.clone());
+            let open = app.runtime().session().library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.clone());
             let recent = &app.ui.settings.recent_libraries;
             let label = |r: &str| {
                 let d = std::path::Path::new(r);
@@ -953,9 +961,10 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             }
         }
         "Metadata Preset" => {
-            let sel = !app.session.selection.ids.is_empty() || has;
+            let sel = !app.runtime().session().selection.ids.is_empty() || has;
             let mut v: Vec<MenuNode> = app
-                .session
+                .runtime()
+                .session()
                 .metadata_presets
                 .iter()
                 .map(|m| item("metadata.applyPreset", json!({"name": m.name}), m.name.clone(), None, sel, None))
@@ -1003,10 +1012,10 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             v
         }
         "Export with Preset" => {
-            let sel = !app.session.selection.ids.is_empty() || has;
+            let sel = !app.runtime().session().selection.ids.is_empty() || has;
             let mut v: Vec<MenuNode> = Vec::new();
             let mut builtin = true;
-            for (p, b) in app.session.all_export_presets() {
+            for (p, b) in app.runtime().session().all_export_presets() {
                 if builtin && !b {
                     v.push(MenuNode::Separator);
                 }
@@ -1018,14 +1027,15 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             v
         }
         "Add to Album" => {
-            let targets = lightcraft_workspace_runtime::menu::targets(&app.session);
+            let targets = lightcraft_workspace_runtime::menu::targets(app.runtime().session());
             let sel = !targets.is_empty();
             // albums hold library photos (issue #684): a Local-only selection finds them off, and Add to My
             // Photos is the Photo menu's own item right below this submenu (not repeated in it: one command,
             // one row)
-            let local_only = app.caches.menu_selection.facts(&app.session, app.selection_seen.1).local_only;
+            let local_only = app.caches.menu_selection.facts(app.runtime().session(), app.selection_seen.1).local_only;
             let mut v: Vec<MenuNode> = vec![];
-            let mut albums: Vec<_> = app.session.catalog.albums().filter(|a| !a.folder && !a.is_smart()).map(|a| (a.name.clone(), a.id.0)).collect();
+            let mut albums: Vec<_> =
+                app.runtime().session().catalog.albums().filter(|a| !a.folder && !a.is_smart()).map(|a| (a.name.clone(), a.id.0)).collect();
             albums.sort_by_key(|(n, _)| n.to_lowercase());
             let any = !albums.is_empty();
             v.extend(albums.into_iter().map(|(name, id)| item("album.addPhotos", json!({"id": id}), name, None, sel && !local_only, None)));
@@ -1041,8 +1051,8 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
 
 /// A paired photo can only be detached from its actual partner.
 fn can_change_pair(app: &LightcraftApp, unlink: bool) -> bool {
-    let [a, b] = app.session.selection.ids.as_slice() else { return false };
-    let catalog = &app.session.catalog;
+    let [a, b] = app.runtime().session().selection.ids.as_slice() else { return false };
+    let catalog = &app.runtime().session().catalog;
     if unlink {
         return catalog.paired_original(*a) == Some(*b);
     }
@@ -1064,14 +1074,14 @@ fn node(app: &LightcraftApp, e: &MenuEntry) -> MenuNode {
         "view.photoGrid" | "view.squareGrid" => shortcut.or_else(|| crate::shortcuts::shortcut_of(&app.ui.settings.keymap, "view.gridToggle")),
         "album.removePhotos" => delete_key,
         "photo.deletePermanently" if crate::shortcuts::delete_key_deletes_permanently(app) => shortcut.or(delete_key),
-        "photo.delete" if matches!(app.session.source, lightcraft_engine::LibrarySource::Album(_)) => None,
+        "photo.delete" if matches!(app.runtime().session().source, lightcraft_engine::LibrarySource::Album(_)) => None,
         // a key the Map view uses for its own command (Cmd+1: a map style) isn't this item's there
         _ if shortcut.is_some_and(|sc| crate::shortcuts::map_view_takes(app, &e.id, sc)) => None,
         _ => shortcut,
     };
     let enabled = e.enabled
         && match e.id.as_str() {
-            "photo.pairInfo" => app.session.active().is_some(),
+            "photo.pairInfo" => app.runtime().active_photo_id().is_some(),
             "photo.pairOriginals" | "photo.unpairOriginals" => can_change_pair(app, e.id == "photo.unpairOriginals"),
             _ => true,
         };
@@ -1241,10 +1251,10 @@ pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Valu
     }
     // Empty Recently Deleted always asks: the photos leave the library and their files stay on disk
     if id == "library.emptyRecentlyDeleted" {
-        let (ids, paths) = lightcraft_engine::cmd::library::recently_deleted_files(&app.session.catalog);
+        let (ids, paths) = lightcraft_engine::cmd::library::recently_deleted_files(&app.runtime().session().catalog);
         if !ids.is_empty() {
             let ids = ids.into_iter().map(|p| p.0).collect();
-            let library = app.session.library_generation();
+            let library = app.runtime().library_generation();
             app.ui.dialog = Some(Dialog::EmptyRecentlyDeleted { ids, files: paths.len(), paths: paths.into(), copy_result: None, library });
             return Ok(Value::Null);
         }
@@ -1260,7 +1270,7 @@ pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Valu
     if culling_cmd && app.ui.presentation().workspace_controls {
         return crate::workspace::mark_result(app, id, params, false);
     }
-    let was = app.session.active();
+    let was = app.runtime().active_photo_id();
     let r = app.run(id, params);
     if let Ok(result) = &r
         && let Some(msg) = pair_feedback(id, result)

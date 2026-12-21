@@ -135,7 +135,7 @@ pub(super) fn performance_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &To
     };
     #[cfg(target_arch = "wasm32")]
     let smart_previews: Option<lightcraft_workspace_api::settings::SmartPreviewLocation> = None;
-    let ai_masks = runtime_settings::ai_masks_snapshot(&app.session).map(ai_masks_view);
+    let ai_masks = runtime_settings::ai_masks_snapshot(app.runtime().session()).map(ai_masks_view);
     let host = runtime_settings::PerformanceHost {
         compose_window,
         gpu_enabled: app.ui.settings.gpu,
@@ -148,7 +148,7 @@ pub(super) fn performance_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &To
         smart_previews,
         ai_masks,
     };
-    let mut state = runtime_settings::performance_settings(&app.session, host);
+    let mut state = runtime_settings::performance_settings(app.runtime().session(), host);
     let actions = view::show(ui, t, &labels, super::chrome(ui.ctx()), &mut state);
     #[cfg(not(target_arch = "wasm32"))]
     let mut existing = state.smart_previews.as_ref().map_or(SmartPreviewExisting::Move, |location| location.existing);

@@ -23,7 +23,7 @@ fn snapshot(app: &LightcraftApp) -> GeneralSettings {
         .into_iter()
         .map(|language| LanguageOption { code: language.code().to_owned(), name: language.name().to_owned() })
         .collect();
-    let location = match &app.session.library {
+    let location = match &app.runtime().session().library {
         Some(library) => library.dir.display().to_string(),
         None => crate::i18n::tr("In memory — nothing is saved").to_owned(),
     };
@@ -96,7 +96,7 @@ fn launch_from_api(choice: ApiLaunchLibrary) -> crate::state::LaunchLibrary {
 #[cfg(not(target_arch = "wasm32"))]
 fn lens_database(app: &LightcraftApp) -> Option<LensDatabase> {
     use lightcraft_engine::lensfun_download::{self, Offer};
-    let running = app.session.lensfun.running();
+    let running = app.runtime().session().lensfun.running();
     let own = std::env::var_os(lightcraft_engine::lens_profiles::ENV).is_some_and(|value| !value.is_empty());
     let installed = lensfun_download::default_dir().is_some_and(|dir| lensfun_download::installed(&dir));
     let status = if own {

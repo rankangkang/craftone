@@ -20,7 +20,7 @@ pub(crate) struct Review {
 pub(crate) fn stack(app: &LightcraftApp) -> Option<&crate::panels::compare::StackTour> {
     let borrowed = app.ui.view == ViewMode::Detail
         && app.ui.workflow.as_ref().is_some_and(|w| w.mode == super::Mode::Develop && w.other.view == ViewMode::Compare);
-    app.ui.stack_review.as_ref().filter(|t| (app.ui.view == ViewMode::Compare || borrowed) && t.group.library == app.session.library_generation())
+    app.ui.stack_review.as_ref().filter(|t| (app.ui.view == ViewMode::Compare || borrowed) && t.group.library == app.runtime().library_generation())
 }
 
 pub(crate) fn return_to_grid(app: &mut LightcraftApp, grid: ViewMode) {
@@ -32,15 +32,19 @@ pub(crate) fn return_to_grid(app: &mut LightcraftApp, grid: ViewMode) {
 }
 
 pub(crate) fn view(app: &mut LightcraftApp, restricted: bool) -> photos::View {
-    if let Some(tour) = stack(app) {
-        let mut members = tour.group.members.clone();
+    if let Some(mut members) = stack(app).map(|tour| tour.group.members.clone()) {
+        let epoch = app.selection_seen.1;
         if restricted && scoped(app) {
-            members = app.caches.photos.restrict(&app.session, app.selection_seen.1, members);
+            let (runtime, caches) = app.split_runtime_caches();
+            members = caches.photos.restrict(runtime.session(), epoch, members);
         }
-        let generation = app.session.visible_shared().0;
-        return app.caches.photos.order(&app.session, generation, members);
+        let (runtime, caches) = app.split_runtime_caches();
+        let generation = runtime.session_mut().visible_shared().0;
+        return caches.photos.order(runtime.session(), generation, members);
     }
-    app.caches.photos.view(&mut app.session, app.selection_seen.1, restricted)
+    let epoch = app.selection_seen.1;
+    let (runtime, caches) = app.split_runtime_caches();
+    caches.photos.view(runtime.session_mut(), epoch, restricted)
 }
 
 pub(crate) fn candidates(app: &mut LightcraftApp) -> std::sync::Arc<[PhotoId]> {
@@ -50,7 +54,7 @@ pub(crate) fn candidates(app: &mut LightcraftApp) -> std::sync::Arc<[PhotoId]> {
 pub(crate) fn select(app: &mut LightcraftApp, selection: lightcraft_engine::Selection) -> Result<Value, String> {
     if selection.ids.is_empty() && selection.active.is_none() {
         let order = view(app, false).model;
-        let (cmd, p) = photos::command(&mut app.session, order, lightcraft_workspace_api::Request::None)?;
+        let (cmd, p) = photos::command(app.runtime_mut().session_mut(), order, lightcraft_workspace_api::Request::None)?;
         return app.run(cmd, p);
     }
     app.run("library.select", json!({"ids":selection.ids,"active":selection.active}))
@@ -62,7 +66,9 @@ pub(crate) fn grid_batch(app: &LightcraftApp) -> bool {
 
 pub(crate) fn marks(app: &mut LightcraftApp) -> Option<lightcraft_workspace_api::Marks> {
     let batch = super::mode(&app.ui).is_some() && grid_batch(app);
-    app.caches.photos.summary(&app.session, app.selection_seen.1, batch)
+    let epoch = app.selection_seen.1;
+    let (runtime, caches) = app.split_runtime_caches();
+    caches.photos.summary(runtime.session(), epoch, batch)
 }
 
 pub(crate) fn scoped(app: &LightcraftApp) -> bool {
@@ -76,8 +82,9 @@ pub(crate) fn change_scope(app: &mut LightcraftApp) -> Result<Value, String> {
     let (a, b) = app.ui.compare.ok_or("No pair")?;
     let w = app.ui.workflow.as_ref().ok_or("No workspace")?;
     let scope = !w.review.scoped;
+    let saved = w.review.saved.clone();
     let group = stack(app).map(|t| t.group.members.clone());
-    let (selection, (left, right), saved) = review::toggle_scope(&mut app.session, (PhotoId(a), PhotoId(b)), scope, &w.review.saved, group)?;
+    let (selection, (left, right), saved) = review::toggle_scope(app.runtime_mut().session_mut(), (PhotoId(a), PhotoId(b)), scope, &saved, group)?;
     select(app, selection)?;
     app.ui.compare = Some((left.0, right.0));
     if let Some(w) = app.ui.workflow.as_mut() {
@@ -88,11 +95,12 @@ pub(crate) fn change_scope(app: &mut LightcraftApp) -> Result<Value, String> {
 }
 
 pub(crate) fn drop_candidate(app: &mut LightcraftApp) -> Result<Value, String> {
-    if app.ui.view != ViewMode::Survey || app.session.selection.ids.len() < 2 {
+    if app.ui.view != ViewMode::Survey || app.runtime().session().selection.ids.len() < 2 {
         return Err("Select at least two photos".into());
     }
     let shown = crate::panels::compare::survey_photos(app);
-    select(app, review::drop_candidate(&app.session, &shown)?)
+    let selection = review::drop_candidate(app.runtime().session(), &shown)?;
+    select(app, selection)
 }
 
 /// Develop borrows a candidate group only when entered from a scoped review.
@@ -103,6 +111,6 @@ pub(crate) fn developing_group(app: &LightcraftApp) -> bool {
     }
     app.ui.workflow.as_ref().is_some_and(|w| {
         w.mode == super::Mode::Develop && (w.other.view == ViewMode::Survey || (w.other.view == ViewMode::Compare && w.review.scoped))
-    }) && app.session.selection.ids.len() > 1
+    }) && app.runtime().session().selection.ids.len() > 1
         && app.ui.view == ViewMode::Detail
 }

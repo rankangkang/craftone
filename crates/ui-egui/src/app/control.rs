@@ -56,8 +56,8 @@ impl LightcraftApp {
     fn gesture_frame(&self) -> GestureFrame {
         GestureFrame {
             view: self.ui.view,
-            active: self.session.active(),
-            library: self.session.library_generation(),
+            active: self.runtime().active_photo_id(),
+            library: self.runtime().library_generation(),
             dialog: self.ui.dialog.as_ref().map(std::mem::discriminant),
             left_panel: self.ui.left_panel,
             right: self.ui.right,

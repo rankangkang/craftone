@@ -10,7 +10,8 @@ pub(crate) fn command(app: &mut LightcraftApp, id: &str, p: &Value, preview_key:
         return None;
     }
     let label = if preview_key.is_some() { REVIEW } else { LABEL };
-    let plan = match transfer(&mut app.session, id, p, app.tasks.is_running(label), label)? {
+    let busy = app.tasks.is_running(label);
+    let plan = match transfer(app.runtime_mut().session_mut(), id, p, busy, label)? {
         Ok(TransferStart::Worker(plan)) => plan,
         Ok(TransferStart::Applied(v)) => return Some(Ok(v)),
         Err(e) => return Some(Err(e)),

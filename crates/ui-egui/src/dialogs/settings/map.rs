@@ -115,11 +115,12 @@ pub(super) fn map_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
         }
     }
     if host.measuring.is_none() && host.cache.is_none_or(|(_, _, at)| now - at > 5.0) && super::controls::live(ui) {
-        host.measuring = Some(measure_cache(app.session.map.cache_root.clone(), &app.session.activity));
+        let session = app.runtime().session();
+        host.measuring = Some(measure_cache(session.map.cache_root.clone(), &session.activity));
         ui.ctx().request_repaint();
     }
     let cache = host.cache.map(|(bytes, tiles, _)| MapCacheInfo { bytes, tiles });
-    let mut state = runtime_settings::map_settings(&app.session, cache);
+    let mut state = runtime_settings::map_settings(app.runtime().session(), cache);
     let actions = view::show(ui, t, &labels, super::chrome(ui.ctx()), &mut state, &mut host.draft);
     for action in actions {
         if let Err(error) = runtime_settings::validate_map_action(&state, &action) {
