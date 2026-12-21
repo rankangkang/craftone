@@ -1531,3 +1531,45 @@ P20 完成后，独立工作区三 crate 规模达到 `workspace-api`（80 文�
   - 完整 `lightcraft` 桌面宿主（`--bins --tests`）：**167 passed / 0 failed / 0 ignored**。
   - 完整 `lightcraft-cli` 默认与无 UI 特性：默认 **17 unit + 46 it = 63 passed**；`--no-default-features` **17 unit + 33 it = 50 passed**（0 failed）。
 - **未验证项**：本轮未重跑 `crates/engine`（P20 零改动，已在 P19 全量通过 3,011 项）、Windows/Linux 原生构建与 CI 腿、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号/高对比模式、固定体验版实机与截图像素对比矩阵。
+
+## 30. 第二十二批（P21）：Session 所有权收口、三宿主入口迁移与剩余壳层清理
+
+P21 分三段完成 `Session` 所有权向 `lightcraft-workspace-runtime` 收口、三端宿主（Desktop / Web / CLI Snapshot）显式运行时接入，以及最后一批外围壳层面板（Empty Library / Filter Chips / Filter Bar / Notices / Library Problem）向独立工作区三层 crate 的迁移：P21a（`125b3ffa5`）建立 `WorkspaceRuntime` 与 `HostProfile` 并接管 `LightcraftApp` 的 `Session` 所有权；P21b（`3a7444582`）迁移 `apps/lightcraft`、`apps/lightcraft-web` 与 `apps/lightcraft-cli` 三宿主入口，清零生产代码中的 `app.session` 直接绕过；P21c（`a9a42005c`）迁移最后 5 个壳层面板并清理宿主页内残留死代码。三段改动均已在本地 `codex/egui-workspace` 分批提交，尚未推送；本批未修改 `Cargo.toml`、`Cargo.lock`、`.github/workflows/`、`crates/engine/`、Phosdeck 或任何受保护测试文件，未新增 `#[allow]`，未删除、弱化或忽略任何既有测试（P21c 涉及宿主文件的 9 项原有内联测试 100% 保留）。
+
+### 已接入的模块与边界变化
+
+- **P21a · `125b3ffa5` · `WorkspaceRuntime` 接管 `Session` 所有权**：新增 `crates/workspace-runtime/src/runtime.rs` 与 `crates/workspace-runtime/tests/it/runtime.rs`（7 项集成测试）。引入 `HostProfile::{Desktop, Browser, Snapshot}` 与唯一持有 `Session` 的 `WorkspaceRuntime`，统一收口三端宿主配置（Browser 强制 `preview_capacity = 3` 与后台分割开启）、命令执行/撤销/重做、跨图库代际校验、查询/过滤/缓存、备份/升级/关闭生命周期、精度帧状态与显式 `session()`/`session_mut()` 边界，并保留带迁移说明的 `Deref<Target = Session>` / `DerefMut` 过渡桥以兼容既有大量宿主适配代码与未改测试。`LightcraftApp.session` 改为 `WorkspaceRuntime`，新增 `runtime()`/`runtime_mut()`、`from_runtime`、`new_workspace_runtime` 与 `Host::attach_runtime`；`ui-egui/src/workspace/host.rs` 收薄为直接委托；`docs/upstream-overrides.tsv` 补齐 `tests/keywording.rs` 与 `tests/tallies.rs`。
+- **P21b · `3a7444582` · 三宿主入口迁移至 `WorkspaceRuntime`**：
+  - Desktop（`apps/lightcraft/src/main.rs`）：显式构造 `WorkspaceRuntime::for_host(session, HostProfile::Desktop)` 并经 `Host::attach_runtime` 装配；非 macOS 目标因 `apps/lightcraft/Cargo.toml` 仅在 macOS 声明直连依赖且本批不改清单，复用 `lightcraft_ui_egui::workspace` 的同一类型重导出。
+  - Browser（`apps/lightcraft-web/src/web.rs`、`drop_gate.rs`）：显式构造 `HostProfile::Browser` 运行时并通过 `Host::Browser { chinese_font }.attach_runtime(...)` 装配；`drop_gate.rs` 改经 `runtime()` / `runtime_mut().status()` 访问。
+  - CLI Snapshot（`apps/lightcraft-cli/src/snapshot.rs`、`tests/it/workspace_auto.rs`）：显式装配 `HostProfile::Snapshot` 运行时。
+  - 宿主契约加固：`Host::attach_runtime` 按目标宿主重校准 `HostProfile` 与资源上限，`ui-egui/src/workspace/tests.rs` 新增 3 项三宿主定向回归测试；三端 `apps/*/src` 生产代码中的 `app.session` / `.0.session` 直接绕过清零。
+- **P21c · `a9a42005c` · 剩余 5 个壳层面板迁移与宿主死代码清理**：在 `workspace-api`、`workspace-runtime`、`workspace-ui` 三层新增 `empty_library`、`chips`、`filterbar`、`notices`、`library_problem` 模块，补齐 `workspace-runtime/tests/it/shell.rs` 与 `workspace-ui/tests/it/shell.rs`，并扩展 `workspace-ui/src/hit_area.rs` 支持筛选栏星标的方向键游走焦点。宿主 `panels/{empty_library,chips,filterbar,notices,library_problem}.rs` 收薄为轻适配层，清理已无调用方的旧模态辅助（`Modal`、`announce_dialog`、`describe_dialog`、`material::lamp`）；受保护筛选栏测试文件（`filterbar/tests.rs`、`filterbar/sdk_tests.rs`、`filterbar_actions_external155_tests.rs`）零改动通过；`docs/upstream-overrides.tsv` 补齐 `chips.rs` 与 `empty_library.rs`。
+
+### 架构里程碑与下一阶段方向
+
+P21 完成后，独立工作区三 crate 规模达到 `workspace-api`（85 文件 / 23,284 行，L0 零依赖）、`workspace-runtime`（100 文件 / 22,939 行，零 UI 依赖且唯一持有 `Session`）、`workspace-ui`（165 文件 / 55,586 行，仅依赖 `workspace-api`、零 `std::fs`、WASM 安全）。**`crates/ui-egui/src/dialogs/`（100%）与全部用户可见面板表面现已由 `lightcraft_workspace_*` 承接**；`crates/ui-egui/src/panels/` 下仅余 12 个纯辅助/分发/桥接子文件（`crop_overlay.rs`、`detail/{look_ahead,target,window}.rs`、`edit/{color_controls,light_controls,value_keys}.rs`、`layout_overlay.rs`、`presets/sdk.rs`、`right.rs`、`scroll_focus.rs`、`spot_outline.rs`）。
+
+后续可根据优先级选择下一阶段目标：
+1. **桌面实机体验与视觉验收**：打包固定体验版（`Craftone Preview.app`），在 macOS 实机完成深/浅主题截图矩阵、AccessKit 语义树检查与性能/内存回归基线复核。
+2. **彻底切断宿主对 `ui-egui` 的编译依赖（需清单变更审批）**：规划 `Cargo.toml` 调整与最终 `Deref<Target = Session>` 过渡桥退场，将桌面/Web/CLI 壳层进一步收口为纯 `workspace-runtime` + `workspace-ui` 宿主。
+
+### 全仓验证记录
+
+- **分支与红线审计（`994f16822..a9a42005c`）**：53 files changed（+5,684 / -1,672）；零禁改/受保护测试文件改动、零新增 `#[allow]`、`workspace-ui` 零 `std::fs`、`crates/engine` 零改动、三宿主生产代码零 `app.session` 直接绕过。
+- **依赖树边界核验**：
+  - `cargo tree --locked -p lightcraft-workspace-api --edges normal`：零外部/工作区依赖。
+  - `cargo tree --locked -p lightcraft-workspace-ui --edges normal`：工作区内仅依赖 `lightcraft-workspace-api`（无 `engine`/`ui-egui`）。
+  - `cargo tree --locked -p lightcraft-workspace-runtime --edges normal`：零 `egui`/`eframe`/`winit`/`workspace-ui` 依赖。
+  - `cargo tree --locked -p lightcraft-cli --no-default-features --edges normal`：零 `egui`/`eframe`/`winit`/`ui-egui`/`workspace-ui` 依赖（仅含纯数学/色域传递依赖 `ecolor`/`emath`）。
+- **结构与静态门禁（全仓通过）**：
+  - `cargo fmt --all -- --check`、`git diff --check 994f16822..HEAD`：通过。
+  - `cargo xtask layers`（36 crates 无越层）、`cargo xtask roots`（37 crate roots 合规）、`cargo xtask assets`、`cargo xtask parity`、`cargo xtask upstream`（`544 upstream paths (222 UI), 553 additions`，0 错误）、`cargo xtask wasm`：全部通过。
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`：全工作区 36 crate 零警告通过。
+- **全量测试套件（合计 4,926 项通过，0 失败）**：
+  - 独立工作区三 crate（`cargo test --locked -p lightcraft-workspace-api -p lightcraft-workspace-runtime -p lightcraft-workspace-ui`）：**663 passed / 0 failed / 0 ignored**（API 92、runtime 25 unit + 275 it、UI 30 unit + 241 it；doc-tests 各 0 项；相对 P20 净增 39 项测试）。
+  - 完整 `lightcraft-ui-egui`（`--lib --tests`）：**3,921 passed / 0 failed**（lib 3,863 + 7 原有忽略；`display_names` 3、`flatpak_updates` 1、`it` 53、`shutdown` 1）。
+  - 完整 `lightcraft` 桌面宿主（`--bins --tests`）：**167 passed / 0 failed / 0 ignored**。
+  - 完整 `lightcraft-web`：**62 passed / 0 failed / 0 ignored**（doc-tests 0 项）。
+  - 完整 `lightcraft-cli` 默认与无 UI 特性：默认 **17 unit + 46 it = 63 passed**；`--no-default-features` **17 unit + 33 it = 50 passed**（0 failed）。
+- **未验证项**：本轮未重跑 `crates/engine`（P21 零改动，已在 P19 全量通过 3,011 项）、Windows/Linux 原生构建与 CI 腿、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号/高对比模式、固定体验版实机与截图像素对比矩阵。
