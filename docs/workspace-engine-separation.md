@@ -1573,3 +1573,45 @@ P21 完成后，独立工作区三 crate 规模达到 `workspace-api`（85 文�
   - 完整 `lightcraft-web`：**62 passed / 0 failed / 0 ignored**（doc-tests 0 项）。
   - 完整 `lightcraft-cli` 默认与无 UI 特性：默认 **17 unit + 46 it = 63 passed**；`--no-default-features` **17 unit + 33 it = 50 passed**（0 failed）。
 - **未验证项**：本轮未重跑 `crates/engine`（P21 零改动，已在 P19 全量通过 3,011 项）、Windows/Linux 原生构建与 CI 腿、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号/高对比模式、固定体验版实机与截图像素对比矩阵。
+
+## 31. 第二十三批（P22）：三宿主清单直连、移除 WorkspaceRuntime Deref 过渡桥与生产 `.session` 永久门禁
+
+P22 按方向 B 分三段完成三端宿主清单直连与编译边界收口、彻底移除 `WorkspaceRuntime` 的 `Deref`/`DerefMut` 过渡桥，以及全仓生产代码 `.session` 字段访问清零与 `xtask layers` 永久门禁加固：P22a（`d6508cc6e`）打通三宿主 `Cargo.toml` 直连 `workspace-api`/`workspace-runtime` 并清除 `apps/*/src` 对 `lightcraft_ui_egui::panels::*` 的耦合；P22b1（`f20b137ff`）彻底删除 `WorkspaceRuntime` 的 `Deref`/`DerefMut`，引入 `ui-egui` 局部测试兼容包装 `CompatSession` 并迁移全部非 `panels/` 生产代码；P22b2（`b9d2ac19e`）迁移全部 `panels/` 生产代码并在 `xtask/src/layers.rs` 建立永久静态门禁。三段改动均已在本地 `codex/egui-workspace` 分批提交，尚未推送；本批未修改 `.github/workflows/`、`crates/engine/`、Phosdeck 或任何受保护测试文件，未新增 `#[allow]`，未删除、弱化或忽略任何既有测试。
+
+### 已完成的架构收口与门禁
+
+- **P22a · `d6508cc6e` · 三宿主清单直连与 `apps/` 去 `panels::` 耦合**：
+  - `apps/lightcraft/Cargo.toml` 将 `lightcraft-workspace-api`/`lightcraft-workspace-runtime` 从 macOS 条件块提升至跨平台 `[dependencies]`；`apps/lightcraft-web/Cargo.toml` 直接新增两项工作区依赖；`apps/lightcraft-cli/Cargo.toml` 将两项依赖挂到可选 `snapshot` feature 下（保持 `--no-default-features` 无 UI/工作区依赖）。`Cargo.lock` 仅新增 4 行工作区内部依赖边，零外部 crate 变更。
+  - 将 `blocks_input`、`StartupProblem`、`holds_drops`、`blocks_file_drops`、`unavailable_text`、`missing_library_reason` 收口到 `workspace-api`/`workspace-runtime`，`ui-egui` 面板改为复导出/委托；三宿主生产代码直连 `lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime}` 与工作区策略类型，`apps/*/src` 非测试代码对 `lightcraft_ui_egui::panels::` 引用清零。
+  - `xtask/src/layers.rs` 将 `apps/lightcraft-web/src/drop_gate.rs` 加入 `.session` 禁止列表，并新增三宿主非测试源码禁引 `lightcraft_ui_egui::panels::` 门禁。
+- **P22b1 · `f20b137ff` · 移除 `WorkspaceRuntime` `Deref`/`DerefMut` 并迁移非 `panels/` 生产代码**：
+  - `crates/workspace-runtime/src/runtime.rs` 彻底删除 `impl Deref` / `impl DerefMut`，补充 `can_undo`、`can_redo`、`auto_sync`、`filters_off`、`interaction_serial` 显式方法并在 `tests/it/runtime.rs` 覆盖。
+  - `crates/ui-egui/src/workspace/compat.rs` 引入仅限兼容层持有的 `CompatSession(WorkspaceRuntime)`，保留 `LightcraftApp.session` 字段的测试兼容 `Deref` 以确保 300+ 未改上游测试文件零改动通过；`LightcraftApp::runtime()`/`runtime_mut()` 直接返回无 `Deref` 的 `WorkspaceRuntime`。
+  - 全部 71 个非 `panels/` 生产文件迁移至显式 `runtime()`/`runtime_mut()`（配合 `app.rs` 5 个 `split_runtime_*` 拆分借用辅助）。
+- **P22b2 · `b9d2ac19e` · 迁移 `panels/` 生产代码与永久静态门禁**：
+  - 全部 73 个 `crates/ui-egui/src/panels/` 生产文件迁移至显式 `runtime()`/`runtime_mut()`（配合 `app.rs` 新增 4 个 `split_runtime_*` 拆分借用辅助），零测试文件改动。
+  - `xtask/src/layers.rs` 新增两道永久门禁与配套单元测试：
+    1. `check_workspace_runtime_deref`：永久禁止 `crates/workspace-runtime/src/runtime.rs` 重新引入 `impl Deref` / `impl DerefMut`。
+    2. `check_ui_session_sources`：递归扫描 `crates/ui-egui/src/` 全仓生产源码（跳过测试文件及 `#[test]`/`#[cfg(test)]`/`#[cfg(all(test, ...))]` 块，仅豁免 `lib.rs`、`app.rs`、`workspace/compat.rs` 三个边界文件），永久禁止生产代码出现 `.session` 字段隐式访问。
+  - 顺带补齐 `xtask/src/ci_quick.rs` 的 `EMBEDDED` 映射（`docs/whats-new.md` 与两份 v6 catalog 夹具补记 `lightcraft-workspace-api`/`lightcraft-workspace-runtime`），使 `cargo test --locked -p xtask` 与增量 CI 触发映射完全一致。
+
+### 全仓验证记录
+
+- **分支与红线审计（`e1b773cb4..b9d2ac19e`）**：172 files changed（+3,065 / -1,770）；零禁改路径（`.github/workflows/`、`crates/engine/`、Phosdeck 零改动）、零新增 `#[allow]`、`workspace-ui` 零 `std::fs`、`workspace-runtime` 零 `Deref`/`DerefMut`、`Cargo.lock` 仅增 4 行工作区内部边。
+- **依赖树边界核验**：
+  - `lightcraft-workspace-api`：零依赖。
+  - `lightcraft-workspace-ui`：工作区内仅依赖 `lightcraft-workspace-api`。
+  - `lightcraft-workspace-runtime`：零 `egui`/`eframe`/`winit`/`workspace-ui`/`ui-egui` 依赖。
+  - `lightcraft-cli --no-default-features`：零 `egui`/`eframe`/`winit`/`ui-egui`/`workspace-ui`/`workspace-runtime`/`workspace-api` 依赖（仅含纯数学/色域传递依赖 `ecolor`/`emath`）。
+- **结构与静态门禁（全仓通过）**：
+  - `cargo fmt --all -- --check`、`git diff --check e1b773cb4..HEAD`：通过。
+  - `cargo xtask layers`（36 crates 无越层 + 新增强门禁全部通过）、`cargo xtask roots`（37 crate roots 合规）、`cargo xtask assets`、`cargo xtask parity`、`cargo xtask upstream`（`553 upstream paths (231 UI), 554 additions`，0 错误）、`cargo xtask wasm`：全部通过。
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`：全工作区 36 crate 零警告通过。
+- **全量测试套件（合计 5,043 项通过，0 失败）**：
+  - `xtask`：**115 passed / 0 failed**（unit 107 + 1 原有忽略、it 8）。
+  - 独立工作区三 crate（`lightcraft-workspace-{api,runtime,ui}`）：**665 passed / 0 failed / 0 ignored**（API 92、runtime 26 unit + 276 it、UI 30 unit + 241 it；doc-tests 各 0 项）。
+  - 完整 `lightcraft-ui-egui`（`--lib --tests`）：**3,921 passed / 0 failed**（lib 3,863 + 7 原有忽略；`display_names` 3、`flatpak_updates` 1、`it` 53、`shutdown` 1）。
+  - 完整 `lightcraft` 桌面宿主（`--bins --tests`）：**167 passed / 0 failed / 0 ignored**。
+  - 完整 `lightcraft-web`：**62 passed / 0 failed / 0 ignored**（doc-tests 0 项）。
+  - 完整 `lightcraft-cli` 默认与无 UI 特性：默认 **17 unit + 46 it = 63 passed**（首轮并发跑遇 1 例本机临时端口竞态 `cli::connect_bare_port_is_treated_as_loopback_port`，复跑即过）；`--no-default-features` **17 unit + 33 it = 50 passed**（0 failed）。
+- **未验证项**：本轮未重跑 `crates/engine`（P22 零改动，已在 P19 全量通过 3,011 项）、Windows/Linux 原生构建与 CI 腿、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号/高对比模式、固定体验版实机与截图像素对比矩阵。
