@@ -1,30 +1,18 @@
 //! Keyboard shortcuts: parse `Cmd+Shift+X` style strings, apply the user's keymap (Help ▸
 //! Keyboard Shortcuts, `app.setShortcut`) and dispatch UI and engine commands.
 
-use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
+use lightcraft_workspace_ui::shortcuts::Policy;
 
-/// The user's changes to the keymap: command id → shortcut (`""` = no shortcut). Saved with the
-/// app settings (`ui.json`); commands not listed keep their declared shortcut.
-pub type Keymap = BTreeMap<String, String>;
+pub use lightcraft_workspace_ui::shortcuts::{Bindable, Keymap, format, is_modifier, parse};
 
 /// Shortcuts the app menu owns (Settings…, Quit), which no command can take.
 pub const RESERVED: &[&str] = &["Cmd+,", "Cmd+Q"];
-
-/// A command that can have a shortcut.
-#[derive(Clone, Copy, Debug)]
-pub struct Bindable {
-    pub id: &'static str,
-    pub label: &'static str,
-    /// The declared shortcut. An engine command whose key a UI command wraps (e.g. `W` opens the
-    /// White Balance Selector rather than sampling without a point) has none: the UI one owns it.
-    pub default: Option<&'static str>,
-}
 
 /// Every command that can have a shortcut: UI commands, then engine commands (one entry per id).
 pub fn bindable() -> &'static [Bindable] {
@@ -49,10 +37,12 @@ pub fn bindable() -> &'static [Bindable] {
 }
 
 pub fn find_bindable(id: &str) -> Option<&'static Bindable> {
-    // Menus and window-key ownership resolve saved commands repeatedly each frame.
-    // The registry is immutable; index it once without caching the mutable keymap.
-    static BY_ID: OnceLock<std::collections::HashMap<&'static str, &'static Bindable>> = OnceLock::new();
-    BY_ID.get_or_init(|| bindable().iter().map(|b| (b.id, b)).collect()).get(id).copied()
+    policy().find(id)
+}
+
+fn policy() -> &'static Policy<'static> {
+    static POLICY: OnceLock<Policy<'static>> = OnceLock::new();
+    POLICY.get_or_init(|| Policy::new(bindable(), CONTEXTUAL, RESERVED))
 }
 
 /// The shortcut `id` has now: the user's choice (`""` = none), else the declared one. An entry
@@ -60,30 +50,18 @@ pub fn find_bindable(id: &str) -> Option<&'static Bindable> {
 /// ignored. The declared shortcut yields to a saved entry that gives its key to another known
 /// command other than its contextual partner.
 pub fn binding<'a>(keymap: &'a Keymap, id: &str, default: Option<&'a str>) -> Option<&'a str> {
-    match keymap.get(id) {
-        Some(sc) if sc.is_empty() => None,
-        Some(sc) if parse(sc).is_some() => Some(sc.as_str()),
-        _ => default.filter(|sc| !assigned_elsewhere(keymap, id, sc)),
-    }
-}
-
-/// Whether the keymap gives the key `sc` to a known command other than `id` and its contextual
-/// partner.
-fn assigned_elsewhere(keymap: &Keymap, id: &str, sc: &str) -> bool {
-    let Some(key) = parse(sc) else { return false };
-    saved_keys(keymap)
-        .any(|(other, k)| other != id && k == key && !CONTEXTUAL.iter().any(|(x, y)| (*x == id && *y == other) || (*y == id && *x == other)))
+    lightcraft_workspace_ui::shortcuts::binding(keymap, id, default, policy())
 }
 
 /// The keys the keymap gives to known commands, with each command's id. Entries for commands this
 /// build doesn't know and entries that don't parse are ignored.
 pub(crate) fn saved_keys(keymap: &Keymap) -> impl Iterator<Item = (&str, (Modifiers, Key))> {
-    keymap.iter().filter(|(id, _)| find_bindable(id).is_some()).filter_map(|(id, sc)| Some((id.as_str(), parse(sc)?)))
+    lightcraft_workspace_ui::shortcuts::saved_keys(keymap, policy())
 }
 
 /// The effective shortcut of command `id` (`None` for unknown commands).
 pub fn shortcut_of<'a>(keymap: &'a Keymap, id: &str) -> Option<&'a str> {
-    find_bindable(id).and_then(|b| binding(keymap, id, b.default))
+    lightcraft_workspace_ui::shortcuts::shortcut_of(keymap, id, policy())
 }
 
 /// Engine commands that intentionally share a key and are disambiguated by context in [`handle`]:
@@ -93,58 +71,18 @@ pub const CONTEXTUAL: &[(&str, &str)] = &[("photo.reject", "crop.rotateAspect"),
 
 /// Commands other than `id` whose shortcut is the key `sc` (contextual partners excepted).
 pub fn conflicts(keymap: &Keymap, id: &str, sc: &str) -> Vec<&'static str> {
-    let Some(key) = parse(sc) else { return vec![] };
-    bindable()
-        .iter()
-        .filter(|b| b.id != id && !CONTEXTUAL.iter().any(|(x, y)| (*x == id && *y == b.id) || (*y == id && *x == b.id)))
-        .filter(|b| binding(keymap, b.id, b.default).and_then(parse) == Some(key))
-        .map(|b| b.id)
-        .collect()
+    lightcraft_workspace_ui::shortcuts::conflicts(keymap, id, sc, policy())
 }
 
 /// Give `id` the shortcut `sc` (`None` = no shortcut), taking it away from commands that had the
 /// same key. Returns the commands that lost it.
 pub fn assign(keymap: &mut Keymap, id: &str, sc: Option<&str>) -> Result<Vec<&'static str>, String> {
-    let b = find_bindable(id).ok_or_else(|| format!("unknown command: {id}"))?;
-    let sc = match sc.map(str::trim).filter(|s| !s.is_empty()) {
-        None => None,
-        Some(s) => {
-            let key = parse(s).ok_or_else(|| format!("not a shortcut: {s}"))?;
-            // store the canonical spelling so equal keys compare equal (menus, native accelerators)
-            let canonical = format(key.0, key.1).unwrap_or_else(|| s.to_string());
-            if RESERVED.iter().any(|r| parse(r) == Some(key)) {
-                return Err(format!("{canonical} is reserved for the app menu"));
-            }
-            Some(canonical)
-        }
-    };
-    let lost = sc.as_deref().map(|s| conflicts(keymap, id, s)).unwrap_or_default();
-    for other in &lost {
-        set(keymap, other, None);
-    }
-    set(keymap, b.id, sc.as_deref());
-    Ok(lost)
-}
-
-/// Store `sc` for `id`, dropping the entry when it equals the declared shortcut.
-fn set(keymap: &mut Keymap, id: &str, sc: Option<&str>) {
-    let default = find_bindable(id).and_then(|b| b.default);
-    let same = match (sc, default) {
-        (None, None) => true,
-        (Some(a), Some(b)) => parse(a) == parse(b),
-        _ => false,
-    };
-    if same {
-        keymap.remove(id);
-    } else {
-        keymap.insert(id.to_string(), sc.unwrap_or_default().to_string());
-    }
+    lightcraft_workspace_ui::shortcuts::assign(keymap, id, sc, policy())
 }
 
 /// Restore the declared shortcut of `id`, taking it away from a command the user gave it to.
 pub fn reset(keymap: &mut Keymap, id: &str) -> Result<Vec<&'static str>, String> {
-    let b = find_bindable(id).ok_or_else(|| format!("unknown command: {id}"))?;
-    assign(keymap, id, b.default)
+    lightcraft_workspace_ui::shortcuts::reset(keymap, id, policy())
 }
 
 /// `app.setShortcut {id, shortcut?, reset?}`: `shortcut` null or `""` removes it.
@@ -162,54 +100,6 @@ pub fn set_shortcut(app: &mut LightcraftApp, p: &Value) -> Result<Value, String>
         }
     };
     Ok(json!({"id": id, "shortcut": shortcut_of(&app.ui.settings.keymap, id), "removedFrom": lost}))
-}
-
-/// ⌘ / ⇧ / ⌥ / ⌃ themselves: they modify a shortcut's key, they can't be it.
-pub fn is_modifier(k: Key) -> bool {
-    matches!(
-        k,
-        Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight | Key::SuperLeft | Key::SuperRight
-    )
-}
-
-/// The shortcut text for a key press (`Cmd+Shift+K`), or `None` for keys a shortcut can't name.
-/// `Cmd` is ⌘ on macOS and Ctrl elsewhere; `Ctrl` is the macOS Control key.
-pub fn format(m: Modifiers, k: Key) -> Option<String> {
-    if is_modifier(k) {
-        return None;
-    }
-    let key = match k {
-        Key::Backspace | Key::Delete => "Delete",
-        Key::Slash => "/",
-        Key::Backslash => "\\",
-        Key::Equals => "=",
-        Key::Minus => "-",
-        Key::OpenBracket => "[",
-        Key::CloseBracket => "]",
-        Key::Quote => "'",
-        Key::Comma => ",",
-        Key::Period => ".",
-        Key::Backtick => "`",
-        k => k.name(),
-    };
-    let mut s = String::new();
-    if m.command || m.mac_cmd {
-        s.push_str("Cmd+");
-    }
-    // off macOS Ctrl *is* Cmd; on macOS it is the separate Control key
-    if m.ctrl && (m.mac_cmd || !m.command) {
-        s.push_str("Ctrl+");
-    }
-    if m.alt {
-        s.push_str("Alt+");
-    }
-    if m.shift {
-        s.push_str("Shift+");
-    }
-    s.push_str(key);
-    let back = parse(&s)?;
-    let want = if k == Key::Delete { Key::Backspace } else { k };
-    (back.1 == want).then_some(s)
 }
 
 /// Secondary key bindings for commands that already exist: `(shortcut, command id, params JSON)`.
@@ -257,47 +147,6 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
 /// The key text for keyword-set slot `n` (1–9), as the fixed `Alt+N` binding above: `⌥N` on macOS, `Alt+N` elsewhere.
 pub fn keyword_set_key(n: usize, mac: bool) -> String {
     crate::menubar::shortcut_text(&format!("Alt+{n}"), mac)
-}
-
-pub fn parse(s: &str) -> Option<(Modifiers, Key)> {
-    let mut m = Modifiers::NONE;
-    let mut key = None;
-    for part in s.split('+') {
-        match part {
-            "Cmd" => m.command = true,
-            "Shift" => m.shift = true,
-            "Alt" => m.alt = true,
-            "Ctrl" => m.ctrl = true,
-            // "Delete" means the key labelled ⌫ (egui's Backspace); forward-delete also matches, see `matches`.
-            "Delete" => key = Some(Key::Backspace),
-            k => {
-                // an unknown part (`Hyper`, a typo) makes the whole shortcut invalid
-                key = Some(
-                    Key::from_name(k)
-                        .or(match k {
-                            "Page Up" => Some(Key::PageUp),
-                            "Page Down" => Some(Key::PageDown),
-                            "Right" => Some(Key::ArrowRight),
-                            "Left" => Some(Key::ArrowLeft),
-                            "Up" => Some(Key::ArrowUp),
-                            "Down" => Some(Key::ArrowDown),
-                            "\\" => Some(Key::Backslash),
-                            "/" => Some(Key::Slash),
-                            "=" => Some(Key::Equals),
-                            "-" => Some(Key::Minus),
-                            "[" => Some(Key::OpenBracket),
-                            "]" => Some(Key::CloseBracket),
-                            "'" => Some(Key::Quote),
-                            "," => Some(Key::Comma),
-                            "." => Some(Key::Period),
-                            _ => None,
-                        })
-                        .filter(|k| !is_modifier(*k))?,
-                )
-            }
-        }
-    }
-    key.map(|k| (m, k))
 }
 
 /// The framework's own window keys LightCraft's keymap gives to its commands: Classic's F6 hides the filmstrip, so

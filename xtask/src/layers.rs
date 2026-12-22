@@ -319,6 +319,48 @@ fn check_headless(meta: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn test_compat_in_tree(tree: &str) -> bool {
+    tree.lines().filter_map(|line| line.split_once('|')).any(|(package, features)| {
+        package.split_whitespace().next() == Some("lightcraft-ui-egui") && features.split(',').any(|feature| feature == "test-compat")
+    })
+}
+
+/// Integration tests need the legacy bridge, but normal host dependency graphs must never enable it.
+fn check_production_compat() -> Result<(), String> {
+    for target in [None, Some("wasm32-unknown-unknown")] {
+        let mut cmd = super::cargo();
+        cmd.args([
+            "tree",
+            "--locked",
+            "-p",
+            "lightcraft-ui-egui",
+            "-p",
+            "lightcraft",
+            "-p",
+            "lightcraft-web",
+            "-p",
+            "lightcraft-cli",
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}|{f}",
+        ]);
+        if let Some(triple) = target {
+            cmd.args(["--target", triple]);
+        }
+        let result = cmd.output().map_err(|error| error.to_string())?;
+        if !result.status.success() {
+            return Err(String::from_utf8_lossy(&result.stderr).into_owned());
+        }
+        if test_compat_in_tree(&String::from_utf8_lossy(&result.stdout)) {
+            return Err(format!("Normal host dependencies enable lightcraft-ui-egui/test-compat on {}", target.unwrap_or("host")));
+        }
+    }
+    Ok(())
+}
+
 /// The manifest rule above covers all direct dependencies (including tests).
 /// Also catch feature-specific transitive paths through external libraries.
 fn check_workspace_trees() -> Result<(), String> {
@@ -787,6 +829,7 @@ fn check_app_sources(dir: &std::path::Path) -> Result<(), String> {
 pub(crate) fn cmd_layers() -> Result<(), String> {
     let meta = metadata()?;
     check_headless(&meta)?;
+    check_production_compat()?;
     check_workspace_trees()?;
     let root = super::root();
     check_host_sources(&root.join("crates/ui-egui/src"))?;
@@ -886,6 +929,13 @@ mod tests {
         Crate { name: name.into(), deps: deps.iter().map(|(n, k, w)| Dep { name: (*n).into(), kind: *k, workspace: *w }).collect() }
     }
     use DepKind::*;
+
+    #[test]
+    fn production_feature_guard_matches_the_ui_bridge_only() {
+        assert!(test_compat_in_tree("lightcraft-ui-egui v0.23.0 (/repo/crates/ui-egui)|default,test-compat\n"));
+        assert!(!test_compat_in_tree("lightcraft-ui-egui v0.23.0 (/repo/test-compat)|default\nother-crate v1.0.0|test-compat\n"));
+        assert!(!test_compat_in_tree("lightcraft-ui-egui v0.23.0|test-compat-extra\n"));
+    }
 
     #[test]
     fn the_workspace_contract_is_independent_even_for_test_and_build_dependencies() {

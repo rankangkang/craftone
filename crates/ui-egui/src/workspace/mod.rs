@@ -1,7 +1,9 @@
 //! Default photo workspace. The host opts into this shell at construction. Its two
 //! workspaces exchange panel arrangements around the same engine session.
+#[cfg(feature = "test-compat")]
 mod compat;
 mod host;
+#[cfg(feature = "test-compat")]
 pub use compat::CompatSession;
 pub use host::Host;
 pub use lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime};

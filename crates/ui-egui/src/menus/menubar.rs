@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::LightcraftApp;
 use crate::menus::MenuEntry;
 use crate::state::{Dialog, RightPanel, ViewMode};
+pub use lightcraft_workspace_ui::menubar::shortcut_text;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -1337,37 +1338,6 @@ pub fn run_native_command(app: &mut LightcraftApp, id: &str, params: Value) -> N
     policy
 }
 
-/// Human-readable shortcut text for menus: `Cmd+Shift+Z` → `⇧⌘Z` on macOS, `Ctrl+Shift+Z` elsewhere.
-/// On macOS the modifiers come in AppKit's and Apple's HIG order, ⌃⌥⇧⌘, however the binding spells them.
-pub fn shortcut_text(sc: &str, mac: bool) -> String {
-    if mac {
-        let (mut ctrl, mut alt, mut shift, mut cmd) = (false, false, false, false);
-        let mut key = "";
-        for part in sc.split('+') {
-            match part {
-                "Ctrl" => ctrl = true,
-                "Alt" => alt = true,
-                "Shift" => shift = true,
-                "Cmd" => cmd = true,
-                k => key = k,
-            }
-        }
-        let mods: String = [(ctrl, '⌃'), (alt, '⌥'), (shift, '⇧'), (cmd, '⌘')].into_iter().filter_map(|(on, glyph)| on.then_some(glyph)).collect();
-        let key = match key {
-            "Delete" => "⌫",
-            "Escape" => "⎋",
-            "Left" => "←",
-            "Right" => "→",
-            "Up" => "↑",
-            "Down" => "↓",
-            k => k,
-        };
-        format!("{mods}{key}")
-    } else {
-        sc.replace("Cmd", "Ctrl")
-    }
-}
-
 /// Room reserved per in-window menu title beyond its caption: the framework's title face pads its
 /// caption on both sides, and [`bar_width`] keeps the top bar's search field clear of the titles.
 const TITLE_GAP: f32 = 24.0;
@@ -1382,19 +1352,46 @@ pub fn bar_width(ui: &egui::Ui) -> f32 {
     MENUS.iter().map(|m| ui.painter().layout_no_wrap(crate::i18n::tr(m).to_string(), t.font(13.0), t.text).size().x + TITLE_GAP).sum::<f32>()
 }
 
-/// The command a clicked menu row asked for: its id and parameters.
-type Clicked = std::cell::RefCell<Option<(String, Value)>>;
+/// A serde-free view over the host menu model. Each item points at its original `(id, params)`
+/// action without copying the parameters.
+fn window_bar_view<'a>(bar: &'a [(String, Vec<MenuNode>)], actions: &mut Vec<(&'a str, &'a Value)>) -> lightcraft_workspace_ui::menubar::MenuBar<'a> {
+    fn view_nodes<'a>(nodes: &'a [MenuNode], actions: &mut Vec<(&'a str, &'a Value)>) -> Vec<lightcraft_workspace_ui::menubar::MenuNode<'a>> {
+        use lightcraft_workspace_ui::menubar::MenuNode as ViewNode;
+        nodes
+            .iter()
+            .map(|node| match node {
+                MenuNode::Separator => ViewNode::Separator,
+                MenuNode::Submenu { label, children } => {
+                    ViewNode::Submenu { label: crate::i18n::tr(label), key: label.as_str(), children: view_nodes(children, actions) }
+                }
+                MenuNode::Item { id, params, label, shortcut, enabled, checked } => {
+                    let action = actions.len();
+                    actions.push((id.as_str(), params));
+                    ViewNode::Item {
+                        key: MenuNode::key(id, params),
+                        id: id.as_str(),
+                        label: display_item_label(id, params, label),
+                        shortcut: shortcut.as_deref(),
+                        enabled: *enabled,
+                        checked: *checked,
+                        action,
+                    }
+                }
+            })
+            .collect()
+    }
 
-/// Escape a caption for the framework's menu rows, which read `&` as a mnemonic marker. Every
-/// caption here is literal text (translations and user-defined names), never a marked one.
-fn literal(caption: &str) -> String {
-    caption.replace('&', "&&")
-}
-
-/// Whether this pass draws nothing the user can reach: a sizing or measuring run publishes no
-/// automation names and runs no command.
-fn measuring(ui: &egui::Ui) -> bool {
-    ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
+    lightcraft_workspace_ui::menubar::MenuBar {
+        menus: bar
+            .iter()
+            .map(|(title, items)| lightcraft_workspace_ui::menubar::Menu {
+                id: title.as_str(),
+                title: crate::i18n::tr(title),
+                items: view_nodes(items, actions),
+            })
+            .collect(),
+        main_menu: crate::i18n::tr("Main menu"),
+    }
 }
 
 /// The in-window menu bar (hosts without a native one): the framework's menu bar, one menu per
@@ -1403,122 +1400,24 @@ fn measuring(ui: &egui::Ui) -> bool {
 /// `menuitem:<command id>`, every submenu row as `menusub:<label>` and every level of rows as
 /// `menu-level:<depth>`.
 pub fn show_in_window(app: &mut LightcraftApp, ui: &mut egui::Ui, max_width: f32) -> f32 {
-    use craft::ui::contract::{Props as _, Show as _};
-    use craft::ui::menu::{MenuBar, MenuTitle};
-
     let bar = menu_bar(app);
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
-    let clicked: Clicked = Default::default();
-    // The bar's own keys (F10, a lone Alt, Alt+letter or digit) are off: the app binds Alt+digit and holds Alt for
-    // its tools, and the old bar had none. Tab and the arrow keys still reach and move through the titles.
-    let keys = false;
-    // (the panel's own height: not the row's, which this bar helps to size)
-    let height = ui.max_rect().height().min(48.0);
     let width = if max_width >= bar_width(ui) { max_width } else { MENU_MIN };
-    let room = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, height));
-    let (shown, record) = craft::ui::runtime::inspect::record(ui, egui::Id::unique("lc-menubar-inspect"), |ui| {
-        let titles: Vec<MenuTitle<'_>> = bar
-            .iter()
-            .map(|(title, items)| {
-                let clicked = &clicked;
-                MenuTitle::new(literal(crate::i18n::tr(title)), move |ui: &mut egui::Ui| nodes_ui(ui, items, mac, clicked, 1))
-            })
-            .collect();
-        // The bar is placed in its room, so the titles that do not fit go into its "…" or "Menu" title. A measuring
-        // or sizing run must never open a menu: disabled, its titles sense nothing.
-        MenuBar::new(crate::i18n::tr("Main menu").to_owned(), titles)
-            .id_salt("in-window-menu-bar")
-            .keyboard(keys)
-            .enabled(!measuring(ui))
-            .show_at(ui, room)
-    });
-    // the titles' own width is what the bar takes of the row
-    let used = shown.titles.width().max(0.0);
-    ui.allocate_exact_size(egui::vec2(used, height), egui::Sense::hover());
-    // The titles are parts of the bar: their automation names come from the bar's own recorded
-    // parts and hit areas, never from guessed rectangles or substitute widgets.
-    if let Some(record) = record.filter(|_| !measuring(ui)) {
-        let mut shown_titles = 0;
-        let mut overflow = None;
-        for element in &record.elements {
-            if element.part.is_none() || element.component != "MenuBar" {
-                continue;
-            }
-            let Some(name) = element.facts.as_ref().and_then(|facts| facts.name.as_deref()) else { continue };
-            let hit = record.hits.iter().find(|hit| hit.owner == element.id && hit.part == element.part).map_or(element.rect, |hit| hit.rect);
-            let mut response = shown.response.clone();
-            response.id = element.id;
-            response.rect = element.rect;
-            response.interact_rect = hit;
-            match MENUS.iter().find(|title| crate::i18n::tr(title) == name) {
-                Some(title) => {
-                    shown_titles += 1;
-                    crate::widgets::register_response(format!("menu:{title}"), element.rect, &response);
-                }
-                None => overflow = Some((element.rect, response)),
-            }
-        }
-        if let Some((rect, response)) = overflow {
-            crate::widgets::register_response(if shown_titles == 0 { "menu:all" } else { "menu:more" }, rect, &response);
-        }
-    }
-    if let Some((id, params)) = clicked.into_inner() {
-        let r = run_item(app, &id, params);
+    let mut actions = Vec::new();
+    let view = window_bar_view(&bar, &mut actions);
+    let shown = lightcraft_workspace_ui::menubar::show_in_window(ui, &view, width, mac);
+    if let Some(index) = shown.action
+        && let Some(&(id, params)) = actions.get(index)
+    {
         // an export that can't start (e.g. no folder), or a backup / restore the host refuses
         // (changes still unsaved, nothing stored in this browser), says why instead of doing nothing
-        if let Err(e) = r
-            && matches!(id.as_str(), "app.export" | "app.exportPrevious" | "file.backupLibrary" | "file.restoreLibrary")
+        if let Err(e) = run_item(app, id, params.clone())
+            && matches!(id, "app.export" | "app.exportPrevious" | "file.backupLibrary" | "file.restoreLibrary")
         {
             app.toast(ui.ctx(), e);
         }
     }
-    used
-}
-
-/// One level of a menu: its rows, separators and submenu rows. `depth` is 1 for a top-level
-/// menu's rows. The level's visible rect is published as `menu-level:<depth>`.
-fn nodes_ui(ui: &mut egui::Ui, nodes: &[MenuNode], mac: bool, clicked: &Clicked, depth: usize) {
-    use craft::ui::contract::{Props as _, Show as _};
-    use craft::ui::display::Divider;
-    use craft::ui::menu::{Menu, MenuItem};
-
-    for n in nodes {
-        match n {
-            MenuNode::Separator => {
-                Divider::horizontal().show(ui);
-            }
-            MenuNode::Submenu { label, children } => {
-                let head = Menu::submenu_row(ui, literal(crate::i18n::tr(label)), |ui, _| nodes_ui(ui, children, mac, clicked, depth + 1));
-                if !measuring(ui) {
-                    crate::widgets::register_response(format!("menusub:{label}"), head.response.rect, &head.response);
-                }
-            }
-            MenuNode::Item { id, params, label, shortcut, enabled, checked } => {
-                let key = MenuNode::key(id, params);
-                let mut row = MenuItem::new(literal(display_item_label(id, params, label))).id_salt(&key).enabled(*enabled);
-                if let Some(on) = checked {
-                    row = row.check(*on);
-                }
-                if let Some(sc) = shortcut {
-                    row = row.shortcut(shortcut_text(sc, mac));
-                }
-                let out = row.show(ui);
-                if measuring(ui) {
-                    continue;
-                }
-                crate::widgets::register_response(format!("menuitem:{id}"), out.response.rect, &out.response);
-                if *enabled && out.ran {
-                    *clicked.borrow_mut() = Some((id.clone(), params.clone()));
-                }
-            }
-        }
-    }
-    if !measuring(ui) {
-        // The level the user can reach: its rows, less what a menu taller than the window scrolled out of sight. The
-        // scroll strips above and below the viewport belong to the level, so a row half under one is inside it.
-        let strip = egui::vec2(0.0, 16.0);
-        crate::widgets::register(ui, format!("menu-level:{depth}"), ui.min_rect().intersect(ui.clip_rect().expand2(strip)));
-    }
+    shown.width
 }
 
 #[cfg(test)]

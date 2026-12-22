@@ -13,6 +13,23 @@ use craft::host::target::Caps;
 use craft::host::target::ShellInfo;
 use lightcraft_workspace_runtime::WorkspaceRuntime;
 
+#[cfg(not(feature = "test-compat"))]
+trait RuntimeAccess {
+    fn runtime(&self) -> &WorkspaceRuntime;
+    fn runtime_mut(&mut self) -> &mut WorkspaceRuntime;
+}
+
+#[cfg(not(feature = "test-compat"))]
+impl RuntimeAccess for WorkspaceRuntime {
+    fn runtime(&self) -> &WorkspaceRuntime {
+        self
+    }
+
+    fn runtime_mut(&mut self) -> &mut WorkspaceRuntime {
+        self
+    }
+}
+
 mod completion;
 mod control;
 mod frame;
@@ -77,8 +94,10 @@ impl LightcraftApp {
 
     /// Build the app around an existing workspace runtime, preserving its host profile and session.
     pub fn from_runtime(runtime: WorkspaceRuntime, services: Services) -> Self {
+        #[cfg(feature = "test-compat")]
+        let runtime = crate::workspace::CompatSession::from(runtime);
         Self {
-            session: crate::workspace::CompatSession::new(runtime),
+            session: runtime,
             ui: UiState::default(),
             services,
             renderer: render::Renderer::default(),
@@ -233,6 +252,11 @@ impl LightcraftApp {
     /// Borrow the runtime and its cache container separately for cache reads that update their entries.
     pub(crate) fn split_runtime_caches(&mut self) -> (&mut WorkspaceRuntime, &mut Caches) {
         (self.session.runtime_mut(), &mut self.caches)
+    }
+
+    /// Borrow the runtime and UI state separately for stateful view transitions.
+    pub(crate) fn split_runtime_ui_mut(&mut self) -> (&mut WorkspaceRuntime, &mut UiState) {
+        (self.session.runtime_mut(), &mut self.ui)
     }
 
     /// Borrow the runtime and renderer separately while polling renderer work against the session.

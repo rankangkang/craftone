@@ -6245,6 +6245,7 @@ dependencies = [
  "lightcraft-raw",
  "lightcraft-slideshow",
  "lightcraft-testkit",
+ "lightcraft-ui-egui",
  "lightcraft-workspace-api",
  "lightcraft-workspace-runtime",
  "lightcraft-workspace-ui",

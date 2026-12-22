@@ -65,6 +65,8 @@ objc2-app-kit = { workspace = true }
 objc2-foundation = { workspace = true }
 
 [dev-dependencies]
+# Keep existing desktop unit tests' direct session compatibility without enabling it in builds.
+lightcraft-ui-egui = { workspace = true, features = ["test-compat"] }
 # tests record why they skip (`cargo xtask ci` lists the skips)
 lightcraft-testkit = { workspace = true }
 

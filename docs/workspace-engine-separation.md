@@ -1576,7 +1576,7 @@ P21 完成后，独立工作区三 crate 规模达到 `workspace-api`（85 文�
 
 ## 31. 第二十三批（P22）：三宿主清单直连、移除 WorkspaceRuntime Deref 过渡桥与生产 `.session` 永久门禁
 
-P22 按方向 B 分三段完成三端宿主清单直连与编译边界收口、彻底移除 `WorkspaceRuntime` 的 `Deref`/`DerefMut` 过渡桥，以及全仓生产代码 `.session` 字段访问清零与 `xtask layers` 永久门禁加固：P22a（`d6508cc6e`）打通三宿主 `Cargo.toml` 直连 `workspace-api`/`workspace-runtime` 并清除 `apps/*/src` 对 `lightcraft_ui_egui::panels::*` 的耦合；P22b1（`f20b137ff`）彻底删除 `WorkspaceRuntime` 的 `Deref`/`DerefMut`，引入 `ui-egui` 局部测试兼容包装 `CompatSession` 并迁移全部非 `panels/` 生产代码；P22b2（`b9d2ac19e`）迁移全部 `panels/` 生产代码并在 `xtask/src/layers.rs` 建立永久静态门禁。三段改动均已在本地 `codex/egui-workspace` 分批提交，尚未推送；本批未修改 `.github/workflows/`、`crates/engine/`、Phosdeck 或任何受保护测试文件，未新增 `#[allow]`，未删除、弱化或忽略任何既有测试。
+P22 按方向 B 分三段完成三端宿主清单直连与编译边界收口、彻底移除 `WorkspaceRuntime` 的 `Deref`/`DerefMut` 过渡桥，以及全仓生产代码 `.session` 字段访问清零与 `xtask layers` 永久门禁加固：P22a（`d6508cc6e`）打通三宿主 `Cargo.toml` 直连 `workspace-api`/`workspace-runtime` 并清除 `apps/*/src` 对 `lightcraft_ui_egui::panels::*` 的耦合；P22b1（`f20b137ff`）彻底删除 `WorkspaceRuntime` 的 `Deref`/`DerefMut`，引入 `ui-egui` 局部测试兼容包装 `CompatSession` 并迁移全部非 `panels/` 生产代码；P22b2（`b9d2ac19e`）迁移全部 `panels/` 生产代码并在 `xtask/src/layers.rs` 建立永久静态门禁。三段改动均已在本地 `codex/egui-workspace` 分批提交；本批未修改 `.github/workflows/`、`crates/engine/`、Phosdeck 或任何受保护测试文件，未新增 `#[allow]`，未删除、弱化或忽略任何既有测试。
 
 ### 已完成的架构收口与门禁
 
@@ -1615,3 +1615,63 @@ P22 按方向 B 分三段完成三端宿主清单直连与编译边界收口、�
   - 完整 `lightcraft-web`：**62 passed / 0 failed / 0 ignored**（doc-tests 0 项）。
   - 完整 `lightcraft-cli` 默认与无 UI 特性：默认 **17 unit + 46 it = 63 passed**（首轮并发跑遇 1 例本机临时端口竞态 `cli::connect_bare_port_is_treated_as_loopback_port`，复跑即过）；`--no-default-features` **17 unit + 33 it = 50 passed**（0 failed）。
 - **未验证项**：本轮未重跑 `crates/engine`（P22 零改动，已在 P19 全量通过 3,011 项）、Windows/Linux 原生构建与 CI 腿、浏览器 Worker 实机、物理 HDR、VoiceOver 人工读屏、200% 系统字号/高对比模式、固定体验版实机与截图像素对比矩阵。
+
+## 32. 第二十四批（P23）：i18n / docking / shortcuts / menubar 壳服务拆分与 CompatSession 生产存在清理
+
+P23 将 `ui-egui` 中可复用的 locale 元数据、快捷键规则、独立菜单栏绘制与 docking 布局规划分别拆入 `lightcraft-workspace-api` 和 `lightcraft-workspace-ui`，并把 `CompatSession` 从生产结构收口为仅在显式测试 feature 下存在的单拥有者测试桥。本批未修改 `.github/workflows/`、`crates/engine/`、Phosdeck 或任何受保护测试文件，未新增 `#[allow]`，未删除、弱化或忽略任何既有测试；`lightcraft-workspace-api` 保持零依赖 std-only，`lightcraft-workspace-ui` 仍只依赖 `workspace-api`/`egui`/`craft`（加既有 `egui_kittest` dev 依赖），`lightcraft-workspace-runtime` 保持零 UI 依赖。独立审核与完整 CI 已执行，实际失败和资源缺口记录在本节末尾；跨平台运行、浏览器实机与人工读屏尚未验证。
+
+### 实际拆分与宿主边界
+
+- **i18n**：
+  - 新增 `crates/workspace-api/src/i18n.rs`（std-only，无 serde）：18 种语言的 `Locale` 身份、`ALL`、`code()`/`name()`/`script()`、精确 `parse()`、宽容 BCP-47 `parse_tag()`、`for_picker()` 与 `name_sort_key()`；新增 2 项行为测试（区域/脚本标签映射与 picker 重音折叠排序）。
+  - `crates/ui-egui/src/i18n.rs` 保留宿主公开 `Locale`（serde 序列化/反序列化兼容旧 code）与 `language_table!` 映射；构建期 `locales/<code>.json` 嵌入与解析、空译文过滤、错误日志、`OnceLock`/thread-local caches、`tr`/`tr_ctx`/`tr_in`、framework catalog、`tr_format!` 及所有现有日期/规则/历史函数仍在宿主，未迁出。
+- **shortcuts**：
+  - 新增 `crates/workspace-ui/src/shortcuts.rs`：`Keymap`、`Bindable`、显式 `Policy { commands, contextual, reserved }`、`parse`/`format`/`is_modifier`、`binding`/`saved_keys`/`shortcut_of`/`conflicts`/`assign`/`reset`；新增 2 项行为测试覆盖规范拼写、冲突夺取、上下文例外、保留键与 reset。
+  - `crates/ui-egui/src/shortcuts.rs` 保留 `RESERVED`/`CONTEXTUAL`/`ALIASES`、`bindable()`/`find_bindable()`、framework key ownership、`handle` 调度、平台原生输入与命令执行；旧解析/冲突逻辑改为委托，公开 API 保持兼容。
+- **menus / menubar**：
+  - 新增 `crates/workspace-ui/src/menubar.rs`：不含 `serde_json` 的视图契约 `MenuNode`/`Menu`/`MenuBar`/`Outcome`、`shortcut_text()` 与 `show_in_window()` 独立绘制（菜单标题、子菜单、分隔线、快捷键显示、AccessKit/craft 菜单交互、`menu:*`/`menuitem:*`/`menusub:*`/`menu-level:*` 自动化名；sizing/measurement pass 不注册控件且不发动作）；新增 1 项单元与 2 项 `egui_kittest` 交互测试（真实指针执行/子菜单与 sizing/measurement 无副作用）。
+  - `crates/ui-egui/src/menus/menubar.rs` 保留 serde `MenuNode` 模型、`MENUS`/`LAYOUT`/`SUBMENUS`/动态菜单状态、`display_item_label`、`menu_bar`、native menu、`run_item`/命令执行与错误 toast；`window_bar_view` 将宿主动态节点投影为视图并用 action 索引回传，`shortcut_text` 复导出。
+- **docking**：
+  - 新增 `crates/workspace-ui/src/docking.rs`：基于现有 `craft::behavior::dock` 布局的独立规划/几何逻辑（`narrow_plan`、`fits_at_minimum`、`ColumnMerge`/`merge_plan`、`document_alone`、`hidden_restores_over_document`、`published_width`、`split_resize_for_panel`、`side_columns`、`rect_with_width`、`dock_config`；`docked_columns` 为内部辅助）；新增 5 项行为测试。
+  - `crates/ui-egui/src/docking.rs` 保留 `Panel`/`Workspace` serde、持久化版本与旧版丢弃、权限、锁定原子 `apply_all`、校验、浮动窗口、`DockArea` 装配、面板/画布绘制、命令执行与 toast；布局算法改为委托，未重造 docking 核心。
+- **CompatSession 与测试边界**：
+  - `LightcraftApp.session` 在生产配置直接持有 `lightcraft_workspace_runtime::WorkspaceRuntime`；`runtime()`/`runtime_mut()` 与全部 `split_runtime_*` 统一走显式 runtime accessor（`app.rs` 新增仅用于 keyword-list follow 的 `split_runtime_ui_mut`）。
+  - `crates/ui-egui/src/workspace/compat.rs` 仅在显式 `test-compat` feature 下编译；`crates/ui-egui/Cargo.toml` 通过仅 dev 生效的自依赖启用该 feature，`apps/lightcraft/Cargo.toml` 通过 dev-dependency 为桌面测试启用；`workspace/compat.rs` 是唯一 `CompatSession(WorkspaceRuntime)` 拥有者，保留未改上游测试所需的 `Deref`/`DerefMut` 与字符串错误 `execute` 桥。普通生产构建不含该 feature/模块/wrapper（`cargo tree --locked -p lightcraft-ui-egui -e normal,features` 无 `test-compat`；`cargo tree --locked -p lightcraft -e dev,features` 仅在 dev 边显示它）。不使用 `cfg(test)` 是因为受保护集成测试链接库时不带 `cfg(test)`；这是明确的测试兼容边界，未改动任何受保护测试，且不是生产兼容结构。
+  - `Cargo.lock` 仅新增 `lightcraft-ui-egui` 的自 dev-dependency 边（1 行），无外部依赖变更。
+
+### 独立审核补充
+
+- 快捷键迁移最初将缓存命令索引替换成线性扫描。审核后 `workspace-ui::shortcuts::Policy` 改为一次构建不可变命令索引，宿主通过 `OnceLock` 复用；保存键位仍逐次读取，不缓存可变 keymap。新增 1 项行为测试覆盖未知/无效保存绑定不占用默认键，以及有效绑定更改后立即生效。
+- `xtask layers` 新增普通 native/WASM 宿主依赖图的 `test-compat` 检查，防止兼容 feature 进入生产依赖；新增 1 项识别测试区分真实 feature、相似名称和路径文字。现有分层与 `.session` 门禁没有放宽。
+- 独立核对菜单动作索引与原始参数、翻译回退、Dock 原子更新及宽度规划；原有 Dock/menubar/shortcuts 内联测试段与受保护集成测试保持原样。
+
+### 编码任务定向验证记录（审核修正前）
+
+- **生产构建与 lint**：
+  - `cargo check --locked -p lightcraft -p lightcraft-web -p lightcraft-cli`：通过（desktop/web/cli 生产路径，无 `test-compat`）。
+  - `cargo check --locked -p lightcraft-cli --no-default-features`：通过。
+  - `cargo clippy --locked -p lightcraft-ui-egui --lib -- -D warnings`（生产 lib）：通过。
+  - `cargo clippy --locked -p lightcraft-workspace-api -p lightcraft-workspace-ui --all-targets -- -D warnings`：通过。
+  - `cargo clippy --locked -p lightcraft-ui-egui --all-targets -- -D warnings`（测试 feature 路径）：通过。
+- **测试（仓库受控入口 `cargo xtask test`）**：
+  - `cargo xtask test -p lightcraft-workspace-api -p lightcraft-workspace-ui -p lightcraft-ui-egui`：8/8 测试二进制通过，**4,296 passed / 0 failed / 7 原有 ignored**。细分：`lightcraft-ui-egui` display_names 3、flatpak_updates 1、`it` 53（含 `accessibility`/`docking_workflows`/`grid_names`/`photo_name`/`sidebar_branch` 等原样受保护测试）、lib 3,863 passed + 7 existing ignored、shutdown 1；`lightcraft-workspace-api` 94（含 i18n 2）；`lightcraft-workspace-ui` `it` 243（含 menubar 2）、lib 38（含 shortcuts 2、menubar 1、docking 5）。
+  - `cargo xtask test -p lightcraft -p lightcraft-web -p lightcraft-cli`：4/4 测试二进制通过；desktop `craftone` 167 passed，CLI 17 unit + 46 it = 63 passed，web 62 passed。
+- **静态与结构门禁**：
+  - `cargo fmt --all -- --check`、`git diff --check`：通过。
+  - `cargo xtask layers`：`OK: 36 crates, no layering violations.`（含生产 `.session` 扫描与 workspace-runtime 无 `Deref` 门禁）。
+  - `cargo xtask roots`：`OK: 37 crate roots carry ...`。
+  - `cargo xtask upstream`：`553 upstream paths (231 UI), 559 additions`，0 错误（新增文件为私有 additions；改动 upstream 路径已在现有台账）。
+  - `cargo xtask parity`：`OK: every command, control and path referenced in docs/parity-checklist.md exists; docs/gaps.md lists each gap once.`
+  - `cargo xtask wasm`：通过（wasm32-unknown-unknown，含 workspace-api/workspace-ui/ui-egui/lightcraft-web）。
+- **未验证项**：这些定向检查没有覆盖 Windows/Linux 原生构建与 CI 腿、浏览器 Worker/OPFS 实机、物理 HDR/GPU 硬件矩阵、VoiceOver/人工读屏、200% 系统字号与高对比模式。
+
+### 独立最终验证（2026-12-22）
+
+- `cargo xtask ci` 已完整执行到工作区测试结束，最终退出 1，不能标为通过。fmt、全工作区及 GPU 特性 Clippy、HEIF 格式和引擎测试通过；工作区 71 个测试二进制合计 **10,659 passed / 1 failed / 57 原有 ignored**。其中引擎 lib **3,052 passed / 0 failed / 13 ignored**；ui-egui lib **3,863 passed / 0 failed / 7 ignored**，53 项受保护 `it` 全通过；workspace-api 94、workspace-runtime 26 unit + 276 it、workspace-ui 39 unit + 243 it、xtask 108 unit + 8 it 均通过。
+- 唯一失败是 `lightcraft-fetch` 的 `http::tests_connect::addresses_share_one_connect_deadline`（`crates/fetch/src/http.rs:668`）：它假设 `10.255.255.*:81` 不可连接，但本机 `connect_any` 返回成功，触发 `assert!(r.is_err())`。单独通过 `cargo xtask test -p lightcraft-fetch -- --exact http::tests_connect::addresses_share_one_connect_deadline` 复跑仍失败；测试与 `origin/main` 逐字相同，P23 未改 Fetch，不删除、弱化或跳过此测试。未在 main 上另跑整套 CI。
+- 完整报告记录 **202 条资源/硬件跳过**（corpus 151、fonts 31、model 17、feature 2、gpu 1），这些用例会显示 passed，但没有执行相关检查，不能算作资源或硬件验收。测试环境没有 462 个 pinned RAW 中的任何一个、PngSuite 或 `CRAFT_FONTS_DIR`；GPU probe 可见 Apple M4 Pro / Metal。
+- 完整 CI 在测试失败后没有执行后续结构步骤；另跑 `cargo xtask ci --lint`，**8/8 步骤通过**：fmt、Clippy、HEIF、parity、layers、assets、roots、WASM。包含新增普通 native/WASM 宿主 `test-compat` 门禁；WASM check 仍有宿主未改代码的 unused/dead-code warning，不是无警告构建。
+- 完整失败报告保留于 `target/p23-ci-report.json` 与 `target/p23-ci-summary.md`；补跑 lint 报告位于 `target/ci/report.json` 与 `target/ci/summary.md`，均为 gitignored 本地验证产物。
+- 补跑 `cargo test --locked --workspace --doc`（限制 4 个构建/测试线程与 line-tables-only）：通过，1 项 doctest 执行成功、2 项原有 ignored；`cargo xtask upstream` 最终工作树复核通过（553 个上游改动路径、559 个 additions）；`git diff --check` 通过。
+- 审核修正后再跑 `cargo check --locked -p lightcraft -p lightcraft-web -p lightcraft-cli`（限制 4 个构建线程与 line-tables-only）：通过，验证不启用 `test-compat` 的普通生产路径。
+- **剩余风险**：完整 CI 尚未全绿；语料、字体和模型覆盖不足；Windows/Linux 运行、浏览器 Worker/OPFS、物理 HDR、VoiceOver 与人工高对比/200% 字号未验收。测试桥由 dev-dependency feature unification 激活，普通宿主开启它现在会被 `xtask layers` 拒绝；显式使用 `--features test-compat` 仍会编译测试桥。

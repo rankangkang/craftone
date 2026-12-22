@@ -82,6 +82,7 @@ pub mod edit;
 pub mod empty_library;
 pub mod filterbar;
 pub mod geometry;
+pub mod i18n;
 pub mod library_problem;
 pub mod notices;
 pub mod saved;

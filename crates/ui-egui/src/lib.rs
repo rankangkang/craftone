@@ -117,7 +117,6 @@ pub use services::{
     RestoreLibrary, RevealFn, RevealManyFn, Revealed, SaveFile, ScreenProfileFn, Services, SharedWrite, SystemReduceMotionFn, SystemThemeFn, WriteFn,
 };
 use state::{GestureFrame, InjectedPress};
-use workspace::CompatSession;
 
 const TOAST_SECONDS: f64 = 1.4;
 /// A toast for an error the user has to read and act on.
@@ -164,9 +163,12 @@ pub struct LightcraftApp {
     /// Per-catalog-revision caches of library-wide results the panels show every frame
     /// (expensive on big libraries).
     pub caches: Caches,
-    /// Temporary compatibility wrapper for unchanged upstream tests; production code uses
-    /// [`LightcraftApp::runtime`] / [`LightcraftApp::runtime_mut`].
-    pub session: CompatSession,
+    /// The workspace runtime owning this app's engine session.
+    #[cfg(not(feature = "test-compat"))]
+    pub session: lightcraft_workspace_runtime::WorkspaceRuntime,
+    /// Unchanged-test deref wrapper, built only when dev dependencies enable `test-compat`.
+    #[cfg(feature = "test-compat")]
+    pub session: workspace::CompatSession,
     pub ui: UiState,
     pub services: Services,
     pub renderer: render::Renderer,

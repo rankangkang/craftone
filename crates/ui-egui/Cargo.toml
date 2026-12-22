@@ -9,6 +9,10 @@ description = "Craftone egui frontend (Lightroom-style UI); swappable — nothin
 [lints]
 workspace = true
 
+[features]
+# Only dev targets enable this, through the self dev-dependency below.
+test-compat = []
+
 [dependencies]
 lightcraft-workspace-api = { workspace = true }
 lightcraft-workspace-ui = { workspace = true }
@@ -34,6 +38,9 @@ serde_json = { workspace = true }
 log = { workspace = true }
 
 [dev-dependencies]
+# Integration tests link the library as a dependency, where `cfg(test)` is not set. The explicit
+# feature keeps the unchanged test-only session bridge out of normal builds.
+lightcraft-ui-egui = { path = ".", features = ["test-compat"] }
 # `ScreenshotSlot::detached` stands in for the renderer in the screenshot lifecycle tests
 craft = { workspace = true, features = ["screen-testing"] }
 # tests record why they skip (`cargo xtask ci` lists the skips)

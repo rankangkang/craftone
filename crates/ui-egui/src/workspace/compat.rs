@@ -1,4 +1,8 @@
-//! Temporary compatibility bridge for unchanged upstream UI tests.
+//! Test-only compatibility bridge for unchanged upstream UI tests.
+//!
+//! Built only with the explicit `test-compat` feature, which dev-only self-dependencies enable
+//! for test targets. Production builds hold `WorkspaceRuntime` directly and never see this
+//! wrapper.
 use std::ops::{Deref, DerefMut};
 
 use lightcraft_engine::Session;
@@ -6,26 +10,19 @@ use lightcraft_workspace_runtime::WorkspaceRuntime;
 
 /// Compatibility wrapper allowing unchanged upstream tests to keep using `LightcraftApp::session`.
 ///
-/// `Deref`/`DerefMut` expose [`Session`] only for that test compatibility. Production code must
-/// call [`crate::LightcraftApp::runtime`] / [`crate::LightcraftApp::runtime_mut`] and must not
-/// access `LightcraftApp::session` directly.
+/// `Deref`/`DerefMut` expose [`Session`] and [`Self::execute`] keeps the runtime's string-facing
+/// error only for that test compatibility. Production code must call
+/// [`crate::LightcraftApp::runtime`] / [`crate::LightcraftApp::runtime_mut`] and must not access
+/// `LightcraftApp::session` directly.
 pub struct CompatSession(WorkspaceRuntime);
 
 impl CompatSession {
-    pub fn new(runtime: WorkspaceRuntime) -> Self {
-        Self(runtime)
-    }
-
     pub fn runtime(&self) -> &WorkspaceRuntime {
         &self.0
     }
 
     pub fn runtime_mut(&mut self) -> &mut WorkspaceRuntime {
         &mut self.0
-    }
-
-    pub fn into_runtime(self) -> WorkspaceRuntime {
-        self.0
     }
 
     /// Run a command with the runtime's string-facing error, matching `WorkspaceRuntime::execute`.
@@ -36,7 +33,7 @@ impl CompatSession {
 
 impl From<WorkspaceRuntime> for CompatSession {
     fn from(runtime: WorkspaceRuntime) -> Self {
-        Self::new(runtime)
+        Self(runtime)
     }
 }
 

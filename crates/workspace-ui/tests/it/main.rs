@@ -518,6 +518,7 @@ mod import_forms;
 mod print_map;
 
 mod map_view;
+mod menubar;
 
 mod retouch;
 

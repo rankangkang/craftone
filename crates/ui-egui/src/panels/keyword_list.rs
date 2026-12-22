@@ -132,8 +132,8 @@ pub(crate) fn reveal(app: &mut LightcraftApp, ctx: &egui::Context, id: &str) -> 
 
 /// After the keyword `from` became `to`, keep the pick and open levels following it.
 pub(crate) fn follow(app: &mut LightcraftApp, from: &str, to: &str) {
-    let LightcraftApp { session, ui, .. } = app;
-    keyword_runtime::follow_after(session, &mut ui.keyword_list_selected, &mut ui.keyword_list_open, from, to);
+    let (runtime, ui) = app.split_runtime_ui_mut();
+    keyword_runtime::follow_after(runtime.session_mut(), &mut ui.keyword_list_selected, &mut ui.keyword_list_open, from, to);
 }
 
 /// Draw the dragged keyword's label; clears the drag when the button is released.
