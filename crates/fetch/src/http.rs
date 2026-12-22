@@ -170,7 +170,13 @@ fn lookup(
 
 /// Connect to the first of `addrs` that answers, all of them together within `deadline` (each used to get the whole
 /// connect timeout of its own, issue #1532).
-fn connect_any(host: &str, addrs: &[SocketAddr], deadline: Instant, limits: &Limits) -> Result<TcpStream, HttpError> {
+fn connect_any_with<S>(
+    host: &str,
+    addrs: &[SocketAddr],
+    deadline: Instant,
+    limits: &Limits,
+    mut connect: impl FnMut(SocketAddr, Duration) -> std::io::Result<S>,
+) -> Result<S, HttpError> {
     let mut last = format!("{host}: no address");
     for a in addrs {
         if limits.cancel.load(Ordering::Relaxed) {
@@ -180,12 +186,16 @@ fn connect_any(host: &str, addrs: &[SocketAddr], deadline: Instant, limits: &Lim
         if left.is_zero() {
             return Err(HttpError::Connect(format!("{host}: connecting timed out")));
         }
-        match TcpStream::connect_timeout(a, left) {
+        match connect(*a, left) {
             Ok(s) => return Ok(s),
             Err(e) => last = format!("{host}: {e}"),
         }
     }
     Err(HttpError::Connect(last))
+}
+
+fn connect_any(host: &str, addrs: &[SocketAddr], deadline: Instant, limits: &Limits) -> Result<TcpStream, HttpError> {
+    connect_any_with(host, addrs, deadline, limits, |addr, left| TcpStream::connect_timeout(&addr, left))
 }
 
 impl Stream {
@@ -660,13 +670,57 @@ mod tests_connect {
     /// Several addresses that don't answer share one deadline instead of each getting the full timeout.
     #[test]
     fn addresses_share_one_connect_deadline() {
+        #[derive(Debug)]
+        struct FakeStream;
+
         let cancel = AtomicBool::new(false);
-        // non-routable addresses: each either hangs until the deadline or fails at once, never longer
-        let addrs: Vec<SocketAddr> = (1..=5).map(|i| format!("10.255.255.{i}:81").parse().unwrap()).collect();
+        let budget = Duration::from_millis(400);
+        // synthetic addresses: never dialed, the connector stands in for a hung peer
+        let addrs: Vec<SocketAddr> = (1..=8).map(|i| SocketAddr::from(([127, 0, 0, 1], i))).collect();
+        let mut timeouts = Vec::new();
         let t = Instant::now();
-        let r = connect_any("blackhole", &addrs, Instant::now() + Duration::from_millis(400), &limits(&cancel));
-        assert!(r.is_err());
+        let r: Result<FakeStream, HttpError> = connect_any_with("blackhole", &addrs, Instant::now() + budget, &limits(&cancel), |_addr, left| {
+            timeouts.push(left);
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+            Err(std::io::Error::from(ErrorKind::TimedOut))
+        });
+        assert!(matches!(&r, Err(HttpError::Connect(m)) if m.contains("timed out")), "{r:?}");
+        // the deadline ran out before every address could be tried
+        assert!(timeouts.len() >= 2 && timeouts.len() < addrs.len(), "{timeouts:?}");
+        assert!(timeouts.iter().all(|&left| left <= budget), "{timeouts:?}");
+        // each attempt gets less time than the last, so the deadline is shared rather than reset
+        for w in timeouts.windows(2) {
+            assert!(w[1] < w[0], "{timeouts:?}");
+        }
+        // all addresses together share one 400ms budget rather than each taking its own
         assert!(t.elapsed() < Duration::from_millis(1500), "{:?}", t.elapsed());
+
+        // raising cancel during an attempt stops later attempts
+        let cancel = AtomicBool::new(false);
+        let mut tried = 0;
+        let r: Result<FakeStream, HttpError> = connect_any_with("blackhole", &addrs, Instant::now() + budget, &limits(&cancel), |_addr, _left| {
+            tried += 1;
+            cancel.store(true, Ordering::Relaxed);
+            Err(std::io::Error::from(ErrorKind::TimedOut))
+        });
+        assert!(matches!(r, Err(HttpError::Cancelled)), "{r:?}");
+        assert_eq!(tried, 1);
+
+        // a failing address falls back to the next one
+        let cancel = AtomicBool::new(false);
+        let mut tried = 0;
+        let r: Result<u32, HttpError> = connect_any_with("fallback", &addrs, Instant::now() + budget, &limits(&cancel), |_addr, _left| {
+            tried += 1;
+            if tried == 1 { Err(std::io::Error::from(ErrorKind::ConnectionRefused)) } else { Ok(tried) }
+        });
+        assert_eq!(r.unwrap(), 2);
+
+        // the real wrapper still connects through TcpStream::connect_timeout
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let local = listener.local_addr().unwrap();
+        let cancel = AtomicBool::new(false);
+        let r = connect_any("localhost", &[local], Instant::now() + Duration::from_secs(5), &limits(&cancel));
+        assert!(r.is_ok(), "{r:?}");
     }
 
     /// A `Url` built by hand cannot put a line break or space into the request line or the Host header.

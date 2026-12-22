@@ -186,7 +186,7 @@ M	test	crates/engine/src/tests/prefs.rs
 M	test	crates/engine/src/tests/segment.rs
 M	product	crates/faces/src/catalog.rs
 M	product	crates/faces/src/suggest.rs
-M	product	crates/fetch/src/http.rs
+M	test	crates/fetch/src/http.rs
 M	test	crates/fetch/src/tests.rs
 M	pixels	crates/gpu/src/lib.rs
 M	product	crates/gpu/src/nn.rs
