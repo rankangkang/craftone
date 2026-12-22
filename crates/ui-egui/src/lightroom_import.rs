@@ -4,16 +4,24 @@
 //! removable or network drive.  This task keeps that work off the owner thread, commits prepared
 //! data only on the owner thread, then finishes the archive index on a worker.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, mpsc};
 
+#[cfg(not(target_arch = "wasm32"))]
 use lightcraft_engine::activity::{Cancel, TaskGuard};
+#[cfg(not(target_arch = "wasm32"))]
 use lightcraft_engine::lightroom_job::{LightroomProgress, LightroomStep};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
+use serde_json::json;
 
 use crate::LightcraftApp;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 enum Kind {
     Inspect,
@@ -22,10 +30,12 @@ enum Kind {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use lightcraft_workspace_runtime::catalog_import::inspect_report;
+#[cfg(not(target_arch = "wasm32"))]
 use lightcraft_workspace_runtime::catalog_import::{self, Committed, Message, spawn_finalize};
 #[cfg(not(target_arch = "wasm32"))]
 use lightcraft_workspace_runtime::catalog_import::{spawn_inspect, spawn_prepare};
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Reading,
@@ -34,6 +44,7 @@ enum Phase {
 }
 
 /// A Lightroom task in flight.  The receiver is polled from the egui owner thread; the activity stack shows it.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct LightroomTask {
     library: u64,
     kind: Kind,
@@ -46,8 +57,11 @@ pub struct LightroomTask {
     guard: TaskGuard,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub enum LightroomTask {}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl LightroomTask {
-    #[cfg(not(target_arch = "wasm32"))]
     fn new(
         s: &lightcraft_engine::Session,
         kind: Kind,
@@ -94,7 +108,6 @@ impl LightroomTask {
         self.guard.detail(detail);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn status(&self) -> Value {
         let kind = match self.kind {
             Kind::Inspect => "inspect",
@@ -128,8 +141,20 @@ impl LightroomTask {
         self.cancelled = true;
         self.cancel.store(true, Ordering::Relaxed);
     }
+
+    fn matches_path(&self, first: &str) -> bool {
+        self.path == std::path::Path::new(first)
+    }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl LightroomTask {
+    fn matches_path(&self, _first: &str) -> bool {
+        match *self {}
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for LightroomTask {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -178,6 +203,7 @@ fn busy(app: &LightcraftApp) -> Result<(), String> {
 }
 
 /// The task is over: keep its result (with the catalog's `path`) for `status` and say how it went.
+#[cfg(not(target_arch = "wasm32"))]
 fn terminal(app: &mut LightcraftApp, ctx: &egui::Context, task: &LightroomTask, mut value: Value) {
     let kind = task.kind;
     if let Some(o) = value.as_object_mut() {
@@ -265,7 +291,7 @@ pub(crate) fn import_batch(
 ) -> Result<Value, String> {
     let r = crate::lightroom_destination::import(app, first, req)?;
     if !rest.is_empty() {
-        if app.lightroom.as_ref().is_some_and(|t| t.path == std::path::Path::new(first)) {
+        if app.lightroom.as_ref().is_some_and(|t| t.matches_path(first)) {
             app.lightroom_queue = Some(Batch { after: first.to_string(), library: app.runtime().library_generation(), rest: rest.to_vec() });
         } else if let Some(crate::state::Dialog::LightroomDestination { catalog, then, .. }) = app.ui.dialog.as_mut()
             && catalog == first
@@ -285,6 +311,7 @@ fn show_result(app: &mut LightcraftApp) {
 /// The lasting result window for an inspect or import: counts, failures, missing originals, the
 /// skipped images (one line, in the UI language) and at most eight warnings. Show in Library goes
 /// to the lowest mapped photo that is not in Recently Deleted, where All Photos can show it.
+#[cfg(not(target_arch = "wasm32"))]
 fn result_dialog(value: &Value, summary: &str, catalog: &lightcraft_catalog::Catalog) -> crate::state::Dialog {
     let report = value.get("report").unwrap_or(value);
     let mut details = Vec::new();
@@ -408,6 +435,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value, ctx: &egui::Context
 }
 
 /// Poll owner-thread work, commit a prepared import, and finish its archive index.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
     show_result(app);
     let Some(mut task) = app.lightroom.take() else { return };
@@ -493,6 +521,11 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
         }
     }
     ctx.request_repaint();
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn tick(app: &mut LightcraftApp, _ctx: &egui::Context) {
+    show_result(app);
 }
 
 /// Wait for a task in control/headless mode while still applying owner-thread completion.

@@ -1675,3 +1675,10 @@ P23 将 `ui-egui` 中可复用的 locale 元数据、快捷键规则、独立菜
 - 补跑 `cargo test --locked --workspace --doc`（限制 4 个构建/测试线程与 line-tables-only）：通过，1 项 doctest 执行成功、2 项原有 ignored；`cargo xtask upstream` 最终工作树复核通过（553 个上游改动路径、559 个 additions）；`git diff --check` 通过。
 - 审核修正后再跑 `cargo check --locked -p lightcraft -p lightcraft-web -p lightcraft-cli`（限制 4 个构建线程与 line-tables-only）：通过，验证不启用 `test-compat` 的普通生产路径。
 - **剩余风险**：完整 CI 尚未全绿；语料、字体和模型覆盖不足；Windows/Linux 运行、浏览器 Worker/OPFS、物理 HDR、VoiceOver 与人工高对比/200% 字号未验收。测试桥由 dev-dependency feature unification 激活，普通宿主开启它现在会被 `xtask layers` 拒绝；显式使用 `--features test-compat` 仍会编译测试桥。
+
+### 收尾补充（2026-12-22）
+
+- 提交 `40350e51b` 解决了 `lightcraft-fetch` 的 connect-deadline CI 失败：抽取 `connect_any_with` 注入连接闭包，使测试确定性地覆盖共享截止时间、取消和回退，并将 `crates/fetch/src/http.rs` 在 `docs/upstream-overrides.tsv` 中的策略归为 `test`；没有删除、弱化或忽略任何测试。
+- 随后完整 `cargo xtask ci` 通过 **9/9 步**（`fmt`、`clippy`、`heif`、`test`、`parity`、`layers`、`assets`、`roots`、`wasm`），其中 `test` 报告 **10,661 passed / 0 failed / 59 项既有 ignored**，另有 202 项环境资源/硬件跳过。
+- 清除了本批 `wasm32-unknown-unknown` 的 7 条 rustc 警告（`lightcraft-workspace-runtime` 1 条、`lightcraft-ui-egui` 6 条），全程未新增任何 `#[allow]`；两个修改 crate 在 `-D warnings` 下编译无警告。全工作区 `RUSTFLAGS="-D warnings" cargo xtask wasm` 仍会命中 5 条既有上游警告（`lightcraft-preview` 1 条、`lightcraft-engine` 4 条），该项尚不能记为通过。
+- **仍未验证**：全工作区严格 WASM 零警告（见上）；202 项资源/硬件跳过未执行对应检查；Windows/Linux 运行时、浏览器 Worker/OPFS、人工读屏以及大图库性能仍未验收。

@@ -1219,6 +1219,8 @@ pub(super) fn view_edits(app: &LightcraftApp, job: lightcraft_engine::media::Ren
 
 /// Request the loupe's own render at `[rw, rh]` (drafts during drags).
 fn request_main(app: &mut LightcraftApp, ui: &egui::Ui, a: &LoupeAsk, [rw, rh]: [usize; 2], whole_draft: bool) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = (ui, whole_draft);
     let (id, interacting, fit_px, overlay) = (a.id, a.interacting, a.fit_px, a.overlay);
     if let Some(mut job) = app.runtime_mut().session_mut().loupe_job(id, rw.max(8), rh.max(8), a.with_crop) {
         // editing: the photo is rendered from its source, which stays decoded for the first slider

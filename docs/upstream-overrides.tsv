@@ -247,6 +247,7 @@ M	bridge	crates/ui-egui/src/agents.rs
 M	bridge	crates/ui-egui/src/app.rs
 M	bridge	crates/ui-egui/src/app/control.rs
 M	bridge	crates/ui-egui/src/app/frame.rs
+M	panel	crates/ui-egui/src/app/input.rs
 M	bridge	crates/ui-egui/src/app/prefs.rs
 M	bridge	crates/ui-egui/src/app/screenshot.rs
 M	bridge	crates/ui-egui/src/auto_settings.rs

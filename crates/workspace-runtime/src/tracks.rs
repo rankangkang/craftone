@@ -113,6 +113,7 @@ pub fn load(s: &mut lightcraft_engine::Session, cache: &mut Cache, path: String,
     }
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = title;
         let t = lightcraft_engine::tracklog::prepare_file(&path, &AtomicBool::new(false))?;
         let r = lightcraft_engine::tracklog::install(s, t);
         cache.fit_pending = true;
