@@ -639,6 +639,10 @@ fn the_four_regions_tile_the_graph() {
 fn targeted_canvas_drag_keeps_the_press_region_until_release_and_undo() {
     let mut h = curve_open("parametric");
     let orig = develop(&h);
+    let id = h.app.session.active().unwrap();
+    // Bright above / dark below: re-sampling after the +180 px drag would hit darks instead of the press region.
+    let img = std::sync::Arc::new(lightcraft_raster::Rgb32f::from_fn(64, 48, |_, y| if y < 24 { [0.5; 3] } else { [0.01; 3] }));
+    h.app.session.media.insert(id, lightcraft_engine::SourceLevel::Full, img);
     h.app.ui.tool = "tat:curve".into();
     let before = h.app.session.commits();
     let r = h.request("ui.dragWidget", json!({"id":"canvas:image","fx":0.5,"fy":0.35,"dx":-55.0,"dy":180.0,"steps":9}), T);

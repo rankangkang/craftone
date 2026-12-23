@@ -76,3 +76,6 @@ pub fn write_xmp(meta: &Metadata, lc_settings: Option<&str>) -> String {
 pub fn write_xmp_lc(meta: &Metadata, lc: &[(&str, &str)]) -> String {
     write_xmp_with(&to_craft(meta), &XmpWrite { toolkit: "Craftone", namespace: Some(XmpNamespace { prefix: "lc", uri: LC_NS }), properties: lc })
 }
+
+#[cfg(test)]
+mod tests;

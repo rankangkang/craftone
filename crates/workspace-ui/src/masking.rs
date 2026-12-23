@@ -237,13 +237,9 @@ pub struct Emitted<A> {
 }
 
 fn overlay_escape_available(ctx: &egui::Context) -> bool {
-    if crate::registry::escape_taken(ctx)
-        || egui::Popup::is_any_open(ctx)
-        || craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys)
-    {
-        return false;
-    }
-    true
+    !crate::registry::escape_taken(ctx)
+        && !egui::Popup::is_any_open(ctx)
+        && !craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys)
 }
 
 fn has_overlay_cancel(ctx: &egui::Context) -> bool {

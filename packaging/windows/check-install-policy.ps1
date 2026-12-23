@@ -26,6 +26,15 @@ function Read-Rows($Database, [string] $Sql, [int] $Columns) {
     [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
   }
 }
+function Get-DefaultDirLongName([string] $DefaultDir) {
+  $target = $DefaultDir.Split(':')[0]
+  return $target.Split('|')[-1]
+}
+if ((Get-DefaultDirLongName 'rankangkang') -ne 'rankangkang' -or
+    (Get-DefaultDirLongName 'rank~1|rankangkang') -ne 'rankangkang' -or
+    (Get-DefaultDirLongName 'rank~1|rankangkang:source~1|other') -ne 'rankangkang') {
+  throw 'DefaultDir long-name extraction self-check failed.'
+}
 function Set-SessionProperty($Session, [string] $Name, [string] $Value) {
   [void]$Session.GetType().InvokeMember('Property', 'SetProperty', $null, $Session, @($Name, $Value))
 }
@@ -55,7 +64,8 @@ try {
     if ($properties['UpgradeCode'].Trim('{}') -ne $policy.upgradeCode) { throw 'Launcher upgrade identity changed.' }
     $dirs = @{}
     foreach ($row in (Read-Rows $database 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`' 3)) { $dirs[$row[0]] = @($row[1],$row[2]) }
-    if ($dirs['INSTALLFOLDER'][0] -ne 'CraftSuiteFolder' -or $dirs['CraftSuiteFolder'][1] -ne 'rankangkang' -or
+    $suiteDefaultDir = $dirs['CraftSuiteFolder'][1]
+    if ($dirs['INSTALLFOLDER'][0] -ne 'CraftSuiteFolder' -or (Get-DefaultDirLongName $suiteDefaultDir) -ne 'rankangkang' -or
         $dirs['CraftSuiteFolder'][0] -ne 'LocalProgramsFolder' -or $dirs['LocalProgramsFolder'][0] -ne 'LocalAppDataFolder') {
       throw 'Launcher new-install folder must be under the per-user rankangkang suite root.'
     }
@@ -87,8 +97,9 @@ try {
   foreach ($row in (Read-Rows $database 'SELECT `Directory`, `Directory_Parent`, `DefaultDir` FROM `Directory`' 3)) {
     $directories[$row[0]] = @($row[1], $row[2])
   }
+  $suiteDefaultDir = $directories['CraftSuiteFolder'][1]
   if ($directories['INSTALLFOLDER'][0] -ne 'CraftSuiteFolder' -or
-      $directories['CraftSuiteFolder'][1] -ne 'rankangkang') { throw 'Expected the app under the rankangkang suite folder.' }
+      (Get-DefaultDirLongName $suiteDefaultDir) -ne 'rankangkang') { throw 'Expected the app under the rankangkang suite folder.' }
   $programs = $directories['CraftSuiteFolder'][0]
   if ($programs -eq 'ProgramFiles6432Folder') { $programs = $directories[$programs][0] }
   if ($programs -notin 'ProgramFilesFolder', 'ProgramFiles64Folder') {

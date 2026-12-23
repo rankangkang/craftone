@@ -847,7 +847,6 @@ pub(crate) fn cmd_layers() -> Result<(), String> {
     for file in [
         "theme.rs",
         "widgets/album_picker.rs",
-        "widgets/menu_field.rs",
         "widgets/text_button.rs",
         "dialogs/import/tags.rs",
         "dialogs/import/controls.rs",

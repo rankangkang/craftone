@@ -213,7 +213,7 @@ M	pixels	crates/merge/src/pano.rs
 M	pixels	crates/merge/src/pano/finish.rs
 M	product	crates/merge/src/synth.rs
 M	pixels	crates/meta/src/lib.rs
-M	product	crates/meta/src/xmp.rs
+M	test	crates/meta/src/xmp.rs
 M	test	crates/meta/src/xmp/tests.rs
 M	pixels	crates/pipeline/src/auto.rs
 M	pixels	crates/pipeline/src/bridge.rs
@@ -463,7 +463,7 @@ M	test	crates/ui-egui/src/widgets/date_picker/interaction_tests.rs
 M	panel	crates/ui-egui/src/widgets/hit_area.rs
 M	panel	crates/ui-egui/src/widgets/icon_button.rs
 M	test	crates/ui-egui/src/widgets/icon_button_tests.rs
-M	panel	crates/ui-egui/src/widgets/menu_field.rs
+D	panel	crates/ui-egui/src/widgets/menu_field.rs
 M	panel	crates/ui-egui/src/widgets/progress.rs
 M	panel	crates/ui-egui/src/widgets/rating.rs
 M	panel	crates/ui-egui/src/widgets/slider.rs

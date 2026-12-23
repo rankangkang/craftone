@@ -157,9 +157,11 @@ codesign --verify --deep --strict "$app"
 if [[ -n "$requirement" ]]; then
   # Both versions must recognize the other before the installed bundle changes.
   next_requirement="$(requirement_of "$app")"
-  [[ -n "$next_requirement" ]] && codesign --verify -R="$requirement" "$app" &&
-    codesign --verify -R="$next_requirement" "$dest" ||
+  if [[ -z "$next_requirement" ]] ||
+      ! codesign --verify -R="$requirement" "$app" ||
+      ! codesign --verify -R="$next_requirement" "$dest"; then
     fail "The signing requirements of the two builds are incompatible."
+  fi
 fi
 
 # Keep the outer .app directory (including its Finder file ID) across builds.
