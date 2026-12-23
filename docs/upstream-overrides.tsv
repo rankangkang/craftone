@@ -569,6 +569,7 @@ M	tools	tools/cull-bench.py
 M	tools	tools/install-sam3.ps1
 M	tools	tools/install-sam3.sh
 M	tools	tools/sony_distortion_check.py
+M	tools	xtask/shard-map.json
 M	tools	xtask/src/ci_lock.rs
 M	tools	xtask/src/ci_quick.rs
 M	tools	xtask/src/layers.rs
