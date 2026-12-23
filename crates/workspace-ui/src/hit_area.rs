@@ -55,7 +55,7 @@ impl Component for AreaLeaf {
         AreaStyle { focus: FocusLook::new(Stroke::new(2.0, key.focus), -2.0), metrics: Metrics::new() }
     }
 
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         // A disclosure announces AccessKit's `Expanded` state, not `Toggled`.
         if let Some(open) = self.expanded {
             access.role(Role::Node(egui::accesskit::Role::DisclosureTriangle));
@@ -63,6 +63,16 @@ impl Component for AreaLeaf {
         }
         if let Some(role) = self.role {
             access.role(role);
+            // The framework's role rules require a combo box to report whether it is expanded and,
+            // while open, the layer it controls. A raw menu has no component popup of its own, so
+            // read the opener slot for its open state and the overlay stack for the open layer.
+            if role == Role::COMBO_BOX && self.expanded.is_none() {
+                let open = craft::ui::contract::overlay::opened_from(&cx.ctx, cx.response.id);
+                access.expanded(open);
+                if open && let Some(layer) = craft::ui::contract::overlay::top(&cx.ctx) {
+                    access.controls(layer);
+                }
+            }
         }
     }
 

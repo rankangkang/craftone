@@ -381,6 +381,36 @@ fn filter_tabs_remain_operable_when_nothing_matches() {
     assert!(h.app.session.visible().len() < all.len());
 }
 
+/// Workspace filter drop-downs report an expanded state, and the menu they control while open.
+#[test]
+fn workspace_filter_combos_report_expanded_and_their_open_menu() {
+    fn combo<'a>(tree: &'a egui::accesskit::TreeUpdate, label: &str) -> &'a egui::accesskit::Node {
+        tree.nodes
+            .iter()
+            .find(|(_, node)| node.role() == egui::accesskit::Role::ComboBox && node.label() == Some(label))
+            .map(|(_, node)| node)
+            .unwrap_or_else(|| panic!("no combo box named {label}"))
+    }
+    let app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());
+    let mut h = Headless::new(app, [1440., 900.], 1.);
+    assert!(h.settle(Duration::from_secs(10)));
+    h.view.ctx.enable_accesskit();
+    h.step();
+    let tree = h.view.accesskit.as_ref().expect("an accessibility tree");
+    let node = combo(tree, "All types");
+    assert_eq!(node.is_expanded(), Some(false), "a closed drop-down reports it is not expanded");
+    assert!(node.controls().is_empty(), "a closed drop-down controls no menu");
+    request(&mut h, "ui.clickWidget", json!({"id": "dropdown:filter-kind"}));
+    h.step();
+    let tree = h.view.accesskit.as_ref().expect("an accessibility tree");
+    let node = combo(tree, "All types");
+    assert_eq!(node.is_expanded(), Some(true), "an open drop-down reports it is expanded");
+    assert!(
+        node.controls().iter().any(|controlled| tree.nodes.iter().any(|(id, n)| id == controlled && n.role() == egui::accesskit::Role::Menu)),
+        "an open drop-down names the menu it controls"
+    );
+}
+
 #[test]
 fn develop_actions_flank_the_photo_and_return_to_the_same_selection() {
     let mut app = LightcraftApp::new_workspace(Session::with_demo(), Services::default());

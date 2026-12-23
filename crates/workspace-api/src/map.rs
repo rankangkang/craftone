@@ -41,12 +41,13 @@ pub fn legend_box(canvas: Rect) -> Rect {
 
 /// The top filter bar's box.
 pub fn filter_bar_box(canvas: Rect) -> Rect {
-    Rect::from_min_size(canvas.left() + 16.0, canvas.top() + 14.0, canvas.width() - 32.0, 36.0)
+    Rect::from_min_size(canvas.left() + 16.0, canvas.top() + 14.0, canvas.width() - 32.0, heights(canvas.width())[0] - 14.0)
 }
 
 /// The part of the map the filter bar and the toolbar leave free (where a hover card is placed).
 pub fn card_free(canvas: Rect, filter_bar: bool) -> Rect {
-    Rect::new(canvas.left(), canvas.top() + if filter_bar { FILTER_BAR_H } else { 0.0 }, canvas.right(), canvas.bottom() - TOOLBAR_H)
+    let [top, bottom] = heights(canvas.width());
+    Rect::new(canvas.left(), canvas.top() + if filter_bar { top } else { 0.0 }, canvas.right(), canvas.bottom() - bottom)
 }
 
 /// Where the hover card of a pin drawn at `at` goes: above it, or below it when the room above is short
@@ -737,9 +738,17 @@ mod tests {
     fn zoom_and_overlay_geometry_follow_the_shrinking_canvas() {
         let canvas = Rect::new(0.0, 0.0, 1000.0, 600.0);
         assert_eq!(heights(1000.0), [50.0, 36.0]);
+        assert_eq!(filter_bar_box(canvas).bottom(), 50.0);
         assert!(heights(450.0)[1] > heights(1000.0)[1]);
         let free = card_free(canvas, true);
         assert_eq!(free.top(), FILTER_BAR_H);
+        for (width, top, bottom) in [(600.0, 102.0, 72.0), (450.0, 102.0, 144.0), (350.0, 180.0, 144.0)] {
+            let narrow = Rect::new(0.0, 0.0, width, 600.0);
+            assert_eq!(filter_bar_box(narrow).bottom(), top);
+            let free = card_free(narrow, true);
+            assert_eq!(free.top(), top);
+            assert_eq!(free.bottom(), narrow.bottom() - bottom);
+        }
         let pulse = pulse_shown(Point { x: 500.0, y: 300.0 }, canvas, &[]);
         assert!(pulse > 0.0);
     }

@@ -47,9 +47,12 @@ use crate::state::ViewMode;
 use crate::theme::Tokens;
 
 pub use lightcraft_workspace_ui::map::TOOLBAR_ITEMS;
-pub(crate) use lightcraft_workspace_ui::map_view::{FILTER_BAR_H, legend_box};
-/// Height of the bottom map toolbar.
-pub(crate) const TOOLBAR_H: f32 = lightcraft_workspace_ui::map_view::TOOLBAR_H;
+pub(crate) use lightcraft_workspace_ui::map_view::legend_box;
+
+/// The top of the map's overlay bars: the filter bar's height when shown, else the canvas top.
+fn top_bar_h(canvas: Rect, show_filter_bar: bool) -> f32 {
+    if show_filter_bar { v::heights(canvas.width())[0] } else { 0.0 }
+}
 
 /// The deepest zoom Fit to Photos goes (a single photo isn't shown at street level).
 pub(super) const FIT_MAX_ZOOM: f64 = lightcraft_workspace_api::map::FIT_MAX_ZOOM;
@@ -795,7 +798,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     // 5. Top Location Filter Bar & Breadcrumb
     let filter_intent = map_ui.show_filter_bar.then(|| render_top_filter_bar(app, ui, canvas_rect, &map_ui, center)).flatten();
     // the search field, under the filter bar; the place picked is shown from the next frame
-    let bar = if map_ui.show_filter_bar { FILTER_BAR_H } else { 0.0 };
+    let bar = top_bar_h(canvas_rect, map_ui.show_filter_bar);
     if let Some(hit) = search::field(app, ui, canvas_rect, &mut map_ui, bar) {
         search::go_to(&mut map_ui, hit, max_zoom);
         app.map_drawn.search_pin = None;
@@ -1063,8 +1066,7 @@ fn open_card_rect(m: &crate::state::MapUi) -> Option<Rect> {
     if card.ids.is_empty() {
         return None;
     }
-    let free =
-        ApiRect::new(canvas.left(), canvas.top() + if m.show_filter_bar { FILTER_BAR_H } else { 0.0 }, canvas.right(), canvas.bottom() - TOOLBAR_H);
+    let free = v::card_free(api_rect(canvas), m.show_filter_bar);
     Some(host_rect(v::card_rect(api_point(card.at), free)))
 }
 
@@ -1144,7 +1146,7 @@ fn pin_menu(
 /// The photo hovered in the filmstrip, and the pin (or cluster) copy whose pulse shows most: the world
 /// repeats at low zoom, and a toolbar or the legend can cover an on-canvas copy. Takes the hover.
 fn strip_pulse(app: &mut LightcraftApp, map_ui: &crate::state::MapUi, canvas: Rect) -> Option<(u64, Pos2)> {
-    let area = search::area(canvas, map_ui, if map_ui.show_filter_bar { FILTER_BAR_H } else { 0.0 });
+    let area = search::area(canvas, map_ui, top_bar_h(canvas, map_ui.show_filter_bar));
     let hovered = app.film_hover.take()?;
     view::strip_pulse(
         canvas,
@@ -1175,9 +1177,10 @@ pub(crate) fn pulse_shown(at: Pos2, canvas: Rect, covered: &[Rect]) -> f32 {
 /// there (`photo.setGps`, one undo step, overwriting a position they had).
 fn drop_photos(app: &mut LightcraftApp, ui: &egui::Ui, canvas: &view::Canvas, current: v::View) -> Option<(usize, Pos2, LatLon)> {
     let ids = app.ui.dragging_photos.as_ref()?;
-    if ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| {
-        search::area(canvas.rect, &app.ui.map, if app.ui.map.show_filter_bar { FILTER_BAR_H } else { 0.0 }).is_some_and(|r| r.contains(p))
-    }) {
+    if ui
+        .input(|i| i.pointer.latest_pos())
+        .is_some_and(|p| search::area(canvas.rect, &app.ui.map, top_bar_h(canvas.rect, app.ui.map.show_filter_bar)).is_some_and(|r| r.contains(p)))
+    {
         return None;
     }
     // Only the current drag's small target list crosses the view boundary.
@@ -1692,8 +1695,18 @@ mod tests {
         // a short canvas, where the legend and the filter bar overlap: a partly shown pulse still beats a clipped one
         let short = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 180.0));
         let covered = [filter_bar_box(short), legend_box(short)];
-        let partly = pulse_shown(pos2(485.0, 53.0), short, &covered);
-        let clipped = pulse_shown(pos2(-27.0, 53.0), short, &covered);
+        let partly = pulse_shown(pos2(485.0, 105.0), short, &covered);
+        let clipped = pulse_shown(pos2(-27.0, 105.0), short, &covered);
         assert!(partly > clipped, "{partly} vs {clipped}");
+    }
+
+    #[test]
+    fn the_map_search_field_stays_below_the_filter_bar_at_narrow_widths() {
+        for width in [1000.0, 600.0, 350.0] {
+            let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 700.0));
+            let top = v::search::origin(api_rect(canvas), top_bar_h(canvas, true)).expect("the search field fits").y as f32;
+            let bar_bottom = filter_bar_box(canvas).bottom();
+            assert!(top >= bar_bottom, "width {width}: the search field top {top} overlaps the filter bar bottom {bar_bottom}");
+        }
     }
 }

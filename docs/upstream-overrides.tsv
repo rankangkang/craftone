@@ -444,6 +444,7 @@ M	test	crates/ui-egui/src/tests/keymap.rs
 M	test	crates/ui-egui/src/tests/keywording.rs
 M	test	crates/ui-egui/src/tests/launch_library.rs
 M	test	crates/ui-egui/src/tests/library_problem.rs
+M	test	crates/ui-egui/src/tests/map_filmstrip.rs
 M	test	crates/ui-egui/src/tests/masking.rs
 M	test	crates/ui-egui/src/tests/merge_preview.rs
 M	test	crates/ui-egui/src/tests/negative.rs
