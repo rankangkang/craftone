@@ -66,6 +66,7 @@ use lightcraft_ui_egui::{LightcraftApp, Services, UiState};
 use lightcraft_workspace_api::host::Launch;
 use lightcraft_workspace_api::library_problem::StartupProblem;
 use lightcraft_workspace_api::notices::{self as notices, Notice};
+#[cfg(target_os = "macos")]
 use lightcraft_workspace_api::topbar::TITLEBAR_REGION;
 use lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime};
 
