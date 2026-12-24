@@ -12,8 +12,10 @@
 #   MACOS_SIGN_IDENTITY   codesign identity (name or SHA-1). Default "-" = ad-hoc (local testing;
 #                         Gatekeeper will reject the result on other Macs). In CI, import-cert.sh sets it.
 #   MACOS_KEYCHAIN        keychain holding the identity (optional)
-# Notarization (env; all three needed, and a real identity):
-#   APPLE_ID, APPLE_PASSWORD (app-specific password), APPLE_TEAM_ID
+# Notarization (env; a real identity plus either an App Store Connect API key or Apple ID):
+#   ASC API key: APPLE_API_KEY_ID, APPLE_API_ISSUER_ID, and APPLE_API_KEY_P8 (raw or base64 .p8)
+#                or APPLE_API_KEY_PATH (path to .p8 file)
+#   Apple ID:    APPLE_ID, APPLE_PASSWORD (app-specific password), APPLE_TEAM_ID
 set -euo pipefail
 # shellcheck source=../env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
@@ -46,15 +48,28 @@ DMG="$DIST/craftone-$VERSION-macos-$ARCH.dmg"
 CLI_ZIP="$DIST/craftone-cli-$VERSION-macos-$ARCH.zip"
 
 NOTARIZE=0
+NOTARIZE_MODE=""
+NOTARY_TMP=""
+NOTARY_KEY_FILE=""
+NOTARY_AUTH_ARGS=()
+cleanup_notary() {
+  if [[ -n "$NOTARY_TMP" ]]; then rm -rf -- "$NOTARY_TMP"; fi
+}
+trap cleanup_notary EXIT
+
 if [[ "$IDENTITY" = "-" ]]; then
   warn "macOS: ad-hoc signing (no MACOS_SIGN_IDENTITY); artifacts are not notarized"
+elif [[ -n "${APPLE_API_KEY_ID:-}" ]] && [[ -n "${APPLE_API_ISSUER_ID:-}" ]] && [[ -n "${APPLE_API_KEY_PATH:-}${APPLE_API_KEY_P8:-}" ]]; then
+  NOTARIZE=1
+  NOTARIZE_MODE="api-key"
 elif [[ -n "${APPLE_ID:-}" ]] && [[ -n "${APPLE_PASSWORD:-}" ]] && [[ -n "${APPLE_TEAM_ID:-}" ]]; then
   NOTARIZE=1
+  NOTARIZE_MODE="apple-id"
 else
-  warn "macOS: APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID incomplete; signed but not notarized"
+  warn "macOS: notarization credentials incomplete; signed but not notarized"
 fi
 
-echo "==> Craftone $VERSION for macOS ($ARCH), identity: $IDENTITY, notarize: $NOTARIZE"
+echo "==> Craftone $VERSION for macOS ($ARCH), identity: $IDENTITY, notarize: $NOTARIZE${NOTARIZE_MODE:+ ($NOTARIZE_MODE)}"
 
 # ---- build -------------------------------------------------------------------------------------
 if [[ "$SKIP_BUILD" = 0 ]]; then
@@ -114,17 +129,47 @@ stapler_retry() {
   exit 1
 }
 
+setup_notary_auth() {
+  if [[ "$NOTARIZE_MODE" = "api-key" ]]; then
+    if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
+      [[ -f "$APPLE_API_KEY_PATH" && -r "$APPLE_API_KEY_PATH" ]] || {
+        echo "error: APPLE_API_KEY_PATH is not a readable file" >&2
+        exit 1
+      }
+      NOTARY_KEY_FILE="$APPLE_API_KEY_PATH"
+    else
+      if [[ -z "$NOTARY_TMP" ]]; then
+        NOTARY_TMP="$(umask 077 && mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/craftone-notary.XXXXXX")"
+      fi
+      NOTARY_KEY_FILE="$NOTARY_TMP/AuthKey.p8"
+      if printf '%s' "$APPLE_API_KEY_P8" | grep -q 'BEGIN PRIVATE KEY'; then
+        (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" >"$NOTARY_KEY_FILE")
+      else
+        (umask 077 && printf '%s' "$APPLE_API_KEY_P8" | tr -d '[:space:]' | base64 --decode >"$NOTARY_KEY_FILE")
+      fi
+      if ! grep -q 'BEGIN PRIVATE KEY' "$NOTARY_KEY_FILE" || ! grep -q 'END PRIVATE KEY' "$NOTARY_KEY_FILE"; then
+        echo "error: APPLE_API_KEY_P8 did not decode to a valid PKCS#8 private key" >&2
+        exit 1
+      fi
+    fi
+    NOTARY_AUTH_ARGS=(--key "$NOTARY_KEY_FILE" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
+  else
+    NOTARY_AUTH_ARGS=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+  fi
+}
+
 notarize() {
   local file="$1" out id status
+  if [[ "${#NOTARY_AUTH_ARGS[@]}" -eq 0 ]]; then setup_notary_auth; fi
   echo "==> notarizing $(basename "$file") (this can take a few minutes)"
-  out="$(xcrun notarytool submit "$file" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
-    --team-id "$APPLE_TEAM_ID" --wait --timeout 1h --output-format json)" || true
+  out="$(xcrun notarytool submit "$file" "${NOTARY_AUTH_ARGS[@]}" \
+    --wait --timeout 1h --output-format json)" || true
   echo "$out"
   id="$(printf '%s' "$out" | plutil -extract id raw -o - - 2>/dev/null || true)"
   status="$(printf '%s' "$out" | plutil -extract status raw -o - - 2>/dev/null || true)"
   if [[ "$status" != "Accepted" ]]; then
     if [[ -n "$id" ]]; then
-      xcrun notarytool log "$id" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" || true
+      xcrun notarytool log "$id" "${NOTARY_AUTH_ARGS[@]}" || true
     fi
     echo "error: notarization of $(basename "$file") failed (status: ${status:-unknown})" >&2
     exit 1
