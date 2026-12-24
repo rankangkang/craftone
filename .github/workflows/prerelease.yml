@@ -214,6 +214,7 @@ jobs:
           key: prerelease-windows-${{ matrix.arch }}
           save-if: false
       - name: Apply version override
+        shell: bash
         run: cargo xtask version set "$VERSION"
       - name: Install WiX
         uses: storytold/craft-common-actions/actions/install-wix@main
