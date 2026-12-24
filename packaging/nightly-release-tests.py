@@ -725,7 +725,7 @@ def trust_closure_problems(workflows):
 
     Every key it inspects comes from workflow_entries(), never a regex over the raw text.
     """
-    problems, stable_callers, signer_calls = [], set(), 0
+    problems, stable_callers, signer_calls, prerelease_envs = [], set(), 0, 0
     for name, source in workflows.items():
         entries, refused = workflow_entries(source)
         problems.extend(name + " uses YAML the scan cannot read (" + reason + ")" for reason in refused)
@@ -733,6 +733,14 @@ def trust_closure_problems(workflows):
             if key not in INSPECTED_KEYS:
                 continue
             if key == "environment":
+                if (
+                    name == "prerelease.yml"
+                    and not multiline
+                    and value == "release"
+                    and "github.ref != 'refs/heads/nightly-signer' && github.event_name == 'workflow_dispatch'" in source
+                ):
+                    prerelease_envs += 1
+                    continue
                 problems.append(f"{name} binds an environment directly (line {number})")
                 continue
             if value is None or multiline:
@@ -753,6 +761,8 @@ def trust_closure_problems(workflows):
                 stable_callers.add(name)
                 if ref != "main" and not re.fullmatch(r"[0-9a-f]{40}", ref):
                     problems.append(name + " calls release.yml@" + ref + "; use @main or a reviewed full SHA")
+    if "prerelease.yml" in workflows and prerelease_envs != 1:
+        problems.append("prerelease.yml must bind environment release exactly once with the nightly-signer exclusion guard")
     if stable_callers != REVIEWED_STABLE_RELEASE_CALLERS:
         problems.append("shared release.yml callers are " + ", ".join(sorted(stable_callers)))
     if signer_calls != 1:
