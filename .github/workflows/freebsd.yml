@@ -29,3 +29,6 @@ jobs:
     with:
       require-craft-fonts: true
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      # Share the demo scene cache inside the UI test binary; two threads cap peak memory on the 20 GB guest.
+      test-runner: cargo-test
+      cargo-test-extra-args: "-- --test-threads=2"

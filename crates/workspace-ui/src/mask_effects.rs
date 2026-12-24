@@ -178,7 +178,6 @@ fn popover(ui: &mut Ui, key: egui::Id, label: &str, opener: &egui::Response, cli
     let real = !measuring(ui);
     let (kept, previous) = ui.data(|data| (data.get_temp::<bool>(key).unwrap_or(false), data.get_temp::<u64>(stamp)));
     let mut open = kept && previous.is_some_and(|last| last == pass || last.checked_add(1) == Some(pass));
-    eprintln!("POPOVER pass={pass} prev={previous:?} kept={kept} open={open} real={real} focused={:?}", ui.ctx().memory(|m| m.focused()));
     if real && clicked {
         open = !open;
     }
