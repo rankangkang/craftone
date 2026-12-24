@@ -19,6 +19,7 @@ policy	bridge	过渡宿主负责原版面板和工作区间的单次分发	命�
 policy	test	保留原测试并覆盖定制契约、共享夹具或性能测量	对应包测试、宿主与独立构建、网格基准	原版测试可原样运行且定制断言已独立迁出后撤回
 policy	tools	维持分层、增量验证、Web 打包和同步检查	cargo test -p xtask、cargo xtask layers 和 upstream	上游已提供同一守护能力后合并规则
 # Git	policy	path
+M	tools	.github/workflows/ci-windows.yml
 M	tools	.github/workflows/ci.yml
 M	tools	.github/workflows/freebsd.yml
 M	release	.github/workflows/nightly-dispatch.yml

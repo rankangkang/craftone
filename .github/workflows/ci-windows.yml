@@ -86,9 +86,10 @@ jobs:
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       targets: ""
       tools: ""
-      # Separate command and job limits leave time to report a gate timeout before cleanup.
-      timeout-minutes: 120
-      gate-timeout-minutes: 110
+      # Cold PR builds spend ~65 min compiling before the UI suite runs ~46 min; stop a hung gate at 140 min
+      # and keep the leg limit at 150 min so the timeout is reported before cleanup.
+      timeout-minutes: 150
+      gate-timeout-minutes: 140
       windows-command: |
         pkgs=(-p lightcraft-wincolor -p lightcraft-sysmem -p lightcraft-catalog -p lightcraft-engine -p lightcraft-ui-egui -p lightcraft -p lightcraft-cli -p xtask)
         cargo clippy "${pkgs[@]}" --all-targets --keep-going -- -D warnings
