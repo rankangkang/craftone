@@ -24,7 +24,7 @@ pub trait QueuedDrops {
 /// originals still being stored for a later UI pass, instead of importing them behind the window.
 /// With no library open and no dialog in front, the existing drop path is unchanged.
 pub fn drops_wait(app: &LightcraftApp) -> bool {
-    lightcraft_ui_egui::panels::notices::blocks_input(app) || lightcraft_ui_egui::panels::library_problem::blocks_file_drops(app)
+    app.blocks_input() || app.blocks_file_drops()
 }
 
 /// One UI pass's queues, drained by [`drain_ready`].
@@ -124,7 +124,7 @@ mod tests {
         let (_dir, mut app) = app_with_library("chooser").expect("create chooser test library");
         let mut problem = LibraryProblem::choose_later(&app.ui.settings);
         if let Some(c) = problem.chooser.as_mut() {
-            c.over = Some(app.session.library_generation());
+            c.over = Some(app.runtime().library_generation());
         }
         app.library_problem = Some(problem);
         let mut queues = FakeQueues::new(app);
@@ -137,6 +137,7 @@ mod tests {
             command: "app.newLibrary".into(),
             params: serde_json::json!({}),
             key: "name".into(),
+            scope: None,
         });
         assert!(drain_ready(&mut queues, false).is_none(), "the name prompt holds both queues");
         assert_eq!((queues.dropped.len(), queues.pending.len()), (1, 1), "the queued drop survived the prompt");
@@ -179,7 +180,7 @@ mod tests {
         }));
         // New Library's name prompt was confirmed; the asynchronous place picker is still open.
         assert_eq!(app.run("app.newLibrary", serde_json::json!({"name": "Queued"})).unwrap(), serde_json::Value::Null);
-        assert!(app.session.library.is_none());
+        assert!(app.runtime().open_library_id().is_none());
         app.library_problem = Some(LibraryProblem::choose_later(&app.ui.settings));
         let mut queues = FakeQueues::new(app);
         assert!(drain_ready(&mut queues, false).is_none(), "a library picker that will open one holds both queues");
@@ -272,7 +273,7 @@ mod tests {
 
     fn hold_library(queues: &mut RealAppQueues) -> Result<(), String> {
         let mut problem = LibraryProblem::choose_later(&queues.h.app.ui.settings);
-        problem.chooser.as_mut().ok_or("the launch list has no chooser")?.over = Some(queues.h.app.session.library_generation());
+        problem.chooser.as_mut().ok_or("the launch list has no chooser")?.over = Some(queues.h.app.runtime().library_generation());
         queues.h.app.library_problem = Some(problem);
         Ok(())
     }
@@ -294,7 +295,8 @@ mod tests {
         assert_eq!(queues.h.frames(), 0, "the host gate protects ownership without drawing");
         assert_eq!(queues.pending_takes, 0);
         assert!(queues.h.app.scan.is_none() && queues.h.app.import.is_none());
-        assert_eq!(queues.h.app.session.catalog.len(), 0);
+        let (status, _) = queues.h.app.runtime_mut().status();
+        assert_eq!(status.visible, 0, "the dropped photo was not imported behind the barrier");
         Ok(())
     }
 

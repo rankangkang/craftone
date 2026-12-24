@@ -7,9 +7,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use lightcraft_engine::Session;
-use lightcraft_engine::catalog::Source;
 use lightcraft_engine::library::LibraryStores;
+use lightcraft_ui_egui::workspace::Host;
 use lightcraft_ui_egui::{LightcraftApp, Services, UiState, WriteFn};
+use lightcraft_workspace_api::library_problem::StartupProblem;
+use lightcraft_workspace_runtime::{HostProfile, WorkspaceRuntime};
 use serde_json::json;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -270,20 +272,14 @@ fn services(
         pick_display_profile: None,
         screen_profile: None,
         system_reduce_motion: None,
-        backup_library: Some(Box::new(move |session: &mut Session| {
+        backup_library: Some(Box::new(move |request| {
             let Some(b) = backup_backend.clone() else { return Err("nothing is stored in this browser session (?store=memory)".into()) };
-            if let Some(why) = crate::backup::unsaved_refusal(session.unsaved()) {
+            if let Some(why) = crate::backup::unsaved_refusal(request.unsaved) {
                 return Err(why);
             }
             // the photos' own names for the originals in the zip
-            let names: std::collections::HashMap<String, String> = session
-                .catalog
-                .photos()
-                .filter_map(|p| match &p.source {
-                    Source::File { path } => crate::store::hash_of_path(path).map(|h| (h.to_string(), p.file_name.clone())),
-                    _ => None,
-                })
-                .collect();
+            let names =
+                request.originals.filter_map(|(path, name)| crate::store::hash_of_path(path).map(|h| (h.to_string(), name.to_owned()))).collect();
             let files = backup_files.clone();
             // awaited by `backup`: "backed up" is said only once the page has the file
             let deliver: safety::Deliver = match backup_bridge.clone() {
@@ -305,14 +301,14 @@ fn services(
                     Err(e) => notice(format!("Backup failed: {e}")),
                 }
             });
-            Ok(json!({"started": true}))
+            Ok(lightcraft_ui_egui::BackupStarted { photos: None })
         })),
-        restore_library: Some(Box::new(move |_session: &mut Session| {
+        restore_library: Some(Box::new(move || {
             let Some(b) = restore_backend.clone() else { return Err("nothing is stored in this browser session (?store=memory)".into()) };
             let frozen = frozen.clone();
             // once the backup is in place, stop saving the old library (the page reloads)
             safety::pick_and_restore(b, move || frozen.set(true));
-            Ok(json!({"started": true}))
+            Ok(())
         })),
         pick_files: Some(Box::new(move || {
             open_picker(originals.clone(), backend.clone(), ctx.clone());
@@ -340,6 +336,7 @@ fn services(
         write_new: None,
         // downloads happen on the main thread: exports run in the foreground on the web
         write_shared: None,
+        write_new_shared: None,
         png: Some(Box::new(|img: &lightcraft_raster::Rgba8| {
             lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(img), &lightcraft_codecs::EncodeMeta::default()).unwrap_or_default()
         })),
@@ -428,7 +425,7 @@ async fn boot(opts: Options, bridge: Option<crate::host::Bridge>) -> Boot {
         if opts.reset {
             // everything this site keeps in the browser, photos included: never without asking
             let ok = safety::confirm(
-                "?reset deletes the LightCraft library stored in this browser, including every imported photo. \
+                "?reset deletes the Craftone library stored in this browser, including every imported photo. \
                  This can't be undone. Delete it?",
             );
             if ok {
@@ -479,7 +476,7 @@ async fn boot(opts: Options, bridge: Option<crate::host::Bridge>) -> Boot {
         crate::backend::request_persistence(|granted| {
             if !granted {
                 notice(
-                    "This browser may delete LightCraft's library when it runs short of space (persistent storage wasn't granted). \
+                    "This browser may delete Craftone's library when it runs short of space (persistent storage wasn't granted). \
                      Keep your original photos elsewhere and use File → Back Up Library… now and then.",
                 );
             }
@@ -603,12 +600,9 @@ impl WebApp {
                 log::error!("opening the library failed: {e}");
                 session = Session::new();
                 originals.install(&mut session);
-                problem = Some(lightcraft_ui_egui::panels::library_problem::LibraryProblem {
+                problem = Some(StartupProblem {
                     can_retry: false,
-                    ..lightcraft_ui_egui::panels::library_problem::LibraryProblem::new(
-                        "the browser's storage for this page",
-                        format!("{e}. Reload the page to try again."),
-                    )
+                    ..StartupProblem::new("the browser's storage for this page", format!("{e}. Reload the page to try again."))
                 });
             }
         }
@@ -618,16 +612,15 @@ impl WebApp {
         }
         if backend.is_some() {
             notice(
-                "LightCraft in the browser is experimental. Your library is kept in this browser's storage: keep your original photos \
+                "Craftone in the browser is experimental. Your library is kept in this browser's storage: keep your original photos \
                  elsewhere and back up with File → Back Up Library….",
             );
         }
-        // previews are large (≤ 2560 px, f32): keep few in a 32-bit address space
-        session.media.preview_capacity = 3;
         // nothing is saved while the stored library couldn't be read
         let frozen = Rc::new(Cell::new(read_failed));
         let services = services(originals.clone(), backend.clone(), files.clone(), frozen.clone(), cc.egui_ctx.clone(), bridge.clone());
-        let mut app = LightcraftApp::new(session, services).with_chinese_font(chinese_font);
+        let runtime = WorkspaceRuntime::for_host(session, HostProfile::Browser);
+        let mut app = Host::Browser { chinese_font }.attach_runtime(runtime, services);
         app.try_install_framework(&cc.egui_ctx)?;
         let ui_written = files.get("ui.json").unwrap_or_default();
         // an arrangement from an older docking version starts again from the default
@@ -646,15 +639,17 @@ impl WebApp {
             lightcraft_ui_egui::startup::migrate_legacy_seen_version(fields);
         }
         if let Ok(ui) = serde_json::from_value::<UiState>(saved) {
-            app.ui = ui;
+            app.restore_workspace(ui);
         }
         app.ui = app.ui.sanitized();
-        app.library_problem = problem;
+        if let Some(problem) = problem {
+            app.show_library_problem(problem, Vec::new());
+        }
         let n = opts.workers.unwrap_or_else(|| {
             let cores = window().map_or(1, |w| w.navigator().hardware_concurrency() as usize);
             cores.saturating_sub(1).clamp(1, 4)
         });
-        let cache = app.session.media.rendered.clone();
+        let cache = app.preview_cache();
         let workers = (n > 0).then(|| {
             Workers::start(
                 n,
@@ -662,7 +657,7 @@ impl WebApp {
                 backend.clone(),
                 index,
                 &cache,
-                app.session.cache_bytes(),
+                app.cache_budget(),
                 cc.egui_ctx.clone(),
             )
         });
@@ -675,7 +670,7 @@ impl WebApp {
             // hear the page from now on, and tell it the app is listening
             b.listen(cc.egui_ctx.clone());
             if !b.post(&Outgoing::Ready) {
-                log::warn!("lightcraft: the page framing LightCraft could not be told the app is ready");
+                log::warn!("lightcraft: the page framing Craftone could not be told the app is ready");
             }
         }
         let origin = lightcraft_ui_egui::monotonic_ms();
@@ -734,7 +729,7 @@ impl WebApp {
     /// queued or running, or changes storage refused (quota). The page framing LightCraft hears
     /// when this changes (`lightcraft:dirty`), so it can ask before closing a window with edits.
     fn dirty_for_host(&self) -> bool {
-        self.files.is_dirty() || self.flushing.get() || self.app.session.unsaved().is_some()
+        self.files.is_dirty() || self.flushing.get() || self.app.has_unsaved_changes()
     }
 
     /// Consume the drops the raw-input hook queued once (never re-read `raw.dropped_files` in a
@@ -782,8 +777,7 @@ impl WebApp {
 
     /// Load originals the main thread asked for (and the active photo's, ahead of time).
     fn load_originals(&mut self, ctx: &egui::Context) {
-        if let Some(id) = self.app.session.selection.active
-            && let Some(Source::File { path }) = self.app.session.catalog.photo(id).map(|p| &p.source)
+        if let Some(path) = self.app.active_original()
             && !self.originals.contains(path)
         {
             self.originals.prefetch(path);
@@ -818,7 +812,7 @@ impl WebApp {
         let now = lightcraft_ui_egui::monotonic_ms();
         if now - self.last_save >= SAVE_EVERY_MS {
             self.last_save = now;
-            self.app.session.save_view();
+            self.app.storage().save_view();
             if let Ok(ui) = serde_json::to_vec_pretty(&self.app.ui)
                 && ui != self.ui_written
             {
@@ -918,7 +912,7 @@ impl eframe::App for WebApp {
         if let Some(w) = &self.workers {
             // `library.preferences ▸ cacheMb` is read by the session; the worker index prunes on
             // its own thread, so it gets the budget every frame and applies it on the next store.
-            w.set_budget(self.app.session.cache_bytes());
+            w.set_budget(self.app.cache_budget());
         }
         self.app.logic(ctx);
         self.save();
@@ -1037,11 +1031,11 @@ pub fn start(chinese_font: Vec<u8>) {
         // one tab per library: two would each keep their own copy and overwrite each other's saves
         if opts.store != "memory" && safety::acquire_tab_lock().await == Some(false) {
             safety::show_blocking(
-                "LightCraft is already open in another tab or window of this browser.\n\n\
+                "Craftone is already open in another tab or window of this browser.\n\n\
                  Switch to that tab, or close it and reload this page. (Two tabs would overwrite each other's changes.)",
             );
             if let Some(b) = &bridge {
-                b.post(&Outgoing::Failed("LightCraft is already open in another tab or window of this browser".into()));
+                b.post(&Outgoing::Failed("Craftone is already open in another tab or window of this browser".into()));
             }
             return;
         }
@@ -1064,8 +1058,8 @@ pub fn start(chinese_font: Vec<u8>) {
                 fix_text_field_box_sizing();
             }
             Err(e) => {
-                log::error!("LightCraft failed to start: {e:?}");
-                set_status(&format!("LightCraft failed to start: {e:?}"));
+                log::error!("Craftone failed to start: {e:?}");
+                set_status(&format!("Craftone failed to start: {e:?}"));
                 if let Some(b) = &bridge {
                     b.post(&Outgoing::Failed(format!("{e:?}")));
                 }

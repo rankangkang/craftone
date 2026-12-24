@@ -404,11 +404,6 @@ pub(crate) fn placeholder_rect(area: Rect, aspect: f32) -> Rect {
     Rect::from_center_size(area.center(), vec2(w, h))
 }
 
-/// The picture's stand-in: the theme's skeleton color (firmer than the cell on the light themes).
-pub(crate) fn paint_placeholder(p: &Painter, rect: Rect, t: &Tokens) {
-    p.rect_filled(rect, 0.0, t.skeleton);
-}
-
 // ------------------------------------------------------------------------ the overlay
 
 /// One thumbnail to put the overlay on.
@@ -492,21 +487,46 @@ fn failure_mark(app: &LightcraftApp, ui: &mut egui::Ui, th: &Thumb, t: &Tokens, 
     paint(&clipped(ui, th), icon, mark, t.text);
     let target = icon.expand(4.0).intersect(th.rect);
     register(ui, th.surface.widget(Mark::Failed, id), target);
-    let offline = matches!(&th.photo.source, lightcraft_catalog::Source::File { path } if app.session.media.availability.is_offline(path));
+    let offline =
+        matches!(&th.photo.source, lightcraft_catalog::Source::File { path } if app.runtime().session().media.availability.is_offline(path));
     let text = failure_text(offline, error);
     let resp = ui.interact(target, egui::Id::unique((th.surface, "thumb-failed", id.0)), Sense::hover()).on_hover_text(&text);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text.replace('\n', ": ")));
+}
+
+/// Space reserved on the contact sheet caption line, including the bar's own padding.
+pub(crate) fn decision_width(th: &Thumb) -> f32 {
+    let m = th.surface.metrics();
+    let marks = if th.marks {
+        visible_marks(th, false)
+    } else if !th.surround {
+        visible_marks(th, true)
+    } else {
+        Marks::default()
+    };
+    bar_layout(th.rect.width(), marks, &m, !th.surround).width(&m)
+}
+
+fn visible_marks(th: &Thumb, only_label: bool) -> Marks {
+    let photo = th.photo;
+    if only_label {
+        Marks { label: photo.label.is_some(), ..Marks::default() }
+    } else if th.extras {
+        Marks::of(photo)
+    } else {
+        Marks { rating: 0, edited: false, ..Marks::of(photo) }
+    }
 }
 
 /// Whether the photo's original is offline (a cached answer, checked off the UI thread; unknown counts as
 /// online) and, when it is, whether a smart preview stands in for it.
 pub(crate) fn offline_original(app: &LightcraftApp, photo: &Photo) -> Option<bool> {
     let lightcraft_catalog::Source::File { path } = &photo.source else { return None };
-    let avail = &app.session.media.availability;
+    let avail = &app.runtime().session().media.availability;
     if !avail.is_offline(path) {
         return None;
     }
-    Some(app.session.media.smart_dir.as_ref().is_some_and(|d| {
+    Some(app.runtime().session().media.smart_dir.as_ref().is_some_and(|d| {
         let shard = lightcraft_engine::smart::sharded_file_path(d, photo);
         let legacy = d.join(lightcraft_engine::smart::file_name(photo));
         avail.exists(&shard.to_string_lossy()) == Some(true) || avail.exists(&legacy.to_string_lossy()) == Some(true)
@@ -562,16 +582,12 @@ fn marks_row(ctx: &egui::Context, p: &Painter, t: &Tokens, m: &Metrics, th: &Thu
         // painted only, nothing here takes a click: geometry, not a widget
         crate::widgets::register_geometry(ctx, format!("{prefix}:{name}:{}", photo.id.0), at);
     };
-    let marks = if only_label {
-        Marks { label: true, ..Marks::default() }
-    } else if th.extras {
-        Marks::of(photo)
-    } else {
-        Marks { rating: 0, edited: false, ..Marks::of(photo) }
-    };
+    let marks = visible_marks(th, only_label);
     let layout = bar_layout(rect.width(), marks, m, !th.surround);
-    let bar = marks_extent(rect, marks, th.hot, only_label, !th.surround, m)?;
-    if !only_label && (th.hot || m.band) {
+    let mut bar = marks_extent(rect, marks, th.hot, only_label, !th.surround, m)?;
+    if crate::workspace::in_workspace(ctx) {
+        bar.max.x = bar.left() + layout.width(m);
+    } else if !only_label && (th.hot || m.band) {
         p.rect_filled(bar, 0.0, Color32::from_black_alpha(120));
     }
     let y = bar.center().y;
@@ -621,7 +637,7 @@ fn marks_row(ctx: &egui::Context, p: &Painter, t: &Tokens, m: &Metrics, th: &Thu
 /// Returns the badge's rectangle (as laid out, before clipping) and its response.
 fn stack_badge(app: &mut LightcraftApp, ui: &mut egui::Ui, th: &Thumb, t: &Tokens, sid: StackId, pos: usize) -> Option<(Rect, egui::Response)> {
     let m = th.surface.metrics();
-    let st = app.session.catalog.stack(sid)?;
+    let st = app.runtime().session().catalog.stack(sid)?;
     let (n, collapsed) = (st.photos.len(), st.collapsed);
     let id = th.photo.id;
     let p = clipped(ui, th);

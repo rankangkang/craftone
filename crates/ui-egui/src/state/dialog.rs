@@ -91,6 +91,9 @@ pub enum Dialog {
         command: String,
         params: serde_json::Value,
         key: String,
+        /// A deferred version rename may only apply to the photo/revision that opened it.
+        #[serde(skip)]
+        scope: Option<lightcraft_workspace_api::saved::Stamp>,
     },
     /// Edit Capture Time: `mode` "set" (`time`; the others shift along, or with `each` every photo gets
     /// `time`), "shift" (by `days`, `hours`, `minutes`) or "zone" (time-zone shift by `zone` hours).
@@ -226,6 +229,9 @@ pub enum Dialog {
         info: serde_json::Value,
         accepted: bool,
     },
+    CameraReport {
+        report: lightcraft_engine::camera_check::Report,
+    },
     SystemInfo {
         rows: Vec<(String, String)>,
     },
@@ -259,12 +265,33 @@ pub enum Dialog {
         #[serde(default = "default_preset_groups")]
         groups: Vec<String>,
     },
+    SyncSelection {
+        groups: Vec<String>,
+        source: lightcraft_catalog::PhotoId,
+        selection: Vec<lightcraft_catalog::PhotoId>,
+        generation: u64,
+    },
     CopySettings {
         groups: Vec<String>,
     },
     /// Paste Selected Settings: which of the copied groups to paste.
     PasteSettings {
         groups: Vec<String>,
+        #[serde(skip)]
+        selection: Vec<lightcraft_catalog::PhotoId>,
+        #[serde(skip)]
+        generation: u64,
+        #[serde(skip)]
+        clipboard: u64,
+    },
+    ExportHistory {
+        records: serde_json::Value,
+    },
+    ExportVariants {
+        #[serde(default)]
+        set_name: String,
+        dir: String,
+        variants: Vec<lightcraft_engine::export::variants::Variant>,
     },
     /// `resize` is used unless `full_size`; `limit_kb` 0 = no limit; `dir` empty = default export folder.
     Export {
@@ -357,6 +384,10 @@ pub enum Dialog {
     /// Confirm deleting mask effect presets.
     DeleteEffects {
         names: Vec<String>,
+    },
+    /// Immutable review of all matching rejected originals and copies, including hidden stack members.
+    ConfirmRejected {
+        review: serde_json::Value,
     },
     /// Confirm deleting a preset group and the user presets in it.
     DeletePresetGroup {

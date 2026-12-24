@@ -1,26 +1,25 @@
 //! The Edit panel's flow between SDR and HDR: pressing HDR moves the histogram and the HDR settings
 //! to their new layout instead of swapping it in one frame.
 
-use lightcraft_raster::HdrBins;
+use lightcraft_workspace_api::histogram::HdrBins;
+#[cfg(test)]
+use lightcraft_workspace_api::histogram::{morph_curve, sample, sdr_white_at};
 
-use super::{Color32, Histogram, Mesh, PhotoId, Pos2, Rect, Stroke, Vertex, hex, pos2, vec2};
+use super::{Histogram, Rect, pos2, vec2};
 
 /// How long the histogram and the HDR settings take to flow between their SDR and HDR layouts.
 const FLOW_SECS: f32 = 0.45;
 
-pub(super) fn hdr_histogram_key(id: PhotoId) -> egui::Id {
+pub(super) fn hdr_histogram_key(id: super::PhotoId) -> egui::Id {
     egui::Id::unique(("hdrHistogram", id))
 }
 
 /// The photo's last SDR histogram, kept to draw the way back from the HDR layout and into it.
-pub(super) fn sdr_histogram_key(id: PhotoId) -> egui::Id {
+pub(super) fn sdr_histogram_key(id: super::PhotoId) -> egui::Id {
     egui::Id::unique(("sdrHistogram", id))
 }
 
-/// The histogram on its way between its layouts this frame. Entering HDR squeezes the SDR curve into
-/// the HDR histogram's SDR section while the HDR section opens beside it (and the legend row slides
-/// open under the plot); leaving stretches it back. The last histogram of each kind is kept so both
-/// ends can be drawn on the way.
+/// The histogram on its way between its layouts this frame.
 pub(super) struct LayoutFlow {
     /// 0 (the SDR layout) to 1 (the HDR layout), eased.
     pub morph: f32,
@@ -31,7 +30,7 @@ pub(super) struct LayoutFlow {
 
 impl LayoutFlow {
     /// The flow towards the layout of `hist`, the histogram shown this frame.
-    pub fn of(ctx: &egui::Context, id: PhotoId, hist: Option<&Histogram>) -> Self {
+    pub fn of(ctx: &egui::Context, id: super::PhotoId, hist: Option<&Histogram>) -> Self {
         let showing_hdr = hist.is_some_and(|h| h.hdr.is_some());
         let morph =
             egui::emath::easing::cubic_in_out(ctx.animate_bool_with_time(egui::Id::unique(("histogramHdrLayout", id)), showing_hdr, FLOW_SECS));
@@ -49,7 +48,7 @@ impl LayoutFlow {
         } else {
             None
         };
-        let bins = hdr.as_ref().and_then(|h| h.hdr);
+        let bins = hdr.as_ref().and_then(|h| h.hdr).map(|b| HdrBins { from: b.from, stops: b.stops });
         Self { morph: if bins.is_some() { morph } else { 0.0 }, bins, sdr, hdr }
     }
 
@@ -59,128 +58,25 @@ impl LayoutFlow {
     }
 
     /// The histogram being left, drawn alone mid-way when there is none of the new kind yet.
-    pub fn leaving(&self) -> Option<Histogram> {
-        self.hdr.clone().filter(|_| self.morph > 0.0)
+    pub fn leaving(&self) -> Option<&Histogram> {
+        self.hdr.as_ref().filter(|_| self.morph > 0.0)
     }
 
-    /// The first HDR bin: where the HDR histogram's SDR section ends.
-    fn from(&self) -> f32 {
-        self.bins.map_or(255.0, |b| b.from as f32)
+    pub fn sdr(&self) -> Option<&Histogram> {
+        self.sdr.as_ref()
     }
 
-    /// SDR white across `plot`: its right edge in SDR, the HDR layout's split in HDR.
-    pub fn sdr_white_x(&self, plot: Rect) -> f32 {
-        plot.left() + plot.width() * sdr_white_at(self.from(), self.morph)
-    }
-
-    /// The curve, one through both layouts: the SDR section's heights morph from the SDR histogram's
-    /// to the HDR histogram's SDR bins as it narrows to SDR white, and the HDR bins fill the rest.
-    /// `shown` decides greyscale, whose three channels coincide: one neutral line is drawn.
-    pub fn paint_curve(&self, p: &egui::Painter, plot: Rect, shown: &Histogram) {
-        let sdr = self.sdr.as_ref().map(histogram_heights);
-        let hdr = self.hdr.as_ref().filter(|_| self.bins.is_some()).map(histogram_heights);
-        let pts = morph_curve(sdr.as_ref(), hdr.as_ref(), self.from(), self.morph);
-        let to = |x: f32, v: f32| pos2(plot.left() + plot.width() * x, plot.bottom() - plot.height() * v);
-        // luminance fill
-        let mut mesh = Mesh::default();
-        for (i, (x, hs)) in pts.iter().enumerate() {
-            let top = to(*x, hs[0]);
-            mesh.vertices.push(Vertex { pos: top, uv: Pos2::ZERO, color: Color32::from_gray(120).gamma_multiply(0.35) });
-            mesh.vertices.push(Vertex { pos: pos2(top.x, plot.bottom()), uv: Pos2::ZERO, color: Color32::from_gray(120).gamma_multiply(0.35) });
-            if i > 0 {
-                let k = (i as u32) * 2;
-                mesh.indices.extend([k - 2, k - 1, k, k - 1, k + 1, k]);
-            }
-        }
-        p.add(mesh);
-        let line = |j: usize, c: Color32| egui::Shape::line(pts.iter().map(|(x, hs)| to(*x, hs[j])).collect(), Stroke::new(1.5, c));
-        if is_greyscale(shown) {
-            p.add(line(2, Color32::from_gray(200)));
-        } else {
-            for (j, c) in [(1, hex("#df3939")), (2, hex("#44b072")), (3, hex("#3b6fe0"))] {
-                p.add(line(j, c));
-            }
-        }
+    pub fn hdr(&self) -> Option<&Histogram> {
+        self.hdr.as_ref()
     }
 }
 
-/// SDR white across the plot (0..1), `morph` of the way to the HDR layout where it sits at bin `from`.
-fn sdr_white_at(from: f32, morph: f32) -> f32 {
-    1.0 + (from / 255.0 - 1.0) * morph
-}
-
-/// A histogram's display heights per bin for luma, R, G and B: smoothed over 5 bins, then
-/// square-root scaled against the R/G/B peak (the end bins left out) and capped at 1.
-fn histogram_heights(h: &Histogram) -> [Vec<f32>; 4] {
-    let smooth = |v: &[u32]| -> Vec<f32> {
-        (0..256)
-            .map(|i: usize| {
-                let (a, b) = (i.saturating_sub(2), (i + 3).min(v.len()));
-                let w = v.get(a..b).unwrap_or_default();
-                w.iter().map(|x| *x as f32).sum::<f32>() / w.len().max(1) as f32
-            })
-            .collect()
-    };
-    let [l, r, g, b] = [smooth(&h.luma), smooth(&h.r), smooth(&h.g), smooth(&h.b)];
-    let peak = [&r, &g, &b].iter().flat_map(|v| v.iter().skip(2).take(252)).fold(1.0f32, |a, b| a.max(*b));
-    [l, r, g, b].map(|v| v.into_iter().map(|x| (x / peak).sqrt().min(1.0)).collect())
-}
-
-/// `v` at fractional bin `x`, linearly interpolated (clamped to its ends).
-fn sample(v: &[f32], x: f32) -> f32 {
-    let x = x.clamp(0.0, v.len().saturating_sub(1) as f32);
-    let i = x.floor() as usize;
-    let (a, b) = (v.get(i).copied().unwrap_or(0.0), v.get(i + 1).or(v.get(i)).copied().unwrap_or(0.0));
-    a + (b - a) * (x - i as f32)
-}
-
-/// A greyscale image's histogram: its three channels coincide.
-fn is_greyscale(h: &Histogram) -> bool {
-    let spread: f32 = h.r.iter().zip(&h.g).zip(&h.b).map(|((r, g), b)| (*r as f32 - *g as f32).abs() + (*g as f32 - *b as f32).abs()).sum();
-    spread / (h.g.iter().map(|x| *x as f32).sum::<f32>().max(1.0)) < 0.02
-}
-
-/// The histogram curve `morph` of the way from the SDR layout (0) to the HDR one (1), as
-/// (x across the plot 0..1, heights for luma, R, G, B). Left of SDR white ([`sdr_white_at`]), the SDR
-/// histogram's heights morph into the HDR histogram's SDR bins (`0..from`); right of it, the HDR
-/// bins fill what has opened. Either histogram may be missing: the other is drawn alone.
-fn morph_curve(sdr: Option<&[Vec<f32>; 4]>, hdr: Option<&[Vec<f32>; 4]>, from: f32, morph: f32) -> Vec<(f32, [f32; 4])> {
-    let x0 = sdr_white_at(from, morph);
-    let mut pts: Vec<(f32, [f32; 4])> = (0..=255)
-        .map(|k| {
-            let u = k as f32 / 255.0;
-            let hs = std::array::from_fn(|j| match (sdr, hdr) {
-                (Some(s), Some(c)) => {
-                    let (a, z) = (sample(&s[j], u * 255.0), sample(&c[j], u * from));
-                    a + (z - a) * morph
-                }
-                (Some(s), None) => sample(&s[j], u * 255.0),
-                (None, Some(c)) => sample(&c[j], u * from),
-                (None, None) => 0.0,
-            });
-            (x0 * u, hs)
-        })
-        .collect();
-    if let Some(c) = hdr.filter(|_| morph > 0.0) {
-        let n = (255.0 - from).max(1.0) as usize;
-        pts.extend((1..=n).map(|k| {
-            let u = k as f32 / n as f32;
-            (x0 + (1.0 - x0) * u, std::array::from_fn(|j| sample(&c[j], from + u * (255.0 - from))))
-        }));
-    }
-    pts
-}
-
-/// `body` as a drawer sliding open (`open`) or shut over [`FLOW_SECS`], eased like the histogram: its
-/// height grows from 0 to its full height, the rows below move with its edge, and the content slides
-/// down from under the row above (clipped there: nothing past the edge is drawn or clickable). Fully
-/// shut, `body` doesn't run.
+/// `body` as a drawer sliding open (`open`) or shut over [`FLOW_SECS`], eased like the histogram.
 pub(super) fn drawer(ui: &mut egui::Ui, id: egui::Id, open: bool, body: impl FnOnce(&mut egui::Ui)) {
     let t = egui::emath::easing::cubic_in_out(ui.ctx().animate_bool_with_time(id, open, FLOW_SECS));
     if t <= 0.0 {
         return;
     }
-    // the height measured last frame (0 before the first: that frame draws nothing and measures)
     let full = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
     let avail = ui.available_rect_before_wrap();
     let top = avail.top();
@@ -192,7 +88,6 @@ pub(super) fn drawer(ui: &mut egui::Ui, id: egui::Id, open: bool, body: impl FnO
     let measured = child.min_rect().height();
     ui.ctx().data_mut(|d| d.insert_temp(id, measured));
     ui.advance_cursor_after_rect(Rect::from_min_size(pos2(avail.left(), top), vec2(child.min_rect().width(), measured * t)));
-    // the spacing after it grows with it too, so nothing below jumps when it starts or ends
     ui.add_space(-ui.spacing().item_spacing.y * (1.0 - t));
 }
 

@@ -50,8 +50,8 @@ pub(crate) fn gpu_crash_check_at(marker: Option<std::path::PathBuf>, in_memory: 
 
 pub(crate) fn gpu_crash_notice(what: &str) -> String {
     format!(
-        "LightCraft closed unexpectedly while starting the GPU last time ({what}), so GPU rendering is now off and photos render on the CPU. \
-         To try the GPU again, turn on Settings → Performance → Use the GPU for rendering; to try another graphics backend, start LightCraft with \
+        "Craftone closed unexpectedly while starting the GPU last time ({what}), so GPU rendering is now off and photos render on the CPU. \
+         To try the GPU again, turn on Settings → Performance → Use the GPU for rendering; to try another graphics backend, start Craftone with \
          LIGHTCRAFT_GPU_BACKEND=dx12, vulkan or off (see docs/gpu-pipeline.md → Troubleshooting)."
     )
 }
@@ -107,7 +107,7 @@ pub(crate) fn gpu_lost_check_at(marker: Option<&std::path::Path>, in_memory: boo
         log::warn!("could not remove {}: {e}", m.display());
     }
     Some(format!(
-        "LightCraft stopped last time after the graphics driver reset the GPU ({}) while photos rendered on it, so GPU rendering \
+        "Craftone stopped last time after the graphics driver reset the GPU ({}) while photos rendered on it, so GPU rendering \
          is now off and photos render on the CPU. To try the GPU again, turn on Settings → Performance → Use the GPU for rendering; \
          an up-to-date graphics driver may help.",
         reason.trim()
@@ -183,7 +183,7 @@ pub(crate) fn restart_args(args: impl IntoIterator<Item = std::ffi::OsString>, l
 /// What the restarted window says.
 fn gpu_lost_restart_notice() -> String {
     lightcraft_ui_egui::i18n::tr(
-        "LightCraft restarted because the graphics driver reset the GPU. Your library was reopened; check that your latest changes are \
+        "Craftone restarted because the graphics driver reset the GPU. Your library was reopened; check that your latest changes are \
          there. An import or export that was still running when it happened has to be started again.",
     )
     .to_string()

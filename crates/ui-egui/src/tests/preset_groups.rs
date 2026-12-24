@@ -131,6 +131,7 @@ fn renaming_a_padded_group_unchanged_keeps_its_name() {
         command: "preset.renameGroup".into(),
         params: json!({"name": " Padded "}),
         key: "to".into(),
+        scope: None,
     };
     crate::dialogs::confirm_dialog(&mut h.app, &prompt).unwrap();
     assert!(h.app.session.presets.iter().any(|p| p.id == id && p.group == " Padded "));
@@ -148,6 +149,7 @@ fn a_stale_group_rename_renames_nothing() {
         command: "preset.renameGroup".into(),
         params: json!({"name": "AAA Mine", "library": library}),
         key: "to".into(),
+        scope: None,
     };
     assert!(crate::dialogs::confirm_dialog(&mut h.app, &prompt(library + 1)).is_err());
     assert!(h.app.session.presets.iter().filter(|p| ids.contains(&p.id)).all(|p| p.group == "AAA Mine"));
@@ -167,6 +169,7 @@ fn a_stale_group_rename_closes_its_prompt() {
         command: "preset.renameGroup".into(),
         params: json!({"name": "AAA Mine", "library": library + 1}),
         key: "to".into(),
+        scope: None,
     });
     frames(&mut h);
     click(&mut h, "button:dialogOk", json!({}));

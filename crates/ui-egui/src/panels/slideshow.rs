@@ -31,8 +31,8 @@
 use egui::{Align2, Color32, Pos2, Rect, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_engine::slideshow::{Item, Playback, Tick, Title};
-use lightcraft_pipeline::geometry::Frame;
 use lightcraft_slideshow::View;
+use lightcraft_workspace_runtime::slides::wanted;
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
@@ -41,7 +41,7 @@ use crate::render::Slot;
 use crate::widgets::{icon_button, register};
 
 /// Slides prepared ahead of the one up.
-pub const AHEAD: usize = 2;
+pub use lightcraft_workspace_runtime::slides::AHEAD;
 /// Seconds the playback controls stay after the pointer last moved.
 pub const CONTROLS_SECS: f64 = 2.5;
 
@@ -66,32 +66,11 @@ pub struct Run {
 /// play before the first photo and after the last one. With no photos in view there is nothing
 /// to show (titles alone don't make a slideshow).
 pub fn start(app: &mut LightcraftApp, p: &Value, now: f64) -> Result<Value, String> {
-    let mut overrides = p.as_object().cloned().unwrap_or_default();
-    if let Some(i) = overrides.remove("interval") {
-        overrides.insert("slideDuration".into(), i);
-    }
-    let seed = match overrides.remove("seed") {
-        None | Some(Value::Null) => (now.abs() * 1000.0) as u64 ^ 0x5eed_5eed,
-        Some(v) => v.as_u64().ok_or_else(|| format!("view.slideshow: `seed` must be a whole number, not {v}"))?,
-    };
-    let settings = app.session.slideshow.merged(&Value::Object(overrides)).map_err(|e| format!("view.slideshow: {e}"))?;
-    let photos = app.session.visible_cloned();
-    let (intro, ending) = app.session.slide_titles.durations(settings.slide_duration);
-    let Some(play) = Playback::new(photos, app.session.active(), settings, seed, now) else {
-        return Err("no photos to show".into());
-    };
-    let play = play.with_titles(intro, ending);
-    let first = play.current_photo().or_else(|| play.upcoming(1).first().and_then(|i| i.photo()));
-    if let Some(first) = first.filter(|f| app.session.active() != Some(*f)) {
-        let _ = app.run("library.select", json!({"ids": [first.0]}));
-    }
-    let (_, slides) = play.position();
-    let out = json!({"slides": slides, "seed": seed, "settings": play.settings().to_json()});
+    let (play, out) = app.begin_slides(p, now)?;
     app.ui.slideshow = Some(Box::new(Run { play, controls_until: 0.0, pointer: None, unrenderable: Vec::new() }));
     app.ui.fullscreen = true;
     app.ui.zoom = crate::state::Zoom::Fit;
     app.ui.tool.clear();
-    app.end_drag();
     Ok(out)
 }
 
@@ -121,35 +100,12 @@ pub fn command(app: &mut LightcraftApp, id: &str, now: f64) -> Result<Value, Str
     Ok(app.ui.slideshow.as_ref().map(|r| state(&r.play, now)).unwrap_or(json!({"ended": true})))
 }
 
-/// What the slideshow is doing (for `slideshow.*` replies and tests).
-pub fn state(play: &Playback, now: f64) -> Value {
-    let (n, of) = play.position();
-    let f = play.frame(now);
-    json!({
-        "current": play.current_photo().map(|p| p.0),
-        "title": play.title().map(Title::id),
-        "slide": n,
-        "of": of,
-        "paused": play.is_paused(),
-        "fading": f.from.is_some(),
-        "progress": f.progress,
-        "waitingFor": play.waiting_for().map(|i| i.photo().map_or_else(|| json!(i.title().map(Title::id)), |p| json!(p.0))),
-        // (null in a manual slideshow: no slide is ever due)
-        "remaining": play.remaining(now),
-        "manual": play.settings().manual,
-        "panAndZoom": play.settings().pan_and_zoom,
-        // (the current photo's window, 0–1 across and down; null when it shows whole)
-        "view": play.pan_zoom(now).current.map(|v| {
-            let (x0, y0, x1, y1) = v.window();
-            json!([x0, y0, x1, y1])
-        }),
-    })
-}
+pub use lightcraft_workspace_runtime::slides::state;
 
 /// Act on what the timeline did: follow the slide with the selection, or end.
 fn after(app: &mut LightcraftApp, t: Tick) {
     match t {
-        Tick::Advanced(Item::Photo(id)) if app.session.active() != Some(id) => {
+        Tick::Advanced(Item::Photo(id)) if app.active_photo_ref().is_none_or(|key| key.id != id.0) => {
             let _ = app.run("library.select", json!({"ids": [id.0]}));
         }
         Tick::Ended => end(app),
@@ -160,17 +116,12 @@ fn after(app: &mut LightcraftApp, t: Tick) {
 /// Can `item` be shown as a slide now: its texture exists (or it can't be rendered at all, and
 /// its stand-in is all there will be: playback goes on rather than waiting forever).
 pub fn ready(app: &LightcraftApp, item: Item) -> bool {
-    let slot = Slot::Slide(item);
-    let rendered = match item {
-        Item::Photo(id) => app.renderer.textures.get(&slot).is_some_and(|t| t.photo == id) || app.session.catalog.photo(id).is_none(),
-        Item::Title(_) => app.renderer.textures.contains_key(&slot),
-    };
-    rendered || app.renderer.failure(slot).is_some() || app.ui.slideshow.as_ref().is_some_and(|r| r.unrenderable.contains(&item))
+    app.slide_ready(item) || app.ui.slideshow.as_ref().is_some_and(|r| r.unrenderable.contains(&item))
 }
 
 /// Advance a running slideshow (every frame, before drawing).
 pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context, now: f64) {
-    let Some(run) = app.ui.slideshow.as_ref() else {
+    if app.ui.slideshow.is_none() {
         app.renderer.release_slides(&[]);
         return;
     };
@@ -178,11 +129,9 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context, now: f64) {
         end(app);
         return;
     }
-    let mut play = run.play.clone();
-    let t = play.tick(now, |id| ready(app, id));
-    if let Some(run) = app.ui.slideshow.as_mut() {
-        run.play = play;
-    }
+    let Some(mut run) = app.ui.slideshow.take() else { return };
+    let t = run.play.tick(now, |item| run.unrenderable.contains(&item) || ready(app, item));
+    app.ui.slideshow = Some(run);
     after(app, t);
     let Some(run) = app.ui.slideshow.as_ref() else { return };
     let f = run.play.frame(now);
@@ -202,33 +151,6 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context, now: f64) {
     }
 }
 
-/// The render that shows slide `id` in `area` (logical points at `ppp`). The one place that
-/// decides what a slide's picture is:
-/// - with the plain layout (no margins, border, shadow or backdrop: [`SlideSettings::is_plain`])
-///   the photo as developed, fitted to the screen (drawn over black);
-/// - otherwise the slide composed with the library's layout (`slideshow.layout`) at the screen's
-///   pixels: the photo rendered at its image cell's size, then composed on the render worker, so
-///   a slide is ready (and fades) like any other texture.
-///
-/// [`SlideSettings::is_plain`]: lightcraft_engine::slide::SlideSettings::is_plain
-fn slide_job(app: &mut LightcraftApp, id: PhotoId, area: Rect, ppp: f32, texture_side: usize) -> Option<lightcraft_engine::RenderJob> {
-    let photo = app.session.catalog.photo(id)?.clone();
-    let frame = Frame::with_lens(photo.width.max(1) as usize, photo.height.max(1) as usize, &photo.develop, true, photo.embedded_lens.as_deref());
-    let native = super::detail::output_px(&frame);
-    if !app.session.slides_plain() {
-        let (w, h) = slide_px(area, ppp, texture_side);
-        let edge = app.ui.settings.loupe_edge(w.max(h) as f32, native[0].max(native[1]), texture_side);
-        return app.session.slide_job(id, w, h, Some(edge));
-    }
-    let aspect = frame.aspect() as f32;
-    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.5 };
-    let fit = (area.width() / aspect).min(area.height());
-    let drawn_long = fit.max(fit * aspect) * ppp;
-    let edge = app.ui.settings.loupe_edge(drawn_long, native[0].max(native[1]), texture_side);
-    let (w, h) = if aspect >= 1.0 { (edge, (edge as f32 / aspect) as usize) } else { ((edge as f32 * aspect) as usize, edge) };
-    app.session.loupe_job(id, w.max(8), h.max(8), true)
-}
-
 /// A composed slide's size in pixels: `area` at `ppp`, its long side at most the texture side
 /// (and the composer's limit), at least 16 × 16.
 pub fn slide_px(area: Rect, ppp: f32, texture_side: usize) -> (usize, usize) {
@@ -241,30 +163,6 @@ pub fn slide_px(area: Rect, ppp: f32, texture_side: usize) -> (usize, usize) {
     }
     let k = cap as f64 / long as f64;
     (((w as f64 * k).round() as usize).max(16), ((h as f64 * k).round() as usize).max(16))
-}
-
-/// The slides to keep rendered now, most wanted first, with their render priority.
-fn wanted(play: &Playback, now: f64) -> Vec<(Item, u32)> {
-    let f = play.frame(now);
-    let mut v = vec![(f.current, 100)];
-    if let Some(from) = f.from {
-        v.push((from, 99));
-    }
-    if let Some(next) = play.waiting_for() {
-        v.push((next, 98));
-    }
-    if play.settings().prepare_previews {
-        for (k, id) in play.upcoming(AHEAD).into_iter().enumerate() {
-            v.push((id, 97u32.saturating_sub(k as u32)));
-        }
-    }
-    let mut seen = Vec::new();
-    v.retain(|(id, _)| {
-        let fresh = !seen.contains(id);
-        seen.push(*id);
-        fresh
-    });
-    v
 }
 
 /// The texture to draw for slide `item`: its own render, else (a photo) the loupe's or a
@@ -289,64 +187,16 @@ fn slide_texture(app: &LightcraftApp, id: PhotoId) -> Option<&crate::render::Tex
 /// whole.
 pub(crate) fn moving_part(app: &LightcraftApp, item: Item, t: &crate::render::Tex) -> Rect {
     let Item::Photo(id) = item else { return full_uv() };
-    let composed = !app.session.slides_plain()
-        && !app.session.slide_overlays.any()
-        && slide_texture(app, id).is_some_and(|s| std::ptr::eq(s, t))
-        && app.renderer.is_current(Slot::Slide(item), t.key);
-    let [w, h] = t.size;
-    let photo = t.slide_photo.filter(|[pw, ph]| composed && w > 0 && h > 0 && *pw > 0 && *ph > 0);
-    let Some([pw, ph]) = photo else { return full_uv() };
-    let aspect = pw as f64 / ph as f64;
-    let v = lightcraft_slideshow::layout(&app.session.slide_layout, aspect, w, h).visible;
-    let (w, h) = (w as f64, h as f64);
-    let uv = Rect::from_min_max(pos2((v.x0 / w) as f32, (v.y0 / h) as f32), pos2((v.x1 / w) as f32, (v.y1 / h) as f32));
+    if !slide_texture(app, id).is_some_and(|s| std::ptr::eq(s, t)) || !app.renderer.is_current(Slot::Slide(item), t.key) {
+        return full_uv();
+    }
+    let Some(uv) = app.slide_region(t) else { return full_uv() };
     if uv.is_positive() { uv.intersect(full_uv()) } else { full_uv() }
 }
 
-/// Draw texture `t` into `r` with `tint`. With a pan and zoom `view`, the `part` of it (texture
-/// coordinates) shows that view's window of itself in the same place; the rest is drawn as is.
-fn paint(p: &egui::Painter, t: &crate::render::Tex, r: Rect, part: Rect, view: Option<View>, tint: Color32) {
-    let Some(v) = view else {
-        p.image(t.id(), r, full_uv(), tint);
-        return;
-    };
-    let at = |u: Pos2| pos2(r.min.x + u.x * r.width(), r.min.y + u.y * r.height());
-    let place = Rect::from_min_max(at(part.min), at(part.max));
-    for band in outside(r, place) {
-        p.with_clip_rect(band).image(t.id(), r, full_uv(), tint);
-    }
-    let (x0, y0, x1, y1) = v.window();
-    let sub = |x: f64, y: f64| pos2(part.min.x + x as f32 * part.width(), part.min.y + y as f32 * part.height());
-    p.image(t.id(), place, Rect::from_min_max(sub(x0, y0), sub(x1, y1)), tint);
-}
-
-fn full_uv() -> Rect {
-    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
-}
-
-/// The parts of `outer` outside `inner` (up to four bands).
-fn outside(outer: Rect, inner: Rect) -> Vec<Rect> {
-    let i = inner.intersect(outer);
-    if !i.is_positive() {
-        return vec![outer];
-    }
-    let mut v = Vec::new();
-    if i.top() > outer.top() {
-        v.push(Rect::from_min_max(outer.min, pos2(outer.right(), i.top())));
-    }
-    if i.bottom() < outer.bottom() {
-        v.push(Rect::from_min_max(pos2(outer.left(), i.bottom()), outer.max));
-    }
-    if i.left() > outer.left() {
-        v.push(Rect::from_min_max(pos2(outer.left(), i.top()), pos2(i.left(), i.bottom())));
-    }
-    if i.right() < outer.right() {
-        v.push(Rect::from_min_max(pos2(i.right(), i.top()), pos2(outer.right(), i.bottom())));
-    }
-    v
-}
-
-/// Draw the slideshow (full screen) and its controls.
+#[cfg(test)]
+use lightcraft_workspace_ui::slides::outside;
+use lightcraft_workspace_ui::slides::{self, full_uv};
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let canvas = ui.max_rect();
     app.canvas_rect = Some(canvas);
@@ -359,85 +209,21 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let want = wanted(&run.play, now);
     let frame = run.play.frame(now);
     let pz = run.play.pan_zoom(now);
-    let mut unrenderable = Vec::new();
-    for (item, priority) in &want {
-        match *item {
-            Item::Title(t) => {
-                let (w, h) = slide_px(canvas, ppp, side);
-                let compose = app.session.title_compose(t, w, h);
-                app.renderer.request_title(Slot::Slide(*item), compose, *priority);
-            }
-            Item::Photo(id) => match slide_job(app, id, canvas, ppp, side) {
-                Some(job) => app.renderer.request(Slot::Slide(*item), job, *priority),
-                None => unrenderable.push(*item),
-            },
-        }
-    }
-    if let Some(run) = app.ui.slideshow.as_mut() {
-        for id in unrenderable {
-            if !run.unrenderable.contains(&id) {
-                run.unrenderable.push(id);
-            }
-        }
-    }
-    let keep: Vec<Item> = want.iter().map(|(id, _)| *id).collect();
-    app.renderer.release_slides(&keep);
-    let p = ui.painter_at(canvas);
-    p.rect_filled(canvas, 0.0, Color32::BLACK);
-    let physical_bounds = [canvas.width() * ui.ctx().pixels_per_point(), canvas.height() * ui.ctx().pixels_per_point()];
-    let rect_of = |t: &crate::render::Tex| super::detail::fit_texture_rect(canvas, t.size);
-    let view_of = |id: Item| {
-        if id == frame.current {
-            pz.current
-        } else if Some(id) == frame.from {
-            pz.from
-        } else {
-            None
-        }
+    app.prepare_slides(&want, canvas, ppp, side);
+    let physical_bounds = [canvas.width() * ppp, canvas.height() * ppp];
+    let layer = |item, view: Option<View>| {
+        let t = texture(app, item, physical_bounds)?;
+        Some(slides::Layer { texture: t.id(), rect: slides::fit(canvas, t.size), part: moving_part(app, item, t), window: view.map(|v| v.window()) })
     };
-    let draw_on = |p: &egui::Painter, id: Item, alpha: f32| -> Option<Rect> {
-        let t = texture(app, id, physical_bounds)?;
-        let r = rect_of(t);
-        paint(p, t, r, moving_part(app, id, t), view_of(id), Color32::WHITE.gamma_multiply(alpha.clamp(0.0, 1.0)));
-        Some(r)
-    };
-    let draw = |id: Item, alpha: f32| draw_on(&p, id, alpha);
-    let k = frame.progress.clamp(0.0, 1.0);
-    match (frame.from, frame.fade_color) {
-        // fade through a colour: out to it, then in from it
-        (Some(from), Some(c)) => {
-            let veil = if k < 0.5 {
-                draw(from, 1.0);
-                k * 2.0
-            } else {
-                draw(frame.current, 1.0);
-                2.0 - k * 2.0
-            };
-            p.rect_filled(canvas, 0.0, Color32::from_rgb(c[0], c[1], c[2]).gamma_multiply(veil.clamp(0.0, 1.0)));
-        }
-        // crossfade: where the slides overlap the new one goes over the old at `k`; where only
-        // the old one is, it fades to the backdrop
-        (Some(from), None) => {
-            let new_rect = texture(app, frame.current, physical_bounds).map(rect_of);
-            if let Some(r) = texture(app, from, physical_bounds).map(rect_of) {
-                match new_rect {
-                    Some(n) => {
-                        draw_on(&p.with_clip_rect(n.intersect(canvas)), from, 1.0);
-                        for band in outside(r, n) {
-                            draw_on(&p.with_clip_rect(band), from, 1.0 - k);
-                        }
-                    }
-                    None => {
-                        draw(from, 1.0 - k);
-                    }
-                }
-            }
-            draw(frame.current, k);
-        }
-        _ => {
-            draw(frame.current, 1.0);
-        }
-    }
+    slides::show(
+        ui,
+        canvas,
+        layer(frame.current, pz.current),
+        frame.from.and_then(|from| layer(from, pz.from)),
+        frame.from.is_some(),
+        frame.progress,
+        frame.fade_color,
+    );
     register(ui, "slideshow:canvas", canvas);
     controls(app, ui, canvas, now);
 }

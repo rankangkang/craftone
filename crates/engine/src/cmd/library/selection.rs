@@ -341,3 +341,46 @@ pub(super) fn select_by(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn has_library(s: &Session) -> std::result::Result<(), String> {
     if s.library.is_some() { Ok(()) } else { Err("no library is open (in-memory session)".into()) }
 }
+
+/// Review the exact rejection set in this view. Generation changes invalidate the
+/// confirmation even if the next library happens to reuse these photo IDs.
+pub(super) fn rejected(s: &mut Session, _: &Value) -> Result<Value> {
+    if s.source == crate::LibrarySource::RecentlyDeleted {
+        return Err(bad("library.reviewRejected", "Leave Recently Deleted first"));
+    }
+    let (generation, visible) = s.visible_shared();
+    let shown: std::collections::HashSet<_> = visible.iter().copied().collect();
+    let mut rows = Vec::new();
+    let mut ids = Vec::new();
+    let mut hidden = 0;
+    for id in s.including_collapsed() {
+        let Some(p) = s.catalog.photo(id).filter(|p| !p.deleted && !p.local && p.flag == Flag::Reject) else { continue };
+        let collapsed = !shown.contains(&id);
+        if collapsed {
+            hidden += 1;
+        }
+        ids.push(id);
+        rows.push(json!({"id":id,"fileName":p.file_name,"copyName":p.copy_name,"collapsed":collapsed}));
+    }
+    let token = format!("{}-{generation}", s.library_generation());
+    Ok(json!({"ids":ids,"token":token,"hidden":hidden,"photos":rows,"count":ids.len()}))
+}
+
+pub(super) fn remove_rejected(s: &mut Session, p: &Value) -> Result<Value> {
+    let c = "library.removeRejected";
+    if p.get("confirm").and_then(Value::as_bool) != Some(true) {
+        return Err(bad(c, "Review rejected photos and confirm the move to Recently Deleted"));
+    }
+    s.end_interaction()?;
+    let plan = rejected(s, p)?;
+    if p.get("token") != plan.get("token") || p.get("ids") != plan.get("ids") {
+        return Err(bad(c, "Photos or flags changed. Review rejected photos again."));
+    }
+    let ids = s.targets(p)?;
+    let before = s.visible_cloned();
+    let changed = mark_deleted(s, &ids, "Move Rejected Photos to Recently Deleted")?;
+    if changed > 0 {
+        select_after_deletion(s, &before);
+    }
+    Ok(json!({"changed":changed,"ids":ids,"hidden":plan["hidden"]}))
+}

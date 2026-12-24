@@ -22,7 +22,7 @@ const F: Format = Format::Heif;
 
 /// The reason given when this build has no HEIF decoder.
 #[cfg(not(feature = "heif"))]
-pub(crate) const NOT_IN_BUILD: &str = "HEIC/HEIF support isn't included in this build of LightCraft";
+pub(crate) const NOT_IN_BUILD: &str = "HEIC/HEIF support isn't included in this build of Craftone";
 
 #[cfg(not(feature = "heif"))]
 pub(crate) fn decode(_bytes: &[u8], _opts: &DecodeOptions) -> Result<Decoded> {
@@ -71,47 +71,39 @@ pub(crate) fn decode(bytes: &[u8], opts: &DecodeOptions) -> Result<Decoded> {
         }
         _ => None,
     };
-    let mut decoded = match thumb {
+    let decoded = match thumb {
         Some(t) => t,
         None => craft_heif::decode(bytes, &options).map_err(err)?,
     };
+    finish_heif(decoded, (info.width, info.height), opts)
+}
+
+#[cfg(feature = "heif")]
+fn finish_heif(decoded: craft_heif::Decoded, source_dims: (u32, u32), opts: &DecodeOptions) -> Result<Decoded> {
     let c = decoded.colour;
+    // A Rec. 2020 HLG stream may be accompanied by a conflicting SDR
+    // preview profile. Honor its explicit HDR transfer before resampling.
     let cicp = craft_image_codecs::cicp::Cicp { primaries: c.primaries, transfer: c.transfer, matrix: c.matrix, full_range: c.full_range };
-    // PQ or HLG (a camera's HDR HEIF): decoded to linear light as the shared decoders do for AVIF
-    // (1.0 = BT.2408's 203 cd/m² white, highlights above it), on the declared primaries; an ICC
-    // profile beside it described the encoded samples, not linear light
-    let (buf, transfer, icc) = if cicp.is_hdr() {
-        let layout = if decoded.has_alpha { craft_image_codecs::ChannelLayout::Rgba } else { craft_image_codecs::ChannelLayout::Rgb };
-        let hdr_err = |e: craft_image_codecs::CodecError| Error::Malformed(F, e.to_string());
-        let img = craft_image_codecs::Image::from_u16(decoded.width, decoded.height, layout, &decoded.data).map_err(hdr_err)?;
-        let linear = craft_image_codecs::cicp::linearize(img, cicp).map_err(hdr_err)?;
-        let samples = linear.to_f32_samples().ok_or_else(|| Error::Malformed(F, "expected float samples".into()))?;
-        (Buf::F32(samples), craft_image_codecs::cicp::Cicp::TRANSFER_LINEAR, None)
-    } else {
-        (Buf::U16(std::mem::take(&mut decoded.data)), c.transfer, decoded.icc)
-    };
     let raw = Raw {
         width: decoded.width as usize,
         height: decoded.height as usize,
         model: Model::Rgb,
         alpha: decoded.has_alpha,
         premultiplied: false,
-        buf,
+        buf: Buf::U16(decoded.data),
         bit_depth: decoded.bit_depth,
     };
     let meta = Meta {
-        icc,
+        icc: if cicp.transfer == craft_image_codecs::cicp::Cicp::TRANSFER_HLG && c.primaries == 9 { None } else { decoded.icc },
         exif: decoded.exif,
         xmp: decoded.xmp,
         orientation: Some(1),
         // Used when there is no (usable) ICC profile.
-        hint: crate::space::SourceSpace::from_cicp(c.primaries, transfer),
+        hdr: Some(cicp),
+        hint: crate::space::SourceSpace::from_cicp(c.primaries, c.transfer),
         ..Default::default()
     };
-    let mut result = finish(F, raw, meta, (info.width, info.height), opts)?;
-    // HEIF samples are integer, also when HDR decoding made them float (`bit_depth` stays the file's)
-    result.float = false;
-    Ok(result)
+    finish(F, raw, meta, source_dims, opts)
 }
 
 #[cfg(test)]
@@ -164,5 +156,70 @@ mod tests {
         // An ftyp with no meta box: a video track, not a still.
         let r = crate::decode(b"\0\0\0\x18ftypmsf1\0\0\0\0msf1hevc", crate::DecodeOptions::default());
         assert!(matches!(&r, Err(crate::Error::Unsupported(Format::Heif, why)) if why.contains("sequence")), "{r:?}");
+    }
+}
+
+#[cfg(all(test, feature = "heif"))]
+mod hdr_tests {
+    use crate::{DecodeOptions, NamedSpace, SpaceOrigin, icc};
+    use craft_image_codecs::cicp::Cicp;
+
+    // Original procedural RGB and alpha samples at the boundary between
+    // HEVC decoding and color management. No external bitstreams.
+    fn samples(transfer: u16, primaries: u16, signals: &[[f32; 3]], icc: Option<Vec<u8>>) -> craft_heif::Decoded {
+        let mut data = Vec::new();
+        for signal in signals {
+            data.extend(signal.map(|x| (x * 65535.0).round() as u16));
+            data.push(16384);
+        }
+        craft_heif::Decoded {
+            width: signals.len() as u32,
+            height: 1,
+            has_alpha: true,
+            bit_depth: 10,
+            data,
+            colour: craft_heif::Colour { primaries, transfer, matrix: 9, full_range: true },
+            icc,
+            exif: None,
+            xmp: None,
+        }
+    }
+
+    #[test]
+    fn pq_fallback_keeps_primaries_source_precision_and_straight_alpha() {
+        let signal = [203.0, 600.0, 1200.0].map(crate::encode::pq_encode);
+        for icc in [None, Some(vec![0, 1, 2])] {
+            let decoded = super::finish_heif(samples(Cicp::TRANSFER_PQ, 12, &[signal], icc), (1, 1), &DecodeOptions::default()).unwrap();
+            let [r, g, b] = decoded.image.data[0];
+            assert!((r - 1.0).abs() < 0.002 && b > g && g > r && (b / g - 2.0).abs() < 0.002);
+            assert_eq!(decoded.space.named, Some(NamedSpace::DisplayP3));
+            assert_eq!(decoded.space.origin, SpaceOrigin::Container);
+            assert!(!decoded.float && decoded.bit_depth == 10 && decoded.icc.is_none());
+            assert!((decoded.alpha.unwrap().data[0] - 0.25).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn hlg_round_trip_precedes_linear_downsampling() {
+        let source = [3.0, 1.0, 0.25];
+        let signals = [crate::encode::hlg_signal(source), [0.0; 3]];
+        let hdr = samples(Cicp::TRANSFER_HLG, 9, &signals, None);
+        let full = super::finish_heif(hdr.clone(), (2, 1), &DecodeOptions::default()).unwrap();
+        let small = super::finish_heif(hdr, (2, 1), &DecodeOptions::fit(1, 1)).unwrap();
+        assert_eq!(full.space.named, Some(NamedSpace::Rec2020));
+        for (i, value) in source.into_iter().enumerate() {
+            assert!((full.image.data[0][i] - value).abs() < 0.002);
+            assert!((small.image.data[0][i] - value * 0.5).abs() < 0.002);
+        }
+    }
+
+    #[test]
+    fn usable_rgb_profile_wins_and_unknown_hdr_primaries_are_not_assumed_srgb() {
+        let icc = icc::write_named(NamedSpace::Srgb);
+        let hdr = samples(Cicp::TRANSFER_PQ, 9, &[[0.75; 3]], Some(icc));
+        let decoded = super::finish_heif(hdr, (1, 1), &DecodeOptions::default()).unwrap();
+        assert_eq!(decoded.space.origin, SpaceOrigin::IccMatrixTrc);
+        assert!(decoded.image.data[0][1] < 1.0);
+        assert!(super::finish_heif(samples(Cicp::TRANSFER_PQ, 255, &[[0.75; 3]], None), (1, 1), &DecodeOptions::default()).is_err());
     }
 }

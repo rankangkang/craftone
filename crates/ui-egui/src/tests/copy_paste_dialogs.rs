@@ -89,3 +89,43 @@ fn escape_closes_paste_settings_without_pasting() {
     assert!(h.app.ui.dialog.is_none(), "Esc closes the dialog");
     assert_eq!(exposure(&h, ids[1]), 0.0, "Esc pastes nothing");
 }
+
+#[test]
+fn previewing_replacement_and_cancelling_cannot_arm_the_next_paste() {
+    let (mut h, ids) = edited();
+    exec(&mut h, "develop.copy", json!({"groups":["masks"]}));
+    exec(&mut h, "library.select", json!({"ids":[ids[1]]}));
+    exec(&mut h, "mask.add", json!({"kind":"linear"}));
+    let target = PhotoId(ids[1]);
+    let original = h.app.session.develop_of(target).unwrap();
+    let open = json!({"key":"V","cmd":true,"shift":true});
+    key(&mut h, open.clone());
+    for id in ["replaceLocalEdits", "previewLocalEdits"] {
+        let r = h.request("ui.clickWidget", json!({"id":id}), T);
+        assert_eq!(r["ok"], true, "{id} {r}");
+        h.settle(SETTLE);
+    }
+    assert!(h.app.ui.replace_local_edits);
+    assert_eq!(h.app.session.develop_of(target).unwrap(), original);
+    key(&mut h, json!({"key":"Escape"}));
+    key(&mut h, open);
+    assert!(!h.app.ui.replace_local_edits);
+    key(&mut h, json!({"key":"Enter"}));
+    assert_eq!(h.app.session.develop_of(target).unwrap(), original);
+}
+
+#[test]
+fn a_paste_only_uses_the_reviewed_targets_and_copy() {
+    let (mut h, ids) = edited();
+    let third = h.app.session.visible_cloned()[2];
+    let original = h.app.session.develop_of(third).unwrap();
+    paste_dialog(&mut h, ids);
+    exec(&mut h, "library.select", json!({"ids":[third]}));
+    assert_eq!(h.request("ui.dialog.confirm", json!({}), T)["ok"], false);
+    assert_eq!(h.app.session.develop_of(third).unwrap(), original);
+
+    exec(&mut h, "library.select", json!({"ids":[ids[0]]}));
+    paste_dialog(&mut h, ids);
+    exec(&mut h, "develop.copy", json!({"groups":["light"]}));
+    assert_eq!(h.request("ui.dialog.confirm", json!({}), T)["ok"], false);
+}

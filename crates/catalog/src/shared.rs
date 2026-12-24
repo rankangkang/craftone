@@ -343,7 +343,7 @@ pub(crate) fn versions(versions: &mut [Version]) {
 /// Share every settings value a photo holds.
 pub(crate) fn photo(p: &mut Photo) {
     p.develop = share(p.develop.clone(), true);
-    p.history.iter_mut().for_each(step);
+    p.history.iter_mut().chain(&mut p.earlier_edits).for_each(step);
     versions(&mut p.versions);
     p.import_look = p.import_look.take().map(settings);
 }

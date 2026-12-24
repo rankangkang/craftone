@@ -81,6 +81,10 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+pub fn valid_bounds([x0, y0, x1, y1]: [f32; 4]) -> bool {
+    x0 >= 0. && y0 >= 0. && x1 <= 1. && y1 <= 1. && x0 < x1 && y0 < y1
+}
+
 /// Side of the square model input.
 pub const INPUT: usize = 1008;
 /// Side of the low-resolution masks the model predicts.
@@ -110,8 +114,11 @@ pub const GPU_BUILD: bool = cfg!(target_os = "macos");
 #[cfg(not(target_arch = "wasm32"))]
 /// The best device here: Metal on macOS (when a GPU is available), else the CPU.
 pub fn best_device() -> Device {
+    // Candle can panic selecting device zero when Metal is compiled in but
+    // the process sees no adapters. Isolate only the probe, so model-loading
+    // errors still reach the caller and the CPU path remains available.
     #[cfg(target_os = "macos")]
-    if let Ok(d) = Device::new_metal(0) {
+    if let Ok(Ok(d)) = std::panic::catch_unwind(|| Device::new_metal(0)) {
         return d;
     }
     Device::Cpu
@@ -557,7 +564,18 @@ impl Sam3 {
 
     /// Segment one object from clicks (positions normalized to the image, 0..1).
     pub fn segment_clicks(&mut self, enc: &mut Encoded, clicks: &[Click]) -> Result<Prediction> {
-        if clicks.is_empty() {
+        self.segment_object(enc, clicks, None)
+    }
+
+    /// Single-object prompt in normalized photo coordinates. Bounds are `[left,top,right,bottom]`.
+    /// https://huggingface.co/docs/transformers/model_doc/sam3_tracker
+    pub fn segment_object(&mut self, enc: &mut Encoded, clicks: &[Click], bounds: Option<[f32; 4]>) -> Result<Prediction> {
+        if let Some(r) = bounds
+            && !valid_bounds(r)
+        {
+            return Err(Error::Model("invalid selection rectangle".into()));
+        }
+        if bounds.is_none() && clicks.is_empty() {
             return Err(Error::Model("no clicks".into()));
         }
         // the prompt grows with every click: the editor takes at most this many (the engine's `MAX_CLICKS`)
@@ -568,7 +586,7 @@ impl Sam3 {
         let tracker = self.tracker()?;
         let f = enc.tracker.as_ref().ok_or_else(|| Error::Model("tracker features".into()))?;
         // one click: SAM's three alternatives, best by predicted IoU; more: the single mask
-        let p = tracker.predict(f, clicks, clicks.len() == 1)?;
+        let p = tracker.predict(f, clicks, bounds, bounds.is_none() && clicks.len() == 1)?;
         Ok(Prediction { logits: p.logits, score: p.iou * sigmoid(p.object_score) })
     }
 
@@ -607,6 +625,12 @@ impl Sam3 {
         let (ids, valid) = tok.encode(text);
         let out = det.predict(f, &ids, &valid, &accel)?;
         Ok(detector::merge(&out, threshold))
+    }
+
+    /// Individual people in image order. The index belongs only to this inference,
+    /// never to a person across photos. No additional weights or encoding pass.
+    pub fn segment_people(&mut self, enc: &mut Encoded, threshold: f32) -> Result<Vec<Instance>> {
+        detector::instances(&self.detect(enc, "person")?, threshold)
     }
 
     /// The photo's subject among its people and animals ([`detector::subject`]): the ones the
@@ -654,7 +678,7 @@ fn hugging_face_format(weights: &weights::Weights) -> Result<()> {
     if !weights.contains(first) && (weights.has_prefix("detector.backbone.") || weights.has_prefix("tracker.")) {
         return Err(Error::Model(format!(
             "{WEIGHTS_FILE} is Meta's original checkpoint (sam3.pt, or a sam3.safetensors conversion of it as on community mirrors); \
-             LightCraft needs the Hugging Face format: {WEIGHTS_FILE} from facebook/sam3"
+             Craftone needs the Hugging Face format: {WEIGHTS_FILE} from facebook/sam3"
         )));
     }
     Ok(())
@@ -666,7 +690,7 @@ fn sigmoid(x: f32) -> f32 {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use detector::Output as DetectorOutput;
+pub use detector::{Instance, Output as DetectorOutput};
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Wait for queued GPU work to finish (benchmarks).
@@ -804,7 +828,7 @@ mod tests {
 
     impl BackboneAccel for Closing {
         fn forward(&self, _: &[f32]) -> std::result::Result<Vec<f32>, String> {
-            if self.backbone { Err("LightCraft is closing".into()) } else { Ok(vec![0.0; FULL]) }
+            if self.backbone { Err("Craftone is closing".into()) } else { Ok(vec![0.0; FULL]) }
         }
         fn device(&self) -> String {
             "Fake GPU (Vulkan)".into()
@@ -816,7 +840,7 @@ mod tests {
             true
         }
         fn neck(&self, _: NeckKind, _: &[f32], _: usize) -> std::result::Result<Vec<Vec<f32>>, String> {
-            Err("LightCraft is closing".into())
+            Err("Craftone is closing".into())
         }
     }
 
@@ -825,7 +849,7 @@ mod tests {
         let dir = empty_model("closing");
         let m = Sam3::load_accelerated(&dir, Device::Cpu, with_closing(true)).unwrap();
         let e = m.encode(&[128; 4 * 3 * 3], 4, 3).err().unwrap();
-        assert!(e.to_string().contains("LightCraft is closing"), "{e}");
+        assert!(e.to_string().contains("Craftone is closing"), "{e}");
         assert!(m.backbone.get().is_none(), "the candle backbone was never loaded");
         assert!(m.accelerated());
         assert_eq!((m.backbone_device().as_str(), m.backbone_fallback()), ("Fake GPU (Vulkan)", None));

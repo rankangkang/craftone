@@ -14,6 +14,7 @@ use crate::backend::{Backend, ProgressHook};
 pub struct Headless {
     pub session: Session,
     progress: Option<ProgressHook>,
+    roots: Option<crate::Roots>,
 }
 
 impl Drop for Headless {
@@ -43,9 +44,14 @@ impl Default for Headless {
 
 impl Headless {
     pub fn new(session: Session) -> Self {
-        Self { session, progress: None }
+        Self { session, progress: None, roots: None }
     }
 
+    /// Check the resolved output path after token expansion and conflict handling.
+    pub fn with_roots(mut self, roots: crate::Roots) -> Self {
+        self.roots = Some(roots);
+        self
+    }
     /// A headless session with the procedurally generated demo library.
     pub fn demo() -> Self {
         let session =
@@ -69,6 +75,21 @@ impl Headless {
     /// With `path` and no `format`, the format follows the path's extension.
     fn export(&mut self, p: &Value) -> Result<Value, String> {
         use lightcraft_engine::export::{Destination, ExportFormat, ExportOptions, Resize, prepare_batch, run_batch};
+        let roots = self.roots.as_ref();
+        let checked = |path: &str, bytes: &[u8], create: bool| {
+            if let Some(roots) = roots {
+                roots.write(path)?;
+            }
+            if create { lightcraft_engine::export::write_file_new(path, bytes) } else { lightcraft_engine::export::write_file(path, bytes) }
+        };
+        if p.get("variants").is_some() || p.get("variantSet").is_some() || p.get("resume").is_some() {
+            let plan = lightcraft_engine::export::variants::MultiBatch::prepare(&mut self.session, p)?;
+            let mut progress = self.progress.take();
+            let result = plan
+                .run(&mut |path, bytes| checked(path, bytes, true), &mut |done, total, name| progress.as_mut().is_none_or(|h| h(done, total, name)));
+            self.progress = progress;
+            return result;
+        }
         let p = &self.session.export_params_or(p, ExportFormat::Png)?;
         // PNG for a `path` that names no format; `bitDepth` is checked against the format written
         let mut opts = ExportOptions::from_params_or(p, ExportFormat::Png).map_err(|e| e.to_string())?;
@@ -86,7 +107,9 @@ impl Headless {
             None => vec![self.photo_or_active(p)?],
         };
         let dir = p.get("dir").and_then(Value::as_str).unwrap_or("");
-        let write = &mut lightcraft_engine::export::write_file;
+        let to = Destination { dir: dir.to_string(), exact: exact.map(str::to_string) };
+        let create = to.create_new(&opts, ids.len());
+        let mut write = |path: &str, bytes: &[u8]| checked(path, bytes, create);
         // Add to Apple Photos: refused before anything is written when it can't be done
         let after = self.session.after_export(&opts)?;
         let warning = lightcraft_engine::export::subfolder_album_warning_for(
@@ -100,18 +123,10 @@ impl Headless {
         let stop_on_error = total == 1;
         let mut hook = self.progress.take();
         let mut cancelled = false;
-        let files = run_batch(
-            items,
-            &opts,
-            &Destination { dir: dir.to_string(), exact: exact.map(str::to_string) },
-            write,
-            lightcraft_engine::export::Disk::native(),
-            stop_on_error,
-            &mut |done, name| {
-                cancelled = hook.as_mut().is_some_and(|h| !h(done, total, name));
-                !cancelled
-            },
-        )?;
+        let files = run_batch(items, &opts, &to, &mut write, lightcraft_engine::export::Disk::native(), stop_on_error, &mut |done, name| {
+            cancelled = hook.as_mut().is_some_and(|h| !h(done, total, name));
+            !cancelled
+        })?;
         if !cancelled && let Some(hook) = hook.as_mut() {
             cancelled = !hook(total, total, "");
         }
@@ -157,7 +172,7 @@ impl Backend for Headless {
             "engine.commands" => {
                 let mut v: Vec<Value> = self.session.commands().into_iter().map(|c| serde_json::to_value(c).unwrap_or_default()).collect();
                 v.push(json!({"id": "app.export", "label": "Export Now", "menu": [], "shortcut": null,
-                    "params": "{path?: output file (.jpg/.png/.tif/.webp/.avif/.jxl/.psd/.dng) | dir?, ids?, preset?, format?: jpeg|png|tiff|webp|avif|jxl|psd|dng|original, longEdge?|shortEdge?|width?|height?|megapixels?|percent? (default longEdge 3000; longEdge 0 = full size), fit?: dimensions|widthHeight (with width + height: dimensions fits either orientation, widthHeight limits the width to `width` and the height to `height`), dontEnlarge?, ppi?, quality?: 1..100, jxlLossless?, jxlEffort?: fast|normal, jxlProgressive?, limitKb?, colorSpace?: srgb|displayP3|adobeRgb|proPhoto|rec2020, bitDepth?: 8|10|16|32, hdr? (HDR output for HDR edits: gain map JPEG, PQ AVIF / PNG / JPEG XL, float TIFF), sharpen?: none|screen|matte|glossy, sharpenAmount?: low|standard|high, metadata?: all|allExceptCamera|copyright|none, removeLocation?, rights?: {creator?, copyright?, copyrightStatus?: unknown|copyrighted|publicDomain, usageTerms?, copyrightUrl?} (written into the exported files in place of the photos' values; the library is not changed; an empty text leaves the field out; format original leaves the copied file's embedded metadata as it is and writes the override only to the XMP sidecar), naming?, startNumber?, destinationMode?: specificFolder|sameAsOriginal (sameAsOriginal = each photo into its original's folder; `dir` unused), subfolder?, conflict?: unique|overwrite|skip, tiffCompression?: none|lzw|zip (default zip; lzw is usually larger and slower than zip, at 16 bit often larger than none: only for software that needs LZW), pngCompression?: none|fast|default|best (default fast; best makes smaller PNG files with identical pixels and takes longer), dngCompression?: lossless|deflate|uncompressed, addToPhotos?: bool (macOS: then add the files written to Apple Photos; outcome in `applePhotos`), photosAlbum?: top-level album name (made when missing), watermark?: literal text | {text?, photoTags?: bool (default false, expands {caption} {title} {copyright} {creator} {date} {filename} {file} per photo even when metadata is omitted), vertical? (upright columns, right to left), size? (text height, 0.005..0.5 of the short edge; default 0.035), opacity? (0..1; 0.7), anchor?: topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight, insetX? (margin from the left/right edge, 0..0.4 of the short edge; 0.025), insetY? (from the top/bottom edge; 0.025), inset? (sets both), rotation?: 0|90|180|270 (degrees clockwise; 0), color? [r,g,b] sRGB, shadow?, image? (graphic drawn instead of the text), imageWidth? (0.01..1 of the photo's width; 0.2)}} — an unknown parameter, an out-of-range watermark size or a value of the wrong kind is an error, not a default",
+                    "params": "{dir, resume: job ID from export.history} or {dir, ids?, variantSet?: name | variants: [{subfolder, format, longEdge?, quality?, colorSpace?, removeLocation?, naming?}]} or {path?: output file (.jpg/.png/.tif/.webp/.avif/.jxl/.psd/.dng) | dir?, ids?, preset?, format?: jpeg|png|tiff|webp|avif|jxl|psd|dng|original, longEdge?|shortEdge?|width?|height?|megapixels?|percent? (default longEdge 3000; longEdge 0 = full size), fit?: dimensions|widthHeight (with width + height: dimensions fits either orientation, widthHeight limits the width to `width` and the height to `height`), dontEnlarge?, ppi?, quality?: 1..100, jxlLossless?, jxlEffort?: fast|normal, jxlProgressive?, limitKb?, colorSpace?: srgb|displayP3|adobeRgb|proPhoto|rec2020, bitDepth?: 8|10|16|32, hdr? (HDR output for HDR edits: gain map JPEG, PQ AVIF / PNG / JPEG XL, float TIFF), sharpen?: none|screen|matte|glossy, sharpenAmount?: low|standard|high, metadata?: all|allExceptCamera|copyright|none, removeLocation?, rights?: {creator?, copyright?, copyrightStatus?: unknown|copyrighted|publicDomain, usageTerms?, copyrightUrl?} (written into the exported files in place of the photos' values; the library is not changed; an empty text leaves the field out; format original leaves the copied file's embedded metadata as it is and writes the override only to the XMP sidecar), naming?, startNumber?, destinationMode?: specificFolder|sameAsOriginal (sameAsOriginal = each photo into its original's folder; `dir` unused), subfolder?, conflict?: unique|overwrite|skip, tiffCompression?: none|lzw|zip (default zip; lzw is usually larger and slower than zip, at 16 bit often larger than none: only for software that needs LZW), pngCompression?: none|fast|default|best (default fast; best makes smaller PNG files with identical pixels and takes longer), dngCompression?: lossless|deflate|uncompressed, addToPhotos?: bool (macOS: then add the files written to Apple Photos; outcome in `applePhotos`), photosAlbum?: top-level album name (made when missing), watermark?: literal text | {text?, photoTags?: bool (default false, expands {caption} {title} {copyright} {creator} {date} {filename} {file} per photo even when metadata is omitted), vertical? (upright columns, right to left), size? (text height, 0.005..0.5 of the short edge; default 0.035), opacity? (0..1; 0.7), anchor?: topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight, insetX? (margin from the left/right edge, 0..0.4 of the short edge; 0.025), insetY? (from the top/bottom edge; 0.025), inset? (sets both), rotation?: 0|90|180|270 (degrees clockwise; 0), color? [r,g,b] sRGB, shadow?, image? (graphic drawn instead of the text), imageWidth? (0.01..1 of the photo's width; 0.2)}} — an unknown parameter, an out-of-range watermark size or a value of the wrong kind is an error, not a default",
                     "enabled": self.session.active().is_some()}));
                 Ok(Value::Array(v))
             }
@@ -174,7 +189,7 @@ impl Backend for Headless {
             }
             "app.export" => self.export(&p),
             m if needs_window(m) => {
-                Err(format!("`{m}` needs the desktop app: start `lightcraft --control 7980` and run the MCP server with `--connect`"))
+                Err(format!("`{m}` needs the desktop app: start `craftone --control 7980` and run the MCP server with `--connect`"))
             }
             other => Err(format!("unknown method `{other}`")),
         }

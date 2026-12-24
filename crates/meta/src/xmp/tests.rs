@@ -1,4 +1,11 @@
 use super::*;
+use crate::{DateTime, Flash, Gps, Orientation, Rect, Region, RegionKind};
+use lightcraft_geom::Point;
+
+fn xmp_attribute(value: &str) -> String {
+    let packet = format!(r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:lc="{}" lc:value="{}"/>"#, LC_NS, value);
+    parse_xmp(&packet).unwrap().properties["lc:value"][0].clone()
+}
 
 fn full() -> Metadata {
     Metadata {
@@ -9,7 +16,7 @@ fn full() -> Metadata {
         make: Some("Maker & Sons".into()),
         model: Some("X <1>".into()),
         serial_number: Some("SN1".into()),
-        software: Some("LightCraft".into()),
+        software: Some("Craftone".into()),
         lens_make: Some("L".into()),
         lens_model: Some("24-70mm".into()),
         lens_serial_number: Some("LS".into()),
@@ -224,14 +231,26 @@ fn lc_extras_and_crs_prefix() {
 
 #[test]
 fn gps_coords() {
-    assert_eq!(parse_gps_coord("45,30N"), Some(45.5));
-    assert_eq!(parse_gps_coord("45,30,36S"), Some(-45.51));
-    assert_eq!(parse_gps_coord("45X"), None);
-    assert_eq!(parse_gps_coord(""), None);
-    assert_eq!(parse_gps_coord("é"), None);
-    assert_eq!(fmt_gps_coord(-45.51, 'N', 'S'), "45,30.600000S");
-    assert_eq!(fmt_gps_coord(10.9999999999, 'N', 'S'), "11,0.000000N");
-    assert_eq!(fmt_gps_coord(-0.9999999999, 'E', 'W'), "1,0.000000W");
+    let read = |lat: &str, lon: &str| {
+        let packet = format!(
+            r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="{lat}" exif:GPSLongitude="{lon}"/>"#
+        );
+        parse_xmp(&packet).unwrap().metadata.gps
+    };
+    assert_eq!(read("45,30N", "0,0E"), Some(Gps { latitude: 45.5, longitude: 0.0, altitude: None }));
+    assert_eq!(read("45,30,36S", "0,0E"), Some(Gps { latitude: -45.51, longitude: 0.0, altitude: None }));
+    assert_eq!(read("45X", "0,0E"), None);
+    assert_eq!(read("", "0,0E"), None);
+    assert_eq!(read("é", "0,0E"), None);
+
+    let write =
+        |latitude: f64, longitude: f64| write_xmp(&Metadata { gps: Some(Gps { latitude, longitude, altitude: None }), ..Default::default() }, None);
+    let x = write(-45.51, 0.0);
+    assert!(x.contains("<exif:GPSLatitude>45,30.600000S</exif:GPSLatitude>"), "{x}");
+    let x = write(10.9999999999, 0.0);
+    assert!(x.contains("<exif:GPSLatitude>11,0.000000N</exif:GPSLatitude>"), "{x}");
+    let x = write(0.0, -0.9999999999);
+    assert!(x.contains("<exif:GPSLongitude>1,0.000000W</exif:GPSLongitude>"), "{x}");
 }
 
 /// Like the EXIF and GPX readers, XMP drops a position outside latitude ±90° / longitude ±180°.
@@ -490,16 +509,18 @@ fn writer_drops_characters_xml_1_0_forbids() {
     let illegal: Vec<char> =
         x.chars().filter(|&c| (c < '\u{20}' && !matches!(c, '\t' | '\n' | '\r')) || c == '\u{FFFE}' || c == '\u{FFFF}').collect();
     assert!(illegal.is_empty(), "illegal XML chars in output: {illegal:?}");
-    assert!(x.contains(">abcde\tf\ng\rh<"), "allowed characters must survive: {x}");
+    assert!(x.contains(">abcde\tf\ng&#13;h<"), "allowed characters must survive: {x}");
+    let back = parse_xmp(&x).unwrap();
+    assert_eq!(back.metadata.caption.as_deref(), Some("abcde\tf\ng\rh"), "and read back unchanged");
 }
 
 #[test]
 fn numeric_references_to_forbidden_characters_are_not_decoded() {
-    assert_eq!(entity("#1"), None);
-    assert_eq!(entity("#0"), None);
-    assert_eq!(entity("#xFFFE"), None);
-    assert_eq!(entity("#x41"), Some('A'));
-    assert_eq!(entity("#9"), Some('\t'));
+    assert_eq!(xmp_attribute("&#1;"), "&#1;");
+    assert_eq!(xmp_attribute("&#0;"), "&#0;");
+    assert_eq!(xmp_attribute("&#xFFFE;"), "&#xFFFE;");
+    assert_eq!(xmp_attribute("&#x41;"), "A");
+    assert_eq!(xmp_attribute("&#9;"), "\t");
 }
 
 /// Flattened keys repeat their whole ancestor path, so a long nested name with a wide child
@@ -507,6 +528,7 @@ fn numeric_references_to_forbidden_characters_are_not_decoded() {
 /// (a 65 KB document with 3000 leaves must not retain ~2.4 MB of key text).
 #[test]
 fn flattened_keys_stay_within_the_cumulative_budget() {
+    const MAX_KEY_BYTES: usize = 1 << 20;
     let level = "n".repeat(200);
     let mut doc = String::from(
         "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:lc=\"https://lightcraft.example/lc/\"><rdf:RDF><rdf:Description><lc:root rdf:parseType=\"Resource\">",
@@ -523,7 +545,9 @@ fn flattened_keys_stay_within_the_cumulative_budget() {
         doc.push_str(&format!("</lc:{level}>"));
     }
     doc.push_str("</rdf:Description></rdf:RDF></x:xmpmeta>");
-    let d = parse_xmp(&doc).unwrap();
+    let raw = parse_xmp_with(&doc, LC_NAMESPACES).unwrap();
+    assert!(raw.properties_truncated, "omitted flattened keys are reported to callers");
+    let d = xmp_from_craft(raw);
     let total: usize = d.properties.keys().map(String::len).sum();
     assert!(total <= MAX_KEY_BYTES, "flattened-key text {total} is over the {MAX_KEY_BYTES} budget");
     assert!(d.properties.len() < 3000, "keys stop being added once the budget is spent");
@@ -532,16 +556,16 @@ fn flattened_keys_stay_within_the_cumulative_budget() {
 
 #[test]
 fn zero_padded_numeric_references_decode() {
-    assert_eq!(unescape_attr("C&#0000000097;non &#x0000041; &#000000065;"), "Canon A A");
-    assert_eq!(unescape_attr("&abc&#xyz;&;"), "&abc&#xyz;&;");
+    assert_eq!(xmp_attribute("C&#0000000097;non &#x0000041; &#000000065;"), "Canon A A");
+    assert_eq!(xmp_attribute("&abc&#xyz;&;"), "&abc&#xyz;&;");
 }
 
 #[test]
 fn entity_rejects_signed_numeric_references() {
-    assert_eq!(entity("#+65"), None);
-    assert_eq!(entity("#x+41"), None);
-    assert_eq!(entity("#65"), Some('A'));
-    assert_eq!(entity("#x41"), Some('A'));
+    assert_eq!(xmp_attribute("&#+65;"), "&#+65;");
+    assert_eq!(xmp_attribute("&#x+41;"), "&#x+41;");
+    assert_eq!(xmp_attribute("&#65;"), "A");
+    assert_eq!(xmp_attribute("&#x41;"), "A");
 }
 
 #[test]
@@ -576,8 +600,8 @@ fn a_start_tag_with_thousands_of_namespace_declarations_is_refused() {
 fn many_ampersands_before_one_semicolon_are_read_once() {
     // 200 000 `&` then a `;`: each `&` once searched the whole rest of the attribute for the `;`
     let hostile = format!("{};&amp;", "&".repeat(200_000));
-    assert_eq!(unescape_attr(&hostile), format!("{};&", "&".repeat(200_000)));
-    assert_eq!(unescape_attr("&lt;a&gt; &#x10FFFF; &unknownreference;"), "<a> \u{10FFFF} &unknownreference;");
+    assert_eq!(xmp_attribute(&hostile), format!("{};&", "&".repeat(200_000)));
+    assert_eq!(xmp_attribute("&lt;a&gt; &#x10FFFF; &unknownreference;"), "<a> \u{10FFFF} &unknownreference;");
 }
 
 /// Children that add no key (empty structs) still had their whole ancestor path copied, each,

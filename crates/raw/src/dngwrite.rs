@@ -154,6 +154,8 @@ pub fn write_dng_with_size(raw: &RawImage, opts: &DngWriteOptions) -> Result<(Ve
         model: raw.metadata.model.as_deref(),
         unique_model: None,
         cinema: &cinema,
+        // Preserve the inherited UniqueCameraModel fallback for files without
+        // a make or model. This is a camera identifier in the DNG byte stream.
         unknown_camera_model: Some("LightCraft"),
     };
     let compression = match opts.compression {

@@ -6,9 +6,10 @@
 
 mod activity;
 mod aidefringe;
+pub mod auto;
 mod before;
 pub(crate) mod browse;
-mod color;
+pub mod color;
 pub(crate) mod convert;
 mod cull;
 pub mod curves;
@@ -34,12 +35,15 @@ pub mod map;
 pub mod mask_effect_files;
 pub mod mask_effects;
 mod masks;
+pub use masks::highlights::{HighlightJob, HighlightPreview};
+pub use masks::people::PERSON_PARTS;
 mod merge;
 pub mod metadata;
 pub mod missing;
 pub mod negative;
 pub(crate) use negative::{choice_needs_measuring, converts_alike, remeasure_for_choice};
 mod organize;
+mod pairs;
 mod prefs;
 mod preset_files;
 mod preset_groups;
@@ -51,6 +55,8 @@ pub mod reload;
 pub mod similar;
 mod slideshow;
 mod sync;
+pub(crate) mod transfer;
+pub use transfer::{CompletedTransfer, PreparedTransfer, TransferStart, prepare_transfer, start_transfer};
 mod xmp;
 
 use serde::Serialize;
@@ -176,6 +182,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(curves::specs());
         v.extend(masks::specs());
         v.extend(organize::specs());
+        v.extend(pairs::specs());
         v.extend(keywords::specs());
         v.extend(manage::specs());
         v.extend(previews::specs());

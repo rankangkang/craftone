@@ -26,10 +26,9 @@ impl Settings {
         let raw = HeadlessView::raw_input(vec2(1000.0, 2400.0), 1.0, self.time, events);
         self.view.run(raw, |ui| {
             ui.set_width(SETTINGS_W - 14.0);
-            let st = self.app.session.print.clone();
             let t = Tokens::get(ui.ctx());
             let mut pu = std::mem::take(&mut self.app.ui.print);
-            settings(&mut self.app, ui, &t, &mut pu, &st, 0);
+            settings(&mut self.app, ui, &t, &mut pu);
             self.app.ui.print = pu;
         });
     }

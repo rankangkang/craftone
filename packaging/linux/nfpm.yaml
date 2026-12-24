@@ -13,14 +13,14 @@ release: 1
 section: graphics
 priority: optional
 maintainer: ${LIGHTCRAFT_MAINTAINER}
-vendor: Learning Machines LLC
-homepage: https://getartcraft.com/apps/lightcraft
+vendor: rankangkang
+homepage: https://github.com/rankangkang/lightcraft
 license: MIT OR Apache-2.0
 description: |-
   Open-source, native photo library and raw developer that works the way
   Lightroom users expect. Import, rate, keyword and organise photos; develop
   raw files non-destructively with exposure, tone, color grading, masks and
-  presets; GPU processing (wgpu). Includes lightcraft-cli, a headless renderer
+  presets; GPU processing (wgpu). Includes craftone-cli, a headless renderer
   and command runner.
 
 # The binaries link only glibc and libgcc_s directly. Windowing (X11/Wayland, xkbcommon) and the

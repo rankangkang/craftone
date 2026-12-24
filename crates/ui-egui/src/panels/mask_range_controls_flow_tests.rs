@@ -28,7 +28,14 @@ fn color() -> MaskShape {
     MaskShape::ColorRange { samples: vec![[0.6, 0.1, -0.2], [0.3, -0.1, 0.1]], refine: 37.0 }
 }
 fn object() -> MaskShape {
-    MaskShape::Object { hint: vec![], exclude: vec![], seg: Some(lightcraft_develop::SegMask::from_logits(1, &[0.7])), detail: vec![], edge: 12.0 }
+    MaskShape::Object {
+        bounds: None,
+        hint: vec![],
+        exclude: vec![],
+        seg: Some(lightcraft_develop::SegMask::from_logits(1, &[0.7])),
+        detail: vec![],
+        edge: 12.0,
+    }
 }
 fn prompt() -> MaskShape {
     MaskShape::Prompt {
@@ -169,9 +176,14 @@ impl Fixture {
     fn tab(&mut self, key: &str) {
         let id = self.hits.get(key).unwrap().id;
         self.frame(vec![Event::PointerGone]);
-        for _ in 0..96 {
+        // Traverse the expanded mask panel once. A repeated stop is a focus trap.
+        let mut visited = std::collections::HashSet::new();
+        for _ in 0..=self.hits.len() {
             if craft::ui::runtime::focus::focused_rec(&self.ctx).is_some_and(|r| r.stop.id == id) {
                 return;
+            }
+            if let Some(rec) = craft::ui::runtime::focus::focused_rec(&self.ctx) {
+                assert!(visited.insert(rec.stop.id), "focus cycled before reaching {key}");
             }
             self.key(Key::Tab);
         }

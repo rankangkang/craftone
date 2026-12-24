@@ -4,9 +4,10 @@ use super::platform::{explorer_select_command, file_dialog};
 use super::prefs::display_profile_dir;
 #[cfg(windows)]
 use super::win_screen_profile;
-use super::{Launch, LibraryProblem, Services, Session, appearance, editors};
+use super::{Launch, Services, Session, appearance, editors};
 #[cfg(target_os = "macos")]
 use super::{reduce_motion, screen_profile};
+use lightcraft_workspace_api::library_problem::StartupProblem;
 
 /// The platform services; `cc` is the window the file dialogs belong to (its `egui_ctx` repaints
 /// when a dialog closes), and `log_file` is for Help ▸ Open Log Folder.
@@ -174,7 +175,7 @@ pub(crate) fn services(cc: &eframe::CreationContext<'_>, log_file: Option<&std::
         save_preset_file: Some(Box::new(|name: &str| {
             file_dialog()
                 .set_title(lightcraft_ui_egui::i18n::tr("Export Presets"))
-                .add_filter_nocase(lightcraft_ui_egui::i18n::tr("LightCraft Preset"), &["lcpreset"])
+                .add_filter_nocase(lightcraft_ui_egui::i18n::tr("Craftone Preset"), &["lcpreset"])
                 .set_file_name(name)
                 .save_file()
                 .map(|p| p.to_string_lossy().to_string())
@@ -251,6 +252,7 @@ pub(crate) fn services(cc: &eframe::CreationContext<'_>, log_file: Option<&std::
         })),
         // atomic (temp file + sync + rename): a failed write never leaves a truncated file
         write_shared: Some(std::sync::Arc::new(lightcraft_engine::export::write_file)),
+        write_new_shared: Some(std::sync::Arc::new(lightcraft_engine::export::write_file_new)),
         write: Some(Box::new(lightcraft_engine::export::write_file)),
         write_new: Some(Box::new(lightcraft_engine::export::write_file_new)),
         png: Some(Box::new(|img: &lightcraft_raster::Rgba8| {
@@ -266,7 +268,7 @@ pub(crate) fn services(cc: &eframe::CreationContext<'_>, log_file: Option<&std::
 /// The library session with the folders face models (`<config>/models`) and slideshow templates
 /// (`<config>/slideshow-templates`) are kept in. With [`Launch::Ask`] no library is opened yet:
 /// the window lists the recent ones.
-pub(crate) fn open_session(in_memory: bool, launch: &Launch, seed_demo: bool) -> (Session, Option<LibraryProblem>) {
+pub(crate) fn open_session(in_memory: bool, launch: &Launch, seed_demo: bool) -> (Session, Option<StartupProblem>) {
     let (mut s, problem) = match launch {
         Launch::Ask => (Session::new().with_fs().with_default_denoise_models().with_default_map_cache().with_system_clock(), None),
         Launch::Open { dir, remembered, .. } => open_library_session(in_memory, dir.clone(), *remembered, seed_demo),
@@ -289,7 +291,7 @@ pub(crate) fn open_session(in_memory: bool, launch: &Launch, seed_demo: bool) ->
 /// and offers Try Again / Choose Another Library… / Continue Without Saving / Quit (issue #100).
 /// So is a `remembered` library (the one last opened) that isn't there any more: opening would
 /// make a new, empty one in its place, e.g. on an unmounted drive's path (issue #3239).
-fn open_library_session(in_memory: bool, dir: Option<std::path::PathBuf>, remembered: bool, seed_demo: bool) -> (Session, Option<LibraryProblem>) {
+fn open_library_session(in_memory: bool, dir: Option<std::path::PathBuf>, remembered: bool, seed_demo: bool) -> (Session, Option<StartupProblem>) {
     if in_memory {
         return (
             if seed_demo { Session::with_demo() } else { Session::new() }
@@ -303,12 +305,15 @@ fn open_library_session(in_memory: bool, dir: Option<std::path::PathBuf>, rememb
     let unopened = || Session::new().with_fs().with_default_denoise_models().with_default_map_cache().with_system_clock();
     let Some(dir) = dir else {
         log::warn!("no library location (set --library or LIGHTCRAFT_LIBRARY)");
-        return (unopened(), Some(LibraryProblem::new("", "There is no home folder to keep the library in. Choose a folder for it.")));
+        return (unopened(), Some(StartupProblem::new("", "There is no home folder to keep the library in. Choose a folder for it.")));
     };
-    if remembered && let Some(why) = lightcraft_ui_egui::panels::library_problem::missing_library_reason(&dir) {
+    if remembered
+        && let Some(why) =
+            lightcraft_workspace_runtime::library_problem::missing_library_reason(&dir, |key| lightcraft_ui_egui::i18n::tr(key).to_string())
+    {
         log::error!("library {} can't be opened: {why}", dir.display());
         // Try Again must not make one there either (an empty mount point, issue #3239)
-        return (unopened(), Some(LibraryProblem { existing_only: true, ..LibraryProblem::new(dir.to_string_lossy(), why) }));
+        return (unopened(), Some(StartupProblem { existing_only: true, ..StartupProblem::new(dir.to_string_lossy(), why) }));
     }
     let t0 = std::time::Instant::now();
     let mut s = Session::new().with_fs().with_default_denoise_models().with_default_map_cache().with_system_clock();
@@ -326,7 +331,7 @@ fn open_library_session(in_memory: bool, dir: Option<std::path::PathBuf>, rememb
         }
         Err(e) => {
             log::error!("can't open library {}: {e}", dir.display());
-            (unopened(), Some(LibraryProblem::new(dir.to_string_lossy(), e.to_string())))
+            (unopened(), Some(StartupProblem::new(dir.to_string_lossy(), e.to_string())))
         }
     }
 }

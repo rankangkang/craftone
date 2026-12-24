@@ -1,11 +1,13 @@
-LightCraft
+Craftone — independently maintained fork of LightCraft 0.23.0
+https://github.com/rankangkang/lightcraft
+
+Upstream: https://github.com/storytold/lightcraft
 Copyright (c) 2026 ArtCraft Team and the LightCraft contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option
 (LICENSE-MIT, LICENSE-APACHE).
 
-The ArtCraft name, wordmark and logos in docs/brand/ are trademarks of the ArtCraft Team. They are
-not open source and are not covered by the license above; their terms are in
-docs/brand/LICENSE-brand.txt.
+The upstream ArtCraft logos are not distributed with this fork.
+Craftone artwork and provenance are listed in assets/ATTRIBUTION.md.
 
 Third-party material
 
@@ -465,3 +467,11 @@ Original src/avx2/fdct.rs opening notice
  * Based on the x86 SIMD extension for IJG JPEG library
  * Copyright (C) 1999-2006, MIYASAKA Masaru.
  */
+
+Native photo display
+--------------------
+The macOS display adapter uses the following unmodified Rust packages already in Cargo.lock.
+The objc2 runtime is used under MIT. The objc2 AppKit, Core Foundation, Core Graphics,
+Quartz Core and Metal bindings (objc2 contributors), raw-window-handle (Rust Windowing
+contributors) and half (half-rs contributors) are used under Apache-2.0.
+See LICENSE-MIT and LICENSE-APACHE for the license texts.

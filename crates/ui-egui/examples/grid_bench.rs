@@ -2,6 +2,8 @@
 //! `cargo run --release -p lightcraft-ui-egui --example grid_bench`
 //! (`SIZES=200,10000,85000` photos, `FRAMES=60` measured frames per scenario).
 //!
+//! Add SELECT_ALL=1 to include the full multi-selection and mixed metadata inspector.
+//!
 //! Each scenario builds a library of N photos (mixed aspect ratios, ~40 photos per capture day,
 //! a three-photo stack every 100 photos), shows it in the Photo Grid (justified rows) or the
 //! Square Grid, with All Photos or a recursive Local folder view as the source, settles (missing
@@ -109,7 +111,7 @@ fn scenario(n: usize, view: ViewMode, local: bool, frames: usize) {
     let t0 = Instant::now();
     let session = library(n, local);
     let services = Services { png: None, ..Default::default() };
-    let app = LightcraftApp::new(session, services);
+    let app = LightcraftApp::new_workspace(session, services);
     let mut h = Headless::new(app, [1400.0, 900.0], 1.0);
     h.app.ui.view = view;
     h.app.ui.thumb_size = 160.0;
@@ -120,6 +122,11 @@ fn scenario(n: usize, view: ViewMode, local: bool, frames: usize) {
         h.app.session.selection.ids = vec![mid];
     }
     h.settle(Duration::from_secs(120));
+    if std::env::var("SELECT_ALL").as_deref() == Ok("1") {
+        h.app.run("library.selectAll", serde_json::json!({})).expect("select the synthetic view");
+        assert_eq!(h.app.session.selection.ids.len(), n);
+        h.settle(Duration::from_secs(120));
+    }
     let setup = t0.elapsed();
     let stats0 = h.app.caches.grid_stats.clone();
     let mut frame_ms = Vec::with_capacity(frames);

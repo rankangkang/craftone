@@ -420,7 +420,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Sort",
             ["View", "Sort"],
             None,
-            "{key?: captureDate|importDate|editDate|fileName|rating|flag|fileSize|random, ascending?: bool (flag: descending puts picks first, then unflagged, then rejected), group?: auto|none|day|month|year, seed?: u64 (the shuffle `random` gives)}",
+            "{key?: captureDate|importDate|editDate|fileName|rating|flag|colorLabel|extension|fileModified|aspectRatio|fileSize|random, ascending?: bool (flag: descending puts picks first, then unflagged, then rejected), group?: auto|none|day|month|year, seed?: u64 (the shuffle `random` gives)}",
             always,
             |s, p| {
                 let key: SortKey = match p.get("key") {
@@ -889,6 +889,16 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         // ---- delete / restore
+        cmd!(query "library.reviewRejected","Review Rejected Photos",[],None,"{} → {token, ids, count, hidden, photos} — includes collapsed stack members matching the current source and filters",always,super::selection::rejected),
+        cmd!(
+            "library.removeRejected",
+            "Move Rejected Photos to Recently Deleted",
+            [],
+            None,
+            "{token,ids,confirm:true} — exact reviewed set, one undo step, no files removed",
+            always,
+            super::selection::remove_rejected
+        ),
         CommandSpec {
             explicit_targets: true,
             ..cmd!("photo.delete", "Delete Photo", ["Photo"], Some("Delete"), "{ids?} — moves to Recently Deleted", has_selection, |s, p| {

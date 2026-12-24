@@ -123,26 +123,41 @@ impl Session {
         // each photo is read as the sync leaves it (its conversion included), not as it is now
         let delta = Self::auto_sync_delta(&old, new);
         let after = |d: &DevelopSettings| delta.as_ref().map_or_else(|| d.clone(), |delta| lightcraft_develop::apply_partial(d, delta, 1.0));
-        // the photos whose Auto is worked out: all of them
-        let others: Vec<PhotoId> = self.selection.ids.iter().copied().filter(|x| *x != id).collect();
-        // decoded in parallel, a core's worth at a time: a big selection never holds more
-        // decoded thumbnails at once than that, whatever the cache keeps
-        let batch = rayon::current_num_threads().clamp(1, 16);
-        for chunk in others.chunks(batch) {
-            // on the positive when that photo converts a negative, with its own settings and the
-            // conversion fields the sync changes, and decoded as the sync leaves it (its camera profile too)
-            let asked: Vec<(PhotoId, Arc<DevelopSettings>)> =
-                chunk.iter().map(|&x| (x, Arc::new(after(&self.develop_of(x).unwrap_or_default())))).collect();
-            let with: Vec<(PhotoId, Option<Arc<DevelopSettings>>)> = asked.iter().map(|(x, d)| (*x, Some(d.clone()))).collect();
-            for ((x, d), (_, src)) in asked.iter().zip(self.sources_with(&with, crate::media::SourceLevel::Thumb)) {
-                match src {
-                    // with the facts its own decoder gave
-                    Ok((src, info)) => {
-                        own.insert(*x, lightcraft_pipeline::auto::auto_wb(&lightcraft_pipeline::negative::positive(&src, d), &info));
-                    }
-                    Err(e) => {
-                        log::warn!("Auto Sync: Auto white balance on photo {}: {e}", x.0);
-                        self.auto_wb_kept.push(*x);
+        // Keep full decodes sequential. Only small proxies share a batch.
+        use crate::media::SourceLevel;
+        let mut levels = [Vec::new(), Vec::new(), Vec::new()];
+        for x in self.selection.ids.iter().copied().filter(|x| *x != id) {
+            let settings = Arc::new(after(&self.develop_of(x).unwrap_or_default()));
+            let level = self.catalog.photo(x).map_or(SourceLevel::Thumb, |p| SourceLevel::for_analysis(p, &settings));
+            let slot = match level {
+                SourceLevel::Thumb => 0,
+                SourceLevel::Preview => 1,
+                SourceLevel::Full => 2,
+            };
+            levels[slot].push((x, settings));
+        }
+        for (photos, (level, batch)) in levels.into_iter().zip([
+            (SourceLevel::Thumb, rayon::current_num_threads().clamp(1, 16)),
+            (SourceLevel::Preview, 2),
+            (SourceLevel::Full, 1),
+        ]) {
+            for chunk in photos.chunks(batch) {
+                let asked: Vec<(PhotoId, Option<Arc<DevelopSettings>>)> = chunk.iter().map(|(x, d)| (*x, Some(d.clone()))).collect();
+                for ((x, d), (_, src)) in chunk.iter().zip(self.sources_with(&asked, level)) {
+                    match src {
+                        Ok((src, info)) => {
+                            let positive = lightcraft_pipeline::negative::positive(&src, d);
+                            if let Some(wb) = crate::photo_auto_wb(&positive, &info, d) {
+                                own.insert(*x, wb);
+                            } else {
+                                log::warn!("Auto Sync: no consistent neutral colours in the crop of photo {}", x.0);
+                                self.auto_wb_kept.push(*x);
+                            }
+                        }
+                        Err(e) => {
+                            log::warn!("Auto Sync: Auto white balance on photo {}: {e}", x.0);
+                            self.auto_wb_kept.push(*x);
+                        }
                     }
                 }
             }

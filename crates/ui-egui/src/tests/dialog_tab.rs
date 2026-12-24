@@ -80,6 +80,7 @@ fn save_metadata_preset_opens_on_its_name_and_tab_reaches_cancel_and_ok() {
         command: "metadata.savePreset".into(),
         params: json!({}),
         key: "name".into(),
+        scope: None,
     };
     let order = tab_order(prompt);
     assert_eq!(order[..3], ["field:prompt", "button:dialogCancel", "button:dialogOk"], "{order:?}");

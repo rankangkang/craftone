@@ -93,6 +93,35 @@ impl Mattes {
         self.mattes.iter().filter(|(k, _)| kinds.contains(k)).map(|(_, m)| m).collect()
     }
 
+    /// Save the union of *whole* people. Part mattes are not substitutes for a person.
+    /// The decoder already applied EXIF orientation. Apply only the user's turn here.
+    pub fn people_selection(&self, orientation: Orientation) -> Option<SegMask> {
+        self.selection(MatteKind::Person, orientation)
+    }
+
+    pub fn selection(&self, kind: MatteKind, orientation: Orientation) -> Option<SegMask> {
+        let planes = self.of(&[kind]);
+        let side = planes.iter().map(|p| p.width.max(p.height)).max()?.min(lightcraft_develop::segmask::MAX_SIDE);
+        let mut alpha = Plane::new(side, side);
+        for plane in planes {
+            let image = plane.oriented(orientation);
+            let pixels = image.map(f32::from);
+            for (i, v) in alpha.data.iter_mut().enumerate() {
+                let x = (i % side) as f32 + 0.5;
+                let y = (i / side) as f32 + 0.5;
+                *v = v.max(bilinear(&pixels, x * image.width as f32 / side as f32, y * image.height as f32 / side as f32));
+            }
+        }
+        if !alpha.data.iter().any(|&a| a > 127.) {
+            return None;
+        }
+        for a in &mut alpha.data {
+            let p = (*a / 255.).clamp(1e-6, 1. - 1e-6);
+            *a = (p / (1. - p)).ln();
+        }
+        Some(SegMask::from_logits(side, &alpha.data))
+    }
+
     /// Whether a mask of the photo's Subject comes from these mattes (a person, or a person's
     /// parts) rather than from the saliency heuristic.
     pub fn selects_subject(&self) -> bool {
@@ -110,7 +139,7 @@ impl Mattes {
         match shape {
             MaskShape::Sky => self.of(&[Sky]),
             MaskShape::Subject => person(),
-            MaskShape::People { parts, .. } => {
+            MaskShape::People { parts, seg: None, .. } => {
                 let wanted: Vec<MatteKind> = parts
                     .iter()
                     .filter_map(|p| {
@@ -142,6 +171,11 @@ pub struct Evaluated {
 fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Shared between the luminance-range renderer and the highlight preview.
+pub(crate) fn luminance_alpha(level: f32, lo: f32, hi: f32, lf: f32, hf: f32) -> f32 {
+    smooth(lo - lf.max(1e-3), lo, level) * (1. - smooth(hi, hi + hf.max(1e-3), level))
 }
 
 /// Most bytes of alpha planes a render keeps at once: every evaluated mask retains a full-size `f32` plane, so a
@@ -182,7 +216,7 @@ pub(crate) fn evaluated_up_to(masks: &[Mask], limit: usize) -> impl Iterator<Ite
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate(masks: &[Mask], frame: &Frame, w: usize, h: usize, img: &Rgb32f, log_l: &Plane, ev: f32, mattes: Option<&Mattes>) -> Vec<Evaluated> {
     evaluated(masks, frame, w, h)
-        .map(|m| Evaluated { id: m.id, alpha: evaluate_one(m, frame, w, h, img, log_l, ev, mattes), adjust: m.adjust })
+        .map(|m| Evaluated { id: m.id, alpha: evaluate_one(m, frame, w, h, img, log_l, ev, mattes), adjust: m.adjust.clone() })
         .collect()
 }
 
@@ -286,7 +320,7 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
             for (v, l) in out.data.iter_mut().zip(&log_l.data) {
                 // map log luminance to a 0..1 perceptual scale (−8..+4 EV)
                 let y = ((l + ev + 8.0) / 12.0).clamp(0.0, 1.0);
-                *v = smooth(lo - lf, lo, y) * (1.0 - smooth(hi, hi + hf, y));
+                *v = luminance_alpha(y, lo, hi, lf, hf);
             }
         }
         MaskShape::ColorRange { samples, refine } => {
@@ -328,6 +362,7 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
                 smooth_plane(&mut out, e * 0.02 * frame_px(frame, w));
             }
         }
+        MaskShape::People { seg: Some(seg), .. } => sample_seg(Some(seg), &[], 1., frame, w, h, log_l, &mut out),
         // not computed yet (no clicks, or a build without the model): nothing selected
         MaskShape::Object { hint, .. } if hint.is_empty() => {}
         MaskShape::Prompt { .. } => {}

@@ -216,6 +216,13 @@ fn panorama_command_with_auto_crop() {
     }
     let mut s = Session::new().with_fs();
     let ids = import(&mut s, paths);
+    let inspect =
+        s.execute("merge.panorama", &json!({"ids":ids,"projection":"cylindrical","boundaryWarp":50.0,"preview":true,"inspectSource":2})).unwrap();
+    for axis in 0..2 {
+        let at = inspect["sourcePoint"][axis].as_f64().unwrap() / inspect["sourceSize"][axis].as_f64().unwrap();
+        assert!((0.35..0.65).contains(&at), "{inspect}");
+    }
+    assert_eq!(s.catalog.photos().count(), ids.len());
     let r = s.execute("merge.panorama", &json!({"ids": ids, "projection": "cylindrical", "autoCrop": true, "autoSettings": false})).unwrap();
     assert_eq!(r["projection"], "cylindrical");
     assert_eq!(r["used"].as_array().unwrap().len(), 3);
@@ -441,6 +448,177 @@ fn a_photo_named_twice_is_merged_once() {
     let job = s.plan_merge(kind, finish, &[a, b, a, b, a].map(lightcraft_catalog::PhotoId), true).unwrap();
     assert_eq!(job.sources.iter().map(|(p, _)| p.0).collect::<Vec<_>>(), vec![a, b]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stack_registers_offset_frames_and_previews_before_publishing() {
+    let dir = temp_dir("focus");
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(480, 320, &[0.0, 0.0]).unwrap().into_iter().enumerate() {
+        let p = dir.join(format!("stack-{i}.dng"));
+        std::fs::write(&p, bytes).unwrap();
+        paths.push(p.to_string_lossy().to_string());
+    }
+    let mut s = Session::new().with_fs();
+    let ids = import(&mut s, paths);
+    let preview = s.execute("merge.stack", &json!({"ids":ids,"preview":true})).unwrap();
+    assert!(preview["alignment"][1]["inliers"].as_u64().unwrap() > 0, "{preview}");
+    assert_eq!(s.catalog.photos().count(), ids.len());
+    let result = s.execute("merge.stack", &json!({"ids":ids,"mode":"focus","autoSettings":false})).unwrap();
+    let bytes = std::fs::read(result["path"].as_str().unwrap()).unwrap();
+    let image = lightcraft_merge::load_frame(&bytes, None, false).unwrap();
+    assert_eq!((image.width(), image.height()), (480, 320));
+    assert!(image.image.data.iter().all(|p| p.iter().all(|c| c.is_finite())));
+    assert!(s.execute("merge.stack", &json!({"ids":ids,"mode":"typo"})).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn trail_sequence_is_ordered_cumulative_and_never_overwrites_a_previous_run() {
+    let dir = temp_dir("trail-sequence");
+    let mut paths = vec![];
+    // Original synthetic moving square over a plain dark sky.
+    for i in 0..3 {
+        let img = lightcraft_raster::Rgba8::from_fn(96, 64, |x, y| {
+            if x.abs_diff(16 + 30 * i) < 5 && y.abs_diff(32) < 5 { [240, 200, 180, 255] } else { [12, 12, 12, 255] }
+        });
+        let p = dir.join(format!("point-{i}.png"));
+        let bytes = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&img), &Default::default()).unwrap();
+        std::fs::write(&p, bytes).unwrap();
+        paths.push(p.to_string_lossy().to_string());
+    }
+    let mut s = Session::new().with_fs();
+    let ids = import(&mut s, paths);
+    let mut params = json!({"ids":ids,"mode":"starTrails","sequence":true,"autoSettings":false,"preview":true});
+    let preview = s.execute("merge.stack", &params).unwrap();
+    assert!(preview["sequencePath"].is_null());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+    params["preview"] = json!(false);
+    let result = s.execute("merge.stack", &params).unwrap();
+    let folder = std::path::Path::new(result["sequencePath"].as_str().unwrap());
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), ids.len());
+    for step in 1..=3 {
+        let png = std::fs::read(folder.join(format!("Trail-{step:04}.png"))).unwrap();
+        let img = lightcraft_merge::load_frame(&png, None, true).unwrap().image;
+        assert_eq!((img.width, img.height), (96, 64));
+        for i in 0..3 {
+            assert_eq!(img.get(16 + i * 30, 32)[0] > img.get(4, 4)[0] + 0.2, i < step);
+        }
+    }
+    let again = s.execute("merge.stack", &params).unwrap();
+    assert_ne!(result["sequencePath"], again["sequencePath"]);
+    params["mode"] = json!("mean");
+    assert!(s.execute("merge.stack", &params).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn saved_project_reopens_with_brush_and_exclusions_and_rebuilds_a_new_master() {
+    let root = temp_dir("merge-project");
+    let lib = root.join("library");
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(240, 160, &[-1.0, 0.0, 1.0]).unwrap().into_iter().enumerate() {
+        let file = root.join(format!("test{i}.dng"));
+        std::fs::write(&file, bytes).unwrap();
+        paths.push(file.to_string_lossy().to_string());
+    }
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    let ids = import(&mut s, paths.clone());
+    let params = json!({"ids":ids,"mode":"mean","disabled":[3],"align":false,"autoSettings":false,
+        "strokes":[{"source":1,"action":"keep","points":[[0.5,0.4]],"radius":0.15}]});
+    let original = s.execute("merge.stack", &params).unwrap();
+    let file = original["path"].as_str().unwrap();
+    let before = std::fs::read(file).unwrap();
+    s.close_library().unwrap();
+    drop(s);
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    let target = json!({"id":original["id"]});
+    let recipe = s.execute("merge.project", &target).unwrap();
+    assert_eq!(recipe["ids"], json!(ids));
+    assert_eq!(recipe["params"]["disabled"], params["disabled"]);
+    let strokes = |v: &serde_json::Value| serde_json::from_value::<Vec<lightcraft_merge::stack::brush::Stroke>>(v["strokes"].clone()).unwrap();
+    assert_eq!(strokes(&recipe["params"]), strokes(&params));
+    let repeat = s.execute("merge.rebuild", &target).unwrap();
+    assert_eq!(repeat["id"], original["id"]);
+    let revised = s.execute("merge.rebuild", &json!({"id":original["id"],"changes":{"strokes":[],"disabled":[]}})).unwrap();
+    assert_ne!(revised["id"], original["id"]);
+    assert_eq!(std::fs::read(file).unwrap(), before);
+    assert_eq!(s.execute("merge.project", &target).unwrap(), recipe);
+    assert!(s.execute("merge.rebuild", &json!({"id":original["id"],"changes":{"ids":[]}})).is_err());
+    std::fs::copy(&paths[2], &paths[0]).unwrap();
+    let err = s.execute("merge.rebuild", &target).unwrap_err();
+    assert!(err.to_string().contains("changed"), "{err}");
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn native_inspection_keeps_pixel_scale_and_maps_the_chosen_source_without_writing_a_master() {
+    let dir = temp_dir("inspect");
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(1200, 800, &[-0.5, 0.0, 0.5]).unwrap().into_iter().enumerate() {
+        let file = dir.join(format!("input{i}.dng"));
+        std::fs::write(&file, bytes).unwrap();
+        paths.push(file.to_string_lossy().to_string());
+    }
+    let mut s = Session::new().with_fs();
+    let ids = import(&mut s, paths);
+    let png = dir.join("compare.png");
+    let result = s
+        .execute(
+            "merge.stack",
+            &json!({"ids":ids,"mode":"starTrails","sequence":true,"inspectSource":2,"center":[0.25,0.4],"preview":true,"previewPath":png}),
+        )
+        .unwrap();
+    assert_eq!(result["masterSize"], json!([1200, 800]));
+    assert_eq!(result["sourceSize"], result["masterSize"]);
+    assert!(result["sequencePath"].is_null());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), ids.len() + 1);
+    assert_eq!(s.catalog.photos().count(), ids.len());
+    let cmp = lightcraft_merge::load_frame(&std::fs::read(png).unwrap(), None, true).unwrap();
+    assert_eq!(cmp.width(), cmp.height() * 2);
+    let (kind, finish) = crate::merge::parse("merge.hdr", &json!({"align":false,"autoSettings":false})).unwrap();
+    let ids: Vec<_> = ids.iter().map(|&id| lightcraft_catalog::PhotoId(id)).collect();
+    let mut job = s.plan_merge(kind, finish, &ids, true).unwrap();
+    job.inspect_source = Some(1);
+    let pair = job.run(&|_, _| true).unwrap().comparison.unwrap();
+    let center = [0.25, 0.5];
+    let view = pair.view(center, [64, 32]);
+    for i in 0..20 {
+        assert_eq!(view.get(32 + i, 16), pair.source.get(300 + i, 400));
+        assert_eq!(view.get(96 + i, 16), pair.master.get(300 + i, 400));
+    }
+    job.inspect_source = Some(0);
+    assert!(job.run(&|_, _| true).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn master_choice_delivers_real_float_files_and_survives_project_reopen() {
+    let dir = temp_dir("master");
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(240, 160, &[-1.0, 0.0, 1.0]).unwrap().into_iter().enumerate() {
+        let file = dir.join(format!("master{i}.dng"));
+        std::fs::write(&file, bytes).unwrap();
+        paths.push(file.to_string_lossy().to_string());
+    }
+    let mut s = Session::new().with_fs();
+    let ids = import(&mut s, paths);
+    let dng = s.execute("merge.hdr", &json!({"ids":ids,"master":"dng32","autoSettings":false})).unwrap();
+    let raw = lightcraft_raw::decode(&std::fs::read(dng["path"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(matches!(raw.data, lightcraft_raw::RawData::F32(_)) && raw.bits == 32);
+    let tiff = s.execute("merge.rebuild", &json!({"id":dng["id"],"changes":{"master":"tiff32"}})).unwrap();
+    assert_ne!(tiff["id"], dng["id"]);
+    let path = tiff["path"].as_str().unwrap();
+    assert!(path.ends_with(".tif"));
+    let img = lightcraft_codecs::decode(&std::fs::read(path).unwrap(), Default::default()).unwrap();
+    assert!(img.float && img.bit_depth == 32 && img.image.data.iter().any(|p| p[0] > 0.01));
+    let recipe = s.execute("merge.project", &json!({"id":tiff["id"]})).unwrap();
+    assert_eq!(recipe["params"]["master"], "tiff32");
+    assert!(s.execute("merge.hdr", &json!({"ids":ids,"master":"tif8"})).is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A cancelled merge stops reading photos: a preview dropped by a slider drag must not decode every photo first.

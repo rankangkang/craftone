@@ -95,7 +95,7 @@ pub fn unavailable_reason() -> Option<String> {
         return Some("disabled by the GPU rendering preference (app.gpu)".into());
     }
     if shutting_down() {
-        return Some("LightCraft is closing".into());
+        return Some("Craftone is closing".into());
     }
     if BROKEN.load(Ordering::Relaxed) {
         let r = BROKEN_REASON.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| "device error".into());
@@ -709,7 +709,7 @@ pub fn adopt_window_device(device: wgpu::Device, queue: wgpu::Queue, info: wgpu:
     if env_disabled() || !ENABLED.load(Ordering::Relaxed) {
         return Err("GPU rendering is off".into());
     }
-    let _work = exit::enter().ok_or("LightCraft is closing")?;
+    let _work = exit::enter().ok_or("Craftone is closing")?;
     let mut declined = None;
     let g = GPU.get_or_init(|| {
         let adopted = if info.device_type == wgpu::DeviceType::Cpu {
@@ -774,6 +774,11 @@ fn run(
             return Err(Fallback::NotTried);
         }
         let s = &*lightcraft_pipeline::settings_for(s, req);
+        // Local detail reads a neighbourhood after global NR. Use the CPU for the
+        // entire frame, including display textures, until the kernel supports it.
+        if s.masks.iter().any(|m| m.visible && !m.components.is_empty() && m.adjust.needs_local_detail()) {
+            return Err(Fallback::NotTried);
+        }
         // content-aware Fill spots (`spots::fill_box`) have no GPU kernel: the CPU renders the photo
         if s.spots.iter().any(|sp| sp.mode == lightcraft_develop::SpotMode::Fill) {
             return Err(Fallback::NotTried);

@@ -24,6 +24,7 @@ pub mod mask_effects;
 pub mod masking;
 pub mod negative;
 pub mod notices;
+pub mod optics;
 pub mod people;
 pub mod person;
 pub mod pixel_values;
@@ -38,6 +39,8 @@ pub mod spot_outline;
 pub mod strip;
 pub mod topbar;
 pub mod unnamed;
+
+pub(crate) mod workspace_text;
 
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Props as _, Show as _};
@@ -195,11 +198,6 @@ fn toast_surface_id() -> egui::Id {
 /// what covers it there.
 pub(crate) fn wheel_hovered(ctx: &egui::Context, resp: &egui::Response) -> bool {
     resp.hovered() || toast_passes_wheel(ctx, resp)
-}
-
-/// The pointer over `resp`, even where the toast covers it.
-pub(crate) fn wheel_hover_pos(ctx: &egui::Context, resp: &egui::Response) -> Option<egui::Pos2> {
-    resp.hover_pos().or_else(|| toast_passes_wheel(ctx, resp).then(|| ctx.input(|i| i.pointer.hover_pos())).flatten())
 }
 
 fn toast_passes_wheel(ctx: &egui::Context, resp: &egui::Response) -> bool {
@@ -368,8 +366,25 @@ pub fn empty_state(ui: &mut egui::Ui, rect: Rect, title: &str, body: &str, actio
     let gap_above_buttons = if actions.is_empty() { 0.0 } else { 20.0 };
     let hint_h = hint.as_ref().map_or(0.0, |g| 12.0 + g.size().y);
     let block = title.size().y + 6.0 + body.size().y + gap_above_buttons + buttons_h + hint_h;
-    let top = rect.center().y - block / 2.0;
+    let workspace = crate::workspace::in_workspace(ui.ctx());
+    let welcome = workspace && !actions.is_empty() && rect.height() > block + 128. && rect.width() > 250.;
+    let top = rect.center().y - block / 2.0 + if welcome { 38. } else { 0. };
     let p = ui.painter().clone();
+    if welcome {
+        let frame = Rect::from_center_size(pos2(rect.center().x, top - 47.), vec2(82., 56.));
+        let line = egui::Stroke::new(1.5, t.text_dim);
+        for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
+            let corner = frame.center() + vec2(x * 41., y * 28.);
+            p.line_segment([corner, corner - vec2(x * 12., 0.)], line);
+            p.line_segment([corner, corner - vec2(0., y * 12.)], line);
+        }
+        crate::icons::paint(&p, Rect::from_center_size(frame.center(), vec2(38., 38.)), crate::icons::Icon::Photos, t.text_label);
+    }
+    if workspace {
+        let region = Rect::from_center_size(pos2(rect.center().x, top + block / 2.), vec2(wrap, block));
+        let message = ui.interact(region, ui.scope_id().with("empty-message"), egui::Sense::hover());
+        message.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{} {}", title.text(), body.text())));
+    }
     let body_top = top + title.size().y + 6.0;
     let buttons_top = body_top + body.size().y + gap_above_buttons;
     p.galley(pos2(rect.center().x, top), title, t.text_label);
@@ -385,6 +400,14 @@ pub fn empty_state(ui: &mut egui::Ui, rect: Rect, title: &str, body: &str, actio
             let w = widths.iter().copied().fold(0.0, f32::max).min(wrap);
             Rect::from_min_size(pos2(rect.center().x - w / 2.0, buttons_top + i as f32 * (BUTTON_H + GAP)), vec2(w, BUTTON_H))
         };
+        if workspace {
+            let button = crate::button::Button::new(a.label).widget(a.widget);
+            let button = if i == 0 { button.primary() } else { button };
+            if button.show_at(ui, r).clicked() {
+                clicked = Some(a.command);
+            }
+            continue;
+        }
         use craft::ui::contract::{Props as _, Show as _};
         let shown = craft::ui::buttons::Button::new(crate::i18n::tr(a.label))
             .id_salt(("empty-state-action", a.widget))

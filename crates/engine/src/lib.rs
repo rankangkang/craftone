@@ -15,6 +15,14 @@
 #[cfg(not(feature = "denoise"))]
 extern crate lightcraft_denoise_core as lightcraft_denoise;
 
+/// Upstream base of this fork, independent of the Craftone workspace version.
+pub const UPSTREAM_VERSION: &str = "0.23.0";
+
+/// Shared by the desktop, CLI, About dialog and diagnostics.
+pub fn version_label(version: &str) -> String {
+    format!("{version} · fork of LightCraft {UPSTREAM_VERSION}")
+}
+
 pub mod activity;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agent_settings;
@@ -22,6 +30,7 @@ pub mod aidefringe;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod apple_photos;
 pub mod availability;
+pub mod camera_check;
 pub(crate) mod camera_preview;
 pub mod camera_profiles;
 pub mod cloud_files;
@@ -93,6 +102,7 @@ pub mod slide_title;
 pub mod slideshow;
 pub mod slideshow_export;
 pub mod smart;
+pub mod stack_review;
 pub mod sync;
 mod sync_same;
 pub mod text;
@@ -108,6 +118,7 @@ pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use errors::{AiModel, ErrorKind};
 pub use fonts::{CRAFT_FONTS, CraftFont};
 use lightcraft_catalog::{Catalog, CatalogError, Filter, Op, PhotoId, Sort};
+pub use lightcraft_color as color;
 use lightcraft_develop::DevelopSettings;
 pub use media::{OriginalKeys, RenderJob, SourceLevel};
 use serde_json::Value;
@@ -126,15 +137,15 @@ pub enum EngineError {
     Catalog(#[from] lightcraft_catalog::CatalogError),
     /// The command's change is applied (in memory, undoable) but its journal records could not
     /// be written. They stay queued and are written by the next successful save.
-    #[error("saved in memory but not written to disk: {0}; LightCraft will retry")]
+    #[error("saved in memory but not written to disk: {0}; Craftone will retry")]
     NotSaved(String),
-    /// Another process (the app, `lightcraft-cli`, another computer) has the library open.
+    /// Another process (the app, `craftone-cli`, another computer) has the library open.
     #[error("{0}")]
     LibraryInUse(String),
     /// The folder (or file) asked for is a Lightroom Classic catalog or part of one, not a
     /// LightCraft library (issue #891): nothing was created or opened. `catalog`: the `.lrcat`
     /// to import with `library.importLightroom`, when one was found.
-    #[error("{} is a Lightroom Classic catalog, not a LightCraft library; import it into a LightCraft library with File → Import Lightroom Catalog…{}", path.display(), catalog.as_ref().map_or(String::new(), |c| format!(" ({})", c.display())))]
+    #[error("{} is a Lightroom Classic catalog, not a Craftone library; import it into a Craftone library with File → Import Lightroom Catalog…{}", path.display(), catalog.as_ref().map_or(String::new(), |c| format!(" ({})", c.display())))]
     LightroomCatalog { path: std::path::PathBuf, catalog: Option<std::path::PathBuf> },
     /// The work was cancelled (by the person, an agent or a newer request): not a failure.
     #[error("{0}")]
@@ -225,8 +236,10 @@ fn single_photo(op: &Op, depth: usize) -> Option<PhotoId> {
         | Op::SetRating { id, .. }
         | Op::SetFlag { id, .. }
         | Op::SetLabel { id, .. }
+        | Op::SetCopyName { id, .. }
         | Op::SetMeta { id, .. }
         | Op::SetVersions { id, .. }
+        | Op::SetEarlierEdits { id, .. }
         | Op::SetHistory { id, .. }
         | Op::PushHistory { id, .. }
         | Op::SetHistoryCursor { id, .. } => Some(*id),
@@ -273,6 +286,8 @@ pub struct Interaction {
     /// photo shows was fitted by Constrain Crop, and the final commit starts again from the original
     /// crop, so Auto Sync carries the edit and not the active photo's fitted crop.
     pub crop_edited: bool,
+    pub(crate) target: Option<cmd::color::LockedTarget>,
+
     /// What an edit committed to this photo during the interaction left (its settings and its
     /// timestamp: Reset Edits, say), when there was one. It is newer than `original`, which stays
     /// untouched — the interaction is still told apart by it — so ending or cancelling the
@@ -328,13 +343,26 @@ fn filter_depends_on_clock(filter: &Filter, catalog: &Catalog) -> bool {
 static VISIBLE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static LIBRARY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// Auto white balance of the positive rendered through `d`: crop-aware when the photo is cropped, with
+/// upstream's whole-frame estimate as the fallback for an uncropped frame.
+pub(crate) fn photo_auto_wb(src: &lightcraft_raster::Rgb32f, info: &lightcraft_pipeline::SourceInfo, d: &DevelopSettings) -> Option<(f64, f64)> {
+    lightcraft_pipeline::auto::auto_wb_for(src, info, d)
+        .or_else(|| d.crop.geometry.is_identity().then(|| lightcraft_pipeline::auto::auto_wb(src, info)))
+}
+
 /// Work out the Auto white balance of the positive `d` draws from `src` (decoded with `info`) and store it in `d`.
-fn work_out_auto_wb(src: &lightcraft_raster::Rgb32f, info: &lightcraft_pipeline::SourceInfo, d: &mut DevelopSettings) {
-    let (t, tint) = lightcraft_pipeline::auto::auto_wb(&lightcraft_pipeline::negative::positive(src, d), info);
+fn work_out_auto_wb(
+    src: &lightcraft_raster::Rgb32f,
+    info: &lightcraft_pipeline::SourceInfo,
+    d: &mut DevelopSettings,
+) -> std::result::Result<(), &'static str> {
+    let (t, tint) = photo_auto_wb(&lightcraft_pipeline::negative::positive(src, d), info, d)
+        .ok_or("No consistent neutral colours in this crop. White balance unchanged.")?;
     lightcraft_pipeline::local::normalize_wb(d, info);
     d.wb.mode = lightcraft_develop::WbMode::Auto;
     d.wb.temp = t.clamp(2000.0, 50000.0);
     d.wb.tint = tint.clamp(-150.0, 150.0);
+    Ok(())
 }
 
 /// `d` keeps the white balance the photo had before the edit, whatever its mode: what the edit brought for Auto
@@ -513,6 +541,10 @@ pub struct Session {
     pub(crate) focus_scan: focus_scan::FocusScan,
     /// Copied develop settings (partial JSON) for Paste.
     pub clipboard: Option<Value>,
+    clipboard_origin: Option<cmd::transfer::Origin>,
+    clipboard_generation: u64,
+    // Collected once when a mask gesture commits, never on its live drag frames.
+    auto_local: cmd::transfer::Report,
     /// The folder on disk the [`LibrarySource::Folder`] view browses.
     pub browse: Option<Browse>,
     /// The folder the [`LibrarySource::LibraryFolder`] view shows: the library's photos imported
@@ -560,6 +592,7 @@ pub struct Session {
     pub last_merge: std::collections::BTreeMap<String, serde_json::Value>,
     /// The user's export presets (built-ins: [`export::builtin_presets`]), persisted in prefs.json.
     pub export_presets: Vec<export::ExportPreset>,
+    pub export_sets: Vec<export::variants::VariantSet>,
     /// The Print module's current layout, image settings, page, guides and job (`print.*`). Lives
     /// with the session, so the app, CLI, control channel and MCP all see the same print.
     pub print: print::template::PrintSettings,
@@ -696,7 +729,7 @@ pub struct Session {
     /// Apple Photos imports run on a worker by default (`export.addToPhotos` without `wait`,
     /// `app.export` without `background`): set by the desktop app, which answers control requests
     /// on its UI thread. Off (the default), they wait for Photos, so a one-shot process
-    /// (lightcraft-cli, a script) never ends in the middle of one.
+    /// (craftone-cli, a script) never ends in the middle of one.
     #[cfg(not(target_arch = "wasm32"))]
     pub apple_photos_background: bool,
 }
@@ -710,6 +743,11 @@ impl Default for Session {
 impl Session {
     pub fn library_generation(&self) -> u64 {
         self.library_generation
+    }
+
+    /// Identifies the copy a paste dialog reviewed without cloning a potentially large mask.
+    pub fn clipboard_generation(&self) -> u64 {
+        self.clipboard_generation
     }
 
     pub fn new() -> Session {
@@ -766,6 +804,9 @@ impl Session {
             #[cfg(not(target_arch = "wasm32"))]
             focus_scan: Default::default(),
             clipboard: None,
+            clipboard_origin: None,
+            clipboard_generation: 0,
+            auto_local: Default::default(),
             meta_clipboard: None,
             browse: None,
             library_folder: None,
@@ -789,6 +830,7 @@ impl Session {
             last_export: None,
             last_merge: Default::default(),
             export_presets: Vec::new(),
+            export_sets: Vec::new(),
             print: Default::default(),
             print_templates: Vec::new(),
             legacy_locations: Vec::new(),
@@ -863,11 +905,7 @@ impl Session {
     /// [`Session::execute`] without starting waiting tasks; `journal`: record the call when the command is journaled
     /// (not for a task that waited: the call that asked for it is recorded already).
     fn dispatch(&mut self, id: &str, params: &Value, journal: bool) -> Result<Value> {
-        let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
-        // a command that validates the photos a call names isn't held back by the selection
-        if !(spec.explicit_targets && cmd::names_photos(params)) {
-            (spec.enabled)(self).map_err(|why| EngineError::Disabled(id.to_string(), why))?;
-        }
+        let spec = self.checked_command(id, params)?;
         let empty = Value::Object(Default::default());
         let params = if params.is_null() { &empty } else { params };
         // the serial is the check's, not the command's: a command that refuses unknown keys never sees it, and a
@@ -891,6 +929,16 @@ impl Session {
             EngineError::BadParams { cmd, msg } if cmd.is_empty() => EngineError::BadParams { cmd: id.to_string(), msg },
             e => e,
         })
+    }
+
+    /// Common admission check for inline commands and jobs prepared for a worker.
+    fn checked_command(&self, id: &str, params: &Value) -> Result<&'static CommandSpec> {
+        let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // a command that validates the photos a call names isn't held back by the selection
+        if !(spec.explicit_targets && cmd::names_photos(params)) {
+            (spec.enabled)(self).map_err(|why| EngineError::Disabled(id.to_string(), why))?;
+        }
+        Ok(spec)
     }
 
     /// Reject a command that names an `interaction` serial when that interaction is not the live
@@ -958,6 +1006,9 @@ impl Session {
     }
 
     fn run_command(&mut self, id: &str, journal: Option<&Value>, f: impl FnOnce(&mut Session) -> Result<Value>) -> Result<Value> {
+        if self.depth == 0 {
+            self.auto_local = Default::default();
+        }
         let log_start = self.pending_log.len();
         let was_active = self.active();
         if self.depth == 0 {
@@ -1016,6 +1067,13 @@ impl Session {
             {
                 return Err(e);
             }
+        }
+        if self.depth == 0
+            && self.auto_local.has_warnings()
+            && let Ok(value) = &mut r
+            && (value.is_object() || value.is_null())
+        {
+            value["autoLocal"] = serde_json::json!(std::mem::take(&mut self.auto_local));
         }
         r
     }
@@ -1820,19 +1878,17 @@ impl Session {
         if d.wb.mode != lightcraft_develop::WbMode::Auto || cmd::converts_alike(before, d) {
             return Ok(());
         }
+        let level = self.catalog.photo(id).map_or(SourceLevel::Thumb, |p| SourceLevel::for_analysis(p, d));
         // the pixels with the facts the decoder gave, read before the cache can evict the entry
         // (a header's facts alone lack a raw's camera colour, and Auto would take the fallback calculation)
         let read = self
-            .sources_with(&[(id, Some(Arc::new(d.clone())))], crate::media::SourceLevel::Thumb)
+            .sources_with(&[(id, Some(Arc::new(d.clone())))], level)
             .into_iter()
             .next()
             .ok_or_else(|| EngineError::Other("no such photo".into()))?
             .1;
         match read {
-            Ok((src, info)) => {
-                work_out_auto_wb(&src, &info, d);
-                Ok(())
-            }
+            Ok((src, info)) => work_out_auto_wb(&src, &info, d).map_err(|why| EngineError::Other(why.into())),
             Err(e) => {
                 keep_wb(before, d);
                 Err(EngineError::Other(e))
@@ -1848,7 +1904,7 @@ impl Session {
     /// balance don't come here: [`AutoWb::Keep`].)
     fn refresh_auto_wb_in(&mut self, op: &mut Op) {
         use lightcraft_develop::WbMode;
-        let mut needy: Vec<(usize, PhotoId, Arc<DevelopSettings>, Arc<DevelopSettings>)> = Vec::new();
+        let mut needy: Vec<(usize, PhotoId, Arc<DevelopSettings>, Arc<DevelopSettings>, SourceLevel)> = Vec::new();
         let mut at = 0;
         visit_set_develop(op, &mut |o| {
             if let Op::SetDevelop { id, settings, .. } = o {
@@ -1856,7 +1912,8 @@ impl Session {
                     && let Some(before) = self.develop_of(*id)
                     && !cmd::converts_alike(&before, settings)
                 {
-                    needy.push((at, *id, settings.clone(), before));
+                    let level = self.catalog.photo(*id).map_or(SourceLevel::Thumb, |p| SourceLevel::for_analysis(p, settings));
+                    needy.push((at, *id, settings.clone(), before, level));
                 }
                 at += 1;
             }
@@ -1864,30 +1921,52 @@ impl Session {
         if needy.is_empty() {
             return;
         }
-        // a core's worth of thumbnails at a time (as [`Session::own_auto_wb`])
-        let batch = rayon::current_num_threads().clamp(1, 16);
+        // Keep full decodes sequential. Only small proxies share a batch.
+        let mut levels: [Vec<_>; 3] = Default::default();
+        for item in needy {
+            let slot = match item.4 {
+                SourceLevel::Thumb => 0,
+                SourceLevel::Preview => 1,
+                SourceLevel::Full => 2,
+            };
+            levels[slot].push(item);
+        }
         let mut changed: HashMap<usize, Arc<DevelopSettings>> = HashMap::new();
-        for chunk in needy.chunks(batch) {
-            let asked: Vec<(PhotoId, Option<Arc<DevelopSettings>>)> = chunk.iter().map(|(_, id, d, _)| (*id, Some(d.clone()))).collect();
-            for ((at, id, d, before), (_, src)) in chunk.iter().zip(self.sources_with(&asked, crate::media::SourceLevel::Thumb)) {
-                match src {
-                    Ok((src, info)) => {
-                        // (a photo an Auto Sync read named as kept, read again here: it has its Auto after all)
-                        self.auto_wb_kept.retain(|kept| kept != id);
-                        let mut next = (**d).clone();
-                        work_out_auto_wb(&src, &info, &mut next);
-                        if next != **d {
-                            changed.insert(*at, Arc::new(next));
+        for (items, (level, batch)) in levels.into_iter().zip([
+            (SourceLevel::Thumb, rayon::current_num_threads().clamp(1, 16)),
+            (SourceLevel::Preview, 2),
+            (SourceLevel::Full, 1),
+        ]) {
+            for chunk in items.chunks(batch) {
+                let asked: Vec<(PhotoId, Option<Arc<DevelopSettings>>)> = chunk.iter().map(|(_, id, d, _, _)| (*id, Some(d.clone()))).collect();
+                for ((at, id, d, before, _), (_, src)) in chunk.iter().zip(self.sources_with(&asked, level)) {
+                    match src {
+                        Ok((src, info)) => {
+                            let mut next = (**d).clone();
+                            match work_out_auto_wb(&src, &info, &mut next) {
+                                Ok(()) => {
+                                    // (a photo an Auto Sync read named as kept, read again here: it has its Auto after all)
+                                    self.auto_wb_kept.retain(|kept| kept != id);
+                                }
+                                Err(why) => {
+                                    log::warn!("Auto white balance on photo {}: {why}", id.0);
+                                    self.auto_wb_kept.push(*id);
+                                    keep_wb(before, &mut next);
+                                }
+                            }
+                            if next != **d {
+                                changed.insert(*at, Arc::new(next));
+                            }
                         }
-                    }
-                    Err(e) => {
-                        log::warn!("Auto white balance on photo {}: {e}", id.0);
-                        self.auto_wb_kept.push(*id);
-                        // what the edit brought is not this photo's Auto (the result says it was kept)
-                        let mut next = (**d).clone();
-                        keep_wb(before, &mut next);
-                        if next != **d {
-                            changed.insert(*at, Arc::new(next));
+                        Err(e) => {
+                            log::warn!("Auto white balance on photo {}: {e}", id.0);
+                            self.auto_wb_kept.push(*id);
+                            // what the edit brought is not this photo's Auto (the result says it was kept)
+                            let mut next = (**d).clone();
+                            keep_wb(before, &mut next);
+                            if next != **d {
+                                changed.insert(*at, Arc::new(next));
+                            }
                         }
                     }
                 }
@@ -1950,7 +2029,7 @@ impl Session {
         new_json["lens_blur"] = serde_json::json!(new.lens_blur);
         let mut delta = json_delta(&old_json, &new_json)?;
         if let Some(o) = delta.as_object_mut() {
-            for k in ["spots", "red_eye", "version", "process"] {
+            for k in ["masks", "spots", "red_eye", "version", "process"] {
                 o.remove(k);
             }
             // Automatic assignment follows each photo's own choice. Explicit Detail copy/paste can carry it.
@@ -2009,7 +2088,7 @@ impl Session {
                     }
                 }
             }
-            if o.is_empty() {
+            if o.is_empty() && old.masks == new.masks {
                 return None;
             }
         }
@@ -2025,7 +2104,7 @@ impl Session {
     /// White balance goes on each photo as the active photo's mode or value on the photo's own
     /// scale ([`sync_same`]): As Shot its own camera white, Auto its own (`own_auto`, worked out on
     /// its pixels), a Temp or Tint the same number, only the slider that moved.
-    fn auto_sync_ops(&self, id: PhotoId, new: &DevelopSettings, label: &str, own_auto: &HashMap<PhotoId, (f64, f64)>) -> Vec<Op> {
+    fn auto_sync_ops(&mut self, id: PhotoId, new: &DevelopSettings, label: &str, own_auto: &HashMap<PhotoId, (f64, f64)>) -> Vec<Op> {
         if !self.auto_sync_applies(id, label) {
             return Vec::new();
         }
@@ -2033,13 +2112,18 @@ impl Session {
         let Some(delta) = Self::auto_sync_delta(&old, new) else { return Vec::new() };
         let ainfo = self.source_info(id);
         let wb_changed = old.wb != new.wb;
-        self.selection
+        let mut report = cmd::transfer::Report::default();
+        let ops = self
+            .selection
             .ids
             .iter()
             .filter(|x| **x != id)
             .filter_map(|x| self.develop_of(*x).map(|d| (*x, d)))
             .filter_map(|(x, d)| {
                 let mut synced = lightcraft_develop::apply_partial(&d, &delta, 1.0);
+                if old.masks != new.masks {
+                    cmd::transfer::linked(self, id, new, &old, x, &mut synced, &mut report);
+                }
                 // a choice sent without a measurement leaves a measured photo's pair together
                 let choice_only = delta.get("negative").and_then(Value::as_object).is_some_and(|n| !n.contains_key("measured"));
                 if choice_only && d.negative.measured.is_some() {
@@ -2053,7 +2137,11 @@ impl Session {
                 let keep = LensBlurKeep::of_partial(&delta);
                 (synced != *d).then(|| self.develop_op_with_lens_blur(x, synced, label, keep)).flatten()
             })
-            .collect()
+            .collect();
+        if report.has_warnings() {
+            self.auto_local = report;
+        }
+        ops
     }
 
     /// Auto Sync carries an edit of photo `id` labelled `label` to the other selected photos: it is
@@ -2168,9 +2256,19 @@ impl Session {
         }
         let settings = Arc::new(settings);
         let step = lightcraft_catalog::HistoryStep { label: label.into(), settings: settings.clone() };
-        Some(Op::Batch {
-            ops: vec![Op::SetDevelop { id, settings, label: label.into(), edited: Some((self.clock)()) }, Op::PushHistory { id, step }],
-        })
+        let mut ops = vec![Op::SetDevelop { id, settings, label: label.into(), edited: Some((self.clock)()) }];
+        let photo = self.catalog.photo(id)?;
+        if let Some(index) = photo.history_cursor
+            && let Some(tail) = photo.history.get(index.saturating_add(1)..)
+            && !tail.is_empty()
+        {
+            let mut steps = photo.earlier_edits.clone();
+            steps.extend_from_slice(tail);
+            steps.drain(..steps.len().saturating_sub(lightcraft_catalog::HISTORY_LIMIT));
+            ops.push(Op::SetEarlierEdits { id, steps });
+        }
+        ops.push(Op::PushHistory { id, step });
+        Some(Op::Batch { ops })
     }
 
     /// Put the old masks of `d` (on the corrected frame, `Mask::on_photo` false) on photo `id`
@@ -2226,6 +2324,7 @@ impl Session {
             original_edited,
             deferred_sidecar: false,
             crop_edited: false,
+            target: None,
             superseded: None,
         });
         Ok(())
@@ -2260,12 +2359,17 @@ impl Session {
         if i.auto_unresolved && last.wb.mode == lightcraft_develop::WbMode::Auto {
             // an Auto that no preview worked out is worked out here even when the conversion didn't change, so the
             // commit doesn't store values that were never worked out on pixels (it keeps the start's, and says so)
-            let read = self.sources_with(&[(i.photo, Some(Arc::new(last.clone())))], crate::media::SourceLevel::Thumb).into_iter().next();
+            let level = self.catalog.photo(i.photo).map_or(SourceLevel::Thumb, |p| SourceLevel::for_analysis(p, &last));
+            let read = self.sources_with(&[(i.photo, Some(Arc::new(last.clone())))], level).into_iter().next();
             match read.map(|r| r.1) {
-                Some(Ok((src, info))) => {
-                    self.auto_wb_kept.retain(|kept| *kept != i.photo);
-                    work_out_auto_wb(&src, &info, &mut last);
-                }
+                Some(Ok((src, info))) => match work_out_auto_wb(&src, &info, &mut last) {
+                    Ok(()) => self.auto_wb_kept.retain(|kept| *kept != i.photo),
+                    Err(why) => {
+                        log::warn!("Auto white balance on photo {}: {why}", i.photo.0);
+                        self.auto_wb_kept.push(i.photo);
+                        keep_wb(&start, &mut last);
+                    }
+                },
                 other => {
                     if let Some(Err(e)) = other {
                         log::warn!("Auto white balance on photo {}: {e}", i.photo.0);

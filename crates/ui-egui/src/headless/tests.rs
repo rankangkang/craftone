@@ -1117,11 +1117,21 @@ fn person_more_confirms_all_above_with_one_undo_step() {
     let page = crate::panels::person::PersonPage {
         name: "Jane Doe".into(),
         total: 1,
-        confirmed: vec![crate::panels::person::Face { photo: ids[0].0, index: 0, rect: region(None).rect, score: 0.0 }].into(),
+        confirmed: vec![crate::panels::person::Face {
+            photo: ids[0].0,
+            index: 0,
+            rect: lightcraft_workspace_runtime::people::bounds(region(None).rect),
+            score: 0.0,
+        }],
         more: ids[1..6]
             .iter()
             .zip([0.95, 0.80, 0.80, 0.80, 0.60])
-            .map(|(id, score)| crate::panels::person::Face { photo: id.0, index: 0, rect: region(None).rect, score })
+            .map(|(id, score)| crate::panels::person::Face {
+                photo: id.0,
+                index: 0,
+                rect: lightcraft_workspace_runtime::people::bounds(region(None).rect),
+                score,
+            })
             .collect(),
         ready: true,
         pending: 0,
@@ -2059,6 +2069,7 @@ fn return_confirms_the_one_field_dialogs() {
         command: "album.rename".into(),
         params: json!({"id": garden}),
         key: "name".into(),
+        scope: None,
     };
     confirm(&mut h, prompt, "Botanical");
     assert_eq!(album(&h, "Botanical"), Some(garden), "the text prompt");
@@ -2284,7 +2295,7 @@ fn export_dialog_previews_the_watermark() {
     h.settle(SETTLE);
     assert!(preview(&mut h).is_none(), "no preview without a watermark");
     if let Some(crate::state::Dialog::Export { opts, .. }) = &mut h.app.ui.dialog {
-        opts.watermark = Some(lightcraft_engine::export::Watermark { text: "© LightCraft".into(), ..Default::default() });
+        opts.watermark = Some(lightcraft_engine::export::Watermark { text: "© Craftone".into(), ..Default::default() });
     }
     let t0 = Instant::now();
     while preview(&mut h).is_none() && t0.elapsed() < crate::headless::test_wait(Duration::from_secs(30)) {
@@ -4336,7 +4347,7 @@ fn paste_selected_settings_and_find() {
     exec(&mut h, "library.select", json!({"ids": [ids[1]]}));
     h.request("ui.key", json!({"key": "V", "cmd": true, "shift": true}), t);
     h.settle(SETTLE);
-    let Some(crate::state::Dialog::PasteSettings { groups }) = &h.app.ui.dialog else { panic!("dialog not open: {:?}", h.app.ui.dialog) };
+    let Some(crate::state::Dialog::PasteSettings { groups, .. }) = &h.app.ui.dialog else { panic!("dialog not open: {:?}", h.app.ui.dialog) };
     assert_eq!(groups, &["light", "color"]);
     let r = h.request("ui.clickWidget", json!({"id": "pasteGroup:color"}), t);
     assert_eq!(r["ok"], true, "{r}");
@@ -5187,7 +5198,7 @@ fn about_dialog_tabs_show_the_credits() {
     assert_eq!(h.app.ui.dialog, Some(crate::state::Dialog::About));
     let tree =
         |h: &Headless| craft::ui::runtime::inspect::recorded(&h.view.ctx, egui::Id::unique("about-app-contract")).expect("SDK About was painted");
-    for (tab, evidence) in [("Models", "Models"), ("Contributors", "Contributors"), ("About", "Join the ArtCraft Discord")] {
+    for (tab, evidence) in [("Models", "Models"), ("Contributors", "Contributors"), ("About", "Craftone issues")] {
         for _ in 0..5 {
             h.step();
         }

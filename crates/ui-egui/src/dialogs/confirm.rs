@@ -1,51 +1,79 @@
-use super::cull::cull_params;
-use super::export::export_dialog_params;
-use super::{Dialog, LightcraftApp, json};
+//! Host execution for dialog confirmations. Pure command planning and stale-target checks live in
+//! `lightcraft_workspace_runtime::dialogs::confirm`; this layer runs commands on the session and
+//! applies host effects (album reveal, follow-up highlighting, pickers and file services).
+
+use lightcraft_workspace_api::dialogs::common::{ALBUM_CYCLE_REASON, ALBUM_EDITING_REASON, CaptureTimeDraft, KeywordTagDraft, NewAlbumDraft};
+use lightcraft_workspace_api::dialogs::keyword_set::NameError;
+use lightcraft_workspace_api::edit::Transfer;
+use lightcraft_workspace_runtime::dialogs::confirm::{self as plan, CommandPlan, ConfirmError, TextPromptRequest};
+use serde_json::{Value, json};
+
+use super::{Dialog, LightcraftApp};
 
 /// Runs a command that creates an album and asks the Albums tree to open the folders down to it.
-fn created_in(app: &mut LightcraftApp, command: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+fn created_in(app: &mut LightcraftApp, command: &str, params: Value) -> Result<Value, String> {
     let r = app.run(command, params)?;
-    app.ui.reveal_album = r.get("id").and_then(serde_json::Value::as_u64);
+    app.ui.reveal_album = r.get("id").and_then(Value::as_u64);
     Ok(r)
 }
 
 /// The albums an Album rule in smart album `editing` picks from, in the sidebar's order: the album
 /// itself and any smart album that tests it (testing it back would loop) are blocked, with why.
 pub(crate) fn album_entries(cat: &lightcraft_catalog::Catalog, editing: Option<u64>) -> Vec<crate::album_picker::AlbumEntry> {
-    let editing = editing.map(lightcraft_catalog::AlbumId);
-    crate::album_picker::entries_from(cat, |a| match editing {
-        Some(e) if a.id == e => Some(crate::i18n::tr("This is the album you're editing").to_string()),
-        Some(e) if cat.album_reaches(a.id, e) => Some(crate::i18n::tr("It tests this album, so testing it back would loop").to_string()),
-        _ => None,
-    })
+    plan::album_entries(cat, editing)
+        .into_iter()
+        .map(|mut entry| {
+            if let Some(reason) = entry.blocked.as_deref()
+                && (reason == ALBUM_EDITING_REASON || reason == ALBUM_CYCLE_REASON)
+            {
+                entry.blocked = Some(crate::i18n::tr(reason).to_owned());
+            }
+            entry
+        })
+        .collect()
 }
 
-pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_json::Value, String> {
+fn error_text(error: ConfirmError) -> String {
+    match error {
+        ConfirmError::Key(key) => crate::i18n::tr(key).to_owned(),
+        ConfirmError::Raw(message) => message,
+        ConfirmError::KeywordSet(NameError::Duplicate(name)) => {
+            crate::i18n::tr_format!("There is a keyword set “{name}” already", name = name)
+        }
+        ConfirmError::KeywordSet(error) => crate::i18n::tr(error.key()).to_owned(),
+    }
+}
+
+fn run_plan(app: &mut LightcraftApp, plan: CommandPlan) -> Result<Value, String> {
+    let mut last = Value::Null;
+    for (command, params) in plan.commands {
+        last = if matches!(command.as_str(), "album.create" | "album.createSmart") {
+            created_in(app, &command, params)?
+        } else {
+            app.run(&command, params)?
+        };
+    }
+    Ok(plan.result.unwrap_or(last))
+}
+
+pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, String> {
+    if let Some(warning) = super::transfer_warning(app, dlg) {
+        return Err(crate::i18n::tr(warning).into());
+    }
     match dlg {
         Dialog::LightroomResult { first, .. } => {
             if let Some(first) = first {
-                app.run("library.source", json!({"kind": "all"}))?;
-                let mut filter = serde_json::to_value(lightcraft_catalog::Filter::default()).map_err(|e| e.to_string())?;
-                // The filter command merges a patch; these defaults are omitted by serde.
-                filter["only"] = json!([]);
-                filter["labels"] = json!([]);
-                filter["virtualCopy"] = serde_json::Value::Null;
-                filter["unlabeled"] = json!(false);
-                filter["flags"] = json!([]);
-                filter["ruleSet"] = serde_json::Value::Null;
-                app.run("library.filter", filter)?;
-                app.run("library.select", json!({"ids": [first]}))?;
+                run_plan(app, plan::lightroom_result(*first).map_err(error_text)?)?;
                 app.ui.view = crate::state::ViewMode::PhotoGrid;
             }
-            Ok(serde_json::Value::Null)
+            Ok(Value::Null)
         }
         Dialog::SamModel { then, .. } => {
-            if app.session.segmenter.installed() {
-                // installed: start what the user was doing
+            if app.runtime().session().segmenter.installed() {
                 if let Some((kind, op)) = then {
                     crate::panels::masking::begin_ai(app, kind, op)?;
                 }
-                return Ok(serde_json::Value::Null);
+                return Ok(Value::Null);
             }
             let r = app.run("segment.model.download", json!({"acknowledged": true}));
             if r.is_ok() {
@@ -54,64 +82,30 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
             r
         }
         Dialog::NewAlbum { name, folder, parent, include_selected, ids } => {
-            // (the photos a map pin's Create Album… gave, else the selection when included)
-            let mut params = json!({"name": name, "folder": folder, "addSelected": !folder && *include_selected, "parent": parent});
-            if let Some(ids) = ids.as_ref().filter(|_| !folder) {
-                params["ids"] = json!(ids);
-            }
-            created_in(app, "album.create", params)
+            let draft = NewAlbumDraft {
+                name: name.clone(),
+                folder: *folder,
+                parent: *parent,
+                include_selected: *include_selected,
+                ids: ids.clone(),
+                selected: app.runtime().session().selected().len(),
+            };
+            run_plan(app, plan::new_album(&draft))
         }
-        Dialog::RenameAlbum { id, name } => app.run("album.rename", json!({"id": id, "name": name})),
-        Dialog::TextPrompt { value, command, params, key, .. } => {
-            // Rename Folder opens with the folder's own name typed: confirming it unchanged renames nothing, as it always has
-            // (the engine would refuse it as a name that "already exists"). A name with spaces at its ends is the same
-            // folder when typed back as it is, so it is compared as typed as well as trimmed.
-            let kept = command == "folder.rename"
-                && params["path"].as_str().is_some_and(|path| {
-                    std::path::Path::new(path.trim_end_matches(['/', '\\']))
-                        .file_name()
-                        .is_some_and(|f| f.to_string_lossy() == value.as_str() || f.to_string_lossy() == value.trim())
-                });
-            // Rename Group opens with the group's exact name the same way: one with spaces at its ends, confirmed
-            // unchanged, would otherwise reach the engine trimmed, as a rename to another name
-            let kept_group = command == "preset.renameGroup" && params["name"].as_str() == Some(value.as_str());
-            if kept || kept_group {
-                return Ok(serde_json::Value::Null);
-            }
-            let mut p = params.clone();
-            // Rename Group records the library it was asked in: another one opened meanwhile can have a group of that name
-            if command == "preset.renameGroup"
-                && let Some(map) = p.as_object_mut()
-                && let Some(library) = map.remove("library")
-                && library.as_u64() != Some(app.session.library_generation())
-            {
-                return Err(crate::i18n::tr("Another library was opened since you were asked: nothing was renamed").to_string());
-            }
-            p[key.as_str()] = json!(value.trim());
-            app.run(command, p)
+        Dialog::RenameAlbum { id, name } => run_plan(app, plan::rename_album(*id, name)),
+        Dialog::TextPrompt { value, command, params, key, scope, .. } => {
+            let request = TextPromptRequest { value, command, params, key, scope: *scope };
+            run_plan(app, plan::text_prompt(app.runtime().session(), &request).map_err(error_text)?)
         }
-        Dialog::CaptureTime { mode, time, days, hours, minutes, zone, each } => app.run(
-            "photo.setCaptureTime",
-            match mode.as_str() {
-                "set" => json!({"time": time, "each": each}),
-                "shift" => json!({"shift": *days as i64 * 86_400 + *hours as i64 * 3600 + *minutes as i64 * 60}),
-                _ => json!({"hours": zone}),
-            },
-        ),
-        Dialog::LabelNames { names, save_as } => {
-            let mut m = serde_json::Map::new();
-            for (l, n) in lightcraft_catalog::ColorLabel::ALL.iter().zip(names) {
-                m.insert(format!("{l:?}").to_lowercase(), if n.trim().is_empty() { serde_json::Value::Null } else { json!(n.trim()) });
-            }
-            let r = app.run("label.setNames", json!({"names": m}));
-            if r.is_ok() && !save_as.trim().is_empty() {
-                return app.run("label.saveSet", json!({"name": save_as.trim()}));
-            }
-            r
+        Dialog::CaptureTime { mode, time, days, hours, minutes, zone, each } => {
+            let draft =
+                CaptureTimeDraft { mode: mode.clone(), time: time.clone(), days: *days, hours: *hours, minutes: *minutes, zone: *zone, each: *each };
+            run_plan(app, plan::capture_time(&draft))
         }
-        Dialog::Rename { template, start } => app.run("photo.rename", json!({"template": template, "start": start})),
-        Dialog::RenameKeyword { from, to } => app.run("keyword.rename", json!({"from": from, "to": to})),
-        Dialog::RenamePerson { from, to, merge } => app.run("faces.renamePerson", json!({"from": from, "to": to.trim(), "merge": merge})),
+        Dialog::LabelNames { names, save_as } => run_plan(app, plan::label_names(names, save_as)),
+        Dialog::Rename { template, start } => run_plan(app, plan::rename(template, *start)),
+        Dialog::RenameKeyword { from, to } => run_plan(app, plan::rename_keyword(from, to)),
+        Dialog::RenamePerson { from, to, merge } => run_plan(app, plan::rename_person(from, to, *merge)),
         Dialog::KeywordTag {
             editing,
             name,
@@ -125,180 +119,96 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
             add_to_selected,
             reveal,
         } => {
-            let mut params = json!({
-                "synonyms": synonyms.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>(),
-                "includeOnExport": include_on_export,
-                "exportContaining": export_containing,
-                "exportSynonyms": export_synonyms,
-                "person": person,
-            });
-            match editing {
-                Some(keyword) => {
-                    params["keyword"] = json!(keyword);
-                    params["name"] = json!(name);
-                    let r = app.run("keyword.edit", params);
-                    if r.is_ok() {
-                        let to = match keyword.rsplit_once('|') {
-                            Some((parent, _)) => format!("{parent}|{}", name.trim()),
-                            None => name.trim().to_string(),
-                        };
-                        crate::panels::keyword_list::follow(app, keyword, &to);
-                    }
-                    r
-                }
-                None => {
-                    params["name"] = json!(name);
-                    params["parent"] = if *inside { json!(parent) } else { serde_json::Value::Null };
-                    params["addToSelected"] = json!(add_to_selected);
-                    let r = app.run("keyword.create", params);
-                    if *reveal && let Ok(made) = &r {
-                        app.ui.reveal_keyword = made["keyword"].as_str().map(str::to_string);
-                    }
-                    r
-                }
+            let draft = KeywordTagDraft {
+                editing: editing.clone(),
+                name: name.clone(),
+                parent: parent.clone(),
+                inside: *inside,
+                synonyms: synonyms.clone(),
+                include_on_export: *include_on_export,
+                export_containing: *export_containing,
+                export_synonyms: *export_synonyms,
+                person: *person,
+                add_to_selected: *add_to_selected,
+                has_selection: !app.runtime().session().selection.ids.is_empty(),
+            };
+            let keyword = plan::keyword_tag(&draft, *reveal);
+            let made = run_plan(app, keyword.plan)?;
+            if let Some(follow) = keyword.follow {
+                crate::panels::keyword_list::follow(app, &follow.from, &follow.to);
+            } else if keyword.reveal {
+                app.ui.reveal_keyword = made["keyword"].as_str().map(str::to_string);
             }
+            Ok(made)
         }
-        Dialog::DeleteKeyword { keyword, .. } => app.run("keyword.delete", json!({"keyword": keyword})),
+        Dialog::DeleteKeyword { keyword, .. } => run_plan(app, plan::delete_keyword(keyword)),
         Dialog::KeywordSet { replaces, name, slots, as_new } => {
-            use lightcraft_catalog::keywords::same;
-            let name = name.trim();
-            if name.is_empty() {
-                return Err(crate::i18n::tr("A keyword set needs a name").to_string());
-            }
-            if same(name, lightcraft_engine::cmd::keywords::RECENT) {
-                return Err(crate::i18n::tr("Recent Keywords is built in: choose another name").to_string());
-            }
-            // the set it renames: none when saving as new, or when it was deleted meanwhile (then it is
-            // saved anew rather than refused)
-            let sets = &app.session.keyword_sets;
-            let renames = replaces.as_deref().filter(|_| !as_new).filter(|old| sets.iter().any(|x| same(&x.name, old)));
-            if sets.iter().any(|x| same(&x.name, name) && !renames.is_some_and(|old| same(&x.name, old))) {
-                return Err(crate::i18n::tr_format!("There is a keyword set “{name}” already", name = name));
-            }
-            let mut params = json!({"name": name, "keywords": slots});
-            match renames {
-                Some(old) => params["replace"] = json!(old),
-                None => params["new"] = json!(true),
-            }
-            app.run("keyword.saveSet", params)
+            let command = plan::keyword_set(app.runtime().session(), replaces.as_deref(), name, slots, *as_new).map_err(error_text)?;
+            run_plan(app, command)
         }
         Dialog::MoveKeyword { keyword, parent } => {
-            let r = app.run("keyword.move", json!({"keyword": keyword, "parent": parent, "merge": true}));
-            if r.is_ok() {
-                let leaf = keyword.rsplit('|').next().unwrap_or(keyword);
-                let to = parent.as_deref().map_or_else(|| leaf.to_string(), |p| format!("{p}|{leaf}"));
-                crate::panels::keyword_list::follow(app, keyword, &to);
-            }
-            r
+            let moved = plan::move_keyword(keyword, parent.as_deref());
+            let made = run_plan(app, moved.plan)?;
+            crate::panels::keyword_list::follow(app, &moved.follow.from, &moved.follow.to);
+            Ok(made)
         }
-        Dialog::MergeKeywords { from, into } => app.run("keyword.merge", json!({"from": from, "into": into})),
-        Dialog::AutoStack { gap } => app.run("stack.auto", json!({"gap": gap})),
+        Dialog::MergeKeywords { from, into } => run_plan(app, plan::merge_keywords(from, into)),
+        Dialog::AutoStack { gap } => run_plan(app, plan::auto_stack(*gap)),
         Dialog::DenoiseModel { info, accepted } => crate::panels::denoise::install(app, info, *accepted),
         Dialog::FaceModel { path, info, accepted } => crate::panels::faces::install(app, path, info, *accepted),
-        Dialog::AllMetadata { .. } | Dialog::SystemInfo { .. } | Dialog::WhatsNew | Dialog::Welcome { .. } => Ok(serde_json::Value::Null),
+        Dialog::ExportHistory { .. }
+        | Dialog::AllMetadata { .. }
+        | Dialog::CameraReport { .. }
+        | Dialog::SystemInfo { .. }
+        | Dialog::WhatsNew
+        | Dialog::Welcome { .. } => Ok(Value::Null),
         Dialog::Cull { reject_below, pick_best, stack_groups, burst_gap, similarity, reset_bursts } => {
             app.ui.cull_burst = Some((*burst_gap, *similarity));
             app.ui.cull_stack = *stack_groups;
-            let mut p = cull_params(*reject_below, *pick_best, *burst_gap, *similarity);
-            p["stackGroups"] = json!(stack_groups);
-            p["resetBursts"] = json!(reset_bursts);
-            app.run("photo.analyze", p)
+            run_plan(app, plan::cull(*reject_below, *pick_best, *stack_groups, *burst_gap, *similarity, *reset_bursts))
         }
         Dialog::SmartRules { id, name, rules, parent, allow_matching, .. } => {
-            let name = if name.trim().is_empty() { "Smart Album".to_string() } else { name.trim().to_string() };
-            if let Some(id) = *id
-                && super::no_match_album(app, Some(id)).is_some()
-            {
-                if *allow_matching {
-                    // Patch the no-match flag without replacing the album's original filters.
-                    return app.run("album.setRules", json!({"id": id, "name": name, "rules": {"onlyNone": false}}));
-                }
-                if app.session.catalog.album(lightcraft_catalog::AlbumId(id)).is_some_and(|a| a.name != name) {
-                    app.run("album.rename", json!({"id": id, "name": name}))?;
-                }
-                return Ok(json!({"count": 0}));
-            }
-            // refused before anything changes (not even the name)
-            if let Some(problem) = rules.check_for(&app.session.catalog, id.map(lightcraft_catalog::AlbumId)).first() {
-                return Err(problem.to_string());
-            }
-            match id {
-                // the name and the rules together: one undo step, both or neither
-                Some(id) => app.run("album.setRules", json!({"id": id, "name": name, "replace": true, "rules": {"ruleSet": rules}})),
-                None => created_in(app, "album.createSmart", json!({"name": name, "rules": {"ruleSet": rules}, "parent": parent})),
-            }
+            let planned = plan::smart_rules(app.runtime().session(), *id, name, rules, *parent, *allow_matching).map_err(error_text)?;
+            run_plan(app, planned)
         }
-        Dialog::NewSmartAlbum { name, parent } => {
-            created_in(app, "album.createSmart", json!({"name": if name.trim().is_empty() { "Smart Album" } else { name }, "parent": parent}))
+        Dialog::NewSmartAlbum { name, parent } => run_plan(app, plan::new_smart_album(name, *parent)),
+        Dialog::CreatePreset { name, group, groups } => run_plan(app, plan::create_preset(name, group, groups)),
+        Dialog::ContactSheet { options } => run_plan(app, plan::contact_sheet(options)),
+        Dialog::SlideshowExport { settings } => run_plan(app, plan::slideshow_export(settings)),
+        Dialog::Print => run_plan(app, plan::print()),
+        Dialog::SyncSelection { groups, .. } | Dialog::PasteSettings { groups, .. } | Dialog::CopySettings { groups } => {
+            let action = match dlg {
+                Dialog::SyncSelection { .. } => Transfer::Sync,
+                Dialog::PasteSettings { .. } => Transfer::Paste,
+                _ => Transfer::Copy,
+            };
+            run_plan(app, plan::settings_transfer(action, groups, app.ui.replace_local_edits))
         }
-        Dialog::CreatePreset { name, group, groups } => app.run(
-            "preset.create",
-            json!({
-                "name": if name.trim().is_empty() { "My Preset" } else { name },
-                "group": if group.trim().is_empty() { "User Presets" } else { group },
-                "groups": groups,
-            }),
-        ),
-        Dialog::ContactSheet { options } => app.run("app.contactSheet", json!(options)),
-        Dialog::SlideshowExport { settings } => app.run("app.slideshowExport", json!(settings)),
-        Dialog::Print => app.run("app.print", json!({})),
-        Dialog::CopySettings { groups } => app.run("develop.copy", json!({"groups": groups})),
-        Dialog::PasteSettings { groups } => app.run("develop.paste", json!({"groups": groups})),
+        Dialog::ExportVariants { dir, variants, .. } => run_plan(app, plan::export_variants(dir, variants)),
         Dialog::Export { opts, full_size, resize, limit_kb, dir, photos, .. } => {
-            let mut p = export_dialog_params(opts, *full_size, resize, *limit_kb);
-            if let Some((library, photos)) = photos {
-                if *library != app.session.library_generation() {
-                    return Err(crate::i18n::tr("Another library was opened before the photos could be exported").to_string());
-                }
-                p["ids"] = json!(photos.iter().map(|id| id.0).collect::<Vec<_>>());
-            }
-            p["dir"] = json!(dir);
-            p["background"] = json!(true);
-            app.run("app.export", p)
+            let ids: Vec<u64> = photos.as_ref().map(|(_, photos)| photos.iter().map(|id| id.0).collect()).unwrap_or_default();
+            let selected = photos.as_ref().map(|(library, _)| (*library, ids.as_slice()));
+            let planned = plan::export(opts, *full_size, resize, *limit_kb, dir, selected, app.runtime().library_generation()).map_err(error_text)?;
+            run_plan(app, planned)
         }
         Dialog::Merge { opts } => crate::merge::start_final(app, opts),
         Dialog::Import { opts } => crate::import::start(app, opts),
-        Dialog::ConfirmDelete { .. } => app.run("photo.delete", json!({})),
-        Dialog::EmptyRecentlyDeleted { .. } if dlg.waits_for_path_copy() => Err(crate::i18n::tr("Waiting for clipboard access…").to_owned()),
-        Dialog::EmptyRecentlyDeleted { ids, library, paths, .. } => {
-            // another library opened, or photos trashed or restored meanwhile (an agent, a command):
-            // the question no longer says what would be removed
-            if *library != app.session.library_generation() {
-                return Err(crate::i18n::tr("Another library was opened since you were asked: nothing was removed").to_string());
-            }
-            // Other photos can start or stop using a path while the trash ids stay the same: compare the
-            // listed paths, not only their number.
-            let (now, unused) = lightcraft_engine::cmd::library::recently_deleted_files(&app.session.catalog);
-            let mut now: Vec<u64> = now.into_iter().map(|p| p.0).collect();
-            let mut asked = ids.clone();
-            now.sort_unstable();
-            asked.sort_unstable();
-            if now != asked || unused.as_slice() != &paths[..] {
-                return Err(crate::i18n::tr(
-                    "Recently Deleted changed since you were asked: nothing was removed. Choose Empty Recently Deleted again to see what it holds now.",
-                )
-                .to_string());
-            }
-            app.run("library.emptyRecentlyDeleted", json!({}))
+        Dialog::ConfirmRejected { review } => run_plan(app, plan::confirm_rejected(review)),
+        Dialog::ConfirmDelete { .. } => run_plan(app, plan::confirm_delete()),
+        Dialog::EmptyRecentlyDeleted { ids, paths, library, .. } => {
+            let planned = plan::empty_recently_deleted(app.runtime().session(), ids, paths.as_ref(), *library, dlg.waits_for_path_copy())
+                .map_err(error_text)?;
+            run_plan(app, planned)
         }
         Dialog::MovePhotos { ids, folder, dont_ask, library, .. } => {
-            // another library opened meanwhile (from the menu bar, an agent): these numbers are
-            // other photos there
-            if *library != app.session.library_generation() {
-                return Err(crate::i18n::tr("Another library was opened since the photos were dropped: nothing was moved").to_string());
-            }
+            plan::move_photos_check(app.runtime().session(), *library).map_err(error_text)?;
             let moved = crate::panels::left::move_photos(app, Some(ids), folder)?;
-            // only a move that began turns the question off: one refused, or that found the photos there already,
-            // leaves it as it was
             if *dont_ask && moved > 0 {
                 app.ui.settings.ask_before_move = false;
             }
             Ok(json!({"moved": moved}))
         }
-        // the catalog found: no file dialog; none: File ▸ Import Lightroom Catalog… asks for it
-        Dialog::LightroomCatalog { catalog, .. } => {
-            app.run("file.importLightroom", catalog.as_ref().map_or_else(|| json!({}), |c| json!({"path": c})))
-        }
+        Dialog::LightroomCatalog { catalog, .. } => run_plan(app, plan::lightroom_catalog(catalog.as_deref())),
         d @ Dialog::LightroomDestination { .. } => crate::lightroom_destination::confirm(app, d),
         Dialog::LensDatabase { dir, mirrors } => {
             crate::lens_db::download(app, std::path::Path::new(dir), mirrors.clone()).map(|()| json!({"downloading": true}))
@@ -306,20 +216,18 @@ pub fn confirm_dialog(app: &mut LightcraftApp, dlg: &Dialog) -> Result<serde_jso
         Dialog::SaveEffect { name, group, fields, amount, brush } => {
             crate::panels::mask_effects::save_confirm(app, name, group, fields, *amount, *brush)
         }
-        Dialog::DeleteEffects { names } => app.run("mask.deleteEffect", json!({"names": names})),
+        Dialog::DeleteEffects { names } => run_plan(app, plan::delete_effects(names)),
         Dialog::DeletePresetGroup { name, ids, library } => {
-            if *library != app.session.library_generation() {
-                return Err(crate::i18n::tr("Another library was opened since you were asked: nothing was deleted").to_string());
-            }
-            app.run("preset.deleteGroup", json!({"name": name, "expect": ids}))
+            let planned = plan::delete_preset_group(app.runtime().session(), name, ids, *library).map_err(error_text)?;
+            run_plan(app, planned)
         }
-        Dialog::RemoveFolder { path, disk, .. } => app.run("library.removeFolder", json!({"path": path, "disk": disk})),
+        Dialog::RemoveFolder { path, disk, .. } => run_plan(app, plan::remove_folder(path, *disk)),
         d @ Dialog::SynchronizeFolder { .. } => crate::sync::confirm(app, d),
         Dialog::About
         | Dialog::Shortcuts
         | Dialog::Settings { .. }
         | Dialog::ManageEffects { .. }
         | Dialog::ViewOptions
-        | Dialog::MergeResult { .. } => Ok(serde_json::Value::Null),
+        | Dialog::MergeResult { .. } => Ok(Value::Null),
     }
 }

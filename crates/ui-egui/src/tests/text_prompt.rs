@@ -38,7 +38,15 @@ fn app() -> Headless {
 }
 
 fn prompt(command: &str, value: &str, params: serde_json::Value, key: &str) -> Dialog {
-    Dialog::TextPrompt { title: "Title".into(), hint: "Name".into(), value: value.into(), command: command.into(), params, key: key.into() }
+    Dialog::TextPrompt {
+        title: "Title".into(),
+        hint: "Name".into(),
+        value: value.into(),
+        command: command.into(),
+        params,
+        key: key.into(),
+        scope: None,
+    }
 }
 
 /// Open `dialog`, press its OK button, and let the frame settle.
@@ -165,4 +173,28 @@ fn the_created_folder_toast_comes_through_the_catalog() {
     crate::i18n::set_language(crate::i18n::Locale::En);
     assert_eq!(text, want);
     clean(&dir);
+}
+
+/// A modal's pending text stays bound while a control client changes the active photo.
+#[test]
+fn a_version_name_draft_cannot_rename_another_photos_version() {
+    use lightcraft_catalog::PhotoId;
+    let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services::default());
+    app.run("library.select", json!({"ids":[1],"active":1})).unwrap();
+    app.run("version.create", json!({"name":"Synthetic source"})).unwrap();
+    crate::panels::dialogs::prompt(&mut app, "Rename Version", "Version name", "Pending name", "version.rename", json!({"index":0}), "name");
+    let pending = app.ui.dialog.clone().unwrap();
+    app.run("library.select", json!({"ids":[2],"active":2})).unwrap();
+    app.run("version.create", json!({"name":"Synthetic destination"})).unwrap();
+    let before = app.session.catalog.photo(PhotoId(2)).unwrap().versions.clone();
+    let undo = app.session.undo.len();
+    assert!(crate::panels::dialogs::confirm_dialog(&mut app, &pending).is_err());
+    assert_eq!(app.session.catalog.photo(PhotoId(2)).unwrap().versions, before);
+    assert_eq!(app.session.undo.len(), undo);
+    app.run("library.select", json!({"ids":[1],"active":1})).unwrap();
+    assert!(
+        crate::panels::dialogs::confirm_dialog(&mut app, &pending).is_err(),
+        "an old draft cannot target a returned photo after its revision changed"
+    );
+    assert_ne!(app.session.catalog.photo(PhotoId(1)).unwrap().versions[0].name, "Pending name");
 }

@@ -485,6 +485,24 @@ fn denoise_photo_sdk_active_photo_handoff_cancels_inflight_press_and_fresh_edit_
 }
 
 #[test]
+fn denoise_photo_sdk_hot_pixels_handoff_cancels_inflight_press_and_fresh_edit_works() {
+    let key = "check:detail.nrOutliers";
+    let mut f = Fixture::normal();
+    let point = f.rect(key).center();
+    f.frame(vec![Event::PointerMoved(point)]);
+    f.pointer(point, true);
+    f.select(&[0, 1, 2, 3, 4], 1);
+    let before = f.state();
+    f.pointer(point, false);
+    f.settle();
+    assert_eq!(f.state(), before, "old photo press cannot set Remove Hot Pixels on the new photo");
+    f.click(key);
+    let active = f.app.session.active().expect("active photo");
+    assert!(f.app.session.develop_of(active).unwrap().detail.nr_outliers);
+    assert_eq!(f.app.session.undo.last().unwrap().label, "Remove Hot Pixels");
+}
+
+#[test]
 fn denoise_photo_sdk_closed_detail_cancels_inflight_press_and_reentry_is_fresh() {
     let mut f = Fixture::normal();
     let point = f.rect(KEY).center();

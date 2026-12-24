@@ -23,7 +23,7 @@ const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 const RESOURCE_NOT_FOUND: i64 = -32002;
 
-const INSTRUCTIONS: &str = "LightCraft is a non-destructive photo library and raw developer (a Lightroom alternative). \
+const INSTRUCTIONS: &str = "Craftone is a non-destructive photo library and raw developer (a Lightroom alternative). \
 Photos have integer ids; most editing acts on the *active* photo (`set_develop`, `crop` and `export` with an explicit photo id end the current edit interaction, replace the selection with that one photo and make it active; `get_develop` and `render_photo` do not change the selection; the resources `lightcraft://photo/{id}` and `lightcraft://develop/{id}` read any photo without changing it). \
 Typical loop: query_photos → select_photos (or pass id) → list_controls → set_develop {values: {\"light.exposure\": 0.5}} → \
 render_preview to look at the result → export. Positions (crop rects, mask points, brush strokes) are normalized image \
@@ -95,7 +95,7 @@ impl Server {
     }
 
     /// Whether `tools/list` includes one `cmd_*` tool per registered command (the library default is true;
-    /// `lightcraft-cli mcp` turns it off unless given `--command-tools`).
+    /// `craftone-cli mcp` turns it off unless given `--command-tools`).
     /// Off, every command stays reachable through `command_run`.
     pub fn with_command_tools(mut self, on: bool) -> Self {
         self.command_tools = on;
@@ -206,7 +206,7 @@ impl Server {
                 Ok(json!({
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": self.command_tools}, "resources": {"subscribe": false, "listChanged": false}},
-                    "serverInfo": {"name": "lightcraft", "title": "LightCraft", "version": env!("CARGO_PKG_VERSION")},
+                    "serverInfo": {"name": "craftone", "title": format!("Craftone · fork of LightCraft {}", lightcraft_engine::UPSTREAM_VERSION), "version": env!("CARGO_PKG_VERSION")},
                     "instructions": format!("{INSTRUCTIONS} Backend: {}.", self.backend.describe()),
                 }))
             }
@@ -291,7 +291,7 @@ impl Server {
         if let Some(reason) = &unlisted
             && !self.commands_unlisted
         {
-            eprintln!("lightcraft-cli mcp: command tools could not be listed ({reason}); will announce them when LightCraft is reachable");
+            eprintln!("craftone-cli mcp: command tools could not be listed ({reason}); will announce them when Craftone is reachable");
         }
         self.commands_unlisted = unlisted.is_some();
     }

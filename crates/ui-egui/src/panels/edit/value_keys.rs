@@ -60,7 +60,7 @@ fn develop_control(name: &str) -> bool {
 /// registry names the real focus stops, including controls below the current scroll position.
 pub(crate) fn slider_command(app: &LightcraftApp, ctx: &egui::Context, command: &str, params: &Value) -> Result<Value, String> {
     use craft::ui::runtime::focus::{self, FocusTarget};
-    let active = app.session.active().filter(|_| app.ui.view == crate::state::ViewMode::Detail && available(app, ctx));
+    let active = app.runtime().active_photo_id().filter(|_| app.ui.view == crate::state::ViewMode::Detail && available(app, ctx));
     let photo = active.ok_or_else(|| tr("Open a photo in Edit to use the sliders.").to_owned())?;
     if crate::text_field::typing(ctx) {
         return Err(tr("Finish typing before moving to a slider.").to_owned());
@@ -126,7 +126,7 @@ pub(crate) fn prepare_keys(app: &LightcraftApp, ctx: &egui::Context, raw: &mut e
     if !available(app, ctx) {
         return;
     }
-    let Some(photo) = app.session.active() else { return };
+    let Some(photo) = app.runtime().active_photo_id() else { return };
     // Typing, an input method or a handle on the photo keep their keys; a selected slider or nothing at all do not.
     let nothing_focused = craft::ui::runtime::focus::focused_rec(ctx).is_none() && !ctx.egui_wants_keyboard_input();
     if !nothing_focused && !crate::widgets::slider_has_focus(ctx) {
@@ -191,7 +191,7 @@ pub(crate) fn guard(app: &LightcraftApp, ctx: &egui::Context) {
         return;
     }
     let photo = ctx.data(|data| data.get_temp::<NudgePhoto>(photo_key()));
-    if !available(app, ctx) || photo.is_none_or(|photo| app.session.active() != Some(photo.id)) {
+    if !available(app, ctx) || photo.is_none_or(|photo| app.runtime().active_photo_id() != Some(photo.id)) {
         crate::widgets::drop_value_nudge(ctx);
     }
 }

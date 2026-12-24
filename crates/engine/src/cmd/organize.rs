@@ -100,6 +100,27 @@ fn virtual_copy_names(s: &Session, targets: &[PhotoId], name: Option<&str>) -> R
         .collect()
 }
 
+/// Resolve a named source before creating anything. Indices refer to the same order
+/// as history.list, even when a panel displays newest first.
+fn copy_source(s: &Session, targets: &[PhotoId], p: &Value) -> Result<Option<std::sync::Arc<lightcraft_develop::DevelopSettings>>> {
+    let c = "photo.virtualCopy";
+    let history = match (p.get("historyIndex"), p.get("versionIndex")) {
+        (None, None) => return Ok(None),
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        _ => return Err(bad(c, "Choose either a history step or a version")),
+    };
+    let [id] = targets else { return Err(bad(c, "Choose one source photo")) };
+    let photo = s.catalog.photo(*id).ok_or_else(|| bad(c, "Unknown source photo"))?;
+    let key = if history { "historyIndex" } else { "versionIndex" };
+    let index = super::index_req(p, key, c)?;
+    let value = if history { photo.history.get(index).map(|h| h.settings.clone()) } else { photo.versions.get(index).map(|v| v.settings.clone()) };
+    value.map(Some).ok_or_else(|| bad(c, format!("No saved settings at {key} {index}")))
+}
+
+/// Create one virtual copy of `src`: a new photo sharing its file, with the same settings and
+/// metadata, added to the same albums and stacked right after it (the stack is expanded so the
+/// copy is visible). `name` is resolved by the command before any copies are created.
 /// Insert each source's copies after its first occurrence, newest first as for successive copies.
 fn insert_virtual_copies(members: &[PhotoId], copies: &HashMap<PhotoId, Vec<PhotoId>>) -> Option<Vec<PhotoId>> {
     let first = members.iter().position(|id| copies.contains_key(id))?;
@@ -116,7 +137,12 @@ fn insert_virtual_copies(members: &[PhotoId], copies: &HashMap<PhotoId, Vec<Phot
     Some(expanded)
 }
 
-fn virtual_copies(s: &mut Session, targets: &[PhotoId], name: Option<&str>) -> Result<Vec<PhotoId>> {
+fn virtual_copies(
+    s: &mut Session,
+    targets: &[PhotoId],
+    name: Option<&str>,
+    from: Option<&std::sync::Arc<lightcraft_develop::DevelopSettings>>,
+) -> Result<Vec<PhotoId>> {
     let names = virtual_copy_names(s, targets, name)?;
     let mut made = Vec::new();
     let mut copies = HashMap::<PhotoId, Vec<PhotoId>>::new();
@@ -131,6 +157,11 @@ fn virtual_copies(s: &mut Session, targets: &[PhotoId], name: Option<&str>) -> R
         copy.copy_of = Some(orig.copy_of.unwrap_or(src));
         copy.copy_name = Some(name);
         copy.versions.clear();
+        copy.history_cursor = None;
+        copy.earlier_edits.clear();
+        if let Some(settings) = from {
+            copy.develop = settings.clone();
+        }
         copy.history = vec![HistoryStep { label: "Virtual Copy".into(), settings: copy.develop.clone() }];
         copy.deleted = false;
         ops.push(Op::AddPhoto { photo: Box::new(copy) });
@@ -177,23 +208,95 @@ fn virtual_copies(s: &mut Session, targets: &[PhotoId], name: Option<&str>) -> R
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec {
+            explicit_targets: true,
+            ..cmd!(
+                "photo.autoPair",
+                "Find RAW and JPEG Pairs",
+                ["Photo", "RAW and JPEG"],
+                None,
+                "{ids?, preview?} → {pairs:[[raw,jpeg]], changed} — find unambiguous same-folder matches for these photos across the library",
+                has_selection,
+                |s, p| {
+                    let ids = s.targets(p)?;
+                    let photos = ids
+                        .iter()
+                        .map(|&id| s.catalog.photo(id).map(AsRef::as_ref).ok_or_else(|| bad("photo.autoPair", "Unknown photo")))
+                        .collect::<Result<Vec<_>>>()?;
+                    let pairs = s.catalog.automatic_pairs(photos);
+                    let preview = match p.get("preview") {
+                        None => false,
+                        Some(Value::Bool(b)) => *b,
+                        _ => return Err(bad("photo.autoPair", "Expected a boolean preview option")),
+                    };
+                    let changed = if preview {
+                        0
+                    } else {
+                        commit_ops(s, "Pair originals", pairs.iter().map(|&(raw, jpeg)| Op::PairOriginals { raw, jpeg, linked: true }).collect())?
+                    };
+                    Ok(json!({"pairs":pairs,"changed":changed}))
+                }
+            )
+        },
+        cmd!(
+            "photo.renameCopy",
+            "Rename Virtual Copy",
+            [],
+            None,
+            "{id?,name} — rename one virtual copy without touching the file",
+            always,
+            |s, p| {
+                let c = "photo.renameCopy";
+                if p.get("ids").is_some() {
+                    return Err(bad(c, "Use one photo id"));
+                }
+                let id = super::photo_id(p, c)?.or(s.active()).ok_or_else(|| bad(c, "Choose a virtual copy"))?;
+                let photo = s.catalog.photo(id).filter(|p| p.copy_of.is_some() && !p.deleted).ok_or_else(|| bad(c, "Choose a virtual copy"))?;
+                let name = str_param(p, "name")
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && !v.chars().any(char::is_control))
+                    .ok_or_else(|| bad(c, "Enter a copy name"))?;
+                let changed = photo.copy_name.as_deref() != Some(name);
+                if changed {
+                    s.commit("Rename Virtual Copy", Op::SetCopyName { id, name: Some(name.into()) })?;
+                }
+                Ok(json!({"id":id,"copyName":name,"changed":changed}))
+            }
+        ),
         cmd!(
             "photo.virtualCopy",
             "Create Virtual Copy",
             ["Photo"],
             Some("Cmd+'"),
-            "{ids?, name?} → {ids: [new photo ids]} — a new catalog entry sharing the original file, with independent settings; stacked with its original and named `name` or \"Copy N\"",
+            "{ids?, name?, historyIndex? | versionIndex?} → {ids: [new photo ids]} — a new catalog entry sharing the original file, with independent settings; stacked with its original and named `name` or \"Copy N\"",
             has_selection,
             |s, p| {
                 let targets = s.targets(p)?;
-                let name = str_param(p, "name").filter(|n| !n.trim().is_empty());
-                let made = virtual_copies(s, &targets, name)?;
-                if let Some(last) = made.last() {
+                let name = str_param(p, "name").filter(|n| !n.trim().is_empty()).map(str::to_string);
+                let from = copy_source(s, &targets, p)?;
+                let made = virtual_copies(s, &targets, name.as_deref(), from.as_ref())?;
+                // Keep the source active when duplicating a saved state. Leaving an edited
+                // photo creates an automatic version and would change the list being browsed.
+                if from.is_none()
+                    && let Some(last) = made.last()
+                {
                     s.selection = Selection { ids: made.clone(), active: Some(*last) };
                 }
                 Ok(json!({"ids": made.iter().map(|i| i.0).collect::<Vec<_>>()}))
             }
         ),
+        cmd!(query "stack.review","Inspect Stack Comparison",[],None,"{id?,direction?:current|next|previous} → eligible members in this view, including collapsed members",always,|s,p|{
+            let c="stack.review";
+            let from=super::photo_id(p,c)?.or(s.active()).ok_or_else(||bad(c,"No active photo"))?;
+            let direction=match p.get("direction") {
+                None=>0,
+                Some(Value::String(v)) if v=="current"=>0,
+                Some(Value::String(v)) if v=="next"=>1,
+                Some(Value::String(v)) if v=="previous"=>-1,
+                _=>return Err(bad(c,"Choose current, next or previous")),
+            };
+            Ok(json!(s.stack_review(from,direction).map_err(|e|bad(c,e))?))
+        }),
         cmd!(
             "stack.group",
             "Group into Stack",

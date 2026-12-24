@@ -1,250 +1,94 @@
-//! Host-painted click targets and context menus on the SDK pipeline.
-//!
-//! The detail, compare, filmstrip and faces pages paint their own pictures (photo canvases, thumbnails, face
-//! crops, badges). What was a raw `ui.interact(.., Sense::click())` over such a picture is a [`HostTarget`]: the host
-//! still paints the face, and the SDK owns sensing, the press machine (double click), keyboard activation, the focus
-//! ring and the accessibility node, as the keyword list's and the Profiles tiles' controls do.
+//! SDK interaction targets shared with the independent workspace.
+pub(crate) use lightcraft_workspace_ui::target::*;
 
-use std::hash::Hash;
-use std::ops::Deref;
+use egui::{Context, Id};
+use lightcraft_catalog::PhotoId;
+use lightcraft_workspace_api::{PhotoRef, detail::InteractionOwner};
 
-use craft::behavior::{Metrics, PressPhase, Sense};
-use craft::ui::contract::ShowContainer as _;
-use craft::ui::contract::{Common, Component, Cx, NoValue, Outcome, PaintUi, Pointer as _, Props as _, Role, Show as _, Trigger};
-use craft::ui::menu::Menu;
-use craft::ui::runtime::access::Access;
-use craft::ui::style::{ComponentStyle, FocusLook, StyleCx};
-use egui::{Color32, Rect, Response, Ui};
+use crate::LightcraftApp;
 
-#[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct TargetStyle {
-    #[style(focus)]
-    focus: FocusLook,
-    #[style(metrics)]
-    metrics: Metrics,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GestureKind {
+    MaskHandle,
+    Brush,
+    SpotMove,
+    SpotPaint,
+    LensBlurArea,
+    Eye,
 }
 
-/// How a host-painted target takes part in input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Mode {
-    /// A control: it activates, takes the keyboard focus (a Tab stop) and shows the focus ring.
-    Control,
-    /// A pointer-only control (a cell or a caption that resets on a double click): it activates from the pointer but is
-    /// no Tab stop.
-    Pointer,
-    /// A label over a canvas that only explains itself on hover; it takes no press, so the canvas beneath keeps its clicks.
-    Hover,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GestureMeta {
+    pub kind: GestureKind,
+    pub photo: PhotoRef,
+    pub owner: Option<InteractionOwner>,
 }
 
-#[derive(craft::ui::contract::Component)]
-struct HostTarget {
-    #[common]
-    common: Common,
-    drag: bool,
-    #[style_key]
-    mode: Mode,
+fn meta_key() -> Id {
+    Id::unique("detail-gesture-meta")
 }
 
-impl Component for HostTarget {
-    const ROLE: Role = Role::BUTTON;
-    const PARTS: bool = false;
-    const OVERLAYS: bool = false;
-    type Style = TargetStyle;
-    type Output = HostOutput;
+fn library_key() -> Id {
+    Id::unique("detail-library-generation")
+}
 
-    /// The focus ring is the framework's own, as every control's.
-    fn style(cx: &StyleCx<'_>, _: HostTargetStyleKey) -> TargetStyle {
-        TargetStyle { focus: cx.focus_look(), metrics: Metrics::new() }
-    }
+pub(crate) fn remember_library(ctx: &Context, generation: u64) {
+    ctx.data_mut(|d| {
+        d.insert_temp(library_key(), generation);
+    });
+}
 
-    const ALT_ROLES: &'static [Role] = &[Role::LABEL];
+pub(crate) fn library(ctx: &Context) -> u64 {
+    ctx.data(|d| d.get_temp::<u64>(library_key())).unwrap_or(0)
+}
 
-    fn sense(&self) -> Sense {
-        match self.mode {
-            Mode::Pointer if self.drag => Sense::CLICK | Sense::DRAG,
-            Mode::Pointer => Sense::CLICK,
-            Mode::Control if self.drag => Sense::CLICK | Sense::DRAG | Sense::FOCUS,
-            Mode::Control => Sense::CLICK | Sense::FOCUS,
-            Mode::Hover => Sense::HOVER,
+pub(crate) fn gesture_meta(ctx: &Context, kind: GestureKind) -> Option<GestureMeta> {
+    ctx.data(|d| d.get_temp::<GestureMeta>(meta_key())).filter(|m| m.kind == kind)
+}
+
+pub(crate) fn remember_gesture(ctx: &Context, meta: Option<GestureMeta>) {
+    match meta {
+        Some(meta) => {
+            ctx.data_mut(|d| {
+                d.insert_temp(meta_key(), meta);
+            });
+        }
+        None => {
+            ctx.data_mut(|d| {
+                d.remove::<GestureMeta>(meta_key());
+            });
         }
     }
-
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
-        match self.mode {
-            Mode::Control | Mode::Pointer => {}
-            Mode::Hover => {
-                access.role(Role::LABEL);
-            }
-        }
-    }
-
-    /// The host paints the face.
-    fn paint(&mut self, _: &mut PaintUi<'_>, _: &Cx<'_, Self>) {}
-
-    fn finish(self, cx: Cx<'_, Self>) -> HostOutput {
-        let clicks = if cx.activation().is_some() {
-            match cx.press().phase {
-                PressPhase::Release { start, click: true, .. } => start.clicks,
-                _ => 1,
-            }
-        } else {
-            0
-        };
-        let by_key = cx.activation().is_some_and(|activation| activation.by_key);
-        // egui's drag_stopped is only set while the press is still down, so the pass of the release is read from the
-        // press itself (as mask_controls' HitOutput does)
-        let drag_ended = matches!(cx.press().phase, PressPhase::Release { click: false, .. } | PressPhase::Cancel { .. });
-        HostOutput { response: cx.response.clone(), clicks, by_key, drag_ended }
-    }
 }
 
-/// What a host-painted target reports: its response, whether it was activated (pointer or keyboard) and whether
-/// that was a double click.
-pub(crate) struct HostOutput {
-    pub response: Response,
-    clicks: u32,
-    by_key: bool,
-    drag_ended: bool,
+pub(crate) fn photo_ref(app: &LightcraftApp, id: PhotoId) -> PhotoRef {
+    PhotoRef { library: app.runtime().library_generation(), id: id.0 }
 }
 
-impl HostOutput {
-    /// Activated this pass, by pointer release or keyboard.
-    pub fn clicked(&self) -> bool {
-        craft::ui::contract::clicked(&self.response)
-    }
-
-    /// The activation was the second press of a double click.
-    pub fn double_clicked(&self) -> bool {
-        self.clicked() && self.clicks >= 2
-    }
-
-    /// A press that moved past the click slop ended this pass: released, or cancelled. This stands in for egui's
-    /// `drag_stopped`, which the framework's response does not report on the pass of the release.
-    pub fn drag_ended(&self) -> bool {
-        self.drag_ended
-    }
+pub(crate) fn active_photo(app: &LightcraftApp) -> Option<PhotoRef> {
+    app.runtime().active_photo_id().map(|id| photo_ref(app, id))
 }
 
-impl Deref for HostOutput {
-    type Target = Response;
-
-    fn deref(&self) -> &Response {
-        &self.response
-    }
+pub(crate) fn interaction_owner(app: &LightcraftApp, photo: PhotoRef, result: &serde_json::Value) -> Option<InteractionOwner> {
+    let serial = result.get("interaction").and_then(serde_json::Value::as_u64).or_else(|| app.runtime().interaction_serial())?;
+    (serial > 0).then_some(InteractionOwner { photo, serial })
 }
 
-impl Outcome for HostOutput {
-    type Value = NoValue;
-
-    fn response(&self) -> &Response {
-        &self.response
+pub(crate) fn run_commands(app: &mut LightcraftApp, commands: Vec<(&'static str, serde_json::Value)>) -> Result<serde_json::Value, String> {
+    let mut out = serde_json::Value::Null;
+    for (id, params) in commands {
+        out = app.run(id, params)?;
     }
+    Ok(out)
 }
 
-/// What a target needs besides where it is.
-pub(crate) struct Target<'a> {
-    /// The accessible name.
-    pub label: String,
-    /// A hover tooltip; empty for none.
-    pub tooltip: String,
-    /// Whether a press may become a drag (the host reads `drag_started` from the response).
-    pub drag: bool,
-    /// Whether the target reads as the selected one.
-    pub selected: bool,
-    /// How it takes part in input.
-    pub mode: Mode,
-    _lifetime: std::marker::PhantomData<&'a ()>,
-}
-
-impl<'a> Target<'a> {
-    pub fn new(label: impl Into<String>) -> Self {
-        Target { label: label.into(), tooltip: String::new(), drag: false, selected: false, mode: Mode::Control, _lifetime: std::marker::PhantomData }
-    }
-
-    pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
-        self.tooltip = tooltip.into();
-        self
-    }
-
-    pub fn drag(mut self) -> Self {
-        self.drag = true;
-        self
-    }
-
-    /// A label that only shows its tooltip on hover.
-    pub fn hover_only(mut self) -> Self {
-        self.mode = Mode::Hover;
-        self
-    }
-
-    pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-        self
-    }
-
-    /// Pointer-only: no Tab stop.
-    pub fn pointer_only(mut self) -> Self {
-        self.mode = Mode::Pointer;
-        self
-    }
-}
-
-/// Show a host-painted target over `rect`, named `key` for egui. The caller registers its automation name with
-/// `register_response` when the pass is a live one.
-pub(crate) fn target(ui: &mut Ui, key: impl Hash + std::fmt::Debug, rect: Rect, spec: Target<'_>) -> HostOutput {
-    let mut control = HostTarget { common: Common::new(), drag: spec.drag, mode: spec.mode }
-        .id(egui::Id::unique(key))
-        .label(spec.label)
-        .selected(spec.selected)
-        .enabled(ui.is_enabled());
-    if !spec.tooltip.is_empty() {
-        control = control.tooltip(spec.tooltip);
-    }
-    let out = control.show_at(ui, rect);
-    // A pointer click acts and leaves no keyboard focus behind, as the raw click targets these replace did: a focused
-    // control makes the shell treat the next Escape as a text field's (so Escape would not go back from the photo) and
-    // leaves an earlier sidebar list owning arrows and Space (#5836). A key activation keeps its focus.
-    if out.clicked() && !out.by_key {
-        let stale = (!craft::ui::runtime::overlay::any_open(ui.ctx(), craft::ui::runtime::overlay::OpenFilter::Keys))
-            .then(|| craft::ui::runtime::focus::focused_rec(ui.ctx()).map(|rec| rec.stop.root))
-            .flatten();
-        ui.ctx().memory_mut(|memory| {
-            memory.surrender_focus(out.response.id);
-            if let Some(root) = stale {
-                memory.surrender_focus(root);
-            }
-        });
-    }
-    out
-}
-
-/// Whether this pass draws and acts: not an invisible sizing pass and not an SDK measuring run.
-pub(crate) fn live(ui: &Ui) -> bool {
-    !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx())
-}
-
-/// The SDK context menu of `response`: secondary click and Shift+F10 open it. While photos are carried, or in a
-/// measuring pass, it shows nothing. The body shows `MenuItem`s (or submenu rows), whose run closes the menu.
-pub(crate) fn context_menu(ui: &mut Ui, response: &Response, label: &str, body: impl FnMut(&mut Ui)) {
-    context_menu_with_badge(ui, response, None, label, body);
-}
-
-/// An overlapping badge and its photo open one menu, not two menus at the same pointer position.
-pub(super) fn context_menu_with_badge(ui: &mut Ui, response: &Response, badge: Option<&Response>, label: &str, mut body: impl FnMut(&mut Ui)) {
-    if !live(ui) || crate::widgets::carrying(ui.ctx()) {
-        return;
-    }
-    let menu = Menu::context(label.to_owned(), response).id_salt(("lc-context-menu", response.id));
-    let menu = if let Some(badge) = badge { menu.opened_by(badge, Trigger::Context) } else { menu };
-    menu.show(ui, |ui, _| body(ui));
-}
-
-/// LightCraft's own vector icon as the glyph of a framework button (a leading or trailing icon, 16 points).
-#[derive(craft::ui::contract::MemoProps)]
-pub(crate) struct IconGlyph(pub crate::icons::Icon);
-
-impl craft::ui::primitives::Glyph for IconGlyph {
-    fn paint(&self, painter: &egui::Painter, _: &craft::ui::style::UiTokens, rect: Rect, color: Color32, _: bool) {
-        crate::icons::paint(painter, Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)), self.0, color);
+pub(crate) fn overlay_mode(mode: crate::state::ToolOverlay) -> lightcraft_workspace_api::tool_overlay::Mode {
+    use crate::state::ToolOverlay;
+    use lightcraft_workspace_api::tool_overlay::Mode;
+    match mode {
+        ToolOverlay::Auto => Mode::Auto,
+        ToolOverlay::Always => Mode::Always,
+        ToolOverlay::Selected => Mode::Selected,
+        ToolOverlay::Never => Mode::Never,
     }
 }

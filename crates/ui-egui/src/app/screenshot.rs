@@ -10,7 +10,7 @@ impl LightcraftApp {
     /// bumps on all of those), so a screenshot during interactive editing still belongs to the
     /// document the user asked for.
     pub(crate) fn shot_document_generation(&self) -> u64 {
-        self.session.library_generation()
+        self.runtime().library_generation()
     }
 
     /// The window's current surface geometry as native points plus native pixels per point.

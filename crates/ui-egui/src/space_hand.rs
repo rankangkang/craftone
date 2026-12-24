@@ -32,7 +32,7 @@ pub(crate) fn tool_owns_pointer(app: &LightcraftApp) -> bool {
     let panel = !app.ui.fullscreen && matches!(app.ui.right, RightPanel::Crop | RightPanel::Masking | RightPanel::Remove | RightPanel::RedEye);
     let picker = matches!(app.ui.tool.as_str(), "wbPicker" | "mixerPicker" | "colorRange" | "pointColor" | "negBase" | "negGray")
         || app.ui.tool.starts_with("tat:");
-    app.ui.view == ViewMode::Detail && app.ui.slideshow.is_none() && app.session.active().is_some() && (panel || picker)
+    app.ui.view == ViewMode::Detail && app.ui.slideshow.is_none() && app.runtime().active_photo_id().is_some() && (panel || picker)
 }
 
 /// Space went down (a fresh press, not a repeat). Over a tool the hand takes over until the key

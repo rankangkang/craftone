@@ -1,6 +1,6 @@
 # Control protocol
 
-`lightcraft --control 7980` (or `LIGHTCRAFT_CONTROL_PORT=7980`) starts a JSON-lines server on
+`craftone --control 7980` (or `LIGHTCRAFT_CONTROL_PORT=7980`) starts a JSON-lines server on
 `127.0.0.1:7980` (loopback only). One request per line, one reply per line, in order:
 
 ```text
@@ -16,7 +16,7 @@ many-step drag on a slow frame is not cut off while an app that stops drawing st
 and the app never runs that request later, so a retry doesn't do it twice. This happens on
 Wayland when the window is on a hidden workspace or minimized: the compositor sends no frame
 callbacks, so the app's loop is paused. Keep the window on screen while you drive it, or use
-headless snapshots or `lightcraft-cli mcp` without `--connect`. A request that has already started
+headless snapshots or `craftone-cli mcp` without `--connect`. A request that has already started
 (a long command blocks frames) still gets the full 60 s.
 
 Connections close after five minutes without incoming bytes while the server is waiting for
@@ -57,11 +57,11 @@ mode ([mcp.md](mcp.md)) is a thin layer over this channel. Implementation:
 
 Besides `--control`, the app serves the same methods to AI agents while it accepts agents in its window
 (Settings › AI Agents shows whether it does). That server is the framework's (`craft_automation::server`, run by
-`craft_automation::agents::AgentLink`; LightCraft's side is `crates/ui-egui/src/agents.rs`), not this one:
+`craft_automation::agents::AgentLink`; Craftone's side is `crates/ui-egui/src/agents.rs`), not this one:
 
 - it listens on `127.0.0.1` on Settings › AI Agents › Control Port (0: any free port) and publishes the port, its
   process id and the token file in `agent-connection.json` in the settings folder;
-- every connection signs in first, with the token in `agent-control.token` (owner-only) or, as `lightcraft-cli mcp`
+- every connection signs in first, with the token in `agent-control.token` (owner-only) or, as `craftone-cli mcp`
   does, with the challenge handshake (`auth.challenge`, then `auth {proof}`), in which the token never crosses
   the wire; a connection that doesn't sign in gets nothing run;
 - request lines are capped at 1 MiB and reply lines at 8 MiB;
@@ -112,7 +112,7 @@ filmstrip is visible.
 | `engine.commands` | — | Engine + UI commands: id, label, menu, shortcut, params doc, enabled. Engine entries also include `read_only`. UI-only entries omit it; treat missing as an edit. `read_only: true` means the command itself makes no edit, but a call can still advance queued work, such as retrying an earlier save. Internal caches may refresh. |
 | `ui.menu.list` | — | Menu entries (flat: id, label, menu path, shortcut, enabled) |
 | `ui.menu.tree` | — | The menu bar as shown (File … Help): items `{id, params?, label, shortcut?, enabled, checked?}`, separators, submenus — the model behind the native macOS menu bar and the in-window menus |
-| `ui.inspect` | — | UI state, window, `loupe` (`source`, `pending`, `failed` = why its render failed, else `null`, and `region: {full, window, pending}` when a zoomed view also renders the window on screen at no more than 100 % — `full` is the frame it is cut from, `window` its `[x, y, w, h]` — and `regionBefore` for the Before side of a Before/After view), canvas/image rects, `scroll: {grid, filmstrip}` (scroll offsets in points, `null` until drawn), active photo, selection, perf (`frameMs` = layout, `logicMs` = per-frame logic before it, `updateMs` = both, `maxUpdateMs`, `fps`, render queue …, `gpu` = adapter in use, `gpuReason` = why renders don't use the GPU, `gpuFallback` = latest render redone on the CPU and why, `gpuWindowDevice` / `screenTextures` / `mainOnGpu` = renders run on the window's device / can be drawn from the GPU / the loupe shows one now — see `docs/gpu-pipeline.md`, `loupeSteps` = how the loupe showed each photo it was stepped to, measured on the frames it drew: `{steps: [{photo, anyMs, anySource, fullMs, fullSource, sharpMs, dwellMs}], total, current}` — ms from the step to the first frame with anything of the photo, with a full-size picture (`embedded` camera JPEG, `cached` or `render`), and with LightCraft's own render; `dwellMs` is how long it stayed, the latest 256 steps; `total` counts every step finished since launch, a cursor that keeps rising when old steps leave the list; `thumbsMade` = photos given a grid thumbnail since launch (never lowered when old thumbnails are evicted, unlike `thumbTextures`); `previewCache` = the rendered-preview cache: `memEntries` / `memBytes` in memory, the disk cache's `diskHits`, `diskMisses`, `diskWrites` and `diskBudget` (bytes; all `null` without a library on disk), and `loupeEdge` (px, the loupe's longest edge, the size standard previews are built at)), status, memory (bytes per cache, see `library.memory`; plus stage caches — `budgetBytes`, `trimmed`, `sharedSourceBytes` (the one device copy of a big original) — and textures), `export: {running: {total, done, current} \| null, last}`, `notices` (the texts of warnings waiting to be shown, e.g. a damaged settings file, a library that was upgraded, or once per session the drive holding the preview cache running low; `noticeHeading` is the English heading of the one on screen, the first of them, e.g. `Settings file problem`, `Library upgraded`, `Drive almost full`, `Map source unavailable`, `null` when none is on screen (a quit prompt is shown before notices, and a low-disk notice of the library open before is not shown); OK = `button:noticeOk`, and the low-drive notice's `button:noticeSettings` opens Settings ▸ Performance), `quitPrompt` (why quitting was stopped: tasks that would be cut short are running — `button:quitAnyway` cancels them and quits, `button:quitCancel` keeps working — or unsaved changes: `button:quitRetry` / `button:quitAnyway` / `button:quitCancel`), `import: {done, total, imported, cancelled} \| null` (an import runs on a worker thread), `tasks` (other background work: `Find Missing Photos`, `Auto Import`), `activity` (every long-running task in flight, same shape as `activity.list` (including tasks waiting in line, which have no row); the activity stack in the top-left corner shows the running ones, and a row appears once its task is 0.5 s old, ids `activity:row:<id>`, ✕ = `activity:cancel:<id>`, `activity:more` expands past 3 rows), `fileDialogs` (commands waiting on a native file dialog, which runs off the UI thread; they run again with the answer when it closes), `copied` (the text the UI last put on the clipboard, `null` until something is copied) |
+| `ui.inspect` | — | UI state, window, `loupe` (`source`, `pending`, `failed` = why its render failed, else `null`, and `region: {full, window, pending}` when a zoomed view also renders the window on screen at no more than 100 % — `full` is the frame it is cut from, `window` its `[x, y, w, h]` — and `regionBefore` for the Before side of a Before/After view), canvas/image rects, `scroll: {grid, filmstrip}` (scroll offsets in points, `null` until drawn), active photo, selection, perf (`frameMs` = layout, `logicMs` = per-frame logic before it, `updateMs` = both, `maxUpdateMs`, `fps`, render queue …, `gpu` = adapter in use, `gpuReason` = why renders don't use the GPU, `gpuFallback` = latest render redone on the CPU and why, `gpuWindowDevice` / `screenTextures` / `mainOnGpu` = renders run on the window's device / can be drawn from the GPU / the loupe shows one now — see `docs/gpu-pipeline.md`, `loupeSteps` = how the loupe showed each photo it was stepped to, measured on the frames it drew: `{steps: [{photo, anyMs, anySource, fullMs, fullSource, sharpMs, dwellMs}], total, current}` — ms from the step to the first frame with anything of the photo, with a full-size picture (`embedded` camera JPEG, `cached` or `render`), and with Craftone's own render; `dwellMs` is how long it stayed, the latest 256 steps; `total` counts every step finished since launch, a cursor that keeps rising when old steps leave the list; `thumbsMade` = photos given a grid thumbnail since launch (never lowered when old thumbnails are evicted, unlike `thumbTextures`); `previewCache` = the rendered-preview cache: `memEntries` / `memBytes` in memory, the disk cache's `diskHits`, `diskMisses`, `diskWrites` and `diskBudget` (bytes; all `null` without a library on disk), and `loupeEdge` (px, the loupe's longest edge, the size standard previews are built at)), status, memory (bytes per cache, see `library.memory`; plus stage caches — `budgetBytes`, `trimmed`, `sharedSourceBytes` (the one device copy of a big original) — and textures), `export: {running: {total, done, current} \| null, last}`, `notices` (the texts of warnings waiting to be shown, e.g. a damaged settings file, a library that was upgraded, or once per session the drive holding the preview cache running low; `noticeHeading` is the English heading of the one on screen, the first of them, e.g. `Settings file problem`, `Library upgraded`, `Drive almost full`, `Map source unavailable`, `null` when none is on screen (a quit prompt is shown before notices, and a low-disk notice of the library open before is not shown); OK = `button:noticeOk`, and the low-drive notice's `button:noticeSettings` opens Settings ▸ Performance), `quitPrompt` (why quitting was stopped: tasks that would be cut short are running — `button:quitAnyway` cancels them and quits, `button:quitCancel` keeps working — or unsaved changes: `button:quitRetry` / `button:quitAnyway` / `button:quitCancel`), `import: {done, total, imported, cancelled} \| null` (an import runs on a worker thread), `tasks` (other background work: `Find Missing Photos`, `Auto Import`), `activity` (every long-running task in flight, same shape as `activity.list` (including tasks waiting in line, which have no row); the activity stack in the top-left corner shows the running ones, and a row appears once its task is 0.5 s old, ids `activity:row:<id>`, ✕ = `activity:cancel:<id>`, `activity:more` expands past 3 rows), `fileDialogs` (commands waiting on a native file dialog, which runs off the UI thread; they run again with the answer when it closes), `copied` (the text the UI last put on the clipboard, `null` until something is copied) |
 | `ui.widgets` | `{filter?}` | On-screen widgets `{id, rect: [x, y, w, h]}` (screen points) |
 | `ui.clickWidget` / `ui.dragWidget` / `ui.hoverWidget` | `{id, count?, button?, fx?, fy?, alt?, shift?, cmd?, ctrl?}` (`button: "right"` right-clicks; `count` is capped at 16; the modifiers are held for the click or drag, e.g. `alt: true` on a sidebar triangle opens or folds the row with all the rows inside it; in Local it folds them and opens the one row) / `{id, fx?, fy?, toX?, toY?, dx?, dy?, steps?, alt?, shift?, cmd?, ctrl?}` (steps are capped at 1000) / `{id, fx?, fy?}` | Real egui input on a widget (hover: the pointer rests on it, e.g. for preset/profile previews). `fx`/`fy` are fractions of the registered rect and may lie outside `[0,1]`; the resulting point must still be inside egui's clipped interaction rect, and a non-finite fraction or resolved point is rejected before any input is queued. Geometry comes from the latest completed layout; if the widget moves before the first event or before a press, or its latest clipped rect no longer contains the point, the request fails with an error instead of clicking another widget or retargeting. A target below an ordinary modal dialog may succeed as a no-op or a backdrop click, because egui routes that input to the dialog; a target covered by a non-modal overlay fails. The blocking library-problem/launch-list window is explicit: its dim takes the modal layer, but a background target fails instead of reporting a no-op success, and only that window's own controls (`button:library…`) pass. Its creation frame is shielded and redrawn with empty input like a prompt's, so background text/pointer input cannot act while the new modal areas settle. A quit prompt or settings notice is a real egui modal scope with a foreground backdrop. Only its own buttons (`button:quit…`, `button:noticeOk`) accept a `ui.clickWidget`; background targets fail, and background keystrokes, text/clipboard input, wheel/zoom input and AccessKit actions are dropped before panels see them. The prompt itself takes Tab/Shift+Tab, Enter/Space on the focused button, and Escape/Enter for the safe default Cancel; AccessKit Focus/Click works when targeted at a prompt button. Its first creation frame (including a Tasks→Unsaved or notice→next-notice transition) is shielded and redrawn with empty input, so a press/release in that frame, or a held press from before it, cannot act underneath it; a synthetic drag already in progress is canceled. Once settled, raw `ui.click`/`ui.drag`/`ui.pointer` and backdrop clicks are still delivered to the prompt backdrop as no-ops, and the prompt's own button clicks work normally. The area/layer check cannot see a different widget covering the point in the same layer. A `ui.clickWidget` whose widget disappears before its release also fails, after canceling the pointer press without a click or drag (the same rules apply when a click spans several host frames) |
 | `ui.revealWidget` | `{id}` | Scrolls a Keyword List row into view: `keywordRow:<keyword>` or one of its controls (`keywordRowToggle:`, `keywordCheck:`, `keywordShow:`). The levels above the keyword open, and the next frame shows the row, so a following `ui.clickWidget` or `ui.hoverWidget` finds it. Only the rows near the view are built and listed in `ui.widgets`, so a script reveals a far row first. Fails, saying why, for any other widget, when the Keyword List is not shown, for a keyword the library does not have, or for one the list's filter leaves out |
@@ -128,6 +128,7 @@ filmstrip is visible.
 | `ui.resize` | `{width, height}` | Resize the window |
 | `ui.dropFiles` | `{paths: [..], hover?}` | Files dragged from the file manager. `hover: true` makes every following frame report `paths` as hovered over the window (the drop card appears, `ui.widgets` lists `dropOverlay`) until another `ui.dropFiles` replaces them; `{paths: [], hover: true}` ends the hover. Without `hover` the files are dropped: the hover ends and the next frame receives them as dropped files, exactly as an OS drop arrives (photos and folders open the import review, or import at once with Settings ▸ Import ▸ Import dropped files without review). An empty path stands for a file whose path the platform doesn't tell |
 | `ui.zoomFactor` | `{factor}` | Set the interface scale (0.5–3; egui's zoom keys are off, Cmd+= / Cmd+- zoom the photo) |
+| `ui.accessibility` | `{}` | Headless host only. Enables AccessKit and advances one frame. Returns `{focus, nodes}` with string node IDs, roles, labels, values, bounds, disabled and selected state, toggle state (`toggled` is `"True"`, `"False"`, `"Mixed"` or null), expansion state (`expanded` is a boolean or null) and child IDs. Request after settling and before the matching screenshot. The native app exposes the OS accessibility tree instead. |
 | `ui.screenshot` | `{path?, headless?}` | `{path, width, height}` once the frame (with finished renders) is captured. A `path` that did not exist when the request was admitted is written with create-new semantics and is never replaced if a file (including a newly imported original) appears there while the capture is queued; an existing ordinary file may be refreshed. `headless: true` draws the UI on the CPU (no compositor needed); a windowed capture that gets no frame within 2 s falls back to headless automatically. While the loupe still waits for a render, `ui.widgets {filter: "loupe:rendering"}` lists its "Rendering…" pill; `loupe:renderFailed` is the pill saying a render failed behind a stand-in; Compare and Reference panes have their own (`compare:rendering:<pane>`, `compare:renderFailed:<pane>`) |
 | `engine.execute {command: "app.export", params}` | export params (see `docs/mcp.md`), plus `preset`, `dir` / `path`, `ids`, `background`; `destinationMode: "sameAsOriginal"` writes each photo into its original's folder (+ `subfolder`) instead of `dir` | Writes the files and returns `{files}` (one `{path, width, height, bytes, sidecars}` per file, plus `gpuFallback` — why that render fell back from the GPU to the CPU — when it did; see `docs/gpu-pipeline.md` — and `locationRemoved` — why the location was taken out of that file when the saved locations may be missing entries, so which are private isn't known; see `docs/map.md`), and `warning` when the subfolder's `{album}` comes out empty (no album is shown, or the album's name has nothing usable in a folder name; not for one photo to an exact `path`), saying where the files go instead. A headless batch continues after a photo that fails while it is exported (a missing original, for one) and lists it as `{photo, file, error}` in `files`, and a batch where every photo fails is an error; a photo that can't be prepared (a generated demo photo exported as Original, an export too large for the computer's memory) makes the whole request an error before anything is written, as in the desktop app; a failed single-photo export is an error. With `background: true` (what the Export dialog and menus use) it returns `{background: true, total}` (plus that `warning`) at once and the batch runs on a worker thread — poll `ui.inspect` → `export`, whose `last` repeats the `warning` and whose finish toast shows it |
 | `engine.execute {command: "activity.list"}` | — | The long-running tasks in flight (imports, exports, preview builds, downloads, the face scan…), oldest first: `{tasks: [{id, kind, label, done, total, unit, detail, cancellable, cancelling, ageMs, waiting, place, lane}]}`, then the tasks waiting in line for one of their lane (`waiting: true`, `place` 1 = next in its lane, `lane: "previews"`, `done` and `total` 0; `queue: true` on `library.buildPreviews` / `library.smartPreviews` puts a build there instead of refusing it); `total` 0 = not known yet; `unit` is `count`, `bytes` or `percent`; `label` is English (the app shows it translated) |
@@ -168,7 +169,7 @@ raws with colour matrices — in the file (DNG) or measured for the camera model
 reads the file's as-shot white; rendered files and raws without matrices use a relative scale
 whose 6500 K / 0 is the as-shot look (the Edit panel shows it as −100..+100). The stored `wb` of such a Kelvin raw
 says `"scale": "kelvin"`; a partial settings JSON given to `develop.merge`, to a preset's `wb`, or to
-`lightcraft-cli render --settings` and which sets `temp` / `tint` **without** `scale` keeps the relative meaning it
+`craftone-cli render --settings` and which sets `temp` / `tint` **without** `scale` keeps the relative meaning it
 always had (6500 = as shot) on every raw, so agents that mean Kelvin on a Kelvin raw pass `"scale": "kelvin"` or use
 `develop.set` / `develop.wb`. A partial that names only one of `temp` / `tint` is resolved against the photo
 (issue #2910): the photo's white balance is first brought onto the partial's scale with the photo's own as-shot
@@ -242,10 +243,17 @@ Both reply `{mode, darkTheme, lightTheme}`; the same values are `settings.appear
 `settings.darkTheme` and `settings.lightTheme` in `ui.set`. Auto follows the system (on Linux the
 XDG desktop portal, watched for changes rather than polled) and is dark when the system says nothing.
 Mask brushing uses the UI command `tool.brush` through `engine.execute`. With `{}` it activates
-painting on the current mask. `{"new": true}` creates a separate brush mask; `{"op": "add"}` or
-`{"op": "subtract"}` appends a brush component to the selected mask. Creating either starts in
-paint mode with the overlay visible. Brush Erase (or Alt while painting) removes strokes' coverage
-within that brush component; it is distinct from subtracting the component from the whole mask.
+painting on the current mask. `{"new": true}` creates a separate brush mask. Use
+`{"op": "add"}`, `{"op": "subtract"}` or `{"op": "intersect"}` to append a brush component to
+the selected mask. Each starts in paint mode. The current overlay settings determine whether
+the overlay is visible. Erase (or Alt while painting) removes coverage within that brush.
+
+`mask.brushStroke` accepts an optional zero-based `component` index alongside `points`.
+For example, `{"component":0,"points":[[0.3,0.5],[0.4,0.6]]}` paints into the first component
+of the active mask. An explicit target must exist and be a brush. Omitting the index keeps
+the previous behaviour of painting into the last brush or creating one when necessary.
+Pass the same component for each update of a live stroke, including the final update.
+
 `tool.linear` and `tool.radial` place a gradient at once and reply with `mask.add`'s result (`activeMask`), as
 before. With `{"draw": true}` they instead pick the gradient for drawing, as a click on its tile in Create New
 Mask does: nothing is made until a drag on the photo draws it (from the press to the release), and `{"draw": true,
@@ -254,11 +262,19 @@ selecting another mask puts it down). A `draw` that is not `true` or `false`, an
 are refused. Esc puts the picked gradient down. `mask.add` and `mask.addComponent` with a `kind` of `linear` or
 `radial` place one without a drag.
 
+### Auto Settings
+
+`develop.auto` accepts a selection, an explicit `id` or a list of `ids`. With the selection it keeps the current color controls. With named photos it uses the suggested saturation and vibrance. Set `colorPolicy` to `preserve` or `suggest` to choose either behavior independently of how you target the photos. The workspace Auto button selects `preserve`. Empty lists and invalid photo ids are refused before a task starts.
+
+The headless engine and MCP return the first successful estimate, `changed` and `skipped`. The estimate can include suggested color values even when the command preserved color. Use `develop.get` for the stored settings. Each skipped entry names a `photo` and a `reason` of `unavailable` or `noLight`. If none could be analyzed the command fails.
+
+A window or snapshot host first returns `{"pending":true,"photos":N}`. Its `ui.inspect` field `autoSettings` holds this receipt until the worker finishes, then `{"ok":true,"result":…}` or `{"ok":false,"error":…}`. It refers to the latest accepted job in this library and is null before the first one or after switching libraries. Use `activity.list` and `activity.cancel` for the running task. After a save failure, inspect `unsaved` before issuing another edit.
+
 ### When the library can't be saved
 
 With a persistent library, every command that changes something is written to the catalog journal (fsynced) before
 it replies. If that write fails (disk full, volume gone, permissions), the command replies `ok: false` with
-`"saved in memory but not written to disk: <reason>; LightCraft will retry"`. The change itself **is** applied (and
+`"saved in memory but not written to disk: <reason>; Craftone will retry"`. The change itself **is** applied (and
 undoable) and stays queued: the next command, and the app's frame loop every couple of seconds, retry the write, so
 nothing is lost once the disk is writable again — unless the app quits first. Meanwhile `ui.inspect` → `unsaved`
 is `{ops, error}` (else `null`), `library.info` reports `unsavedOps` / `unsavedError`, and the top bar's cloud icon
@@ -283,7 +299,7 @@ then are refused with a toast.
 With Settings ▸ General ▸ At launch set to Ask me (`ui.set {"settings": {"atLaunch": "ask"}}`; `"last"`, the
 default, opens the last library), or Alt/Option held during the first 2 s after the window appears, the desktop app
 shows a window listing the recent libraries (issue #1290). `--library` and `LIGHTCRAFT_LIBRARY` skip it, and so does
-`--memory`; `lightcraft-cli` never shows it. `ui.inspect` → `libraryProblem.chooser` is `{libraries: [{path,
+`--memory`; `craftone-cli` never shows it. `ui.inspect` → `libraryProblem.chooser` is `{libraries: [{path,
 lastOpened, available, checking, reason}], selected, libraryOpen}` (else `null`; `libraryOpen: true` when it was opened
 over the last library with Alt). Each library is checked read-only on a worker thread of its own, never on the UI
 thread (the folder and its catalog file are looked at, never locked or written, so a library another program has
@@ -312,14 +328,14 @@ doesn't hold it) and `{clear: true}` (or `app.clearRecentLibraries`) all of them
 
 ### Open Library on a Lightroom catalog
 
-`app.openLibrary` never makes a LightCraft library inside a Lightroom Classic catalog (issue #891): given the catalog
+`app.openLibrary` never makes a Craftone library inside a Lightroom Classic catalog (issue #891): given the catalog
 folder (it holds a `*.lrcat`), one of its `*.lrdata` / `*.lrcat-data` folders or `Backups/`, the `.lrcat` itself or
 its `-wal` / `-shm` / `.lock` files, it keeps the library open now and returns `{opened: false, lightroomCatalog:
 <the .lrcat found, or null>, path}`; the window shows a dialog whose `button:dialogOk` (Import Lightroom Catalog…, or
 `ui.dialog.confirm`) runs `file.importLightroom` with that catalog (no catalog found: it asks for one), which then
-asks where the catalog goes when `settings.lightroomImport` is `"ask"` (next section), and `button:dialogCancel` (`ui.dialog.cancel`) does nothing. A folder that is a LightCraft library (`catalog.snap` / `catalog.log`) always
+asks where the catalog goes when `settings.lightroomImport` is `"ask"` (next section), and `button:dialogCancel` (`ui.dialog.cancel`) does nothing. A folder that is a Craftone library (`catalog.snap` / `catalog.log`) always
 opens as one. With no library open (the library problem window) it is an error instead. The engine refuses the same
-places (`EngineError::LightroomCatalog`, so `lightcraft-cli --library` and `mcp --library` too). `library.importLightroom
+places (`EngineError::LightroomCatalog`, so `craftone-cli --library` and `mcp --library` too). `library.importLightroom
 {status: true}` reports the catalog's `path` after the task ends as well as while it runs.
 
 ### Import Lightroom Catalog: where the catalog goes
@@ -401,11 +417,11 @@ at each read, not every intermediate change.
 The same queries and edits are available through the connected CLI:
 
 ```sh
-lightcraft-cli run --connect 127.0.0.1:7980 library.state photo.inspect develop.controls section=light
-lightcraft-cli run --connect 127.0.0.1:7980 develop.adjust control=light.exposure delta=0.1 photo.inspect
+craftone-cli run --connect 127.0.0.1:7980 library.state photo.inspect develop.controls section=light
+craftone-cli run --connect 127.0.0.1:7980 develop.adjust control=light.exposure delta=0.1 photo.inspect
 ```
 
-For MCP, use `lightcraft-cli mcp --connect 127.0.0.1:7980`: `command_run` reaches the commands above,
+For MCP, use `craftone-cli mcp --connect 127.0.0.1:7980`: `command_run` reaches the commands above,
 `list_controls` / `set_develop` provide slider helpers, and `resources/read` polls
 `lightcraft://library`, `lightcraft://photo/active`, `lightcraft://develop/active` and
 `lightcraft://controls` ([mcp.md](mcp.md#resources)). Headless CLI/MCP mode owns a separate engine
@@ -441,15 +457,15 @@ scissor clipping as egui's GPU backends, so the image matches the window (minus 
 - **In the running app:** `{"method": "ui.screenshot", "params": {"path": "a.png", "headless": true}}`.
   The UI is drawn into an offscreen context from the app's logic tick, which keeps running when the
   window is occluded or the display sleeps/locks. Windowed screenshots fall back to this after 2 s.
-- **Without any app window:** `lightcraft-cli snapshot` runs a whole app session headlessly.
+- **Without any app window:** `craftone-cli snapshot` runs a whole app session headlessly.
   Photo development also defaults to the CPU, so the initial frames do not discover a GPU adapter
   or load a graphics driver. `LIGHTCRAFT_GPU=1` does not opt snapshots back into GPU rendering.
   This applies only to the snapshot session: even `--library DIR` leaves the desktop app's saved
   `ui.json` preferences untouched. It answers the same control requests (same handler) from a JSON-lines script:
 
 ```text
-lightcraft-cli snapshot --demo -o grid.png --size 1600x1000 [--scale 2]
-lightcraft-cli snapshot --library DIR --script tour.jsonl -o shot.png
+craftone-cli snapshot --demo -o grid.png --size 1600x1000 [--scale 2]
+craftone-cli snapshot --library DIR --script tour.jsonl -o shot.png
 ```
 
 Headless screenshot dimensions must be finite and at least one logical point, with a finite,
@@ -533,3 +549,33 @@ A center `move` can include `before` (panel ID or null to append) for tab order.
 The equivalent `{"action": ...}` form accepts a serialized shared docking action;
 this is also the form emitted by the renderer. Protected-canvas and app-specific panel
 rules apply equally to both forms.
+
+## Default photo workspace
+
+Use `engine.execute` for the following registered UI commands. Inspect `ui.workflow.mode` in `ui.inspect` to distinguish Library Loupe from Develop. Both use the same detail canvas and engine selection.
+
+| Command | Effect |
+| --- | --- |
+| `view.clipping` | With `side` set to `shadows` or `highlights`, toggle just that warning. Without a side, clear active warnings or enable both. Returns both flags. |
+| `workspace.library` | Return to the previous Library view and its panel arrangement. |
+| `workspace.loupe` | Open Library on a single photo. |
+| `workspace.develop`, `workspace.editActive` | Open Develop on the current photo. Fails without an active photo. |
+| `workspace.previous`, `workspace.next` | Navigate a view, replace the candidate in Compare or move within Survey. |
+| `workspace.focusReview` | In Library, hide both shelves or restore the remembered arrangement. Returns `{focused}`. |
+| `workspace.compareScope` | In Compare, toggle between the selected candidates and the source. Returns `{scoped}`. The selected-only filmstrip follows the same group in sort order. |
+| `workspace.compareLink` | Toggle linked navigation in Compare. Returns `{linked}`. Relinking adopts the active side's zoom if set. |
+| `workspace.removeCandidate` | In Survey with at least two photos selected, remove the active photo from the selection. Its rating and flag are unchanged. |
+| `workspace.filmstrip` | Toggle temporary filmstrip access in Develop. Use `view.filmstrip` to reserve canvas space. |
+| `workspace.filterText`, `workspace.filterProperties`, `workspace.filterMetadata` | Open a filter row in a Library grid and restore a suspended filter. Text focuses search when opened. By default the command selects a single row. Pass `{"toggle":true}` for click behavior or `{"toggle":true,"extend":true}` for Shift-click to add or remove one row. Closing the last row suspends the filter. |
+| `workspace.filterOff` | Show the full source without losing the current criteria. Unlike `view.filterBar`, this changes which photos are visible. |
+| `section.wb` | Expand or collapse white balance in the workspace inspector. |
+| `workspace.arrange` | Toggle full dock controls. `ui.dock` remains available for scripted layout changes. |
+| `workspace.topBar`, `workspace.bottomBar` | Toggle a bar in the current workspace and return `{open}`. Folding the bottom bar also hides the strip without changing its pin setting. |
+| `view.leftPanel`, `view.rightPanel` | Toggle the corresponding side panel. The four edge controls are `workspace:edge:top`, `workspace:edge:bottom`, `workspace:edge:left` and `workspace:edge:right`. |
+| `view.allPanels` | Toggle all panels together, or specify `{"hide":true}` or `{"hide":false}`. In the photo workspace this includes the top and bottom bars. Escape restores the previous layout after hiding all panels. |
+| `workspace.syncSelection` | Review a multi-photo synchronization. Changing the source, targets or library invalidates both preview and confirmation. |
+| `dialog.pasteSettings` | Review the copied settings. Changing the targets, library or copied settings invalidates the dialog. Reopen it to review the new inputs. |
+
+While Export is open, use `ui.widgets` to find the available pages. On desktop, `workspace:exportPage:5` checks proposed paths and source availability without writing. `workspace:lastExport` opens the previous batch when present. In `ui.inspect`, `export.last.files` retains the original result order. A successful item has `path`, a skipped item has `skipped` with its destination, and a failed item has `error` and may include `file` and `photo`. Check `export.last.cancelled` and top-level `export.last.error` before treating a batch as complete.
+
+Headless screenshots and accessibility snapshots may contain filenames and metadata. Keep verification captures local when using private libraries.

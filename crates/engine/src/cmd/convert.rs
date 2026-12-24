@@ -541,6 +541,9 @@ pub(crate) fn content_facts_op(
 pub(crate) fn fill_missing_meta(id: lightcraft_catalog::PhotoId, ph: &lightcraft_catalog::Photo, info: &crate::media::ProbeInfo) -> Vec<Op> {
     let (mut m, src) = (ph.meta.clone(), &info.meta);
     let before = m.clone();
+    if m.camera_style.is_none() || ph.content_hash != info.content_hash {
+        m.camera_style.clone_from(&src.camera_style);
+    }
     if m.camera.is_empty() {
         m.camera = src.camera.clone();
     }
@@ -721,8 +724,9 @@ pub(crate) fn reload_ops(
         if !c.lens_checked.is_empty() {
             stamped.push(c.id);
         }
+        let modified = (info.file_modified != c.file_modified).then(|| Op::SetFileModified { id: c.id, modified: info.file_modified.clone() });
         let before = ops.len();
-        ops.extend(content_op(c.id, c, info).into_iter().chain(metadata).chain(lens).chain(wb));
+        ops.extend(content_op(c.id, c, info).into_iter().chain(modified).chain(metadata).chain(lens).chain(wb));
         if ops.len() != before {
             changed.push(c.id);
         }

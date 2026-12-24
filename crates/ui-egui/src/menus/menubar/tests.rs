@@ -259,11 +259,11 @@ fn library_backup_items_follow_the_host() {
     let calls = std::rc::Rc::new(std::cell::Cell::new(0));
     let c = calls.clone();
     let services = crate::Services {
-        backup_library: Some(Box::new(move |s: &mut lightcraft_engine::Session| {
+        backup_library: Some(Box::new(move |s: crate::BackupRequest| {
             c.set(c.get() + 1);
-            Ok(json!({"photos": s.catalog.len()}))
+            Ok(crate::BackupStarted { photos: Some(s.photos) })
         })),
-        restore_library: Some(Box::new(|_: &mut lightcraft_engine::Session| Ok(json!({"started": true})))),
+        restore_library: Some(Box::new(|| Ok(()))),
         ..Default::default()
     };
     let mut web = LightcraftApp::new(lightcraft_engine::Session::with_demo(), services);
@@ -666,8 +666,7 @@ fn in_window_menu_headings_are_spaced_apart() {
 fn a_refused_backup_from_the_menu_shows_why() {
     // the host refuses, as the web one does while changes are still unsaved (issue #1508)
     let refusal = "Backup not started: 1 change could not be saved to browser storage yet";
-    let services =
-        crate::Services { backup_library: Some(Box::new(move |_: &mut lightcraft_engine::Session| Err(refusal.to_string()))), ..Default::default() };
+    let services = crate::Services { backup_library: Some(Box::new(move |_| Err(refusal.to_string()))), ..Default::default() };
     let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), services);
     let mut h = crate::headless::Headless::new(app, [1400.0, 900.0], 1.0);
     let t = std::time::Duration::from_secs(30);
@@ -814,16 +813,7 @@ fn find_missing_waited_completes_while_unrelated_task_remains_active() {
 
     // Spawn an unrelated background task that blocks on a channel until released
     let (tx_unblock, rx_unblock) = std::sync::mpsc::channel::<()>();
-    crate::tasks::spawn(
-        &mut app,
-        "Unrelated Long Background Task",
-        None,
-        move || {
-            let _ = rx_unblock.recv();
-        },
-        |_app, _ctx, _| {},
-    )
-    .unwrap();
+    crate::tasks::system(&mut app, "Unrelated Long Background Task", crate::tasks::System::Blocked(rx_unblock)).unwrap();
     assert!(app.tasks.is_running("Unrelated Long Background Task"));
 
     // Run file.findMissing with wait: true: must complete without waiting for the unrelated task
@@ -946,6 +936,7 @@ fn native_menu_commands_respect_the_blocking_window_policy() {
         command: "app.newLibrary".into(),
         params: json!({}),
         key: "name".into(),
+        scope: None,
     });
     assert_eq!(native_command_policy(&h.app, "app.settings"), NativeCommand::Run, "the launch list's own prompt is not a background barrier");
     h.app.ui.dialog = None;
@@ -1235,4 +1226,20 @@ fn edit_menu_has_no_language_submenu_because_settings_has_the_choice() {
     }
     run_item(&mut a, "app.language.german", Value::Null).expect("the command still switches language");
     assert_eq!(a.ui.language, crate::i18n::Locale::De);
+}
+
+#[test]
+fn checking_an_unpaired_original_reports_the_result_without_editing_it() {
+    let mut app = app();
+    let id = app.session.active().unwrap();
+    let before = app.session.commits();
+    let photo_menu = menu_bar(&app).into_iter().find(|(name, _)| name == "Photo").unwrap().1;
+    for action in ["photo.pairOriginals", "photo.unpairOriginals"] {
+        assert!(matches!(find(&photo_menu, action), Some(MenuNode::Item { enabled: false, .. })));
+    }
+    let result = run_item(&mut app, "photo.pairInfo", Value::Null).unwrap();
+    assert_eq!(result["original"]["id"], json!(id));
+    assert!(result["partner"].is_null());
+    assert!(app.ui.toast.is_some());
+    assert_eq!(app.session.commits(), before);
 }

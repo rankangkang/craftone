@@ -148,9 +148,14 @@ impl Fixture {
     fn tab_to(&mut self, key: &str) {
         let owner = self.hits.get(key).unwrap().id;
         self.frame(vec![Event::PointerGone]);
-        for _ in 0..96 {
+        // Traverse the expanded mask panel once. A repeated stop is a focus trap.
+        let mut visited = std::collections::HashSet::new();
+        for _ in 0..=self.hits.len() {
             if craft::ui::runtime::focus::focused_rec(&self.ctx).is_some_and(|rec| rec.stop.id == owner) {
                 return;
+            }
+            if let Some(rec) = craft::ui::runtime::focus::focused_rec(&self.ctx) {
+                assert!(visited.insert(rec.stop.id), "focus cycled before reaching {key}");
             }
             self.key(Key::Tab);
         }

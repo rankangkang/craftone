@@ -237,6 +237,7 @@ impl Catalog {
             SortKey::CaptureDate => p.captured.as_deref(),
             SortKey::ImportDate => Some(p.imported.as_str()),
             SortKey::EditDate => p.edited.as_deref(),
+            SortKey::FileModified => p.file_modified.as_deref(),
             _ => None,
         };
         d.filter(|d| iso_seconds(d.get(..10).unwrap_or("")).is_some()).and_then(|d| d.get(..by.prefix())).unwrap_or("").to_string()
@@ -245,7 +246,7 @@ impl Catalog {
 
 /// Whether [`Catalog::date_runs`] has runs for sort key `key` grouped `by`.
 pub fn groups_by_date(key: SortKey, by: GroupBy) -> bool {
-    by != GroupBy::None && matches!(key, SortKey::CaptureDate | SortKey::ImportDate | SortKey::EditDate)
+    by != GroupBy::None && matches!(key, SortKey::CaptureDate | SortKey::ImportDate | SortKey::EditDate | SortKey::FileModified)
 }
 
 /// [`Catalog::date_runs`] from each photo's own group (`group(position, id)`, see

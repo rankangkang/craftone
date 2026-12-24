@@ -171,6 +171,9 @@ pub fn parse_shutter_seconds(s: &str) -> Option<f64> {
 #[serde(default)]
 pub struct Meta {
     pub camera: String,
+    /// A suggested creative profile derived from the recorded capture mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_style: Option<String>,
     /// The camera's maker, from Exif `Make` (`camera` is maker and model together).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub make: String,
@@ -334,6 +337,14 @@ pub struct HistoryStep {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MergeProject {
+    pub version: u32,
+    pub command: String,
+    pub sources: Vec<(PhotoId, Option<String>)>,
+    pub params: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Photo {
     pub id: PhotoId,
     pub source: Source,
@@ -345,6 +356,12 @@ pub struct Photo {
     pub height: u32,
     #[serde(default)]
     pub file_size: u64,
+    /// Observed on import or reloading the original, independent of catalog edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_modified: Option<String>,
+    /// Origin of a merged master, retained in the same import record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_project: Option<Arc<MergeProject>>,
     /// ISO 8601 local capture time.
     #[serde(default)]
     pub captured: Option<String>,
@@ -365,6 +382,9 @@ pub struct Photo {
     pub versions: Vec<Version>,
     #[serde(default)]
     pub history: Vec<HistoryStep>,
+    /// Earlier forward steps displaced by subsequent edits, in the order they were saved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_edits: Vec<HistoryStep>,
     /// The History step the photo's settings are at, when it isn't the latest one (Go to History
     /// Step moved back): later steps stay listed and can be returned to until a new edit drops
     /// them. `None` (and catalogs written before the cursor existed) = the latest step.
@@ -505,12 +525,14 @@ impl Photo {
     /// Keep the newest [`HISTORY_LIMIT`](crate::HISTORY_LIMIT) History steps; the cursor moves with
     /// its step, or to the oldest step kept when its own is dropped. Returns how many were dropped.
     pub fn trim_history(&mut self) -> usize {
+        let older = self.earlier_edits.len().saturating_sub(crate::HISTORY_LIMIT);
+        self.earlier_edits.drain(..older);
         let n = self.history.len().saturating_sub(crate::HISTORY_LIMIT);
         if n > 0 {
             self.history.drain(..n);
             self.history_cursor = self.history_cursor.map(|c| c.saturating_sub(n));
         }
-        n
+        n.saturating_add(older)
     }
 
     /// The History step the settings are at (the cursor, clamped to the list; `None` = no history).
@@ -529,6 +551,8 @@ impl Photo {
             width,
             height,
             file_size: 0,
+            file_modified: None,
+            merge_project: None,
             captured: None,
             imported: imported.to_string(),
             meta: Meta::default(),
@@ -539,6 +563,7 @@ impl Photo {
             edited: None,
             versions: Vec::new(),
             history: Vec::new(),
+            earlier_edits: Vec::new(),
             history_cursor: None,
             deleted: false,
             local: false,
@@ -598,15 +623,15 @@ impl Photo {
     pub(crate) fn settings_holders(&self) -> impl Iterator<Item = &Arc<DevelopSettings>> {
         std::iter::once(&self.develop)
             .chain(self.versions.iter().map(|v| &v.settings))
-            .chain(self.history.iter().map(|h| &h.settings))
+            .chain(self.history.iter().chain(&self.earlier_edits).map(|h| &h.settings))
             .chain(self.import_look.iter())
     }
-    /// Every stored develop state, including the import look, history and versions.
+    /// [`Photo::settings_holders`] with mutable access (resolving a snapshot's grid references).
     pub fn settings_holders_mut(&mut self) -> impl Iterator<Item = &mut Arc<DevelopSettings>> {
-        let Photo { develop, versions, history, import_look, .. } = self;
+        let Photo { develop, versions, history, earlier_edits, import_look, .. } = self;
         std::iter::once(develop)
             .chain(versions.iter_mut().map(|v| &mut v.settings))
-            .chain(history.iter_mut().map(|h| &mut h.settings))
+            .chain(history.iter_mut().chain(earlier_edits).map(|h| &mut h.settings))
             .chain(import_look.as_mut())
     }
     /// The develop settings import gave this photo: [`Photo::camera_defaults`], or the user's

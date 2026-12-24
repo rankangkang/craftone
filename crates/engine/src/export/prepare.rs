@@ -43,6 +43,7 @@ pub fn export_photo(session: &mut crate::Session, id: lightcraft_catalog::PhotoI
 /// the heavy part (read, decode, render, encode) without the session, so it can run on another
 /// thread.
 pub struct PreparedExport {
+    pub(super) origin: Option<super::history::Origin>,
     pub photo: lightcraft_catalog::PhotoId,
     pub file_name: String,
     /// The folder of the photo's original on disk ([`DestinationMode::SameAsOriginal`]); `None`
@@ -326,7 +327,7 @@ fn prepare_guarded(
         };
         (work, weight)
     };
-    Ok(PreparedExport { photo: id, file_name, source_dir, subfolder, work, guard, weight })
+    Ok(PreparedExport { origin: super::history::Origin::capture(session, id), photo: id, file_name, source_dir, subfolder, work, guard, weight })
 }
 
 /// The folder a photo's original is in, for [`DestinationMode::SameAsOriginal`]. None for a demo
@@ -509,6 +510,15 @@ pub struct Destination {
     pub exact: Option<String>,
 }
 
+impl Destination {
+    /// A path selected under Unique or Skip can stop being free between
+    /// placement and publication. Use a create-new writer for that path.
+    /// A single explicit filename retains its existing replacement semantics.
+    pub fn create_new(&self, o: &ExportOptions, total: usize) -> bool {
+        (self.exact.is_none() || total != 1) && o.conflict != super::Conflict::Overwrite
+    }
+}
+
 /// What happens after an export has written its files (Lightroom's Post-Processing): nothing, or
 /// adding them to Apple Photos ([`ExportOptions::add_to_photos`]). Made by
 /// [`crate::Session::after_export`] before the export starts, so an export asking for something
@@ -545,7 +555,7 @@ impl AfterExport {
 
     /// Do it now for an export's per-photo results ([`run_batch`]'s: only the files written
     /// count), waiting for Photos: for a worker thread (the app's background export) or a caller
-    /// without a window (MCP, lightcraft-cli). `None` when there was nothing to do, else the
+    /// without a window (MCP, craftone-cli). `None` when there was nothing to do, else the
     /// outcome to report as the export's `applePhotos`: the finished job (`{job, running: false,
     /// requested, album}` with `{imported, ids, warning?}`, `{error}`, or `{skipped}` when the
     /// export was cancelled or wrote nothing). Never fails the export: its files are written

@@ -131,6 +131,7 @@ impl Photo {
             && self.label.is_none()
             && self.edited.is_none()
             && self.history.is_empty()
+            && self.earlier_edits.is_empty()
             && self.versions.is_empty()
             && develop_as_imported()
             && self.analysis.is_none()
@@ -341,9 +342,12 @@ impl Op {
             | Op::SetDeleted { id, .. }
             | Op::SetLocal { id, .. }
             | Op::SetVersions { id, .. }
+            | Op::SetEarlierEdits { id, .. }
             | Op::SetHistory { id, .. }
             | Op::PushHistory { id, .. }
             | Op::SetHistoryCursor { id, .. }
+            | Op::SetCopyName { id, .. }
+            | Op::SetFileModified { id, .. }
             | Op::SetCaptured { id, .. }
             | Op::SetAnalysis { id, .. }
             | Op::SetFile { id, .. }
@@ -360,6 +364,10 @@ impl Op {
             Op::SetAlbumPhotos { photos, .. } | Op::SetStack { photos, .. } => photos.iter().for_each(|p| out(*p)),
             Op::SetAlbumCover { cover, .. } => cover.iter().for_each(|p| out(*p)),
             Op::AddStack { stack } => stack.photos.iter().for_each(|p| out(*p)),
+            Op::PairOriginals { raw, jpeg, .. } => {
+                out(*raw);
+                out(*jpeg);
+            }
             Op::Batch { ops } => ops.iter().for_each(|o| o.photo_ids(out)),
             Op::RemoveAlbum { .. }
             | Op::RenameAlbum { .. }

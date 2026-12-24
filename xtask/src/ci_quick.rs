@@ -38,7 +38,10 @@ const EMBEDDED: &[(&str, &[&str])] = &[
     ("assets/camera-tone/", &["lightcraft-engine"]),
     ("assets/fonts/", &["lightcraft-engine", "lightcraft-ui-egui"]),
     ("contributors/", &["lightcraft-ui-egui"]),
-    ("docs/whats-new.md", &["lightcraft-ui-egui"]),
+    ("docs/brand/craftone-wordmark-graphite.png", &["lightcraft-ui-egui"]),
+    ("docs/brand/craftone-wordmark-white.png", &["lightcraft-ui-egui"]),
+    ("docs/whats-new.md", &["lightcraft-ui-egui", "lightcraft-workspace-api"]),
+    ("docs/default-ui-inventory.tsv", &["lightcraft-ui-egui"]),
     ("packaging/linux/flatpak/", &["lightcraft-ui-egui"]),
     ("docs/raw/coverage-sweep.tsv", &["lightcraft-raw"]),
     ("docs/raf-corpus.sha256", &["lightcraft-raw"]),
@@ -46,8 +49,8 @@ const EMBEDDED: &[(&str, &[&str])] = &[
     ("xtask/src/raw_samples.rs", &["lightcraft-raw"]),
     ("crates/ui-egui/src/menus.rs", &["xtask"]),
     ("crates/ui-egui/src/menus/", &["xtask"]),
-    ("crates/catalog/src/fixtures/v6-catalog.snap.json", &["lightcraft-engine"]),
-    ("crates/catalog/src/fixtures/v6-catalog.log.jsonl", &["lightcraft-engine"]),
+    ("crates/catalog/src/fixtures/v6-catalog.snap.json", &["lightcraft-engine", "lightcraft-ui-egui", "lightcraft-workspace-runtime"]),
+    ("crates/catalog/src/fixtures/v6-catalog.log.jsonl", &["lightcraft-engine", "lightcraft-workspace-runtime"]),
 ];
 
 /// The packages that compile in `path` from outside their own directory.
@@ -278,7 +281,7 @@ mod tests {
 
     #[test]
     fn app_icon_changes_retest_both_hosts_and_the_update_prompt() {
-        let users: Vec<_> = embedders("assets/app-icon/hicolor/128x128/apps/ai.storyteller.lightcraft.png").collect();
+        let users: Vec<_> = embedders("assets/app-icon/hicolor/128x128/apps/io.github.rankangkang.craftone.png").collect();
         assert_eq!(users, ["lightcraft", "lightcraft-ui-egui"]);
     }
 

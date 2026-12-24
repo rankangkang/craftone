@@ -1,5 +1,5 @@
 //! Export presets: built-in ones ([`crate::export::builtin_presets`]) and the user's, saved with the
-//! library. `app.export {preset}` (desktop app, MCP, `lightcraft-cli run`) starts from a preset's
+//! library. `app.export {preset}` (desktop app, MCP, `craftone-cli run`) starts from a preset's
 //! params; the call's own params override them (see [`Session::export_params`]).
 
 use serde_json::{Value, json};
@@ -126,7 +126,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(list(s))
 }
 
-/// `export.addToPhotos`: there is a runner (the desktop app and lightcraft-cli on macOS).
+/// `export.addToPhotos`: there is a runner (the desktop app and craftone-cli on macOS).
 #[cfg(not(target_arch = "wasm32"))]
 fn photos_enabled(s: &Session) -> std::result::Result<(), String> {
     match &s.apple_photos {
@@ -136,7 +136,7 @@ fn photos_enabled(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// `export.addToPhotos {paths, album?, wait?}`: add files already on disk to Apple Photos, as a
-/// job: here (the default without a window: lightcraft-cli, the MCP server, scripts), or on a
+/// job: here (the default without a window: craftone-cli, the MCP server, scripts), or on a
 /// worker thread (the default in the desktop app, which answers control requests on its UI
 /// thread and must not wait minutes for Photos; see [`Session::apple_photos_background`]).
 #[cfg(not(target_arch = "wasm32"))]
@@ -193,9 +193,55 @@ fn photos_imports(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
+fn update_set(s: &mut Session, p: &Value, delete: bool) -> Result<Value> {
+    use crate::export::variants::{VariantSet, validate_variants};
+    let cmd = if delete { "export.deleteSet" } else { "export.saveSet" };
+    let name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+        .ok_or_else(|| bad(cmd, "Enter an output set name"))?;
+    let mut sets = s.export_sets.clone();
+    let at = sets.iter().position(|set| set.name.eq_ignore_ascii_case(name));
+    if delete {
+        let i = at.ok_or_else(|| bad(cmd, "Unknown output set"))?;
+        sets.remove(i);
+    } else {
+        let set = VariantSet { name: name.to_owned(), variants: serde_json::from_value(p["variants"].clone()).map_err(|e| bad(cmd, e.to_string()))? };
+        validate_variants(&set.variants).map_err(|e| bad(cmd, e))?;
+        if let Some(i) = at {
+            if p.get("replace").and_then(Value::as_bool) != Some(true) {
+                return Err(bad(cmd, "This output set already exists. Choose another name or update it."));
+            }
+            sets[i] = set;
+        } else {
+            sets.push(set);
+        }
+    }
+    let old = std::mem::replace(&mut s.export_sets, sets);
+    if let Err(e) = s.save_prefs() {
+        s.export_sets = old;
+        return Err(e);
+    }
+    Ok(json!(s.export_sets))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     #[allow(unused_mut)]
     let mut v = vec![
+        cmd!(query "export.history","List Export Jobs",[],None,"{} → recorded output batches. Verify and resume with app.export {resume: id, dir}",always,|s,_|crate::export::history::records(s).map_err(|e|bad("export.history",e))),
+        cmd!(query "export.sets","List Output Sets",[],None,"{} → saved multi-output presets",always,|s,_|Ok(json!(s.export_sets))),
+        cmd!(
+            "export.saveSet",
+            "Save Output Set",
+            [],
+            None,
+            "{name, variants, replace?} — store output settings without a destination or photo IDs",
+            always,
+            |s, p| update_set(s, p, false)
+        ),
+        cmd!("export.deleteSet", "Delete Output Set", [], None, "{name} — remove a saved output set", always, |s, p| update_set(s, p, true)),
         cmd!(query "export.contactSheet", "Export Contact Sheet PDF", [], None,
             "{path, ids?: photo ids (default selection), paper?: a4|letter, landscape?: bool, columns?: 1..8, rows?: 1..10, captions?: bool} → {path, pages, photos, bytes}; replaces an existing output, never an original",
             always, |s, p| {
@@ -248,7 +294,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Add to Apple Photos",
         [],
         None,
-        "{paths: [absolute file paths], album?: name (an album at the top level of Photos, made when missing; default none), wait?} → once Photos is done, {job, running: false, requested, album, imported, ids: [Photos media item ids], warning?}; with wait: false, at once {job, running: true, requested, album} and the outcome later from export.photosImports {job}. wait defaults to true without a window (lightcraft-cli, the MCP server) and to false in the desktop app, where wait: true is refused (its control requests are answered on the UI thread, which never waits for Photos). macOS: asks Photos to import the files (the first time, macOS asks the user to allow LightCraft to control Photos). One import runs at a time, and an export adding to Photos reserves it before writing: another is refused until it ends. app.export does this for the files it writes with `addToPhotos: true`",
+        "{paths: [absolute file paths], album?: name (an album at the top level of Photos, made when missing; default none), wait?} → once Photos is done, {job, running: false, requested, album, imported, ids: [Photos media item ids], warning?}; with wait: false, at once {job, running: true, requested, album} and the outcome later from export.photosImports {job}. wait defaults to true without a window (craftone-cli, the MCP server) and to false in the desktop app, where wait: true is refused (its control requests are answered on the UI thread, which never waits for Photos). macOS: asks Photos to import the files (the first time, macOS asks the user to allow Craftone to control Photos). One import runs at a time, and an export adding to Photos reserves it before writing: another is refused until it ends. app.export does this for the files it writes with `addToPhotos: true`",
         photos_enabled,
         add_to_photos
     ));

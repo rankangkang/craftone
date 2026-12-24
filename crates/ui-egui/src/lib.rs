@@ -6,13 +6,15 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-/// LightCraft as craft-update knows it, with its 128 px icon and accent colour: the update
+/// Craftone as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
 pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
-    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.lightcraft.png")),
-    accent: Some([0xf2, 0xa5, 0x16]),
-    ..craft_update::suite::LIGHTCRAFT
+    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/io.github.rankangkang.craftone.png")),
+    developer: "rankangkang",
+    bundle_id_override: Some(channel::APP_ID),
+    accent: Some([0xff, 0x9b, 0x24]),
+    ..craft_update::app::App::new("craftone", channel::APP_NAME, "Photo library and raw development", "rankangkang/lightcraft")
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,6 +44,7 @@ mod missing_sweep;
 pub mod motion;
 pub mod panels;
 pub mod pick;
+pub mod precision;
 pub mod recheck;
 pub mod region;
 pub mod reload;
@@ -58,6 +61,7 @@ pub mod theme;
 mod thumb;
 pub mod widgets;
 pub mod window_place;
+pub mod workspace;
 
 #[cfg(test)]
 mod test_budget;
@@ -97,6 +101,7 @@ mod caches;
 mod clock;
 mod negative_task;
 mod services;
+mod transfer;
 
 #[cfg(test)]
 use app::{import_tick_allowed, sam_download_ended, shot_ready};
@@ -108,8 +113,8 @@ pub use clock::{monotonic_ms, now_ms};
 #[cfg(target_os = "linux")]
 pub use services::OpenModelFolderFn;
 pub use services::{
-    CheckEditorFn, HostAction, OpenAllWithFn, OpenUrlFn, OpenWithFn, PickFiles, PickFolder, PngEncode, RevealFn, RevealManyFn, Revealed, SaveFile,
-    ScreenProfileFn, Services, SharedWrite, SystemReduceMotionFn, SystemThemeFn, WriteFn,
+    BackupLibrary, BackupRequest, BackupStarted, CheckEditorFn, OpenAllWithFn, OpenUrlFn, OpenWithFn, PickFiles, PickFolder, PngEncode,
+    RestoreLibrary, RevealFn, RevealManyFn, Revealed, SaveFile, ScreenProfileFn, Services, SharedWrite, SystemReduceMotionFn, SystemThemeFn, WriteFn,
 };
 use state::{GestureFrame, InjectedPress};
 
@@ -158,7 +163,12 @@ pub struct LightcraftApp {
     /// Per-catalog-revision caches of library-wide results the panels show every frame
     /// (expensive on big libraries).
     pub caches: Caches,
-    pub session: Session,
+    /// The workspace runtime owning this app's engine session.
+    #[cfg(not(feature = "test-compat"))]
+    pub session: lightcraft_workspace_runtime::WorkspaceRuntime,
+    /// Unchanged-test deref wrapper, built only when dev dependencies enable `test-compat`.
+    #[cfg(feature = "test-compat")]
+    pub session: workspace::CompatSession,
     pub ui: UiState,
     pub services: Services,
     pub renderer: render::Renderer,
@@ -336,6 +346,7 @@ pub struct LightcraftApp {
     pub brush_live: Option<brush_live::LiveStroke>,
     /// What the loupe drew last frame: photo and source ("render", "cached", "embedded", "small",
     /// "thumb", "none").
+    pub precision: precision::Canvas,
     pub loupe_shown: Option<(lightcraft_catalog::PhotoId, &'static str)>,
     /// When each photo stepped to in the loupe first showed (`ui.inspect` → `perf.loupeSteps`).
     pub loupe_timing: loupe_timing::LoupeTiming,
@@ -407,6 +418,8 @@ pub struct LightcraftApp {
     pub tasks: tasks::Tasks,
     /// The files of the last finished background export (`ui.inspect` → `export.last`).
     pub last_export_result: Option<Value>,
+    /// The most recent background Auto reply, scoped to the library that requested it.
+    pub(crate) auto_result: Option<(u64, Value)>,
     /// The last slideshow export's end has been told (a toast).
     pub slideshow_export_reported: bool,
     /// The look the loupe shows while the pointer rests on a preset or profile (set by the
@@ -620,7 +633,10 @@ pub struct HoverPreview {
 }
 
 pub fn is_bw(d: &lightcraft_develop::DevelopSettings) -> bool {
-    d.treatment == lightcraft_develop::Treatment::Bw || d.profile.id == "lc.mono" || d.profile.id.starts_with("lc.bw.")
+    d.treatment == lightcraft_develop::Treatment::Bw
+        || d.profile.id == "lc.mono"
+        || d.profile.id.starts_with("lc.bw.")
+        || lightcraft_engine::pipeline::profiles::camera::monochrome(d)
 }
 
 /// A dropped face model file (`.onnx`).
@@ -659,22 +675,52 @@ pub fn split_presets(dropped: Vec<String>) -> (Vec<String>, Vec<String>) {
 /// Results recomputed only when the catalog (or their inputs) change.
 #[derive(Default)]
 pub struct Caches {
+    import_presets: lightcraft_workspace_runtime::saved::PresetCache,
+    presets: lightcraft_workspace_runtime::presets::Cache,
+    print_templates: lightcraft_workspace_runtime::printing::TemplateCache,
+    print_view: lightcraft_workspace_runtime::print_view::Cache,
+    map_locations: lightcraft_workspace_runtime::locations::Cache,
+    map_view: lightcraft_workspace_runtime::map_view::Cache,
+    photos: lightcraft_workspace_runtime::photos::Index,
+    photo_info: lightcraft_workspace_runtime::metadata::Cache,
+    menu_selection: lightcraft_workspace_runtime::menu::Cache,
+    parameter_drag: Option<lightcraft_workspace_api::edit::Gesture>,
+    timeline: lightcraft_workspace_runtime::saved::Cache,
+    profile_browser: lightcraft_workspace_runtime::saved::ProfileCache,
+    basic: lightcraft_workspace_runtime::edit::BasicCache,
+    optics: lightcraft_workspace_runtime::optics::Cache,
+    lens_blur: lightcraft_workspace_runtime::lens_blur::Cache,
+    curve: lightcraft_workspace_runtime::curve::Cache,
+    mixer: lightcraft_workspace_runtime::mixer::Cache,
+    grading: lightcraft_workspace_runtime::grading::Cache,
+    header: lightcraft_workspace_runtime::header::Cache,
+    white_balance: lightcraft_workspace_runtime::white_balance::Cache,
+    light: lightcraft_workspace_runtime::light::Cache,
+    zones: lightcraft_workspace_runtime::zones::Cache,
+    color: lightcraft_workspace_runtime::color::Cache,
+    channel_mixer: lightcraft_workspace_runtime::channel_mixer::Cache,
+    masking: lightcraft_workspace_runtime::masking::Cache,
+    mask_effects: lightcraft_workspace_runtime::mask_effects::Cache,
+    crop: lightcraft_workspace_runtime::crop::Cache,
+    remove: lightcraft_workspace_runtime::remove::Cache,
+    red_eye: lightcraft_workspace_runtime::red_eye::Cache,
+    tool_overlay: lightcraft_workspace_runtime::tool_overlay::Cache,
+    histogram: lightcraft_workspace_ui::histogram::State,
+    negative: lightcraft_workspace_runtime::negative::Cache,
+    export_rows: workspace::ExportRows,
     keyword_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::KeywordNode>>)>,
-    /// The Bursts panel's bursts, by the view's generation.
-    bursts: Option<(u64, panels::bursts::Shown)>,
-    /// Every burst of the library (pick first), by the view's generation: what a drag in the
-    /// Bursts panel compares with, so a frame of the drag builds no index of its own.
-    burst_index: Option<(u64, panels::bursts::All)>,
+    /// The Bursts panel's shown bursts and whole-library index, by the view's generation.
+    bursts: lightcraft_workspace_runtime::bursts::Cache,
     /// The Keywording box's read-only names (with containing keywords, or Will Export), by library
     /// revision, selection and view.
-    keyword_names: Option<(u64, u64, std::sync::Arc<Vec<panels::keywording::Chip>>)>,
+    keyword_names: Option<(u64, u64, std::sync::Arc<Vec<lightcraft_workspace_api::keywords::Chip>>)>,
     /// The Keywording box's chips, by library revision and selection.
-    keyword_chips: Option<(u64, u64, std::sync::Arc<Vec<panels::keywording::Chip>>)>,
+    keyword_chips: Option<(u64, u64, std::sync::Arc<Vec<lightcraft_workspace_api::keywords::Chip>>)>,
     /// How many photos of the library the selection is, by library revision and selection.
     selected_photos: Option<(u64, u64, usize)>,
     /// The Keywording box's chips grouped by the keyword they are inside, by library revision and
     /// selection.
-    keyword_groups: Option<(u64, u64, std::sync::Arc<Vec<panels::keywording::Group>>)>,
+    keyword_groups: Option<(u64, u64, std::sync::Arc<Vec<lightcraft_workspace_api::keywords::Group>>)>,
     /// The Keyword List's tick boxes, by library revision and selection.
     keyword_ticks: Option<(u64, u64, std::sync::Arc<panels::keyword_list::Ticks>)>,
     /// The Keyword List's keywords in order, by the keyword tree they come from.
@@ -682,11 +728,11 @@ pub struct Caches {
     /// The Keyword List's rows, by its keywords in order, the filter and the open levels.
     keyword_rows: Option<(std::sync::Arc<panels::keyword_list::Flat>, u64, std::sync::Arc<Vec<panels::keyword_list::Shown>>)>,
     folder_tree: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::FolderNode>>)>,
-    people: Option<(u64, lightcraft_catalog::Filter, std::sync::Arc<Vec<lightcraft_catalog::Person>>)>,
+    people: lightcraft_workspace_runtime::people::Directory,
     suggestions: Option<(u64, std::sync::Arc<Vec<String>>)>,
     /// What the Add keyword box offers for the text typed in it, by library revision, the
     /// selection's keywords and that text.
-    completions: Option<(u64, std::sync::Arc<panels::keywording::Offers>)>,
+    completions: Option<(u64, std::sync::Arc<lightcraft_workspace_api::keywords::Offers>)>,
     counts: Option<(u64, LibraryCounts)>,
     date_groups: Option<(u64, std::sync::Arc<Vec<lightcraft_catalog::DateGroup>>)>,
     filter_values: Option<(u64, std::sync::Arc<FilterValues>)>,

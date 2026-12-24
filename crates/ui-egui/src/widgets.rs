@@ -2,7 +2,7 @@
 //! flyout rows, filled buttons. Every interactive widget registers an automation id + rect
 //! ([`register`]) so the control channel can find and click it by name.
 
-use egui::{Align2, Color32, CornerRadius, Rect, Response, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use lightcraft_develop::{ControlSpec, Track};
 
 use crate::icons::{Icon, paint};
@@ -17,111 +17,7 @@ fn measuring(ui: &Ui) -> bool {
 /// A framework dropdown (`Select`) named `label` over `entries`, showing `current` (or `placeholder` while `current` is
 /// none of them), registered as `name` with its real response. `width` fixes the field's width; without it the field
 /// is as wide as its widest entry. Returns the entry picked in this pass when it differs from `current`.
-pub(crate) fn select<T: craft::behavior::Value>(
-    ui: &mut Ui,
-    name: &str,
-    label: &str,
-    current: T,
-    entries: &[craft::ui::contract::Entry<T>],
-    placeholder: Option<String>,
-    width: Option<f32>,
-) -> Option<T> {
-    use craft::ui::contract::{Bind, Props as _, Show as _};
-    use craft::ui::pickers::Select;
-    let mut select = Select::new(label.to_owned(), Bind::given(current.clone()), entries).id_salt(("lc-select", name));
-    if let Some(text) = placeholder {
-        select = select.placeholder(text);
-    }
-    let shown = match width {
-        Some(width) => {
-            let (_, rect) = ui.allocate_space(vec2(width.min(ui.available_width()).max(1.0), 24.0));
-            select.show_at(ui, rect)
-        }
-        None => select.show(ui),
-    };
-    if measuring(ui) {
-        return None;
-    }
-    register_response(name, shown.response.rect, &shown.response);
-    shown.events.committed().cloned().filter(|next| ui.is_enabled() && *next != current)
-}
-
-/// A framework dropdown whose list is a menu of rows the caller fills (choices with automation names of their own,
-/// actions after a divider): a field showing `face`, named `label`, registered as `name` with its real response;
-/// `rows` runs while the menu is open. `width` fixes the field's width.
-pub(crate) fn dropdown_menu(ui: &mut Ui, name: &str, label: &str, face: &str, width: Option<f32>, rows: impl FnMut(&mut Ui)) -> Response {
-    dropdown_menu_sized(ui, name, label, face, width, craft::theme::ControlSize::Md, rows)
-}
-
-/// [`dropdown_menu`] at a control size: the small one for a dropdown that shares a line with its caption.
-pub(crate) fn dropdown_menu_sized(
-    ui: &mut Ui,
-    name: &str,
-    label: &str,
-    face: &str,
-    width: Option<f32>,
-    size: craft::theme::ControlSize,
-    mut rows: impl FnMut(&mut Ui),
-) -> Response {
-    use craft::ui::buttons::Button;
-    use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, Trigger};
-    use craft::ui::menu::Menu;
-    let button = Button::new(label.to_owned())
-        .painted(face.to_owned())
-        .trailing_icon(craft::ui::controls::disclosure::DisclosureGlyph::dropdown())
-        .size(size)
-        .id_salt(("lc-dropdown", name));
-    let shown = match width {
-        Some(width) => {
-            let (_, rect) = ui.allocate_space(vec2(width.min(ui.available_width()).max(1.0), 24.0));
-            button.show_at(ui, rect)
-        }
-        None => {
-            // (measured, then shown at the room it takes: see the bottom bar's dropdown face)
-            let mut button = button;
-            let ctx = ui.ctx().clone();
-            let size = craft::ui::runtime::measure::run(&ctx, || button.measure_in(ui, craft::behavior::Proposal::Ideal));
-            let (_, room) = ui.allocate_space(size);
-            button.show_at(ui, room)
-        }
-    };
-    if !measuring(ui) {
-        register_response(name, shown.response.rect, &shown.response);
-    }
-    Menu::new(label.to_owned()).id_salt(("lc-dropdown-menu", name)).values().opened_by(&shown.response, Trigger::Click).show(ui, |ui, _| rows(ui));
-    shown.response
-}
-
-/// One row of a [`dropdown_menu`], checked when it is the current choice, with `tooltip` on hover, registered as
-/// `name` when it has one. True when it ran in a real run.
-pub(crate) fn menu_row(
-    ui: &mut Ui,
-    salt: impl egui::AsIdSalt,
-    name: Option<&str>,
-    label: &str,
-    tooltip: Option<&str>,
-    checked: bool,
-    enabled: bool,
-) -> bool {
-    use craft::ui::contract::{Props as _, Show as _};
-    use craft::ui::menu::MenuItem;
-    let mut item = MenuItem::new(label.to_owned()).id_salt(salt).entry_checked(checked).enabled(enabled);
-    if let Some(tooltip) = tooltip {
-        item = item.tooltip(tooltip.to_owned());
-    }
-    let row = item.show(ui);
-    let real = !measuring(ui);
-    if real && let Some(name) = name {
-        register_response(name, row.response.rect, &row.response);
-    }
-    real && enabled && row.ran
-}
-
-/// A divider between groups of [`dropdown_menu`] rows.
-pub(crate) fn menu_divider(ui: &mut Ui) {
-    use craft::ui::contract::Show as _;
-    craft::ui::display::Divider::horizontal().show(ui);
-}
+pub(crate) use lightcraft_workspace_ui::form::picker as select;
 
 /// A button with a vector arrow beside its text, on the framework pipeline; the arrow takes the room an egui button
 /// gives an icon atom (16 points and the icon gap), and the face follows the ui's button visuals.
@@ -164,15 +60,7 @@ pub fn context_menu(response: &Response, add_contents: impl FnOnce(&mut Ui)) -> 
     egui::Popup::context_menu(response).close_behavior(context_menu_close(response, egui::PopupCloseBehavior::CloseOnClick)).show(add_contents)
 }
 
-/// Record whether photos are being carried as the frame starts, for [`context_menu`] to read. A
-/// drag left over without its button (full screen skips the code that ends it) is not carrying.
-pub fn set_carrying(ctx: &egui::Context, carrying: bool) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("lc-carrying"), carrying));
-}
-
-pub(crate) fn carrying(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("lc-carrying"))).unwrap_or(false)
-}
+pub use lightcraft_workspace_ui::registry::{carrying, set_carrying};
 
 /// How a context menu on `response` closes this frame: `default`, except on the frame of the
 /// right-click that opens or moves it, which must not close it (see [`context_menu`]).
@@ -182,192 +70,10 @@ pub fn context_menu_close(response: &Response, default: egui::PopupCloseBehavior
 
 // ------------------------------------------------------------------ automation registry
 
-/// The real egui widget that owns a registered automation rectangle.
-///
-/// Automation ids are names for scripts; egui hit-tests widget [`egui::Id`]s in a [`egui::LayerId`].
-/// [`register`] records a small non-interactive probe with the registered rect so the control
-/// channel can ask egui itself whether that rectangle owns the pointer, rather than guessing from
-/// unrelated interactive rectangles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WidgetHit {
-    pub id: egui::Id,
-    pub layer_id: egui::LayerId,
-    /// The widget's clipped interaction rectangle in its layer's local coordinates, recorded in
-    /// the same pass as the registration. Delivery checks this instead of calling
-    /// `Context::read_response` before the next pass: at that point `read_response` can still see
-    /// the pass before the registry that was just published.
-    pub interact_rect: Rect,
-    /// Whether the widget takes input. A disabled readout is still a valid automation target, but a
-    /// hover shortcut must not capture keys for it.
-    pub enabled: bool,
-}
-
-#[derive(Clone, Default)]
-pub struct Registry {
-    pub rects: Vec<(String, Rect)>,
-    pub hits: Vec<(String, WidgetHit)>,
-    /// How many times each automation id was registered in this pass (for stable duplicate probe
-    /// ids). A map keeps registration linear; scanning `rects` would make a pass O(N²).
-    occurrences: std::collections::HashMap<String, usize>,
-}
-
-/// Record a widget's automation id and screen rect for this frame, and register a hover probe at
-/// the same rectangle in the current UI layer.
-///
-/// The probe senses hover only (no click or drag), so it never takes a click from the widget it
-/// describes. It records the current UI layer and its clipped `Response::interact_rect` in the
-/// same pass, and the control channel asks egui for the top-most interactable layer at the point.
-/// A probe below a non-modal foreground/dim overlay is therefore refused without ever pressing the
-/// overlay. A point below the top modal dialog is instead left to egui's modal routing: the dialog
-/// consumes it, or a click on the backdrop closes the dialog, and no background widget is pressed.
-pub fn register(ui: &egui::Ui, id: impl Into<String>, rect: Rect) {
-    register_with_tooltip(ui, id, rect, None);
-}
-
-/// Adds guidance to the existing hover-only automation probe; never creates a second hit owner.
-pub(crate) fn register_with_tooltip(ui: &egui::Ui, id: impl Into<String>, rect: Rect, hint: Option<&str>) {
-    let ctx = ui.ctx();
-    let registry = egui::Id::unique("lc-registry");
-    let id = id.into();
-    // Stable across frames even when unrelated widgets come and go: the probe id names the
-    // automation id (and a duplicate occurrence of the same id in this pass), not its position.
-    let duplicate = ctx.data_mut(|d| {
-        let registry = d.get_temp_mut_or_default::<Registry>(registry);
-        let occurrence = registry.occurrences.entry(id.clone()).or_insert(0);
-        let duplicate = *occurrence;
-        *occurrence = occurrence.saturating_add(1);
-        duplicate
-    });
-    let hit = rect.is_finite().then(|| {
-        let id = egui::Id::unique(("lc-automation-hit", id.as_str(), duplicate));
-        let response = ui.interact(rect, id, egui::Sense::hover());
-        if let Some(hint) = hint {
-            craft::ui::contract::tooltip::attach(&response, &hint.to_owned().into());
-        }
-        WidgetHit { id, layer_id: response.layer_id, interact_rect: response.interact_rect, enabled: response.enabled() }
-    });
-    ctx.data_mut(|d| {
-        let registry = d.get_temp_mut_or_default::<Registry>(registry);
-        registry.rects.push((id.clone(), rect));
-        if let Some(hit) = hit {
-            registry.hits.push((id, hit));
-        }
-    });
-}
-
-/// Record a widget whose real egui [`egui::Response`] is available. More precise than
-/// [`register`]'s hover probe: the response carries the widget's own id, layer and clipped
-/// geometry, and remains a valid automation target when disabled (`ui.clickWidget` on a disabled
-/// control is a successful no-op, which is the documented automation semantics).
-pub fn register_response(id: impl Into<String>, rect: Rect, response: &egui::Response) {
-    let hit = WidgetHit { id: response.id, layer_id: response.layer_id, interact_rect: response.interact_rect, enabled: response.enabled() };
-    register_hit(&response.ctx, id, rect, hit);
-}
-
-/// [`register_response`] from a recorded [`WidgetHit`] and the context to publish in, for a caller that holds no
-/// `egui::Response` (a stored one would keep its `Context` alive from the context's own memory).
-pub(crate) fn register_hit(ctx: &egui::Context, id: impl Into<String>, rect: Rect, hit: WidgetHit) {
-    let id = id.into();
-    ctx.data_mut(|d| {
-        let registry = d.get_temp_mut_or_default::<Registry>(egui::Id::unique("lc-registry"));
-        registry.rects.push((id.clone(), rect));
-        registry.hits.push((id, hit));
-    });
-}
-
-/// Whether a click on `response` this pass was the pointer's, released on it however long it was held, and not Enter,
-/// Space, a menu row's letter or a screen reader's click. For a framework control whose output doesn't say how it
-/// was activated (a menu row): the framework marks a pointer click `CLICKED` and every other activation
-/// `FAKE_PRIMARY_CLICKED`. egui's `clicked_by` also wants egui's own click, which a press held longer than egui's
-/// click duration is not.
-///
-/// The same test as the framework's own crate-private `pointer_clicked` (craft `ui-contract`,
-/// `runtime/egui/response.rs`). It goes once craft's `MenuItemOutput` carries the row's activation, as a framework
-/// component's `cx.activation()` does; `tests::masking::a_slow_pointer_pick_still_waits_for_a_drag` and
-/// `tests::canvas_keys::gradients_are_placed_by_keyboard` fail if the flag rule changes before then.
-pub(crate) fn pointer_clicked(response: &egui::Response) -> bool {
-    response.flags.contains(egui::response::Flags::CLICKED)
-}
-
-/// Whether `response` sits on a layer that takes input: a menu body still fading out after it closed does not, and
-/// publishes no automation targets.
-pub(crate) fn on_live_layer(response: &egui::Response) -> bool {
-    egui::AreaState::load(&response.ctx, response.layer_id.id).is_none_or(|state| state.interactable)
-}
-
-/// A click pressed and released within this one pass on `response` (a host that delivers a whole click in one batch).
-/// The framework's own gesture needs to see the press before the release; egui still reports such a click.
-/// An assistive technology's Click on the response's own node counts too.
-pub(crate) fn same_pass_click(response: &egui::Response) -> bool {
-    let ctx = &response.ctx;
-    if !response.enabled() {
-        return false;
-    }
-    let at = |pressed: bool| {
-        ctx.input(|i| {
-            i.events.iter().find_map(|event| match event {
-                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: p, .. } if *p == pressed => Some(*pos),
-                _ => None,
-            })
-        })
-    };
-    let pointer = match (at(true), at(false)) {
-        (Some(down), Some(up)) => {
-            response.interact_rect.contains(down)
-                && response.interact_rect.contains(up)
-                && ctx.layer_id_at(down) == Some(response.layer_id)
-                // The press and the release alone would also accept a drag that ends back on the widget: egui drops
-                // a click whose pointer travelled past its click distance (or was held past its click time) before
-                // the release. Only a click it recognized is a click.
-                && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Primary))
-        }
-        _ => false,
-    };
-    pointer || ctx.input(|i| i.has_accesskit_action_request(response.id, egui::accesskit::Action::Click))
-}
-
-/// Adds `response` (its id, layer and clipped rect) as a second hit owner of the widget registered as `id`, without a
-/// second rectangle: for a widget whose own response and one of its parts both name it (a text field and its text).
-pub(crate) fn add_hit(id: &str, response: &egui::Response) {
-    response.ctx.data_mut(|d| {
-        let registry = d.get_temp_mut_or_default::<Registry>(egui::Id::unique("lc-registry"));
-        registry.hits.push((
-            id.to_owned(),
-            WidgetHit { id: response.id, layer_id: response.layer_id, interact_rect: response.interact_rect, enabled: response.enabled() },
-        ));
-    });
-}
-
-/// Record painted geometry that has no interactive egui widget of its own (a preview image, a
-/// drop card). `ui.clickWidget` will not press it: there is no widget hit to own the press.
-pub fn register_geometry(ctx: &egui::Context, id: impl Into<String>, rect: Rect) {
-    let id = id.into();
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<Registry>(egui::Id::unique("lc-registry")).rects.push((id, rect)));
-}
-
-/// Esc was handled this frame by something nested (an open popup closed on it): containers such
-/// as dialogs shouldn't close too. Keyed to the frame, so it lapses by itself on the next one.
-pub fn take_escape(ctx: &egui::Context) {
-    let frame = ctx.cumulative_frame_nr();
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("lc-escape-taken"), frame));
-}
-
-/// Whether [`take_escape`] was called this frame.
-pub fn escape_taken(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("lc-escape-taken"))) == Some(ctx.cumulative_frame_nr())
-}
-
-/// Take this pass's registered rectangles and their egui hit owners. The app publishes both only
-/// for a completed, nondiscarded pass.
-pub fn take_registries(ctx: &egui::Context) -> (Vec<(String, Rect)>, Vec<(String, WidgetHit)>) {
-    let registry = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Registry>(egui::Id::unique("lc-registry"))));
-    (registry.rects, registry.hits)
-}
-
-/// Take only the registered rectangles (for unit tests that inspect layout).
-pub fn take_registry(ctx: &egui::Context) -> Vec<(String, Rect)> {
-    take_registries(ctx).0
-}
+pub use lightcraft_workspace_ui::registry::{
+    Registry, WidgetHit, add_hit, escape_taken, on_live_layer, pointer_clicked, register, register_geometry, register_hit, register_response,
+    register_with_tooltip, same_pass_click, take_escape, take_registries, take_registry,
+};
 
 // ------------------------------------------------------------------ preview-only raws
 
@@ -381,12 +87,12 @@ pub fn preview_only_variant(reason: &str) -> &str {
 pub fn preview_only_explanation(reason: &str) -> String {
     if reason.starts_with("Nikon High Efficiency NEF (") {
         return crate::i18n::tr(
-            "Nikon High Efficiency NEF (HE / HE★) uses intoPIX TicoRAW compression. LightCraft does not currently have a license for this codec, so only the camera's embedded JPEG preview is available, not the raw sensor data. To edit raw data, shoot Lossless compressed NEF or convert existing HE files to DNG using a licensed converter.",
+            "Nikon High Efficiency NEF (HE / HE★) uses intoPIX TicoRAW compression. Craftone does not currently have a license for this codec, so only the camera's embedded JPEG preview is available, not the raw sensor data. To edit raw data, shoot Lossless compressed NEF or convert existing HE files to DNG using a licensed converter.",
         )
         .to_string();
     }
     crate::i18n::tr_format!(
-        "LightCraft can't decode this raw variant yet ({}). You're editing the camera's embedded JPEG preview, which already includes the camera's picture style (e.g. Monochrome) and white balance.",
+        "Craftone can't decode this raw variant yet ({}). You're editing the camera's embedded JPEG preview, which already includes the camera's picture style (e.g. Monochrome) and white balance.",
         preview_only_variant(reason)
     )
 }
@@ -436,65 +142,39 @@ pub fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// Band colours for the 8 colour-mixer bands (swatches and tracks).
-pub const BAND_COLORS: [&str; 8] = ["#aa0000", "#bb6600", "#aaaa00", "#009900", "#00aaaa", "#0044cc", "#7722aa", "#aa0077"];
+pub use lightcraft_workspace_ui::number::BAND_COLORS;
 
 fn track_stops(track: &Track) -> Option<Vec<Color32>> {
-    Some(match track {
-        Track::Plain | Track::Centered => return None,
-        Track::Temp => ["#193961", "#47566a", "#60666d", "#70705b", "#737339", "#75742a"].iter().map(|h| hex(h)).collect(),
-        Track::Tint => ["#246123", "#2c552c", "#394739", "#4a3d4c", "#6b336b", "#872c87"].iter().map(|h| hex(h)).collect(),
-        Track::Gradient { from, to } => vec![hex(from), hex(to)],
-        Track::Hue { band } => {
-            let i = *band as usize;
-            let prev = hex(BAND_COLORS[(i + 7) % 8]);
-            let next = hex(BAND_COLORS[(i + 1) % 8]);
-            let me = hex(BAND_COLORS[i]);
-            vec![
-                prev.gamma_multiply(0.7),
-                lerp(prev, me, 0.5).gamma_multiply(0.7),
-                me.gamma_multiply(0.7),
-                lerp(me, next, 0.5).gamma_multiply(0.7),
-                next.gamma_multiply(0.7),
-            ]
-        }
-        Track::Sat { band } => vec![hex("#454343"), lerp(hex("#454343"), hex(BAND_COLORS[*band as usize]), 0.6), hex(BAND_COLORS[*band as usize])],
-        Track::Lum { band } => {
-            let c = hex(BAND_COLORS[*band as usize]);
-            vec![c.gamma_multiply(0.2), c.gamma_multiply(0.55), lerp(c, Color32::WHITE, 0.35), lerp(c, Color32::WHITE, 0.6)]
-        }
-        Track::Rainbow => ["#aa0000", "#aaaa00", "#009900", "#00aaaa", "#0044cc", "#aa0077", "#aa0000"].iter().map(|h| hex(h)).collect(),
-    })
+    lightcraft_workspace_ui::number::track_stops(&lightcraft_workspace_runtime::edit::ramp(track))
 }
 
 /// What a value typed into a slider asks for (issue #322): a number such as `0.5`, `+12`, `-1,5`
 /// (comma or point) or `5600 K`, on the control's steps and clamped to its range. `None` when it
 /// isn't a finite number, so the slider keeps its value.
 pub fn typed_value(spec: &ControlSpec, text: &str) -> Option<f64> {
-    let t = text.trim().replace(',', ".");
-    let t = t.trim_end_matches(|c: char| c == '%' || c == 'K' || c == 'k' || c.is_whitespace());
-    let v: f64 = t.parse().ok().filter(|v: &f64| v.is_finite())?;
+    let v = numeric_input(text)?;
     let step = spec.step.max(1e-9);
     Some(((v / step).round() * step).clamp(spec.min, spec.max))
 }
 
+fn numeric_input(text: &str) -> Option<f64> {
+    lightcraft_workspace_ui::number::numeric_input(text)
+}
+
 /// A slider's value as shown next to its label.
 pub(crate) fn shown_value(spec: &ControlSpec, v: f64) -> String {
-    let shown = if spec.id == "wb.temp" { format!("{v:.0}") } else { spec.format(v).replace("+0.00", "0").replace("-0.00", "0") };
-    if shown == "+0" || shown == "-0" { "0".to_string() } else { shown }
+    lightcraft_workspace_runtime::edit::shown_value(spec, v)
 }
 
 /// Native keyboard nudge in model units, before any value-dependent rounding or clamping.
 pub(crate) fn nudge_unit(spec: &ControlSpec) -> f64 {
-    let step = spec.step.max(1e-9);
-    if spec.id == "wb.temp" { 50.0 } else { (((spec.max - spec.min) / 200.0 / step).round().max(1.0)) * step }
+    lightcraft_workspace_runtime::edit::nudge_unit(spec)
 }
 
 /// `value` moved by `steps` keyboard nudges: one nudge is about 1/200 of the range, a whole
 /// number of the control's steps (exposure 0.05, most sliders 1, temperature 50 K).
 pub fn nudged(spec: &ControlSpec, value: f64, steps: f64) -> f64 {
-    let step = spec.step.max(1e-9);
-    let unit = nudge_unit(spec);
-    (((value + unit * steps) / step).round() * step).clamp(spec.min, spec.max)
+    lightcraft_workspace_runtime::edit::resolve(spec, value, lightcraft_workspace_api::edit::Motion::Nudge(steps))
 }
 
 /// Announce a disclosure row with AccessKit's real `Expanded` state.
@@ -510,42 +190,12 @@ pub(crate) fn announce_disclosure(resp: &egui::Response, enabled: bool, expanded
 /// Collapsible section header ("› Light"). Returns the header's output (a click toggles) and, when its eye was
 /// clicked, the new state of the section's switch.
 pub fn section_header(ui: &mut Ui, id: &str, title: &str, open: bool, enabled: Option<bool>) -> (HitAreaOutput, Option<bool>) {
-    let title = crate::i18n::tr(title);
-    let t = Tokens::get(ui.ctx());
-    let w = ui.available_width();
-    let (_, r) = ui.allocate_space(vec2(w, 52.0));
-    let resp = HitArea::new(title.to_string(), ui.scope_id().with(("section", id))).widget(format!("section:{id}")).expanded(open).show_at(ui, r);
-    let p = ui.painter();
-    if ui.rect_contains_pointer(r) {
-        p.rect_filled(r, 0.0, t.chrome.gamma_multiply(1.06));
-    }
-    let chev = Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), vec2(16.0, 16.0));
-    paint(p, chev, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_label);
-    p.text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, title, t.semibold(14.0), t.text);
-    // the face fills the leaf's focus ring: it goes under it, not over it
-    resp.face_under_ring();
-    let mut toggled = None;
-    // shown while the pointer is anywhere on the header: `resp.hovered()` turns false as soon as the
-    // pointer is over the eye itself (the eye is on top), which hid the eye before it could be
-    // clicked (issue #316)
-    if let Some(on) = enabled
-        && (ui.rect_contains_pointer(r) || !on)
-    {
-        let eye = Rect::from_center_size(pos2(r.right() - 34.0, r.center().y), vec2(18.0, 18.0));
-        let er = HitArea::new(crate::i18n::tr("Show / hide").to_string(), ui.scope_id().with(("eye", id)))
-            .widget(format!("sectionEye:{id}"))
-            .selected(on)
-            .show_at(ui, eye);
-        paint(ui.painter(), eye, Icon::Eye, if on { t.icon } else { t.text_disabled });
-        if !on {
-            ui.painter().line_segment([eye.left_bottom(), eye.right_top()], Stroke::new(1.5, t.text_disabled));
-        }
-        er.face_under_ring();
-        if er.clicked() {
-            toggled = Some(!on);
-        }
-    }
-    (resp, toggled)
+    use lightcraft_workspace_ui::sections::{self, State, Text};
+    sections::header(
+        ui,
+        &State { id, open, enabled, single: false, workspace: crate::workspace::in_workspace(ui.ctx()), owner: None },
+        &Text { title: crate::i18n::tr(title), eye: crate::i18n::tr("Show / hide"), solo: "" },
+    )
 }
 
 /// Thin divider between groups.
@@ -578,7 +228,23 @@ pub fn flyout_row(ui: &mut Ui, id: &str, title: &str, icon: Icon, open: bool) ->
     let title = crate::i18n::tr(title);
     let t = Tokens::get(ui.ctx());
     let w = ui.available_width();
-    let (_, outer) = ui.allocate_space(vec2(w, 40.0));
+    if crate::workspace::in_workspace(ui.ctx()) {
+        let (_, r) = ui.allocate_space(vec2(w, 29.));
+        let resp = HitArea::new(title.to_string(), ui.scope_id().with(("flyout", id))).widget(format!("flyout:{id}")).expanded(open).show_at(ui, r);
+        announce_disclosure(&resp, true, open, title);
+        register(ui, format!("flyout:{id}"), r);
+        let p = ui.painter();
+        if resp.hovered() || open {
+            p.rect_filled(r, 0., t.inset);
+        }
+        let at = |x| Rect::from_center_size(pos2(x, r.center().y), vec2(16., 16.));
+        paint(p, at(r.left() + 21.), icon, t.text_dim);
+        p.text(pos2(r.left() + 36., r.center().y), Align2::LEFT_CENTER, title, t.font(12.), t.text_label);
+        paint(p, at(r.right() - 23.), if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
+        crate::workspace::material::key_edges(ui, &t, &resp, false);
+        return resp;
+    }
+    let (outer, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
     let r = Rect::from_min_max(pos2(outer.left() + 16.0, outer.top() + 4.0), pos2(outer.right() - 16.0, outer.bottom() - 4.0));
     let resp = HitArea::new(title.to_string(), ui.scope_id().with(("flyout", id))).widget(format!("flyout:{id}")).expanded(open).show_at(ui, r);
     let p = ui.painter();
@@ -598,7 +264,8 @@ pub fn flyout_row(ui: &mut Ui, id: &str, title: &str, icon: Icon, open: bool) ->
     resp
 }
 
-/// A small filled text button (Auto, B&W, HDR…) on the SDK interaction pipeline.
+/// A small bordered text button (Auto, B&W, HDR…).
+/// A small bordered text button (Auto, B&W, HDR…) on the SDK interaction pipeline.
 /// Its output keeps framework activation through tooltip chains; a menu it opens is a framework `Menu`
 /// opened by its response with `Trigger::Click`.
 pub fn text_button(ui: &mut Ui, id: &str, label: &str, active: bool) -> TextButtonOutput {
@@ -618,15 +285,11 @@ pub fn text_button_quiet(ui: &mut Ui, id: &str, label: &str, active: bool) -> Te
 }
 
 /// The width of a [`text_button`] whose label is `text_width` wide.
-fn text_button_width(text_width: f32) -> f32 {
-    (text_width + 18.0).max(37.0)
-}
-
-/// The width [`text_button`] takes for `label` (translated as it would be), to plan a row before drawing it.
+#[cfg(test)]
+use lightcraft_workspace_ui::text_button::width as text_button_width;
+/// The width of the translated dense button, without mounting a control.
 pub fn text_button_size(ui: &Ui, label: &str) -> f32 {
-    let t = Tokens::get(ui.ctx());
-    let galley = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), t.semibold(11.5), t.text);
-    text_button_width(galley.size().x)
+    lightcraft_workspace_ui::text_button::size(ui, crate::i18n::tr(label))
 }
 
 /// A segmented control: `labels` share the available width equally, `per_row` per row. Each segment is
@@ -634,7 +297,8 @@ pub fn text_button_size(ui: &Ui, label: &str) -> f32 {
 pub fn segmented(ui: &mut Ui, id: &str, items: &[(&str, &str)], active: Option<usize>, per_row: usize) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let per_row = per_row.max(1);
-    let gap = 4.0;
+    let instrument = crate::workspace::in_workspace(ui.ctx());
+    let gap = if instrument { 0. } else { 4. };
     let w = ui.available_width();
     let seg_w = ((w - gap * (per_row as f32 - 1.0)) / per_row as f32).max(24.0);
     let mut clicked = None;
@@ -674,13 +338,23 @@ pub fn segmented(ui: &mut Ui, id: &str, items: &[(&str, &str)], active: Option<u
 /// and the hint: `("Edit", Some("E"))`. A tooltip without one is all label. The Japanese and
 /// Traditional Chinese catalogs write the hint in full-width brackets without a space ("編集（E）").
 fn split_key_hint(tip: &str) -> (&str, Option<&str>) {
-    let split =
-        tip.strip_suffix(')').and_then(|body| body.rsplit_once(" (")).or_else(|| tip.strip_suffix('）').and_then(|body| body.rsplit_once('（')));
-    let Some((label, hint)) = split else { return (tip, None) };
-    let label = label.trim_end();
-    if label.is_empty() || hint.is_empty() { (tip, None) } else { (label, Some(hint)) }
+    lightcraft_workspace_ui::icon_button::split_key_hint(tip)
 }
 
+/// The accessible name for an icon-only control whose tooltip is `tip`, and the one place the key
+/// hint leaves it. The name is the bare label, because a screen reader reads it every time it
+/// lands on the control; the hint goes into the description (macOS `AXHelp`, read after a pause).
+/// Sighted users keep the whole tooltip. Call it before `on_hover_text`, which would otherwise make
+/// the description the whole tooltip.
+pub(crate) fn accessible_label<'a>(resp: &egui::Response, tip: &'a str) -> &'a str {
+    let (label, hint) = split_key_hint(tip);
+    if let Some(hint) = hint {
+        resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(hint.to_string()));
+    }
+    label
+}
+
+/// An icon-only button. `active` draws the selected background (tool strip).
 /// An icon-only SDK button. `active` keeps the selected tool-strip face.
 pub fn icon_button(ui: &mut Ui, id: &str, icon: Icon, size: egui::Vec2, active: bool, enabled: bool, tooltip: &str) -> IconButtonOutput {
     icon_button::show(ui, id, icon, size, active, enabled, tooltip)
@@ -693,29 +367,7 @@ pub fn icon_button_named(ui: &mut Ui, id: &str, icon: Icon, size: egui::Vec2, ac
 }
 
 /// A borderless dropdown button: `text` followed by a painted chevron (no font glyph needed).
-pub fn dropdown(ui: &mut Ui, id: &str, text: &str, font: egui::FontId, color: Color32) -> HitAreaOutput {
-    dropdown_within(ui, id, text, font, color, f32::INFINITY)
-}
-
-/// [`dropdown`] at most `max` wide, chevron included: a longer `text` is cut short with …, and
-/// shown in full on hover.
-pub fn dropdown_within(ui: &mut Ui, id: &str, text: &str, font: egui::FontId, color: Color32, max: f32) -> HitAreaOutput {
-    let t = Tokens::get(ui.ctx());
-    let galley = one_line(ui.painter(), text, font, color, max - 20.0);
-    let elided = galley.elided;
-    let size = vec2(galley.size().x + 20.0, galley.size().y.max(20.0));
-    let (_, r) = ui.allocate_space(size);
-    let resp = HitArea::new(text.to_owned(), ui.scope_id().with(("dropdown", id)))
-        .widget(format!("dropdown:{id}"))
-        .role(craft::ui::contract::Role::COMBO_BOX)
-        .show_at(ui, r);
-    let c = if resp.hovered() { t.text } else { color };
-    ui.painter().galley(pos2(r.left(), r.center().y - galley.size().y / 2.0), galley, c);
-    paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 10.0, r.center().y), vec2(16.0, 16.0)), Icon::ChevronDown, c);
-    // the label and chevron fill the leaf's focus ring: they go under it, not over it
-    resp.face_under_ring();
-    if elided { resp.on_hover_text(text) } else { resp }
-}
+pub use lightcraft_workspace_ui::value_menu::{dropdown, dropdown_within};
 
 /// A row of `label` and a [`dropdown`] beside it, as White Balance has: the panel way to pick one
 /// of several modes, where a row of buttons for each would take more room than the choice is
@@ -738,18 +390,6 @@ pub(crate) fn menu_dropdown<T: Copy + PartialEq>(ui: &mut Ui, id: &str, label: &
     value_dropdown(ui, id, label, hint, items, current, None)
 }
 
-/// The same value menu with a boxed face. Registers `combo:{id}` and each live row as `{id}:{key}`.
-pub(crate) fn boxed_menu_dropdown<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    id: &str,
-    label: &str,
-    items: &[(T, &str, &str)],
-    current: T,
-    width: f32,
-) -> Option<T> {
-    value_dropdown(ui, id, label, "", items, current, Some(width))
-}
-
 fn value_dropdown<T: Copy + PartialEq>(
     ui: &mut Ui,
     id: &str,
@@ -759,79 +399,8 @@ fn value_dropdown<T: Copy + PartialEq>(
     current: T,
     box_width: Option<f32>,
 ) -> Option<T> {
-    use craft::ui::contract::overlay::{Trigger, opened_from};
-    use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
-    use craft::ui::menu::{Menu, MenuItem};
-
-    let name = crate::i18n::tr(label);
-    let active = items.iter().position(|(v, _, _)| *v == current).unwrap_or(0);
-    let shown = items.get(active).map_or("", |(_, l, _)| crate::i18n::tr(l));
-    let r = if let Some(width) = box_width {
-        let (_, rect) = ui.allocate_space(vec2(width.min(ui.available_width().max(1.0)), 24.0));
-        if measuring(ui) {
-            return None;
-        }
-        let r = menu_field(ui, rect, id, name, shown);
-        register_response(format!("combo:{id}"), r.rect, &r);
-        r
-    } else {
-        let t = Tokens::get(ui.ctx());
-        dropdown(ui, id, shown, t.font(12.5), t.text_label).response
-    };
-    // A sizing or measuring run publishes no menu or pick. In particular, speculative rows must not consume
-    // the real menu's state for this pass.
-    if measuring(ui) {
-        return None;
-    }
-    let r = if hint.is_empty() { r } else { r.on_hover_text(crate::i18n::tr(hint)) };
-    let mut rows = Vec::new();
-    let mut chosen = None;
-    // The SDK owns navigation, the checked row's appearance, dismissal and focus restoration.
-    Menu::new(name.to_owned()).id_salt(("labeled-dropdown", id)).values().opened_by(&r, Trigger::Click).show(ui, |ui, _| {
-        for (i, (v, l, key)) in items.iter().enumerate() {
-            let mut row =
-                MenuItem::new(crate::i18n::tr(l).replace('&', "&&")).id_salt(("labeled-dropdown-item", id, *key)).entry_checked(i == active);
-            if i == active {
-                row = row.default_stop();
-            }
-            let out = row.show(ui);
-            if !measuring(ui) {
-                rows.push((format!("{id}:{key}"), out.response.clone()));
-                if out.ran {
-                    chosen = Some(*v);
-                }
-            }
-        }
-    });
-    let open = opened_from(ui.ctx(), r.id);
-    // A closing menu may still paint its rows; only the open menu has live automation hits.
-    if open {
-        for (name, response) in &rows {
-            register_response(name.clone(), response.rect, response);
-        }
-    }
-    ui.ctx().accesskit_node_builder(r.id, |node| {
-        node.set_role(egui::accesskit::Role::ComboBox);
-        node.set_label(name.to_owned());
-        node.set_value(shown.to_owned());
-        node.set_expanded(open);
-    });
-    if ui.is_enabled() { chosen } else { None }
-}
-
-/// The rows `first..end` of a block of `n` rows `row_h` high starting at `top` that meet
-/// `visible`: plain arithmetic, for a list that decides itself which other rows to build (the
-/// Presets panel, and the Keyword List, which also builds a focused row and one with its menu open
-/// wherever they are). The sidebar's lists use `left::rows::rows_in_view`, which also lays out the
-/// room for the rows it leaves out and only windows lists longer than 80 rows.
-pub(crate) fn visible_rows(top: f32, row_h: f32, n: usize, visible: egui::Rect) -> (usize, usize) {
-    if row_h <= 0.0 || !top.is_finite() {
-        return (0, n);
-    }
-    // `as usize` saturates (negative and NaN give 0)
-    let first = (((visible.top() - top) / row_h).floor() as usize).min(n);
-    let end = (((visible.bottom() - top) / row_h).ceil() as usize).clamp(first, n);
-    (first, end)
+    let entries: Vec<_> = items.iter().map(|(v, l, key)| (*v, crate::i18n::tr(l), *key)).collect();
+    lightcraft_workspace_ui::value_menu::value_menu(ui, id, crate::i18n::tr(label), crate::i18n::tr(hint), &entries, current, box_width)
 }
 
 #[cfg(test)]
@@ -1021,50 +590,12 @@ pub(crate) fn announce(resp: &egui::Response, name: impl Into<String>) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), name.clone()));
 }
 
-/// What a window with its own title and buttons is, to a screen reader.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Modal {
-    /// One that interrupts to say something that needs an answer (the quit prompt, a library that
-    /// couldn't be opened) and stops the rest of the application: an alert dialog (AT-SPI and
-    /// Windows tell it from a dialog; macOS reads both alike).
-    Alert,
-    /// A dialog that leaves the rest of the application reachable (the update check's answer).
-    Window,
-}
-
-/// Announces the window `response` drew as a dialog (an alert dialog for [`Modal::Alert`]), and for
-/// [`Modal::Alert`] as modal, instead of as a group that carries the title: the platform's
-/// accessibility layer then sees a dialog and that the rest of the application is blocked while it
-/// is open. [`Modal::Window`] leaves the rest reachable, so it is a dialog that is not modal.
-pub(crate) fn announce_dialog(ctx: &egui::Context, response: &Response, kind: Modal) {
-    ctx.accesskit_node_builder(response.id, |node| {
-        node.set_role(if kind == Modal::Alert { egui::accesskit::Role::AlertDialog } else { egui::accesskit::Role::Dialog });
-        if kind != Modal::Window {
-            node.set_modal();
-        }
-    });
-}
-
-/// Gives the dialog `response` drew the words it says as its accessible description, for an alert
-/// whose content (the task names, the error) is drawn as separate labels: a screen reader then
-/// has what the alert is about when it announces the alert, not only its title.
-pub(crate) fn describe_dialog(ctx: &egui::Context, response: &Response, text: &str) {
-    ctx.accesskit_node_builder(response.id, |node| node.set_description(text));
-}
-
 /// Makes the text `resp` shows a polite live region, for a status that changes away from focus (a
 /// background job's state): screen readers read the new text when it changes, and the focus stays
 /// where it is. The platform adapters compare each frame's tree with the one before, so text that
 /// stays the same is not read again.
 pub(crate) fn announce_live(resp: &egui::Response) {
     resp.ctx.accesskit_node_builder(resp.id, |node| node.set_live(egui::accesskit::Live::Polite));
-}
-
-/// `r`, named `name` for screen readers: a plain egui field or slider whose caption is drawn
-/// beside it, or whose hint is all it shows.
-pub(crate) fn named(r: egui::Response, name: &str) -> egui::Response {
-    screen_reader_name(&r.ctx, r.id, name);
-    r
 }
 
 /// `text` laid out on one line, cut short with … when it is wider than `max` (the galley's
@@ -1105,8 +636,6 @@ pub(crate) fn elide_head(text: &str, max: f32, width: impl Fn(&str) -> f32) -> S
 pub mod album_picker;
 pub mod button;
 pub mod date_picker;
-mod menu_field;
-pub(crate) use menu_field::{menu_field, menu_field_with_id};
 mod hit_area;
 mod icon_button;
 #[cfg(test)]
@@ -1117,9 +646,10 @@ pub mod rating;
 mod slider;
 pub use hit_area::{HitArea, HitAreaOutput};
 pub use icon_button::IconButtonOutput;
+#[cfg(test)]
+pub(crate) use slider::slider_short;
 pub(crate) use slider::{
-    Row as SliderRow, drop_value_nudge, field as slider_field, field_on as slider_field_on, queue_value_nudge, slider_on, slider_row, slider_salted,
-    slider_short, value_nudge_pending,
+    Row as SliderRow, drop_value_nudge, field as slider_field, field_on as slider_field_on, queue_value_nudge, slider_on, value_nudge_pending,
 };
 pub use slider::{SliderOut, slider, slider_named};
 mod text_button;
@@ -1150,3 +680,75 @@ pub fn slider_has_focus(ctx: &egui::Context) -> bool {
     let focused = ctx.memory(|m| m.focused());
     focused.is_some() && focused == ctx.data(|d| d.get_temp::<egui::Id>(focused_slider_key()))
 }
+
+pub fn focus_ring(p: &egui::Painter, rect: Rect, t: &Tokens) {
+    p.rect_stroke(rect, CornerRadius::same(4), focus_stroke(t), StrokeKind::Inside);
+}
+
+pub fn focus_stroke(t: &Tokens) -> Stroke {
+    Stroke::new(2.0, t.accent)
+}
+
+pub(crate) fn announce_selected(resp: &egui::Response, name: impl Into<String>, selected: bool) {
+    let name = name.into();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), selected, name.clone()));
+}
+
+pub(crate) fn instrument_key(ui: &mut Ui, id: &str, icon: Icon, size: egui::Vec2, active: bool, enabled: bool, tooltip: &str) -> Response {
+    icon_surface::<true>(ui, id, icon, size, active, enabled, tooltip)
+}
+
+fn icon_surface<const RAISED: bool>(ui: &mut Ui, id: &str, icon: Icon, size: egui::Vec2, active: bool, enabled: bool, tooltip: &str) -> Response {
+    let tooltip = crate::i18n::tr(tooltip);
+    let t = Tokens::get(ui.ctx());
+    let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let name = accessible_label(&resp, tooltip);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, name));
+    register(ui, format!("icon:{id}"), r);
+    let p = ui.painter();
+    let sq = Rect::from_center_size(r.center(), vec2(32.0f32.min(size.x), 32.0f32.min(size.y)));
+    if RAISED {
+        let down = active || resp.is_pointer_button_down_on();
+        let fill = if down {
+            t.tool_active
+        } else if resp.hovered() && enabled {
+            t.hover
+        } else {
+            t.button
+        };
+        p.add(crate::workspace::material::key_face(sq, fill, t.divider, down));
+    } else if active {
+        p.rect_filled(sq, 4.0, t.tool_active);
+    } else if resp.hovered() && enabled {
+        p.rect_filled(sq, 4.0, t.hover.gamma_multiply(0.7));
+    }
+    let c = if !enabled {
+        t.text_disabled
+    } else if active {
+        t.pick
+    } else if resp.hovered() {
+        t.text
+    } else {
+        t.icon
+    };
+    let glyph = (size.x.min(size.y) * 0.62).min(22.0);
+    paint(p, Rect::from_center_size(r.center(), vec2(glyph, glyph)), icon, c);
+    if crate::workspace::in_workspace(ui.ctx()) {
+        crate::workspace::material::key_edges(ui, &t, &resp, active);
+    }
+    if !tooltip.is_empty() { resp.on_hover_text(tooltip) } else { resp }
+}
+
+pub fn menu_button<'a, R>(ui: &mut Ui, atoms: impl egui::IntoAtoms<'a>, contents: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
+    if !egui::containers::menu::is_in_menu(ui) {
+        return ui.menu_button(atoms, contents);
+    }
+    let button = egui::Button::new(atoms.into_atoms()).right_text("    ");
+    let (response, inner) = egui::containers::menu::SubMenuButton::from_button(button).ui(ui, contents);
+    let center = pos2(response.rect.right() - ui.spacing().button_padding.x - 8.0, response.rect.center().y);
+    paint(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), Icon::ChevronRight, ui.style().interact(&response).fg_stroke.color);
+    egui::InnerResponse::new(inner.map(|r| r.inner), response)
+}
+
+mod workspace_slider;
+pub(crate) use workspace_slider::take_nudge as take_workspace_nudge;

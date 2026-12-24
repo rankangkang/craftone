@@ -17,7 +17,7 @@
   timestamp server, ...). Optional overrides: WINDOWS_TIMESTAMP_URL, SIGNTOOL (path to signtool.exe).
 
 .EXAMPLE
-  pwsh packaging/windows/sign.ps1 dist/lightcraft.exe dist/Lightcraft.msi
+  pwsh packaging/windows/sign.ps1 dist/craftone.exe dist/Lightcraft.msi
 #>
 param(
   [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
@@ -83,8 +83,8 @@ if (-not $haveCert -and -not $haveAzure) {
 }
 
 $script:SignTool = Find-SignTool
-$common = @('sign', '/v', '/fd', 'SHA256', '/td', 'SHA256', '/d', 'LightCraft', '/du', 'https://github.com/storytold/lightcraft')
-$tmp = Join-Path ([IO.Path]::GetTempPath()) "lightcraft-sign-$([IO.Path]::GetRandomFileName())"
+$common = @('sign', '/v', '/fd', 'SHA256', '/td', 'SHA256', '/d', 'Craftone', '/du', 'https://github.com/rankangkang/lightcraft')
+$tmp = Join-Path ([IO.Path]::GetTempPath()) "craftone-sign-$([IO.Path]::GetRandomFileName())"
 New-Item -ItemType Directory -Path $tmp | Out-Null
 
 try {

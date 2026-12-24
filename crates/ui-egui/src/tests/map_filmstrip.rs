@@ -254,6 +254,11 @@ fn selected_photos_are_marked_on_the_map_and_a_pin_click_selects_them_in_the_fil
     assert_eq!(pin_of(&state(&mut h), group[0])["selected"], 3);
     // a single pin's click selects just that photo
     let at = xy(&pin_of(&state(&mut h), alone));
+    // on this narrow canvas the cluster's card opens below it, over the nearby pin: move off the
+    // card to dismiss it before clicking the pin
+    let map = canvas(&state(&mut h));
+    h.app.synthetic.push(egui::Event::PointerMoved(map.left_bottom() + egui::vec2(30.0, -180.0)));
+    frames(&mut h, 2);
     frames(&mut h, 30);
     press(&mut h, at, true);
     press(&mut h, at, false);

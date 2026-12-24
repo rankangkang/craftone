@@ -30,6 +30,7 @@ fn settings_with_seg(seg: SegMask, exposure: f64) -> DevelopSettings {
             op: MaskOp::Add,
             invert: false,
             shape: MaskShape::Object {
+                bounds: None,
                 hint: vec![lightcraft_geom::Point::new(0.5, 0.5)],
                 exclude: vec![],
                 seg: Some(seg),
@@ -51,6 +52,7 @@ fn object_mask(id: u32, seg: SegMask) -> Mask {
             op: MaskOp::Add,
             invert: false,
             shape: MaskShape::Object {
+                bounds: None,
                 hint: vec![lightcraft_geom::Point::new(0.5, 0.5)],
                 exclude: vec![],
                 seg: Some(seg),

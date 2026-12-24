@@ -62,7 +62,7 @@ fn welcome_last_page_gets_started_closes() {
 }
 
 /// The web build omits the tour page that names the desktop-only launch flow (`--control`,
-/// `lightcraft-cli mcp --connect`): a browser has no control port for an agent to attach to.
+/// `craftone-cli mcp --connect`): a browser has no control port for an agent to attach to.
 /// The host is a compile-time fact (wasm32), so this harness — native, a desktop host — tests
 /// the pure decision ([`crate::dialogs::welcome_pages`]) for both answers.
 #[test]
@@ -73,7 +73,7 @@ fn the_web_tour_omits_the_desktop_only_mcp_page() {
     assert_eq!(web, &all[..all.len() - 1], "the web tour drops the last page");
     // the dropped page is the desktop-only one: its opening names the launch flow
     let (_, _, opening) = all.last().unwrap();
-    assert!(opening.contains("--control 7980") && opening.contains("lightcraft-cli"), "{opening}");
+    assert!(opening.contains("--control 7980") && opening.contains("craftone-cli"), "{opening}");
 }
 
 /// The first frame decides the launch dialog, but records nothing until the dialog is presented:

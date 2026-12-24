@@ -1,11 +1,8 @@
-//! Save Effect's SDK modal shell. The application draft and existing confirm command
-//! remain the only owners of preset validation and writes. Other dialogs stay unchanged.
+//! Save Effect's shared modal shell adapter. The application draft and existing confirm command
+//! remain the only owners of preset validation and writes.
 
-use std::cell::Cell;
-
-use craft::ui::contract::overlay::Outside;
-use craft::ui::contract::{Bind, Props as _, ShowContainer as _};
-use craft::ui::dialog::Dialog as FrameworkDialog;
+use lightcraft_workspace_api::dialogs::shell::{BACKDROP_PRESS, BACKDROP_SHOWN};
+use lightcraft_workspace_ui::dialogs::shell::{self, BodyOutcome, FooterSpec, ShellOptions, ShellWidth};
 
 use crate::LightcraftApp;
 use crate::state::Dialog;
@@ -30,100 +27,92 @@ pub(super) fn show_root(app: &mut LightcraftApp, root: &mut egui::Ui, blocked: b
     let ctx = root.ctx().clone();
     let blocked = blocked || crate::panels::library_problem::blocks_dialog_input(app);
     let title_bar = super::title_bar_band(app);
-    let popup_was_open = egui::Popup::is_any_open(&ctx) || craft::ui::runtime::overlay::family(&ctx, owner()).len() > 1;
-    let close = Cell::new(false);
-    let screen = ctx.content_rect();
-    let share = craft::ui::contract::overlay::ViewportShare::new(
-        (1.0 - 2.0 * super::DIALOG_SCREEN_MARGIN / screen.width().max(1.0)).clamp(0.5, 1.0),
-        (1.0 - 2.0 * super::DIALOG_SCREEN_MARGIN / screen.height().max(1.0)).clamp(0.5, 1.0),
-    );
-    let confirm = Cell::new(false);
-    let footer_dialog = dialog.clone();
-    // The Save body and footer own real SDK leaves. Name alone supplies the body
-    // submit signal; no default-Enter route is enabled by the footer Buttons.
-    let output = FrameworkDialog::new(crate::i18n::tr("New Effect Preset").to_owned())
-        .id(owner())
-        .opened(Bind::given(true))
-        .closable(false)
-        .close_on_enter(false)
-        .enabled(!blocked)
-        .overlay(|mut overlay| {
-            overlay.dismiss = overlay.dismiss.outside(Outside::Keep);
-            // as wide as its content, within the window less its margins, like every other dialog
-            overlay.fit = craft::ui::contract::overlay::OverlayFit::ContentCapped(share);
-            overlay
-        })
-        .footer(|ui, _| {
-            let sam = super::SamState::of(app);
-            let can_confirm = super::can_confirm(app, &footer_dialog, false);
-            let primary = can_confirm && super::confirm_style(&footer_dialog) == super::ConfirmStyle::Primary;
-            // Display and actual SDK Tab registration stay Cancel then Create; the framework's footer lays them out
-            // at the dialog's right edge, as every other dialog's.
-            let buttons = [
-                super::FooterSpec {
-                    label: crate::i18n::tr(super::cancel_label(&footer_dialog, &sam)).to_owned(),
-                    name: "button:dialogCancel".into(),
-                    enabled: true,
-                    primary: false,
-                },
-                super::FooterSpec {
-                    label: crate::i18n::tr(&super::ok_label(app, &footer_dialog, false, &sam)).to_owned(),
-                    name: "button:dialogOk".into(),
-                    enabled: can_confirm,
-                    primary,
-                },
-            ];
-            if let Some(at) = super::footer_buttons(ui, owner(), &buttons) {
-                if at == 0 {
-                    close.set(true);
-                } else {
-                    confirm.set(true);
-                }
-            }
-        })
-        .show(root, |ui, _| {
-            // the dialog is as wide as its body asks: a fixed width, not the whole window
-            ui.set_width(crate::panels::mask_effects::SAVE_BODY_WIDTH);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            if let Dialog::SaveEffect { name, group, fields, amount, brush } = &mut dialog {
-                let submitted = crate::panels::mask_effects::save_body(app, ui, name, group, fields, amount, brush);
-                confirm.set(confirm.get() || submitted);
-            }
-        });
-    if root.is_sizing_pass() || craft::ui::runtime::measure::active(&ctx) {
+    let sam = super::SamState::of(app);
+    let can_confirm = super::can_confirm(app, &dialog, false);
+    let primary = super::confirm_style(&dialog) == super::ConfirmStyle::Primary;
+    let buttons = vec![
+        FooterSpec {
+            label: crate::i18n::tr(super::cancel_label(&dialog, &sam)).to_owned(),
+            name: "button:dialogCancel".into(),
+            enabled: true,
+            primary: false,
+        },
+        FooterSpec {
+            label: crate::i18n::tr(&super::ok_label(app, &dialog, false, &sam)).to_owned(),
+            name: "button:dialogOk".into(),
+            enabled: can_confirm,
+            primary: primary && can_confirm,
+        },
+    ];
+    let options = ShellOptions {
+        id: owner(),
+        title: crate::i18n::tr("New Effect Preset"),
+        width: ShellWidth::Content,
+        settings: false,
+        blocked,
+        footer: buttons,
+        ok: Some(1),
+        primary,
+        close_on_enter: false,
+        fit_lists: false,
+        resizable: None,
+        dim: true,
+        title_bar,
+        keep_outside: true,
+    };
+    let output = shell::show(root, options, |ui| {
+        // the dialog is as wide as its body asks: a fixed width, not the whole window
+        ui.set_width(crate::panels::mask_effects::SAVE_BODY_WIDTH);
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let mut submitted = false;
+        if let Dialog::SaveEffect { name, group, fields, amount, brush } = &mut dialog {
+            submitted = crate::panels::mask_effects::save_body(app, ui, name, group, fields, amount, brush);
+        }
+        BodyOutcome { can_confirm: Some(super::can_confirm(app, &dialog, false)), confirm: submitted, close: false }
+    });
+    let Some(output) = output else { return };
+    if !output.real {
         return;
     }
-    crate::widgets::register_response("dialog:window", output.response.rect, &output.response);
-    if !popup_was_open && let Some(band) = title_bar {
-        super::title_bar_handle(&ctx, band, output.response.rect);
+    if !output.popup_was_open
+        && let Some(band) = title_bar
+    {
+        super::title_bar_handle(&ctx, band, output.window_rect);
     }
+    let mut close = false;
+    let mut confirm = output.body.confirm;
     if blocked {
-        ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("dialog-backdrop-press")));
+        ctx.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique(BACKDROP_PRESS)));
     } else {
-        close.set(close.get() || output.closed.is_some());
-        if app.ui.settings.close_dialogs_outside && super::clicked_backdrop(&ctx, output.response.rect, title_bar, popup_was_open) {
-            close.set(true);
+        close |= output.closed.is_some();
+        match output.picked {
+            Some(0) => close = true,
+            Some(1) => confirm = true,
+            _ => {}
         }
-        if confirm.get() {
-            close.set(close.get() || super::confirmed(app, &ctx, &mut dialog));
+        if app.ui.settings.close_dialogs_outside && super::clicked_backdrop(&ctx, output.window_rect, title_bar, output.popup_was_open) {
+            close = true;
+        }
+        if confirm {
+            close |= super::confirmed(app, &ctx, &mut dialog);
         }
     }
     // A command may replace the dialog. Never overwrite that handoff with our old draft.
     if app.ui.dialog.as_ref().is_some_and(|now| *now != at_start) {
         return;
     }
-    if !close.get() && !blocked {
+    if !close && !blocked {
         // Context callbacks hold egui's lock. Read the frame before the write
         // callback rather than recursively acquiring a read lock inside data_mut.
         let frame = ctx.cumulative_frame_nr();
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(super::BACKDROP_SHOWN), frame));
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(BACKDROP_SHOWN), frame));
     }
-    if close.get() {
+    if close {
         let popup = egui::Id::unique("lightcraft.save-effect.group-popup");
         ctx.data_mut(|data| {
             data.remove_temp::<bool>(popup);
             data.remove_temp::<u64>(popup.with("shown-pass"));
         });
     }
-    app.ui.dialog = if close.get() { None } else { Some(dialog) };
+    app.ui.dialog = if close { None } else { Some(dialog) };
 }

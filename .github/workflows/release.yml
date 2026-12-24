@@ -1,5 +1,5 @@
 # Release pipeline: every push to `release` builds signed installers for every platform and
-# creates or updates the draft GitHub Release "LightCraft v<version>". See docs/releasing.md.
+# creates or updates the draft GitHub Release "Craftone v<version>". See docs/releasing.md.
 name: Release
 
 on:
@@ -56,8 +56,8 @@ jobs:
       dry-run: ${{ github.event_name == 'schedule' }}
       # Build and sign the Flatpak OCI layout, but push it only from the flatpak-oci job below.
       stage-flatpak-oci: true
-      app-name: lightcraft
-      app-title: LightCraft
+      app-name: craftone
+      app-title: Craftone
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       web-craft-fonts: true
       version: ${{ inputs.version }}

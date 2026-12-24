@@ -83,5 +83,9 @@ mod tests_listed_folders;
 mod tests_known;
 
 #[cfg(test)]
+#[path = "import/tests_known_craftone.rs"]
+mod tests_known_craftone;
+
+#[cfg(test)]
 #[path = "import/tests_pool.rs"]
 mod tests_pool;

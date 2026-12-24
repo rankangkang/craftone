@@ -142,6 +142,7 @@ fn a_tab_consumed_before_a_replacement_dialog_does_not_leak_to_its_fields() {
                 command: "metadata.savePreset".into(),
                 params: json!({}),
                 key: "name".into(),
+                scope: None,
             });
             replaced = true;
         }

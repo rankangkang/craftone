@@ -1,13 +1,13 @@
 //! Presentation-only localization. Command ids, user names and catalog data remain unchanged.
 //!
-//! A language is one entry in [`language_table!`] below: its BCP-47 code, the endonym shown in the
-//! Settings language row, the ISO 15924 script its text needs (which picks the CJK font fallback), and its
-//! message catalog (`locales/<code>.json`, embedded at build time). Adding a language is that entry
-//! plus its catalogs and the corresponding language command in `menus.rs`. Settings read the
-//! locale table, while the control channel uses the command mapping.
+//! Locale identity, endonyms, scripts and lenient BCP-47 matching live in
+//! `lightcraft_workspace_api::i18n`; this host adapter keeps serde, the build-time message catalogs
+//! (`locales/<code>.json`), caches and `tr_format!`. Adding a language updates both locale tables,
+//! its catalogs and the corresponding language command in `menus.rs`.
 
 use std::{cell::RefCell, collections::BTreeMap, sync::OnceLock};
 
+use lightcraft_workspace_api::i18n::Locale as ApiLocale;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The language table.
@@ -16,7 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// other language translates. `name` is written in the language itself (an endonym, so a user who
 /// cannot read the current UI language can still find their own).
 macro_rules! language_table {
-    ($source:ident, $source_code:literal; $( $variant:ident, $code:literal, $name:literal, $script:literal, $catalog:expr );* $(;)?) => {
+    ($source:ident; $( $variant:ident, $catalog:expr );* $(;)?) => {
         /// A UI language.
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
         pub enum Locale {
@@ -30,19 +30,31 @@ macro_rules! language_table {
             /// Every language, in menu order (the source language first).
             pub const ALL: &'static [Self] = &[Self::$source, $(Self::$variant,)*];
 
+            const fn api(self) -> ApiLocale {
+                match self { Self::$source => ApiLocale::$source, $(Self::$variant => ApiLocale::$variant,)* }
+            }
+
+            const fn from_api(locale: ApiLocale) -> Self {
+                match locale { ApiLocale::$source => Self::$source, $(ApiLocale::$variant => Self::$variant,)* }
+            }
+
+            fn embedded_catalog(self) -> Option<&'static str> {
+                match self { Self::$source => None, $(Self::$variant => Some($catalog),)* }
+            }
+
             pub const fn code(self) -> &'static str {
-                match self { Self::$source => $source_code, $(Self::$variant => $code,)* }
+                self.api().code()
             }
 
             /// The language's own name, as shown in the Settings language row.
             pub const fn name(self) -> &'static str {
-                match self { Self::$source => "English", $(Self::$variant => $name,)* }
+                self.api().name()
             }
 
             /// The ISO 15924 script this language is written in (`"Latn"`, `"Jpan"`, `"Hans"`…):
             /// the craft-fonts faces for it are the ones this language needs.
             pub const fn script(self) -> &'static str {
-                match self { Self::$source => "Latn", $(Self::$variant => $script,)* }
+                self.api().script()
             }
 
             /// The language's embedded catalog, parsed once. The source language has none: its
@@ -70,7 +82,7 @@ macro_rules! language_table {
                         Locale::ALL
                             .iter()
                             .map(|language| {
-                                let catalog = match *language { $(Self::$variant => Some($catalog),)* _ => None };
+                                let catalog = language.embedded_catalog();
                                 (*language, parse(catalog))
                             })
                             .collect()
@@ -80,33 +92,14 @@ macro_rules! language_table {
             }
 
             pub fn parse(code: &str) -> Option<Self> {
-                match code { $source_code => Some(Self::$source), $($code => Some(Self::$variant),)* _ => None }
+                ApiLocale::parse(code).map(Self::from_api)
             }
 
             /// Lenient lookup: `zh`, `zh-CN`, `zh_Hans`, `en-US`, `ja_JP.UTF-8`… all reach a
             /// shipped language. A region or script the table does not ship falls back to the
             /// language itself, so a user is never left with no language at all.
             pub fn parse_tag(tag: &str) -> Option<Self> {
-                let tag = tag.split(['.', '@']).next().unwrap_or(tag).replace('_', "-");
-                let lower = tag.to_ascii_lowercase();
-                if let Some(exact) = Self::ALL.iter().find(|language| language.code().eq_ignore_ascii_case(&lower)) {
-                    return Some(*exact);
-                }
-                let mut parts = lower.split('-');
-                let language = parts.next()?;
-                // `zh-Hans-CN`, `zh-CN` and `zh` all name the same base language.
-                let script = parts.next().and_then(|part| match part {
-                    "hans" | "cn" | "sg" => Some("Hans"),
-                    "hant" | "tw" | "hk" | "mo" => Some("Hant"),
-                    _ => None,
-                });
-                Self::ALL
-                    .iter()
-                    .find(|candidate| {
-                        let base = candidate.code().split('-').next().unwrap_or_default();
-                        base == language && script.is_none_or(|script| candidate.script() == script)
-                    })
-                    .copied()
+                ApiLocale::parse_tag(tag).map(Self::from_api)
             }
 
             pub fn tr(self, source: &str) -> &str {
@@ -116,27 +109,26 @@ macro_rules! language_table {
     };
 }
 
-// The source language, then one entry per translation: code, endonym, ISO 15924 script, embedded
-// catalog (`locales/<code>.json`).
+// The source language, then one hidden-catalog entry per translation (`locales/<code>.json`).
 language_table! {
-    En, "en";
-    ZhHans, "zh-hans", "简体中文", "Hans", include_str!("../locales/zh-hans.json");
-    ZhHant, "zh-hant", "繁體中文（台灣）", "Hant", include_str!("../locales/zh-hant.json");
-    Ja, "ja", "日本語", "Jpan", include_str!("../locales/ja.json");
-    PtBr, "pt-br", "Português (Brasil)", "Latn", include_str!("../locales/pt-br.json");
-    Es, "es", "Español", "Latn", include_str!("../locales/es.json");
-    De, "de", "Deutsch", "Latn", include_str!("../locales/de.json");
-    Ru, "ru", "Русский", "Cyrl", include_str!("../locales/ru.json");
-    Fr, "fr", "Français", "Latn", include_str!("../locales/fr.json");
-    Uk, "uk", "Українська", "Cyrl", include_str!("../locales/uk.json");
-    Pl, "pl", "Polski", "Latn", include_str!("../locales/pl.json");
-    Cs, "cs", "Čeština", "Latn", include_str!("../locales/cs.json");
-    It, "it", "Italiano", "Latn", include_str!("../locales/it.json");
-    Ka, "ka", "ქართული", "Geor", include_str!("../locales/ka.json");
-    Sv, "sv", "Svenska", "Latn", include_str!("../locales/sv.json");
-    Fi, "fi", "Suomi", "Latn", include_str!("../locales/fi.json");
-    Id, "id", "Bahasa Indonesia", "Latn", include_str!("../locales/id.json");
-    Vi, "vi", "Tiếng Việt", "Latn", include_str!("../locales/vi.json");
+    En;
+    ZhHans, include_str!(concat!(env!("OUT_DIR"), "/zh-hans.json"));
+    ZhHant, include_str!(concat!(env!("OUT_DIR"), "/zh-hant.json"));
+    Ja, include_str!(concat!(env!("OUT_DIR"), "/ja.json"));
+    PtBr, include_str!(concat!(env!("OUT_DIR"), "/pt-br.json"));
+    Es, include_str!(concat!(env!("OUT_DIR"), "/es.json"));
+    De, include_str!(concat!(env!("OUT_DIR"), "/de.json"));
+    Ru, include_str!(concat!(env!("OUT_DIR"), "/ru.json"));
+    Fr, include_str!(concat!(env!("OUT_DIR"), "/fr.json"));
+    Uk, include_str!(concat!(env!("OUT_DIR"), "/uk.json"));
+    Pl, include_str!(concat!(env!("OUT_DIR"), "/pl.json"));
+    Cs, include_str!(concat!(env!("OUT_DIR"), "/cs.json"));
+    It, include_str!(concat!(env!("OUT_DIR"), "/it.json"));
+    Ka, include_str!(concat!(env!("OUT_DIR"), "/ka.json"));
+    Sv, include_str!(concat!(env!("OUT_DIR"), "/sv.json"));
+    Fi, include_str!(concat!(env!("OUT_DIR"), "/fi.json"));
+    Id, include_str!(concat!(env!("OUT_DIR"), "/id.json"));
+    Vi, include_str!(concat!(env!("OUT_DIR"), "/vi.json"));
 }
 
 impl Locale {
@@ -145,31 +137,15 @@ impl Locale {
     /// sits under C. Names in other scripts follow the Latin ones in code point order: Cyrillic,
     /// Georgian, then the CJK languages.
     pub fn for_picker() -> Vec<Self> {
-        let mut rest: Vec<Self> = Self::ALL.iter().copied().filter(|l| *l != Self::En).collect();
-        rest.sort_by_cached_key(|l| name_sort_key(l.name()));
-        std::iter::once(Self::En).chain(rest).collect()
+        ApiLocale::for_picker().into_iter().map(Self::from_api).collect()
     }
 }
 
 /// `name` lowercased with the Latin accents that occur in language names folded away, so a
 /// byte-wise sort reads alphabetically. Other scripts are left as they are.
+#[cfg(test)]
 fn name_sort_key(name: &str) -> String {
-    name.chars()
-        .flat_map(char::to_lowercase)
-        .map(|c| match c {
-            'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
-            'ç' | 'ć' | 'č' => 'c',
-            'è'..='ë' | 'ē' | 'ě' | 'ę' | 'ế' | 'ệ' => 'e',
-            'ì'..='ï' | 'ī' => 'i',
-            'ñ' | 'ń' | 'ň' => 'n',
-            'ò'..='ö' | 'ø' | 'ő' => 'o',
-            'ś' | 'š' => 's',
-            'ù'..='ü' | 'ū' | 'ů' | 'ű' => 'u',
-            'ý' | 'ÿ' => 'y',
-            'ź' | 'ż' | 'ž' => 'z',
-            c => c,
-        })
-        .collect()
+    lightcraft_workspace_api::i18n::name_sort_key(name)
 }
 
 // The settings file stores the BCP-47 code (`"zh-hans"`), never the Rust variant name, so a
@@ -243,7 +219,7 @@ pub(crate) fn framework_host(language: Locale) -> Option<std::sync::Arc<craft::h
         .entry(language)
         .or_insert_with(|| {
             let (i18n, lang) = (framework_catalogs(), framework_lang(language)?);
-            let app = craft::host::AppInfo { id: "lightcraft", name: APP_NAME, version: env!("CARGO_PKG_VERSION") };
+            let app = craft::host::AppInfo { id: "craftone", name: APP_NAME, version: env!("CARGO_PKG_VERSION") };
             Some(Arc::new(craft::host::Host::builder(app).i18n(Arc::clone(i18n)).lang(lang).build()))
         })
         .clone()
@@ -254,12 +230,12 @@ pub(crate) fn framework_host(language: Locale) -> Option<std::sync::Arc<craft::h
 /// [`framework_host`]'s are: a new host is a new generation.
 pub(crate) fn english_host() -> std::sync::Arc<craft::host::Host> {
     static HOST: std::sync::OnceLock<std::sync::Arc<craft::host::Host>> = std::sync::OnceLock::new();
-    let app = craft::host::AppInfo { id: "lightcraft", name: APP_NAME, version: env!("CARGO_PKG_VERSION") };
+    let app = craft::host::AppInfo { id: "craftone", name: APP_NAME, version: env!("CARGO_PKG_VERSION") };
     std::sync::Arc::clone(HOST.get_or_init(|| std::sync::Arc::new(craft::host::Host::builder(app).build())))
 }
 
 /// The application name the framework's `{app}` words stand for.
-const APP_NAME: &str = "LightCraft";
+const APP_NAME: &str = "Craftone";
 
 /// `language` in [`framework_catalogs`].
 pub(crate) fn framework_lang(language: Locale) -> Option<craft::i18n::Lang> {
@@ -430,10 +406,10 @@ pub fn dropped_photos_unreadable(n: usize) -> String {
 /// (issue #260), in the UI language: the error and, when there is one, the log file to look in.
 pub fn startup_failed_message(error: &str, log_file: Option<&str>) -> (String, String) {
     let text = match log_file {
-        Some(path) => tr_format!("LightCraft could not open its window: {e}\n\nThe log file has the details: {path}", e = error, path = path),
-        None => tr_format!("LightCraft could not open its window: {e}", e = error),
+        Some(path) => tr_format!("Craftone could not open its window: {e}\n\nThe log file has the details: {path}", e = error, path = path),
+        None => tr_format!("Craftone could not open its window: {e}", e = error),
     };
-    (tr("LightCraft could not start").to_string(), text)
+    (tr("Craftone could not start").to_string(), text)
 }
 
 /// The title and text of the message box shown when LightCraft stopped while its window was up
@@ -441,10 +417,10 @@ pub fn startup_failed_message(error: &str, log_file: Option<&str>) -> (String, S
 /// language: what happened and, when there is one, the log file to look in.
 pub fn stopped_message(error: &str, log_file: Option<&str>) -> (String, String) {
     let text = match log_file {
-        Some(path) => tr_format!("LightCraft stopped unexpectedly: {e}\n\nThe log file has the details: {path}", e = error, path = path),
-        None => tr_format!("LightCraft stopped unexpectedly: {e}", e = error),
+        Some(path) => tr_format!("Craftone stopped unexpectedly: {e}\n\nThe log file has the details: {path}", e = error, path = path),
+        None => tr_format!("Craftone stopped unexpectedly: {e}", e = error),
     };
-    (tr("LightCraft stopped").to_string(), text)
+    (tr("Craftone stopped").to_string(), text)
 }
 
 /// Whether sentence case may upper-case `c`. Georgian has no case: upper-casing Mkhedruli would

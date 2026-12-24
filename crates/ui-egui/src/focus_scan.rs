@@ -15,7 +15,7 @@ pub fn pump(app: &mut LightcraftApp, ctx: &egui::Context, now: f64) {
         return;
     }
     let pace = crate::panels::faces::background_pace(app, ctx, now);
-    let Ok(v) = app.session.execute("focus.pump", &json!({"pace": pace})) else { return };
+    let Ok(v) = app.runtime_mut().session_mut().execute("focus.pump", &json!({"pace": pace})) else { return };
     if v["active"] == true {
         app.caches.focus_next_pump = now + BUSY_SECS;
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(BUSY_SECS));

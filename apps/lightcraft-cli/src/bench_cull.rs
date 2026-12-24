@@ -1,4 +1,4 @@
-//! `lightcraft-cli bench-cull FOLDER`: time what culling a shoot costs, headless, on real files.
+//! `craftone-cli bench-cull FOLDER`: time what culling a shoot costs, headless, on real files.
 //!
 //! What a wedding photographer does most is open a folder of a few thousand raws, look at each
 //! one, rate it and move on. This times the engine side of each step on the files themselves (the
@@ -32,7 +32,7 @@ use lightcraft_engine::Session;
 use lightcraft_engine::catalog::PhotoId;
 use serde_json::{Value, json};
 
-const USAGE: &str = "lightcraft-cli bench-cull FOLDER [--files K] [--n N] [--copy M] [--work DIR] [--json FILE]";
+const USAGE: &str = "craftone-cli bench-cull FOLDER [--files K] [--n N] [--copy M] [--work DIR] [--json FILE]";
 
 /// Threads the app renders thumbnails with (`Renderer::default`: cores âˆ’ 1, at most 6).
 fn render_threads() -> usize {

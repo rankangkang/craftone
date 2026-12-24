@@ -17,6 +17,10 @@ pub const ENV: &str = "LIGHTCRAFT_SAM3_REMOTE";
 pub enum Operation {
     Prepare,
     Clicks(Vec<[f32; 3]>),
+    BoxPrompt {
+        bounds: [f32; 4],
+        clicks: Vec<[f32; 3]>,
+    },
     Text(String),
     /// The photo's subject among its people and animals ([`Sam3::segment_subject`]), from where
     /// the camera focused (normalized `[x, y]`) when the file records it.
@@ -43,6 +47,10 @@ impl Request {
             Operation::Prepare | Operation::Subject(None) => {}
             Operation::Subject(Some(f)) if f.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) => {}
             Operation::Text(text) if text.len() <= 4096 && text.split([',', ';']).any(|p| !p.trim().is_empty()) => {}
+            Operation::BoxPrompt { bounds, clicks }
+                if crate::valid_bounds(*bounds)
+                    && clicks.len() <= crate::MAX_CLICKS
+                    && clicks.iter().all(|[x, y, l]| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y) && (*l == 0. || *l == 1.)) => {}
             Operation::Clicks(clicks)
                 if !clicks.is_empty()
                     && clicks.len() <= 64
@@ -140,6 +148,10 @@ fn predict(model: &mut Sam3, enc: &mut Encoded, operation: Operation) -> Result<
         Operation::Subject(focus) => {
             let p = model.segment_subject(enc, focus.map(|f| (f[0], f[1])), 0.5).map_err(|e| e.to_string())?;
             Ok(p.map(|p| p.logits))
+        }
+        Operation::BoxPrompt { bounds, clicks } => {
+            let clicks: Vec<_> = clicks.into_iter().map(|[x, y, label]| Click { x, y, positive: label == 1. }).collect();
+            Ok(Some(model.segment_object(enc, &clicks, Some(bounds)).map_err(|e| e.to_string())?.logits))
         }
         Operation::Clicks(points) => {
             let clicks: Vec<_> = points.into_iter().map(|p| Click { x: p[0], y: p[1], positive: p[2] == 1.0 }).collect();
@@ -321,4 +333,16 @@ mod tests {
 
         assert_eq!(handled, [1, 2]);
     }
+}
+
+#[test]
+fn a_box_can_start_with_exclusions_but_needs_two_valid_corners() {
+    let check = |bounds, clicks| Request { width: 0, height: 0, temporary: false, operation: Operation::BoxPrompt { bounds, clicks } }.validate();
+    let r = [0.1, 0.1, 0.9, 0.9];
+    assert!(check(r, vec![]).is_ok());
+    assert!(check(r, vec![[0.4, 0.6, 0.]]).is_ok());
+    assert!(check([0., 0., f32::NAN, 0.4], vec![]).is_err());
+    assert!(check([0., 0., 0.5, 0.], vec![]).is_err());
+    assert!(check(r, vec![[0.5, 0.2, 1.]; crate::MAX_CLICKS + 1]).is_err());
+    assert!(check(r, vec![[0.4, 0.6, 2.]]).is_err());
 }

@@ -177,6 +177,7 @@ fn run_transfer(t: Transfer, file_bytes: Option<&crate::merge::ByteReader>) -> P
             Err(e) => log::warn!("import {path}: copy as DNG: {e}"),
         }
     }
+    info.file_modified = std::fs::metadata(&stored).ok().as_ref().and_then(crate::files::modified_iso);
     let backup =
         backup.map(|(root, to)| back_up(&path, &stored, placed.as_ref(), &root, &to, if converted { None } else { info.content_hash.as_deref() }));
     PreparedItem::Ready(Box::new(ReadyFile { path, stored, info, sidecar, placed, backup }))
@@ -245,6 +246,16 @@ pub(crate) fn start_from_file(s: &Session, p: &mut Photo, file: FileFacts, now: 
     Some(sc)
 }
 
+fn pair_imported(s: &Session, opts: &ImportOptions, promoted: &[Photo], ops: &mut Vec<Op>, report: &mut ImportReport) {
+    if !opts.local {
+        let added = ops.iter().filter_map(|op| if let Op::AddPhoto { photo } = op { Some(photo.as_ref()) } else { None });
+        for (raw, jpeg) in s.catalog.automatic_pairs(added.chain(promoted)) {
+            report.paired.push((raw.0, jpeg.0));
+            ops.push(Op::PairOriginals { raw, jpeg, linked: true });
+        }
+    }
+}
+
 impl Session {
     /// An older sidecar or preset can enable denoise without naming a model. Remember
     /// the effective default for those settings, including the intermediate import looks.
@@ -288,6 +299,8 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
     }
     let mut purge: Vec<PhotoId> = Vec::new();
     let mut purged: std::collections::HashSet<PhotoId> = Default::default();
+    let mut promoted = Vec::new();
+
     let mut restored = std::collections::HashSet::new();
     let mut existing_by_hash = None;
     let mut held_paths = None;
@@ -301,6 +314,14 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
                 }
                 if s.catalog.photo(id).is_some_and(|p| p.local) {
                     ops.push(Op::SetLocal { id, local: false });
+                    // Replaced files need review after their metadata is reloaded.
+                    if fresh.is_none()
+                        && let Some(old) = s.catalog.photo(id)
+                    {
+                        let mut p = (**old).clone();
+                        p.local = false;
+                        promoted.push(p);
+                    }
                 }
                 note_no_backup_in_place(s, opts, id, &mut report);
                 // "Import as new": a trashed photo with the same content is replaced, as for a new file
@@ -382,6 +403,8 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
                 let mut p = Photo::new(id, Source::File { path: stored }, &name, &info.format, info.width, info.height, &now);
                 p.kind = info.kind;
                 p.file_size = info.file_size;
+                p.file_modified = info.file_modified;
+                p.merge_project = prepared.merge_project.clone();
                 p.as_shot_wb = info.as_shot_wb;
                 p.content_hash = info.content_hash;
                 p.embedded_lens = info.embedded_lens.map(Box::new);
@@ -450,6 +473,7 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
     if !purge.is_empty() {
         ops.insert(0, s.catalog.delete_photos_permanently_ops(&purge));
     }
+    pair_imported(s, opts, &promoted, &mut ops, &mut report);
     let log0 = s.pending_log.len();
     let (verb, n) = if report.imported.is_empty() && !report.restored.is_empty() {
         ("Restore", report.restored.len())

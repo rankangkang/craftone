@@ -24,6 +24,8 @@ pub mod output;
 pub mod pano;
 pub mod ransac;
 pub mod refine;
+pub mod stack;
+
 pub mod response;
 pub mod synth;
 

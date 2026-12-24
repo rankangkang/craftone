@@ -4,6 +4,8 @@
 use crate::journal::{LOG, SNAPSHOT, VERSION, encode_record};
 use crate::*;
 
+mod workspace;
+
 fn photo(c: &mut Catalog) -> Op {
     let id = c.alloc_photo_id();
     Op::AddPhoto { photo: Box::new(Photo::new(id, Source::File { path: format!("/p/{}.jpg", id.0) }, "p.jpg", "JPEG", 4, 3, "2026-01-01")) }
@@ -126,7 +128,7 @@ fn assert_refused_untouched(m: &MemStore) {
     let e = Journal::open(Box::new(m.clone())).err().expect("refused");
     assert!(matches!(e, CatalogError::Newer(_)), "{e:?}");
     let msg = e.to_string();
-    assert!(msg.contains("newer version of LightCraft") && msg.contains("left unchanged"), "{msg}");
+    assert!(msg.contains("newer version of Craftone") && msg.contains("left unchanged"), "{msg}");
     assert_eq!(*m.files.lock().unwrap(), before, "nothing modified, nothing renamed");
 }
 
@@ -157,8 +159,8 @@ fn snap_at(version: u32, base: &Catalog, extra: &str) -> Vec<u8> {
     format!("{{\"format\":\"lightcraft-catalog\",\"version\":{version},{extra}\"seq\":2,\"catalog\":{}}}\n", base.to_snapshot()).into_bytes()
 }
 
-/// The readable stamps the layout tests run at: this build's and an older one.
-const READABLE: [u32; 2] = [VERSION, VERSION - 1];
+/// The readable stamps the layout tests run at: this build's, the newest stock format and the prior split.
+const READABLE: [u32; 3] = [VERSION, 19, 1_017_001];
 
 /// A snapshot at a readable stamp with a top-level key this format never writes (a fork that kept
 /// its photos elsewhere) is refused untouched, not loaded as a catalog without them and then saved
@@ -215,7 +217,7 @@ fn segments_folder_is_refused_untouched() {
 #[test]
 fn a_folder_check_that_fails_stops_the_open_untouched() {
     let (base, log, _) = legacy_parts();
-    for snap in [Some(snap_at(VERSION - 1, &base, "")), None] {
+    for snap in [Some(snap_at(19, &base, "")), None] {
         let t = crate::tests_torn_append::Torn::default();
         if let Some(snap) = &snap {
             t.files.set(SNAPSHOT, snap.clone());
@@ -615,6 +617,10 @@ fn op_variants_are_versioned() {
             Op::SetFolderRecord { .. } => 6,
             Op::SetAsShotWb { .. } => 7,
             Op::SetHistoryCursor { .. } => 8,
+            Op::PairOriginals { .. } => 15,
+            Op::SetFileModified { .. } => 17,
+            Op::SetCopyName { .. } => 18,
+            Op::SetEarlierEdits { .. } => 19,
             Op::SetLensChecked { .. } => 16,
             Op::SetSourceWb { .. } => 18,
         }
@@ -623,7 +629,14 @@ fn op_variants_are_versioned() {
     /// Earlier fields include the lens lookup stamp (v16), denoiser choice (v15), rank (v14) and Lens Blur (v13).
     const NEWEST_FIELDS: u32 = 19;
     let newest = since(&Op::SetSourceWb { id: PhotoId(1), wb: None, relative: None });
-    assert_eq!(newest.max(NEWEST_FIELDS), VERSION, "the newest op's or fields' version must be the current format version");
+    assert_eq!(newest.max(NEWEST_FIELDS), crate::journal::UPSTREAM_VERSION);
+    let workspace = since(&Op::PairOriginals { raw: PhotoId(1), jpeg: PhotoId(2), linked: true })
+        .max(since(&Op::SetFileModified { id: PhotoId(1), modified: None }))
+        .max(since(&Op::SetCopyName { id: PhotoId(1), name: None }))
+        .max(since(&Op::SetEarlierEdits { id: PhotoId(1), steps: Vec::new() }));
+    // Workspace ops live on the stock format line; anything above it would need a new split stamp.
+    assert!(workspace <= crate::journal::UPSTREAM_VERSION);
+    assert_eq!(VERSION, 1_000_000 + 1000 * NEWEST_FIELDS + 1);
 }
 
 #[test]
@@ -1369,18 +1382,102 @@ fn a_library_before_chosen_lens_profiles_is_upgraded() {
     }
 }
 
-/// Given a library left at an older format because its upgrade could not be written, when a source fact is appended, then
-/// it is refused below format 18 (an older build would drop it) and accepted at 18 (which records and replays it).
+/// Every readable stock format (`0..=19`) and the prior split stamp (`1_017_001`) upgrades to
+/// this build's stamp. `20` (unattributed workspace v20), `21`, and the unused neighbours of
+/// [`VERSION`] are refused untouched.
 #[test]
-fn source_facts_are_refused_only_below_format_18() {
-    for (version, accepted) in [(17, false), (18, true)] {
-        let (catalog, _, _) = legacy_parts();
-        let id = catalog.photos().next().unwrap().id;
+fn every_readable_stamp_upgrades_and_unknown_stamps_are_refused() {
+    let (base, _, _) = legacy_parts();
+    for old in (0..=19).chain([1_017_001]) {
+        let m = MemStore::new();
+        m.set(SNAPSHOT, snap_at(old, &base, ""));
+        let (_, reopened, report) = Journal::open(Box::new(m.clone())).unwrap();
+        assert_eq!(report.upgraded_from, Some(old), "v{old}");
+        assert_eq!(snapshot_version(&m), u64::from(VERSION), "v{old}");
+        assert_eq!(reopened.photos().count(), base.photos().count(), "v{old}");
+    }
+    for refused in [20, 21, VERSION - 1, VERSION + 1] {
+        let m = MemStore::new();
+        m.set(SNAPSHOT, snap_at(refused, &base, ""));
+        assert_refused_untouched(&m);
+    }
+}
+
+/// The pre-v15 denoiser pin only applies while the format predates per-photo denoiser choices.
+/// From format 15 on (including the prior split stamp) an unmapped denoise edit is left un-pinned.
+#[test]
+fn legacy_denoise_pin_only_fires_below_format_15() {
+    let mut base = Catalog::new();
+    let id = base.alloc_photo_id();
+    let mut p = Photo::new(id, Source::File { path: "/p/a.dng".into() }, "a.dng", "DNG", 160, 120, "2026-01-01");
+    Arc::make_mut(&mut p.develop).enhance.denoise = 25.0;
+    base.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
+
+    let pin = DenoiseModelPin { id: "legacy".into(), version: "1".into(), sha256: None };
+    for old in [1, 14] {
+        let m = MemStore::new();
+        m.set(SNAPSHOT, snap_at(old, &base, ""));
+        let (_, loaded, report) = Journal::open_with_legacy_denoise(Box::new(m), || Ok(pin.clone())).unwrap();
+        assert_eq!(report.upgraded_from, Some(old));
+        assert_eq!(loaded.photo(id).unwrap().develop.enhance.denoise_model.as_ref(), Some(&pin), "v{old}");
+    }
+    for old in [15, 16, 17, 18, 19, 1_017_001] {
+        let m = MemStore::new();
+        m.set(SNAPSHOT, snap_at(old, &base, ""));
+        let (_, loaded, report) = Journal::open(Box::new(m)).unwrap();
+        assert_eq!(report.upgraded_from, Some(old));
+        assert!(loaded.photo(id).unwrap().develop.enhance.denoise_model.is_none(), "v{old} must not pin the legacy denoiser");
+    }
+}
+
+/// Given a library left at an older stamp because its upgrade could not be written, source facts
+/// are refused (every older stamp may be a build without upstream formats 18/19, including the
+/// ambiguous v18/v19 and the prior split) and workspace edits are wrapped in a tag stock readers
+/// refuse. Once the snapshot upgrades it, source facts are accepted again.
+#[test]
+fn a_deferred_upgrade_refuses_source_facts_and_protects_workspace_edits() {
+    for old in [17, 18, 19, 1_017_001] {
+        let (base, _, _) = legacy_parts();
+        let id = base.photos().next().unwrap().id;
         let files = MemStore::new();
-        files.set(SNAPSHOT, snap_at(version, &catalog, ""));
+        files.set(SNAPSHOT, snap_at(old, &base, ""));
         let store = Refusing { files: files.clone(), refuse: |name| name == SNAPSHOT };
-        let (mut journal, _, _) = Journal::open(Box::new(store)).unwrap();
-        let fact = Op::SetSourceWb { id, wb: None, relative: None };
-        assert_eq!(journal.append(&[fact]).is_ok(), accepted, "left at format {version}");
+        let (mut journal, catalog, report) = Journal::open(Box::new(store)).unwrap();
+        assert_eq!(report.upgraded_from, None, "v{old} must stay behind");
+        let log_before = files.get(LOG);
+
+        let mut fresh = Photo::new(PhotoId(99), Source::File { path: "/p/new.dng".into() }, "new.dng", "DNG", 4, 3, "2026-01-01");
+        fresh.source_relative_wb = Some(true);
+        let source_ops = [
+            Op::SetSourceWb { id, wb: None, relative: Some(true) },
+            Op::Relink {
+                id,
+                file_name: "moved.dng".into(),
+                source: Source::File { path: "/moved.dng".into() },
+                format: Some("DNG".into()),
+                kind: Some(MediaKind::Raw),
+            },
+            Op::AddPhoto { photo: Box::new(fresh) },
+        ];
+        for op in source_ops {
+            assert!(journal.append(&[op]).is_err(), "v{old}: source facts must wait for the upgrade");
+        }
+        assert_eq!(files.get(LOG), log_before, "v{old}: refused appends leave the log untouched");
+
+        let mut meta = catalog.photo(id).unwrap().meta.clone();
+        meta.camera_style = Some("workspace".into());
+        let edit = Op::SetMeta { id, meta: Box::new(meta) };
+        journal.append(std::slice::from_ref(&edit)).unwrap();
+        let log = String::from_utf8(files.get(LOG).unwrap()).unwrap();
+        let line = log.lines().last().unwrap();
+        let wire: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(wire["op"]["op"], "workspaceV2", "v{old}");
+        assert_eq!(journal::decode_record(line), Some((journal.seq(), edit)));
+        drop(journal);
+
+        let (mut reopened_journal, reopened, report) = Journal::open(Box::new(files.clone())).unwrap();
+        assert_eq!(report.upgraded_from, Some(old), "v{old}");
+        assert_eq!(reopened.photo(id).unwrap().meta.camera_style.as_deref(), Some("workspace"), "v{old}");
+        reopened_journal.append(&[Op::SetSourceWb { id, wb: None, relative: None }]).unwrap();
     }
 }

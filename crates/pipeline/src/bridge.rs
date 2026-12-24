@@ -316,7 +316,7 @@ pub fn to_craft_settings(s: &lc::DevelopSettings) -> DevelopSettings {
                     dehaze: m.adjust.dehaze,
                     hue: m.adjust.hue,
                     saturation: m.adjust.saturation,
-                    sharpness: m.adjust.sharpness,
+                    sharpness: if m.adjust.custom_sharpen() { 0. } else { m.adjust.sharpness },
                     noise: m.adjust.noise,
                     moire: m.adjust.moire,
                     defringe: m.adjust.defringe,
@@ -346,6 +346,7 @@ pub fn apply_craft_profile_fields(dst: &mut lc::DevelopSettings, src: &DevelopSe
         shadows: src.light.shadows,
         whites: src.light.whites,
         blacks: src.light.blacks,
+        ..dst.light
     };
     dst.curve = from_craft_tone_curve(&src.curve);
     dst.color = lc::ColorAdj { vibrance: src.color.vibrance, saturation: src.color.saturation };

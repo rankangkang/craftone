@@ -98,7 +98,8 @@ fn wrap(r: Result<Value, String>) -> Outcome {
 pub fn all_commands(app: &LightcraftApp) -> Value {
     let keymap = &app.ui.settings.keymap;
     let mut v: Vec<Value> = app
-        .session
+        .runtime()
+        .session()
         .commands()
         .into_iter()
         .map(|c| {
@@ -122,6 +123,7 @@ fn rect_json(r: egui::Rect) -> Value {
 
 pub fn inspect(app: &LightcraftApp, ctx: &egui::Context) -> Value {
     let r = ctx.content_rect();
+    let session = app.runtime().session();
     json!({
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
         "window": [r.width(), r.height()],
@@ -130,11 +132,11 @@ pub fn inspect(app: &LightcraftApp, ctx: &egui::Context) -> Value {
         "imageRect": app.image_rect.map(rect_json),
         "scroll": {"grid": app.grid_scroll, "filmstrip": app.film_scroll},
         "secondWindow": crate::panels::second::inspect(app),
-        "active": app.session.active().map(|p| p.0),
-        "selection": app.session.selection.ids.iter().map(|p| p.0).collect::<Vec<_>>(),
-        "activeMask": app.session.active_mask,
+        "active": session.active().map(|p| p.0),
+        "selection": session.selection.ids.iter().map(|p| p.0).collect::<Vec<_>>(),
+        "activeMask": session.active_mask,
         "widgetCount": app.widgets.len(),
-        "perf": {"viewFollowed": app.session.view_followed, "viewWorkedOut": app.session.view_worked_out, "frameMs": app.perf.frame_ms, "logicMs": app.perf.logic_ms, "updateMs": app.perf.update_ms, "maxUpdateMs": app.perf.max_update_ms, "fps": app.perf.fps, "lastRenderMs": app.renderer.last_main_ms, "renderQueue": app.renderer.queued(), "rendersInFlight": app.renderer.in_flight(), "pendingSlots": app.renderer.pending_slots(), "mergeRunning": app.merge.busy(), "lastMerge": app.merge.last_result, "rendersDone": app.renderer.completed, "thumbTextures": app.renderer.thumb_textures(), "thumbsMade": app.renderer.thumbs_made, "variantTextures": app.renderer.variant_textures(), "gpu": (lightcraft_engine::gpu::ready() && lightcraft_engine::gpu::available()).then(lightcraft_engine::gpu::adapter_name).flatten(), "gpuReason": lightcraft_engine::gpu::unavailable_reason(), "gpuFallback": lightcraft_engine::gpu::last_fallback(), "gpuWindowDevice": lightcraft_engine::gpu::on_window_device(), "screenTextures": app.renderer.has_screen_textures(), "mainOnGpu": app.renderer.textures.get(&crate::render::Slot::Main).is_some_and(|t| t.native.is_some()), "loupeSteps": app.loupe_timing.to_json(), "previewCache": preview_cache_json(app)},
+        "perf": {"viewFollowed": session.view_followed, "viewWorkedOut": session.view_worked_out, "frameMs": app.perf.frame_ms, "logicMs": app.perf.logic_ms, "updateMs": app.perf.update_ms, "maxUpdateMs": app.perf.max_update_ms, "fps": app.perf.fps, "lastRenderMs": app.renderer.last_main_ms, "renderQueue": app.renderer.queued(), "rendersInFlight": app.renderer.in_flight(), "pendingSlots": app.renderer.pending_slots(), "mergeRunning": app.merge.busy(), "lastMerge": app.merge.last_result, "rendersDone": app.renderer.completed, "thumbTextures": app.renderer.thumb_textures(), "thumbsMade": app.renderer.thumbs_made, "variantTextures": app.renderer.variant_textures(), "gpu": (lightcraft_engine::gpu::ready() && lightcraft_engine::gpu::available()).then(lightcraft_engine::gpu::adapter_name).flatten(), "gpuReason": lightcraft_engine::gpu::unavailable_reason(), "gpuFallback": lightcraft_engine::gpu::last_fallback(), "gpuWindowDevice": lightcraft_engine::gpu::on_window_device(), "screenTextures": app.renderer.has_screen_textures(), "mainOnGpu": app.renderer.textures.get(&crate::render::Slot::Main).is_some_and(|t| t.native.is_some()), "loupeSteps": app.loupe_timing.to_json(), "previewCache": preview_cache_json(app)},
         "loupe": app.loupe_shown.map(|(p, src)| json!({
             "photo": p.0,
             "source": src,
@@ -156,14 +158,15 @@ pub fn inspect(app: &LightcraftApp, ctx: &egui::Context) -> Value {
         "quitPrompt": app.quit_prompt.as_ref().map(crate::QuitPrompt::text),
         // how hard the background face scan may work right now, and why it is judged so (see `panels::faces::scan_pace`)
         "faceScan": {"pace": app.caches.faces_pace, "focused": app.caches.faces_in_front, "pending": app.caches.faces_pending, "indexed": app.caches.faces_indexed},
-        "unsaved": app.session.unsaved().map(|(n, e)| json!({"ops": n, "error": e})),
+        "unsaved": session.unsaved().map(|(n, e)| json!({"ops": n, "error": e})),
         "libraryProblem": app.library_problem.as_ref().map(crate::panels::library_problem::LibraryProblem::to_json),
         "scan": app.scan.as_ref().map(crate::import::ScanTask::status),
         "export": {"running": app.export.as_ref().map(crate::export_task::ExportTask::status), "last": app.last_export_result},
         "import": app.import.as_ref().map(crate::import::ImportTask::status),
         "tasks": app.tasks.labels(),
+        "autoSettings": crate::auto_settings::status(app),
         // every long-running task in flight and every task waiting in line (`activity.list`); the stack draws the running ones
-        "activity": app.session.activity.list(),
+        "activity": session.activity.list(),
         // commands waiting on a native file dialog shown off the UI thread (`pick`)
         "fileDialogs": app.pending_picks.iter().map(|p| p.command.clone()).collect::<Vec<_>>(),
         "memory": memory(app),
@@ -184,45 +187,24 @@ fn agents_json(_: &LightcraftApp) -> Value {
 
 /// Bytes held by the engine's caches and the renderer's (`ui.inspect` → `memory`).
 pub fn memory(app: &LightcraftApp) -> Value {
-    let mut v = serde_json::to_value(app.session.memory_report()).unwrap_or_default();
+    let mut v = serde_json::to_value(app.runtime().session().memory_report()).unwrap_or_default();
     if let (Some(o), Value::Object(r)) = (v.as_object_mut(), app.renderer.memory()) {
         o.extend(r);
     }
     v
 }
 
+fn button(p: &Value) -> egui::PointerButton {
+    if p.get("button").and_then(Value::as_str) == Some("right") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary }
+}
 fn modifiers(p: &Value) -> egui::Modifiers {
     let b = |n: &str| p.get(n).and_then(Value::as_bool).unwrap_or(false);
     egui::Modifiers { alt: b("alt"), ctrl: b("ctrl"), shift: b("shift"), mac_cmd: b("cmd") && cfg!(target_os = "macos"), command: b("cmd") }
 }
 
-/// Parse a control-protocol key name into an egui key. `egui::Key::from_name` is tried first;
-/// then lowercase aliases cover `return`/`enter`, `esc`/`escape`, `delete`/`backspace` (both
-/// Backspace), arrow names, space/tab, and backslash, slash and square brackets.
-fn key_from(name: &str) -> Option<egui::Key> {
-    egui::Key::from_name(name).or(match name.to_ascii_lowercase().as_str() {
-        "enter" | "return" => Some(egui::Key::Enter),
-        "esc" | "escape" => Some(egui::Key::Escape),
-        "delete" | "backspace" => Some(egui::Key::Backspace),
-        "left" => Some(egui::Key::ArrowLeft),
-        "right" => Some(egui::Key::ArrowRight),
-        "up" => Some(egui::Key::ArrowUp),
-        "down" => Some(egui::Key::ArrowDown),
-        "space" => Some(egui::Key::Space),
-        "tab" => Some(egui::Key::Tab),
-        "\\" | "backslash" => Some(egui::Key::Backslash),
-        "/" | "slash" => Some(egui::Key::Slash),
-        "[" => Some(egui::Key::OpenBracket),
-        "]" => Some(egui::Key::CloseBracket),
-        _ => None,
-    })
-}
-
-/// Most clicks one `ui.click`/`ui.clickWidget` request may inject. The control server is a
-/// local automation surface, but a request must not be able to fill memory with synthetic events.
-pub(crate) const MAX_CLICKS: u64 = 16;
-/// Most pointer-move steps one `ui.drag`/`ui.dragWidget` request may inject.
-pub(crate) const MAX_DRAG_STEPS: u64 = 1000;
+use lightcraft_workspace_ui::input::{self, key_from};
+#[cfg(test)]
+pub(crate) use lightcraft_workspace_ui::input::{MAX_CLICKS, MAX_DRAG_STEPS};
 
 /// What a widget gesture's synthetic events were aimed at when they were resolved. Delivery
 /// rechecks this against the latest completed layout before the first event and again before every
@@ -260,16 +242,6 @@ impl GestureOutcome {
     fn done(result: Value) -> Self {
         Self { result, target: None }
     }
-}
-
-fn push_drag(app: &mut LightcraftApp, a: egui::Pos2, b: egui::Pos2, steps: u64, m: egui::Modifiers) {
-    app.synthetic.push(egui::Event::PointerMoved(a));
-    app.synthetic.push(egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
-    for i in 1..=steps.max(1) {
-        let t = i as f32 / steps.max(1) as f32;
-        app.synthetic.push(egui::Event::PointerMoved(a + (b - a) * t));
-    }
-    app.synthetic.push(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: m });
 }
 
 /// The rectangle registered for automation id `id` in the latest completed pass. The last
@@ -573,7 +545,7 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
             // revalidates it after the (possibly lengthy) capture and never replaces a path that
             // was absent at admission but appeared meanwhile.
             let target = match s("path") {
-                Some(path) => match app.session.pin_write_target(path) {
+                Some(path) => match app.runtime().session().pin_write_target(path) {
                     Ok(t) => Some(t),
                     Err(e) => return err(e),
                 },
@@ -588,14 +560,14 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                     Some(n) => Some(lightcraft_catalog::PhotoId(n)),
                     None => return err("`id` must be a photo id (a whole number)"),
                 },
-                None => app.session.active(),
+                None => app.runtime().session().active(),
             };
             let Some(id) = id else { return err("no photo") };
-            if let Some(Err(e)) = s("path").map(|path| app.session.check_write_target(path)) {
+            if let Some(Err(e)) = s("path").map(|path| app.runtime().session().check_write_target(path)) {
                 return err(e);
             }
             let size = p.get("size").and_then(Value::as_u64).unwrap_or(1600) as usize;
-            match app.session.render_now(id, size, size) {
+            match app.runtime_mut().session_mut().render_now(id, size, size) {
                 Ok(r) => match (s("path"), app.services.png.as_ref()) {
                     (Some(path), Some(png)) => {
                         let bytes = png(&r.image);
@@ -618,27 +590,32 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
 }
 
 /// Shown when an export has nowhere to go (no folder typed or chosen, and no home folder to default to).
-pub const NO_EXPORT_FOLDER: &str = "Choose an export folder first.";
+pub use lightcraft_workspace_runtime::delivery::NO_EXPORT_FOLDER;
 
 /// Default export folder: `~/Pictures/LightCraft Exports` (`%USERPROFILE%\Pictures\LightCraft Exports`
 /// on Windows, where `HOME` usually isn't set). Empty when no home folder is known.
 pub fn default_export_dir() -> String {
+    // The web writer downloads the basename. A fresh browser has no home directory.
+    if cfg!(target_arch = "wasm32") {
+        return "Downloads".into();
+    }
     let home = if cfg!(windows) { std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) } else { std::env::var_os("HOME") };
     home.filter(|h| !h.is_empty())
-        .map(|h| std::path::PathBuf::from(h).join("Pictures").join("LightCraft Exports").to_string_lossy().into_owned())
+        .map(|h| std::path::PathBuf::from(h).join("Pictures").join("Craftone Exports").to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
 /// The selection in export order, used for both immediate and deferred exports.
 pub(crate) fn export_selection(app: &mut LightcraftApp) -> Vec<lightcraft_catalog::PhotoId> {
-    if app.session.selection.ids.is_empty() {
-        return app.session.active().into_iter().collect();
+    let session = app.runtime_mut().session_mut();
+    if session.selection.ids.is_empty() {
+        return session.active().into_iter().collect();
     }
     // Batch order (and `{seq}`) follows the grid order.
-    let sel: std::collections::HashSet<_> = app.session.selection.ids.iter().copied().collect();
-    let mut ids: Vec<_> = app.session.visible().iter().copied().filter(|id| sel.contains(id)).collect();
+    let sel: std::collections::HashSet<_> = session.selection.ids.iter().copied().collect();
+    let mut ids: Vec<_> = session.visible().iter().copied().filter(|id| sel.contains(id)).collect();
     let shown: std::collections::HashSet<_> = ids.iter().copied().collect();
-    ids.extend(app.session.selection.ids.iter().filter(|id| !shown.contains(id)));
+    ids.extend(session.selection.ids.iter().filter(|id| !shown.contains(id)));
     ids
 }
 
@@ -646,76 +623,10 @@ pub(crate) fn export_selection(app: &mut LightcraftApp) -> Vec<lightcraft_catalo
 /// [`lightcraft_engine::export::ExportOptions::from_json`], plus `dir` (output folder) or `path`
 /// (exact output file, single photo), `ids` (default: the selection, else the active photo).
 pub fn export_active(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    use lightcraft_engine::export::{Destination, ExportOptions, export_batch};
-    let p = &app.session.export_params(p)?;
-    // the format follows `path` (JPEG when it names none), and `bitDepth` is checked against it
-    let opts = ExportOptions::from_params(p).map_err(|e| e.to_string())?;
-    let ids: Vec<_> = match p.get("ids").filter(|v| !v.is_null()) {
-        // `ids` that aren't photo ids are an error, not "export the selection"
-        Some(v) => v
-            .as_array()
-            .ok_or("app.export: `ids` must be a list of photo ids")?
-            .iter()
-            .map(|v| v.as_u64().map(lightcraft_catalog::PhotoId).ok_or("app.export: `ids` must be photo ids (whole numbers)"))
-            .collect::<Result<_, _>>()?,
-        None => export_selection(app),
-    };
-    if ids.is_empty() {
-        return Err("no photo selected".into());
+    if p.get("variants").is_some() || p.get("variantSet").is_some() || p.get("resume").is_some() {
+        return crate::export_task::variants(app, p);
     }
-    // An exact output file needs no folder. A folder given but left blank (the Export dialog's Folder
-    // field cleared) is an error, like Lightroom refusing to export to an unspecified folder, rather
-    // than a silent write into the working directory. No folder at all (e.g. File → Export with
-    // Preset): the last export's, else the default. "Same folder as original photo" needs none:
-    // each photo goes to its own folder.
-    let exact = p.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string);
-    let dir = match p.get("dir").and_then(Value::as_str) {
-        Some(d) => d.trim().to_string(),
-        None => {
-            let last_dir =
-                app.session.last_export.as_ref().and_then(|l| l.get("dir")).and_then(Value::as_str).map(str::trim).filter(|d| !d.is_empty());
-            last_dir.map(str::to_string).unwrap_or_else(default_export_dir)
-        }
-    };
-    let own_folders = opts.destination_mode == lightcraft_engine::export::DestinationMode::SameAsOriginal;
-    if dir.is_empty() && exact.is_none() && !own_folders {
-        return Err(NO_EXPORT_FOLDER.into());
-    }
-    let to = Destination { dir: dir.clone(), exact };
-    // Add to Apple Photos: refused here, before anything is written, when it can't be done
-    let after = app.session.after_export(&opts)?;
-    let background = p.get("background").and_then(Value::as_bool).unwrap_or(false) && app.services.write_shared.is_some();
-    // `{album}` in the subfolder that comes out empty: in the result, and in what the background export says when
-    // it ends (the Export dialog, Export with Previous, Export with Preset)
-    let warning = lightcraft_engine::export::subfolder_album_warning_for(&app.session, &opts, &to, &ids);
-    let mut out = if background {
-        let items = lightcraft_engine::export::prepare_batch(&mut app.session, &ids, &opts)?;
-        crate::export_task::start(app, items, opts, to, after, warning.clone())?
-    } else {
-        let w = app.services.write.as_mut().ok_or("no writer")?;
-        let files = export_batch(&mut app.session, &ids, &opts, &to, &mut |path, bytes| w(path, bytes), lightcraft_engine::export::Disk::native())?;
-        let mut out = json!({"files": files});
-        // Photos may take minutes (and waits for the permission prompt): in the desktop app on a
-        // worker, never on this (UI) thread; the app announces the outcome and
-        // `export.photosImports` reports it. A window-less run (snapshot scripts) waits.
-        if let Some(photos) = after.finish(&app.session, &files) {
-            out["applePhotos"] = photos;
-        }
-        out
-    };
-    if let Some(w) = warning {
-        out["warning"] = json!(w);
-    }
-    // remember for Export with Previous (and to prefill the dialog)
-    let mut last = p.clone();
-    if let Some(o) = last.as_object_mut() {
-        o.remove("ids");
-        o.remove("path");
-        o.insert("dir".into(), json!(dir));
-    }
-    app.session.last_export = Some(last);
-    let _ = app.session.save_prefs();
-    Ok(out)
+    crate::export_task::images(app, p)
 }
 
 /// The largest coordinate or offset a gesture takes, in points (far past any screen).
@@ -847,19 +758,13 @@ pub(crate) fn gesture_events_at(
             if hover {
                 app.synthetic.push(egui::Event::PointerMoved(at));
             } else if method == "ui.clickWidget" {
-                let n = p.get("count").and_then(Value::as_u64).unwrap_or(1).min(MAX_CLICKS);
-                let button = if s("button") == Some("right") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
-                app.synthetic.push(egui::Event::PointerMoved(at));
-                for _ in 0..n {
-                    app.synthetic.push(egui::Event::PointerButton { pos: at, button, pressed: true, modifiers: m });
-                    app.synthetic.push(egui::Event::PointerButton { pos: at, button, pressed: false, modifiers: m });
-                }
+                input::click(&mut app.synthetic, at, button(p), p.get("count").and_then(Value::as_u64).unwrap_or(1), m);
             } else {
                 let to = egui::pos2(
                     f("toX").map(|v| v as f32).unwrap_or(at.x + f("dx").unwrap_or(0.0) as f32),
                     f("toY").map(|v| v as f32).unwrap_or(at.y + f("dy").unwrap_or(0.0) as f32),
                 );
-                push_drag(app, at, to, p.get("steps").and_then(Value::as_u64).unwrap_or(10).min(MAX_DRAG_STEPS), m);
+                input::drag(&mut app.synthetic, at, to, p.get("steps").and_then(Value::as_u64).unwrap_or(10), m);
             }
             ctx.request_repaint();
             Ok(GestureOutcome {
@@ -875,16 +780,11 @@ pub(crate) fn gesture_events_at(
         "ui.click" | "ui.drag" => {
             let a = egui::pos2(f("x").unwrap_or(0.0) as f32, f("y").unwrap_or(0.0) as f32);
             let m = modifiers(p);
-            let button = if s("button") == Some("right") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
             if method == "ui.drag" {
                 let b = egui::pos2(f("toX").unwrap_or(0.0) as f32, f("toY").unwrap_or(0.0) as f32);
-                push_drag(app, a, b, p.get("steps").and_then(Value::as_u64).unwrap_or(10).min(MAX_DRAG_STEPS), m);
+                input::drag(&mut app.synthetic, a, b, p.get("steps").and_then(Value::as_u64).unwrap_or(10), m);
             } else {
-                app.synthetic.push(egui::Event::PointerMoved(a));
-                for _ in 0..p.get("count").and_then(Value::as_u64).unwrap_or(1).min(MAX_CLICKS) {
-                    app.synthetic.push(egui::Event::PointerButton { pos: a, button, pressed: true, modifiers: m });
-                    app.synthetic.push(egui::Event::PointerButton { pos: a, button, pressed: false, modifiers: m });
-                }
+                input::click(&mut app.synthetic, a, button(p), p.get("count").and_then(Value::as_u64).unwrap_or(1), m);
             }
             ctx.request_repaint();
             Ok(GestureOutcome::done(Value::Null))
@@ -1024,7 +924,7 @@ pub fn save_screenshot(app: &mut LightcraftApp, image: &egui::ColorImage, target
     };
     // Re-check the pinned destination immediately before encoding/writing. This is the point the
     // asynchronous renderer callback and the CPU fallback share.
-    if let Err(error) = app.session.revalidate_write_target(target) {
+    if let Err(error) = app.runtime().session().revalidate_write_target(target) {
         return json!({"ok": false, "error": error});
     }
     // Rgba8's buffer is the only extra full-image allocation while encoding (the PNG bytes are
@@ -1061,8 +961,8 @@ pub fn save_screenshot(app: &mut LightcraftApp, image: &egui::ColorImage, target
 /// disk cache's hits, misses and writes this session (notes 47 and 48: are built previews used?).
 fn preview_cache_json(app: &crate::LightcraftApp) -> serde_json::Value {
     use std::sync::atomic::Ordering;
-    let (entries, bytes) = app.session.media.rendered.mem_usage();
-    let disk = app.session.media.rendered.disk();
+    let (entries, bytes) = app.runtime().session().media.rendered.mem_usage();
+    let disk = app.runtime().session().media.rendered.disk();
     serde_json::json!({
         "memEntries": entries,
         "memBytes": bytes,
@@ -1070,7 +970,7 @@ fn preview_cache_json(app: &crate::LightcraftApp) -> serde_json::Value {
         "diskMisses": disk.map(|d| d.misses.load(Ordering::Relaxed)),
         "diskWrites": disk.map(|d| d.writes.load(Ordering::Relaxed)),
         "diskBudget": disk.map(|d| d.budget()),
-        "loupeEdge": app.session.loupe_edge,
+        "loupeEdge": app.runtime().session().loupe_edge,
     })
 }
 

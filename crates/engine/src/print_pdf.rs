@@ -16,7 +16,7 @@ pub fn write(pages: &[PdfPage], info: &PdfInfo) -> Result<Vec<u8>, String> {
         &craft_pdf_print::write_raster::print::PdfInfo {
             title: info.title.clone(),
             output_intent: info.output_intent.clone(),
-            producer: "LightCraft".into(),
+            producer: "Craftone".into(),
         },
     )
 }

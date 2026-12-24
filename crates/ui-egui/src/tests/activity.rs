@@ -127,13 +127,13 @@ fn count_text_by_unit() {
         place: 0,
         lane: None,
     };
-    assert_eq!(count_text(&t), "3 of 25");
+    assert_eq!(count_text(&lightcraft_workspace_runtime::task(t.clone())), "3 of 25");
     (t.done, t.total, t.unit) = (12 * 1_048_576, 340 * 1_048_576, Unit::Bytes);
-    assert_eq!(count_text(&t), "12 of 340 MB");
+    assert_eq!(count_text(&lightcraft_workspace_runtime::task(t.clone())), "12 of 340 MB");
     (t.done, t.total, t.unit) = (400, 1000, Unit::Percent);
-    assert_eq!(count_text(&t), "40 %");
+    assert_eq!(count_text(&lightcraft_workspace_runtime::task(t.clone())), "40 %");
     t.total = 0;
-    assert_eq!(count_text(&t), "");
+    assert_eq!(count_text(&lightcraft_workspace_runtime::task(t.clone())), "");
 }
 
 #[test]

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::LightcraftApp;
 use crate::menus::MenuEntry;
 use crate::state::{Dialog, RightPanel, ViewMode};
+pub use lightcraft_workspace_ui::menubar::shortcut_text;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -138,6 +139,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "app.newLibrary",
             "app.openLibrary",
             "@Open Recent Library",
+            "file.archiveLibrary",
             "file.backupLibrary",
             "file.restoreLibrary",
             "file.findMissing",
@@ -154,6 +156,8 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "file.exportKeywords",
             "---",
             "dialog.export",
+            "dialog.exportVariants",
+            "dialog.exportHistory",
             "app.exportPrevious",
             "@Export with Preset",
             "---",
@@ -177,6 +181,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "develop.paste",
             "dialog.pasteSettings",
             "develop.pastePrevious",
+            "workspace.syncSelection",
             "develop.sync",
             "develop.autoSync",
             "---",
@@ -218,8 +223,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "view.zoom100",
             "---",
             "view.clipping",
-            "view.visualizeHdr",
-            "view.softProof",
+            "@Photo Display",
             "view.visualizeSpots",
             "---",
             "@Loupe Overlay",
@@ -261,6 +265,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "version.create",
             "photo.virtualCopy",
             "photo.duplicate",
+            "@RAW and JPEG",
             "@Stack",
             "@Photo Merge",
             "photo.convertToDng",
@@ -272,9 +277,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "develop.matchExposure",
             "develop.updateProcess",
             "dialog.createPreset",
-            "---",
             "@Metadata",
-            "---",
             "app.showInFinder",
             "app.showInFolders",
             "photo.showInMap",
@@ -285,6 +288,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "---",
             "album.removePhotos",
             "photo.delete",
+            "dialog.removeRejected",
             "photo.restore",
             "photo.deletePermanently",
             "library.emptyRecentlyDeleted",
@@ -316,6 +320,7 @@ const LAYOUT: &[(&str, &[&str])] = &[
             "view.allPanels",
             "@Sidebar Sections",
             "view.photoCounts",
+            "@Workspace",
             "view.filmstrip",
             "view.histogram",
             "view.pixelValues",
@@ -354,6 +359,13 @@ const LAYOUT: &[(&str, &[&str])] = &[
 /// entries with that submenu path, `---`, `@Nested` submenus), plus `*` for the parameterized
 /// items [`expanded`] builds. A submenu without a row here lists those first, then its entries.
 const SUBMENUS: &[(&str, &str, &[&str])] = &[
+    (
+        "View",
+        "Stacks",
+        &["view.compareStack", "compare.previousStack", "compare.nextStack", "compare.finishStack", "---", "stack.expandAll", "stack.collapseAll"],
+    ),
+    ("View", "Photo Display", &["view.hdrDisplay", "view.p3Display", "---", "view.visualizeHdr", "view.softProof"]),
+    ("Photo", "RAW and JPEG", &["photo.pairInfo", "photo.autoPair", "---", "photo.pairOriginals", "photo.unpairOriginals"]),
     ("View", "Sort", &["*", "---", "library.refresh", "library.holdView"]),
     ("View", "Loupe Overlay", &["view.infoOverlay", "view.viewOptions", "view.focusPoint", "view.zoomToFocus", "view.faceBoxes", "---", "*"]),
     (
@@ -378,6 +390,7 @@ const SUBMENUS: &[(&str, &str, &[&str])] = &[
         "Metadata",
         &[
             "dialog.allMetadata",
+            "dialog.cameraCheck",
             "photo.copyMetadata",
             "photo.pasteMetadata",
             "@Metadata Preset",
@@ -437,8 +450,7 @@ const HIDDEN: &[&str] = &[
 
 /// The selection includes a photo in Recently Deleted.
 pub(crate) fn selection_deleted(app: &LightcraftApp) -> bool {
-    let s = &app.session;
-    s.selection.ids.iter().copied().chain(s.selection.active).any(|id| s.catalog.photo(id).is_some_and(|p| p.deleted))
+    app.caches.menu_selection.facts(app.runtime().session(), app.selection_seen.1).deleted
 }
 
 /// Items only some hosts have are left out of the others' menus (the web build's library backup);
@@ -449,22 +461,23 @@ fn host_supports(app: &LightcraftApp, id: &str) -> bool {
         "app.checkForUpdates" => !crate::channel::is_nightly(),
         "app.newLibrary" | "app.openLibrary" => app.services.picker.is_some() || app.services.pick_folder.is_some(),
         "file.importLightroom" => app.services.picker.is_some() || app.services.pick_lightroom_catalog.is_some(),
-        "file.backupLibrary" => app.services.backup_library.is_some(),
-        "file.restoreLibrary" => app.services.restore_library.is_some(),
+        "file.archiveLibrary" => super::desktop_library(app),
+        "file.backupLibrary" => app.services.backup_library.is_some() || super::desktop_library(app),
+        "file.restoreLibrary" => app.services.restore_library.is_some() || super::desktop_picker(app),
         "photo.restore" | "photo.deletePermanently" => selection_deleted(app),
         "photo.delete" => !selection_deleted(app),
         // only in an album that holds its photos (not a smart one)
         "album.removePhotos" => in_normal_album(app) && !selection_deleted(app),
         // only where the trash is on screen
-        "library.emptyRecentlyDeleted" => app.session.source == lightcraft_engine::LibrarySource::RecentlyDeleted,
+        "library.emptyRecentlyDeleted" => app.runtime().session().source == lightcraft_engine::LibrarySource::RecentlyDeleted,
         _ => true,
     }
 }
 
 /// The library shows an album that holds its photos (not a smart album, not a folder of albums).
 pub(crate) fn in_normal_album(app: &LightcraftApp) -> bool {
-    match app.session.source {
-        lightcraft_engine::LibrarySource::Album(a) => app.session.catalog.album(a).is_some_and(|a| !a.folder && !a.is_smart()),
+    match app.runtime().session().source {
+        lightcraft_engine::LibrarySource::Album(a) => app.runtime().session().catalog.album(a).is_some_and(|a| !a.folder && !a.is_smart()),
         _ => false,
     }
 }
@@ -486,7 +499,7 @@ fn map_menu(app: &LightcraftApp) -> Vec<MenuNode> {
         .into_iter()
         .map(|(mode, label)| item("map.locationFilter", json!({"mode": mode.id()}), label, None, in_map, Some(u.map.filter == mode)))
         .collect();
-    let track = app.session.map.track.is_some();
+    let track = app.runtime().session().map.track.is_some();
     vec![
         entry("map.fit", "Fit to Photos", Some("Cmd+0"), in_map),
         entry("map.zoomIn", "Zoom In on Map", Some("="), in_map),
@@ -528,9 +541,14 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
     let u = &app.ui;
     let panel = |p: RightPanel| Some(u.right == p);
     match id {
-        "develop.autoSync" => Some(app.session.auto_sync),
+        "develop.autoSync" => Some(app.runtime().auto_sync()),
         "view.photoCounts" => Some(u.show_counts),
         "view.secondWindow" => Some(u.second_window),
+        "workspace.arrange" => Some(crate::workspace::arranging(u)),
+        "workspace.topBar" => u.workflow.as_ref().map(|w| !w.bars.top_hidden),
+        "workspace.bottomBar" => u.workflow.as_ref().map(|w| !w.bars.bottom_hidden),
+        "workspace.library" => Some(crate::workspace::mode(u) == Some(crate::workspace::Mode::Library)),
+        "workspace.develop" => Some(crate::workspace::mode(u) == Some(crate::workspace::Mode::Develop)),
         "view.photoGrid" => Some(u.view == ViewMode::PhotoGrid),
         "view.squareGrid" => Some(u.view == ViewMode::SquareGrid),
         "view.detail" => Some(u.view == ViewMode::Detail),
@@ -552,7 +570,7 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         "view.faceBoxes" => Some(u.face_boxes),
         "view.focusPoint" => Some(u.settings.focus_point),
         "view.zoomToFocus" => Some(u.settings.zoom_to_focus),
-        "view.filmstrip" => Some(u.filmstrip),
+        "view.filmstrip" => Some(u.filmstrip && !crate::workspace::edges::bottom_hidden(u)),
         "view.frameRate" => Some(u.frame_rate),
         "view.histogram" => Some(u.histogram),
         "view.pixelValues" => Some(u.pixel_values),
@@ -560,6 +578,8 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         "view.clipping" => Some(u.show_clipping),
         "view.compositionGrid" => Some(u.composition_grid),
         "view.visualizeHdr" => Some(u.hdr_visualize),
+        "view.p3Display" => Some(app.precision.requested == crate::precision::Mode::P3),
+        "view.hdrDisplay" => Some(app.precision.requested == crate::precision::Mode::Hdr),
         "view.softProof" => Some(u.soft_proof),
         "view.maskOverlay" => Some(u.mask_overlay),
         "view.maskEffects" => Some(!app.mask_effects_hidden()),
@@ -570,11 +590,11 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         "view.beforeAfterSplit" => Some(u.before_after == crate::state::BeforeAfter::Split),
         "view.autoAdvance" => Some(u.auto_advance),
         "view.filterBar" => Some(u.filter_bar),
-        "library.toggleFilters" => Some(!app.session.filters_off()),
+        "library.toggleFilters" => Some(!app.runtime().filters_off()),
         "view.soloSections" => Some(u.single_panel),
         "view.navigator" => Some(u.navigator),
         "view.layoutImage" => Some(u.layout_image.show && !u.layout_image.path.trim().is_empty()),
-        "library.holdView" => Some(app.session.hold_view),
+        "library.holdView" => Some(app.runtime().session().hold_view),
         "view.fullScreenPreview" => Some(u.fullscreen),
         "view.lightsOut" => Some(u.lights_out != crate::state::LightsOut::On),
         "view.enterFullScreen" => Some(app.window_is_fullscreen),
@@ -590,22 +610,30 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
         "panel.info" => panel(RightPanel::Info),
         "panel.keywords" => panel(RightPanel::Keywords),
         "panel.bursts" => panel(RightPanel::Bursts),
-        "panel.presets" => Some(u.presets),
-        "library.toggleAutoWriteXmp" => Some(app.session.xmp.auto_write),
+        "panel.presets" => Some(crate::workspace::showing_presets(app)),
+        "library.toggleAutoWriteXmp" => Some(app.runtime().session().xmp.auto_write),
         _ => None,
     }
 }
 
 /// Labels that follow the state ("Undo Exposure", "Delete 3 Photos").
 fn live_label(app: &LightcraftApp, id: &str, label: &str) -> String {
-    let n = app.session.selection.ids.len();
+    let n = app.runtime().session().selection.ids.len();
     match id {
-        "edit.undo" => {
-            app.session.undo.last().map(|e| crate::i18n::tr_format!("Undo {}", crate::i18n::tr(&e.label))).unwrap_or_else(|| "Undo".into())
-        }
-        "edit.redo" => {
-            app.session.redo.last().map(|e| crate::i18n::tr_format!("Redo {}", crate::i18n::tr(&e.label))).unwrap_or_else(|| "Redo".into())
-        }
+        "edit.undo" => app
+            .runtime()
+            .session()
+            .undo
+            .last()
+            .map(|e| crate::i18n::tr_format!("Undo {}", crate::i18n::tr(&e.label)))
+            .unwrap_or_else(|| "Undo".into()),
+        "edit.redo" => app
+            .runtime()
+            .session()
+            .redo
+            .last()
+            .map(|e| crate::i18n::tr_format!("Redo {}", crate::i18n::tr(&e.label)))
+            .unwrap_or_else(|| "Redo".into()),
         "photo.delete" if n > 1 => crate::i18n::tr_format!("Delete {n} Photos", n = n),
         "photo.virtualCopy" if n > 1 => crate::i18n::tr_format!("Create {n} Virtual Copies", n = n),
         "dialog.rename" if n > 1 => crate::i18n::tr_format!("Rename {n} Photos…", n = n),
@@ -627,15 +655,15 @@ pub(crate) fn standard_build_params(settings: &crate::state::AppSettings, loupe_
 }
 
 pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>> {
-    let active = app.session.active().and_then(|id| app.session.catalog.photo(id).cloned());
+    let active = app.runtime().active_photo_id().and_then(|id| app.runtime().session().catalog.photo(id).cloned());
     let has = active.is_some();
     Some(match name {
         "Previews" => {
             // (the background preparation's build gives way to one asked for here)
-            let running = app.session.preview_build.as_ref().is_some_and(|b| b.running() && !b.background);
-            let stoppable = app.session.preview_build.as_ref().is_some_and(|b| b.running());
-            let standard = standard_build_params(&app.ui.settings, app.session.loupe_edge);
-            let scope = if app.session.selection.ids.len() > 1 { "Selected" } else { "Visible" };
+            let running = app.runtime().session().preview_build.as_ref().is_some_and(|b| b.running() && !b.background);
+            let stoppable = app.runtime().session().preview_build.as_ref().is_some_and(|b| b.running());
+            let standard = standard_build_params(&app.ui.settings, app.runtime().session().loupe_edge);
+            let scope = if app.runtime().session().selection.ids.len() > 1 { "Selected" } else { "Visible" };
             vec![
                 item(
                     "library.buildPreviews",
@@ -661,7 +689,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
                     json!({"background": true}),
                     crate::i18n::tr_format!("Build Smart Previews ({scope})", scope = crate::i18n::tr(scope)),
                     None,
-                    app.session.media.smart_dir.is_some() && !running,
+                    app.runtime().session().media.smart_dir.is_some() && !running,
                     None,
                 ),
                 item(
@@ -669,7 +697,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
                     json!({"discard": true, "background": true}),
                     crate::i18n::tr_format!("Discard Smart Previews ({scope})", scope = crate::i18n::tr(scope)),
                     None,
-                    app.session.media.smart_dir.is_some() && !running,
+                    app.runtime().session().media.smart_dir.is_some() && !running,
                     None,
                 ),
                 MenuNode::Separator,
@@ -706,7 +734,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
                 .zip([Some("6"), Some("7"), Some("8"), Some("9"), None])
                 .map(|(l, sc)| {
                     let name = format!("{l:?}");
-                    let label = match app.session.catalog.custom_label_name(*l) {
+                    let label = match app.runtime().session().catalog.custom_label_name(*l) {
                         Some(custom) => format!("{custom} ({})", crate::i18n::tr(&name)),
                         None => name.clone(),
                     };
@@ -726,7 +754,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             v.push(item("photo.clearLabel", Value::Null, "None", clear_key, has, Some(active.as_ref().is_some_and(|p| p.label.is_none()))));
             v.push(MenuNode::Separator);
             // label sets: each a checkable item; Edit… names them
-            let sets = lightcraft_engine::cmd::manage::label_sets_json(&app.session);
+            let sets = lightcraft_engine::cmd::manage::label_sets_json(app.runtime().session());
             let current = sets["current"].as_str().map(str::to_string);
             for set in sets["sets"].as_array().into_iter().flatten() {
                 let name = set["name"].as_str().unwrap_or_default();
@@ -860,20 +888,11 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             .collect(),
         "Sort" => {
             use lightcraft_catalog::SortKey::*;
-            let cur = app.session.sort;
-            let mut v: Vec<MenuNode> = [
-                ("Capture Date", CaptureDate, "captureDate"),
-                ("Import Date", ImportDate, "importDate"),
-                ("Modified Date", EditDate, "editDate"),
-                ("File Name", FileName, "fileName"),
-                ("Rating", Rating, "rating"),
-                ("Flag", Flag, "flag"),
-                ("File Size", FileSize, "fileSize"),
-                ("Random", Random, "random"),
-            ]
-            .into_iter()
-            .map(|(label, key, k)| item("library.sort", json!({"key": k}), label, None, true, Some(cur.key == key)))
-            .collect();
+            let cur = app.runtime().session().sort;
+            let mut v: Vec<MenuNode> = super::SORT_OPTIONS
+                .iter()
+                .map(|&(label, key)| item("library.sort", json!({"key":key}), label, None, true, Some(cur.key == key)))
+                .collect();
             v.push(item("library.shuffle", json!({}), "Reshuffle", None, cur.key == Random, None));
             v.push(MenuNode::Separator);
             // a shuffle has no direction worth choosing
@@ -907,7 +926,7 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
         }
         "Open Recent Library" => {
             let can = crate::panels::settings::can_switch_library(app).is_ok();
-            let open = app.session.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.clone());
+            let open = app.runtime().session().library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.clone());
             let recent = &app.ui.settings.recent_libraries;
             let label = |r: &str| {
                 let d = std::path::Path::new(r);
@@ -943,9 +962,10 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             }
         }
         "Metadata Preset" => {
-            let sel = !app.session.selection.ids.is_empty() || has;
+            let sel = !app.runtime().session().selection.ids.is_empty() || has;
             let mut v: Vec<MenuNode> = app
-                .session
+                .runtime()
+                .session()
                 .metadata_presets
                 .iter()
                 .map(|m| item("metadata.applyPreset", json!({"name": m.name}), m.name.clone(), None, sel, None))
@@ -993,10 +1013,10 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             v
         }
         "Export with Preset" => {
-            let sel = !app.session.selection.ids.is_empty() || has;
+            let sel = !app.runtime().session().selection.ids.is_empty() || has;
             let mut v: Vec<MenuNode> = Vec::new();
             let mut builtin = true;
-            for (p, b) in app.session.all_export_presets() {
+            for (p, b) in app.runtime().session().all_export_presets() {
                 if builtin && !b {
                     v.push(MenuNode::Separator);
                 }
@@ -1008,14 +1028,15 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             v
         }
         "Add to Album" => {
-            let targets = app.session.selected();
+            let targets = lightcraft_workspace_runtime::menu::targets(app.runtime().session());
             let sel = !targets.is_empty();
             // albums hold library photos (issue #684): a Local-only selection finds them off, and Add to My
             // Photos is the Photo menu's own item right below this submenu (not repeated in it: one command,
             // one row)
-            let local_only = crate::panels::grid::local_only(app, &targets);
+            let local_only = app.caches.menu_selection.facts(app.runtime().session(), app.selection_seen.1).local_only;
             let mut v: Vec<MenuNode> = vec![];
-            let mut albums: Vec<_> = app.session.catalog.albums().filter(|a| !a.folder && !a.is_smart()).map(|a| (a.name.clone(), a.id.0)).collect();
+            let mut albums: Vec<_> =
+                app.runtime().session().catalog.albums().filter(|a| !a.folder && !a.is_smart()).map(|a| (a.name.clone(), a.id.0)).collect();
             albums.sort_by_key(|(n, _)| n.to_lowercase());
             let any = !albums.is_empty();
             v.extend(albums.into_iter().map(|(name, id)| item("album.addPhotos", json!({"id": id}), name, None, sel && !local_only, None)));
@@ -1029,6 +1050,20 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
     })
 }
 
+/// A paired photo can only be detached from its actual partner.
+fn can_change_pair(app: &LightcraftApp, unlink: bool) -> bool {
+    let [a, b] = app.runtime().session().selection.ids.as_slice() else { return false };
+    let catalog = &app.runtime().session().catalog;
+    if unlink {
+        return catalog.paired_original(*a) == Some(*b);
+    }
+    if catalog.paired_original(*a).is_some() || catalog.paired_original(*b).is_some() {
+        return false;
+    }
+    let kind = |id| catalog.photo(id).filter(|p| !p.deleted).and_then(|p| p.original_kind());
+    matches!((kind(*a),kind(*b)),(Some(x),Some(y)) if x!=y)
+}
+
 /// Resolve a live menu row, including contextual keys and borrowed grid-cycle hints.
 fn node(app: &LightcraftApp, e: &MenuEntry) -> MenuNode {
     // Shift+P picks and advances in Library; don't advertise it on Presets in those views.
@@ -1040,12 +1075,18 @@ fn node(app: &LightcraftApp, e: &MenuEntry) -> MenuNode {
         "view.photoGrid" | "view.squareGrid" => shortcut.or_else(|| crate::shortcuts::shortcut_of(&app.ui.settings.keymap, "view.gridToggle")),
         "album.removePhotos" => delete_key,
         "photo.deletePermanently" if crate::shortcuts::delete_key_deletes_permanently(app) => shortcut.or(delete_key),
-        "photo.delete" if matches!(app.session.source, lightcraft_engine::LibrarySource::Album(_)) => None,
+        "photo.delete" if matches!(app.runtime().session().source, lightcraft_engine::LibrarySource::Album(_)) => None,
         // a key the Map view uses for its own command (Cmd+1: a map style) isn't this item's there
         _ if shortcut.is_some_and(|sc| crate::shortcuts::map_view_takes(app, &e.id, sc)) => None,
         _ => shortcut,
     };
-    item(&e.id, Value::Null, live_label(app, &e.id, &e.label), shortcut, e.enabled, checked(app, &e.id))
+    let enabled = e.enabled
+        && match e.id.as_str() {
+            "photo.pairInfo" => app.runtime().active_photo_id().is_some(),
+            "photo.pairOriginals" | "photo.unpairOriginals" => can_change_pair(app, e.id == "photo.unpairOriginals"),
+            _ => true,
+        };
+    item(&e.id, Value::Null, live_label(app, &e.id, &e.label), shortcut, enabled, checked(app, &e.id))
 }
 
 /// Drop leading, trailing and doubled separators (also inside submenus) and empty submenus.
@@ -1167,6 +1208,23 @@ pub fn menu_bar(app: &LightcraftApp) -> Vec<(String, Vec<MenuNode>)> {
     bar
 }
 
+// The native menu discards command return values. Make successful lookups
+// and no-match results visible even when the Info panel is closed.
+fn pair_feedback(id: &str, result: &Value) -> Option<String> {
+    use crate::i18n::{tr, tr_format};
+    Some(match id {
+        "photo.pairInfo" => match result["partner"]["name"].as_str() {
+            Some(name) => tr_format!("Paired original · {name}", name = name),
+            None => tr("No paired original").to_owned(),
+        },
+        "photo.autoPair" if result["changed"] == 0 => tr("No unambiguous match found").to_owned(),
+        "photo.autoPair" => tr_format!("Original pairs created · {count}", count = result["changed"]),
+        "photo.pairOriginals" if result["changed"] == true => tr("Originals paired").to_owned(),
+        "photo.unpairOriginals" if result["changed"] == true => tr("Originals unpaired").to_owned(),
+        _ => return None,
+    })
+}
+
 /// Run a menu item. Rating, flag and label items behave like their keys (the active photo only in
 /// Compare/Survey; Auto Advance moves on).
 pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Value, String> {
@@ -1174,6 +1232,8 @@ pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Valu
     let culling_cmd = matches!(
         id,
         "photo.rate"
+            | "photo.increaseRating"
+            | "photo.decreaseRating"
             | "photo.flag"
             | "photo.label"
             | "photo.clearLabel"
@@ -1184,7 +1244,7 @@ pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Valu
             | "photo.increaseFlag"
             | "photo.decreaseFlag"
     );
-    if culling_cmd {
+    if culling_cmd && !app.ui.presentation().workspace_controls {
         crate::panels::compare::target_active(app, &mut params);
     }
     if id == "photo.delete" && crate::menus::confirm_delete(app) {
@@ -1192,10 +1252,10 @@ pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Valu
     }
     // Empty Recently Deleted always asks: the photos leave the library and their files stay on disk
     if id == "library.emptyRecentlyDeleted" {
-        let (ids, paths) = lightcraft_engine::cmd::library::recently_deleted_files(&app.session.catalog);
+        let (ids, paths) = lightcraft_engine::cmd::library::recently_deleted_files(&app.runtime().session().catalog);
         if !ids.is_empty() {
             let ids = ids.into_iter().map(|p| p.0).collect();
-            let library = app.session.library_generation();
+            let library = app.runtime().library_generation();
             app.ui.dialog = Some(Dialog::EmptyRecentlyDeleted { ids, files: paths.len(), paths: paths.into(), copy_result: None, library });
             return Ok(Value::Null);
         }
@@ -1208,8 +1268,17 @@ pub fn run_item(app: &mut LightcraftApp, id: &str, params: Value) -> Result<Valu
     {
         o.insert("label".into(), Value::String(crate::shortcuts::toggled_label(app, &l)));
     }
-    let was = app.session.active();
+    if culling_cmd && app.ui.presentation().workspace_controls {
+        return crate::workspace::mark_result(app, id, params, false);
+    }
+    let was = app.runtime().active_photo_id();
     let r = app.run(id, params);
+    if let Ok(result) = &r
+        && let Some(msg) = pair_feedback(id, result)
+    {
+        let ctx = app.tasks.repaint.clone().unwrap_or_default();
+        app.toast(&ctx, msg);
+    }
     if culling_cmd && r.is_ok() && app.ui.auto_advance {
         crate::panels::compare::advance(app, was);
     }
@@ -1256,43 +1325,17 @@ pub fn run_native_command(app: &mut LightcraftApp, id: &str, params: Value) -> N
     let policy = native_command_policy(app, id);
     match policy {
         NativeCommand::Run => {
-            let _ = run_item(app, id, params);
+            if let Err(e) = run_item(app, id, params)
+                && matches!(id, "photo.autoPair" | "photo.pairOriginals" | "photo.unpairOriginals" | "photo.pairInfo")
+            {
+                let ctx = app.tasks.repaint.clone().unwrap_or_default();
+                app.toast_error(&ctx, e);
+            }
         }
         NativeCommand::Blocked => log::debug!("native menu: {id} is blocked while another window owns input"),
         NativeCommand::Quit => {}
     }
     policy
-}
-
-/// Human-readable shortcut text for menus: `Cmd+Shift+Z` → `⇧⌘Z` on macOS, `Ctrl+Shift+Z` elsewhere.
-/// On macOS the modifiers come in AppKit's and Apple's HIG order, ⌃⌥⇧⌘, however the binding spells them.
-pub fn shortcut_text(sc: &str, mac: bool) -> String {
-    if mac {
-        let (mut ctrl, mut alt, mut shift, mut cmd) = (false, false, false, false);
-        let mut key = "";
-        for part in sc.split('+') {
-            match part {
-                "Ctrl" => ctrl = true,
-                "Alt" => alt = true,
-                "Shift" => shift = true,
-                "Cmd" => cmd = true,
-                k => key = k,
-            }
-        }
-        let mods: String = [(ctrl, '⌃'), (alt, '⌥'), (shift, '⇧'), (cmd, '⌘')].into_iter().filter_map(|(on, glyph)| on.then_some(glyph)).collect();
-        let key = match key {
-            "Delete" => "⌫",
-            "Escape" => "⎋",
-            "Left" => "←",
-            "Right" => "→",
-            "Up" => "↑",
-            "Down" => "↓",
-            k => k,
-        };
-        format!("{mods}{key}")
-    } else {
-        sc.replace("Cmd", "Ctrl")
-    }
 }
 
 /// Room reserved per in-window menu title beyond its caption: the framework's title face pads its
@@ -1309,19 +1352,46 @@ pub fn bar_width(ui: &egui::Ui) -> f32 {
     MENUS.iter().map(|m| ui.painter().layout_no_wrap(crate::i18n::tr(m).to_string(), t.font(13.0), t.text).size().x + TITLE_GAP).sum::<f32>()
 }
 
-/// The command a clicked menu row asked for: its id and parameters.
-type Clicked = std::cell::RefCell<Option<(String, Value)>>;
+/// A serde-free view over the host menu model. Each item points at its original `(id, params)`
+/// action without copying the parameters.
+fn window_bar_view<'a>(bar: &'a [(String, Vec<MenuNode>)], actions: &mut Vec<(&'a str, &'a Value)>) -> lightcraft_workspace_ui::menubar::MenuBar<'a> {
+    fn view_nodes<'a>(nodes: &'a [MenuNode], actions: &mut Vec<(&'a str, &'a Value)>) -> Vec<lightcraft_workspace_ui::menubar::MenuNode<'a>> {
+        use lightcraft_workspace_ui::menubar::MenuNode as ViewNode;
+        nodes
+            .iter()
+            .map(|node| match node {
+                MenuNode::Separator => ViewNode::Separator,
+                MenuNode::Submenu { label, children } => {
+                    ViewNode::Submenu { label: crate::i18n::tr(label), key: label.as_str(), children: view_nodes(children, actions) }
+                }
+                MenuNode::Item { id, params, label, shortcut, enabled, checked } => {
+                    let action = actions.len();
+                    actions.push((id.as_str(), params));
+                    ViewNode::Item {
+                        key: MenuNode::key(id, params),
+                        id: id.as_str(),
+                        label: display_item_label(id, params, label),
+                        shortcut: shortcut.as_deref(),
+                        enabled: *enabled,
+                        checked: *checked,
+                        action,
+                    }
+                }
+            })
+            .collect()
+    }
 
-/// Escape a caption for the framework's menu rows, which read `&` as a mnemonic marker. Every
-/// caption here is literal text (translations and user-defined names), never a marked one.
-fn literal(caption: &str) -> String {
-    caption.replace('&', "&&")
-}
-
-/// Whether this pass draws nothing the user can reach: a sizing or measuring run publishes no
-/// automation names and runs no command.
-fn measuring(ui: &egui::Ui) -> bool {
-    ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
+    lightcraft_workspace_ui::menubar::MenuBar {
+        menus: bar
+            .iter()
+            .map(|(title, items)| lightcraft_workspace_ui::menubar::Menu {
+                id: title.as_str(),
+                title: crate::i18n::tr(title),
+                items: view_nodes(items, actions),
+            })
+            .collect(),
+        main_menu: crate::i18n::tr("Main menu"),
+    }
 }
 
 /// The in-window menu bar (hosts without a native one): the framework's menu bar, one menu per
@@ -1330,122 +1400,24 @@ fn measuring(ui: &egui::Ui) -> bool {
 /// `menuitem:<command id>`, every submenu row as `menusub:<label>` and every level of rows as
 /// `menu-level:<depth>`.
 pub fn show_in_window(app: &mut LightcraftApp, ui: &mut egui::Ui, max_width: f32) -> f32 {
-    use craft::ui::contract::{Props as _, Show as _};
-    use craft::ui::menu::{MenuBar, MenuTitle};
-
     let bar = menu_bar(app);
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
-    let clicked: Clicked = Default::default();
-    // The bar's own keys (F10, a lone Alt, Alt+letter or digit) are off: the app binds Alt+digit and holds Alt for
-    // its tools, and the old bar had none. Tab and the arrow keys still reach and move through the titles.
-    let keys = false;
-    // (the panel's own height: not the row's, which this bar helps to size)
-    let height = ui.max_rect().height().min(48.0);
     let width = if max_width >= bar_width(ui) { max_width } else { MENU_MIN };
-    let room = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, height));
-    let (shown, record) = craft::ui::runtime::inspect::record(ui, egui::Id::unique("lc-menubar-inspect"), |ui| {
-        let titles: Vec<MenuTitle<'_>> = bar
-            .iter()
-            .map(|(title, items)| {
-                let clicked = &clicked;
-                MenuTitle::new(literal(crate::i18n::tr(title)), move |ui: &mut egui::Ui| nodes_ui(ui, items, mac, clicked, 1))
-            })
-            .collect();
-        // The bar is placed in its room, so the titles that do not fit go into its "…" or "Menu" title. A measuring
-        // or sizing run must never open a menu: disabled, its titles sense nothing.
-        MenuBar::new(crate::i18n::tr("Main menu").to_owned(), titles)
-            .id_salt("in-window-menu-bar")
-            .keyboard(keys)
-            .enabled(!measuring(ui))
-            .show_at(ui, room)
-    });
-    // the titles' own width is what the bar takes of the row
-    let used = shown.titles.width().max(0.0);
-    ui.allocate_exact_size(egui::vec2(used, height), egui::Sense::hover());
-    // The titles are parts of the bar: their automation names come from the bar's own recorded
-    // parts and hit areas, never from guessed rectangles or substitute widgets.
-    if let Some(record) = record.filter(|_| !measuring(ui)) {
-        let mut shown_titles = 0;
-        let mut overflow = None;
-        for element in &record.elements {
-            if element.part.is_none() || element.component != "MenuBar" {
-                continue;
-            }
-            let Some(name) = element.facts.as_ref().and_then(|facts| facts.name.as_deref()) else { continue };
-            let hit = record.hits.iter().find(|hit| hit.owner == element.id && hit.part == element.part).map_or(element.rect, |hit| hit.rect);
-            let mut response = shown.response.clone();
-            response.id = element.id;
-            response.rect = element.rect;
-            response.interact_rect = hit;
-            match MENUS.iter().find(|title| crate::i18n::tr(title) == name) {
-                Some(title) => {
-                    shown_titles += 1;
-                    crate::widgets::register_response(format!("menu:{title}"), element.rect, &response);
-                }
-                None => overflow = Some((element.rect, response)),
-            }
-        }
-        if let Some((rect, response)) = overflow {
-            crate::widgets::register_response(if shown_titles == 0 { "menu:all" } else { "menu:more" }, rect, &response);
-        }
-    }
-    if let Some((id, params)) = clicked.into_inner() {
-        let r = run_item(app, &id, params);
+    let mut actions = Vec::new();
+    let view = window_bar_view(&bar, &mut actions);
+    let shown = lightcraft_workspace_ui::menubar::show_in_window(ui, &view, width, mac);
+    if let Some(index) = shown.action
+        && let Some(&(id, params)) = actions.get(index)
+    {
         // an export that can't start (e.g. no folder), or a backup / restore the host refuses
         // (changes still unsaved, nothing stored in this browser), says why instead of doing nothing
-        if let Err(e) = r
-            && matches!(id.as_str(), "app.export" | "app.exportPrevious" | "file.backupLibrary" | "file.restoreLibrary")
+        if let Err(e) = run_item(app, id, params.clone())
+            && matches!(id, "app.export" | "app.exportPrevious" | "file.backupLibrary" | "file.restoreLibrary")
         {
             app.toast(ui.ctx(), e);
         }
     }
-    used
-}
-
-/// One level of a menu: its rows, separators and submenu rows. `depth` is 1 for a top-level
-/// menu's rows. The level's visible rect is published as `menu-level:<depth>`.
-fn nodes_ui(ui: &mut egui::Ui, nodes: &[MenuNode], mac: bool, clicked: &Clicked, depth: usize) {
-    use craft::ui::contract::{Props as _, Show as _};
-    use craft::ui::display::Divider;
-    use craft::ui::menu::{Menu, MenuItem};
-
-    for n in nodes {
-        match n {
-            MenuNode::Separator => {
-                Divider::horizontal().show(ui);
-            }
-            MenuNode::Submenu { label, children } => {
-                let head = Menu::submenu_row(ui, literal(crate::i18n::tr(label)), |ui, _| nodes_ui(ui, children, mac, clicked, depth + 1));
-                if !measuring(ui) {
-                    crate::widgets::register_response(format!("menusub:{label}"), head.response.rect, &head.response);
-                }
-            }
-            MenuNode::Item { id, params, label, shortcut, enabled, checked } => {
-                let key = MenuNode::key(id, params);
-                let mut row = MenuItem::new(literal(display_item_label(id, params, label))).id_salt(&key).enabled(*enabled);
-                if let Some(on) = checked {
-                    row = row.check(*on);
-                }
-                if let Some(sc) = shortcut {
-                    row = row.shortcut(shortcut_text(sc, mac));
-                }
-                let out = row.show(ui);
-                if measuring(ui) {
-                    continue;
-                }
-                crate::widgets::register_response(format!("menuitem:{id}"), out.response.rect, &out.response);
-                if *enabled && out.ran {
-                    *clicked.borrow_mut() = Some((id.clone(), params.clone()));
-                }
-            }
-        }
-    }
-    if !measuring(ui) {
-        // The level the user can reach: its rows, less what a menu taller than the window scrolled out of sight. The
-        // scroll strips above and below the viewport belong to the level, so a row half under one is inside it.
-        let strip = egui::vec2(0.0, 16.0);
-        crate::widgets::register(ui, format!("menu-level:{depth}"), ui.min_rect().intersect(ui.clip_rect().expand2(strip)));
-    }
+    shown.width
 }
 
 #[cfg(test)]

@@ -917,6 +917,72 @@ fn the_hold_of_the_view_is_kept_with_the_library_and_holds_nothing_over_from_ano
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn camera_style_changes_render_but_not_the_users_sliders_and_survives_reopen() {
+    let dir = temp_dir("camera-style");
+    let mut s = open(&dir, true);
+    let id = s.active().unwrap();
+    s.execute("develop.set", &json!({"control":"light.exposure","value":0.35})).unwrap();
+    let before = s.develop_of(id).unwrap();
+    let plain = s.render_now(id, 96, 96).unwrap().image;
+    let list = s.execute("cameraStyles.list", &json!({})).unwrap();
+    let style = list["styles"].as_array().unwrap().iter().find(|s| s["make"] == "").unwrap()["id"].as_str().unwrap();
+    s.execute("develop.profile", &json!({"id":style,"amount":0})).unwrap();
+    assert_eq!(s.render_now(id, 96, 96).unwrap().image.as_bytes(), plain.as_bytes());
+    s.execute("develop.profile", &json!({"id":style,"amount":120})).unwrap();
+    let applied = s.render_now(id, 96, 96).unwrap().image;
+    assert_ne!(applied.as_bytes(), plain.as_bytes());
+    s.execute("profile.favorite", &json!({"id":style})).unwrap();
+    s.close_library().unwrap();
+    drop(s);
+    let mut s = open(&dir, false);
+    let mut after = (*s.develop_of(id).unwrap()).clone();
+    assert_eq!(after.profile.id, style);
+    assert!(s.profile_favorites.iter().any(|p| p == style));
+    assert_eq!(s.render_now(id, 96, 96).unwrap().image.as_bytes(), applied.as_bytes());
+    after.profile = before.profile.clone();
+    assert_eq!(after, *before);
+    drop(s);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn camera_style_renders(make: &str) {
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let original = s.render_now(id, 128, 128).unwrap().image;
+    let list = s.execute("cameraStyles.list", &json!({"make":make})).unwrap();
+    let mut outputs = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    let styles = list["styles"].as_array().unwrap();
+    assert!(!styles.is_empty());
+    for entry in styles {
+        let profile = entry["id"].as_str().unwrap();
+        assert!(names.insert(profile));
+        assert!(entry["make"].as_str().unwrap().eq_ignore_ascii_case(make));
+        s.execute("develop.profile", &json!({"id":profile,"amount":100})).unwrap();
+        let image = s.render_now(id, 128, 128).unwrap().image;
+        assert_ne!(original.as_bytes(), image.as_bytes(), "{profile}");
+        assert!(outputs.insert(image.as_bytes()), "duplicate rendering for {profile}");
+    }
+    s.execute("develop.profile", &json!({"id":"lc.color"})).unwrap();
+    assert_eq!(original.as_bytes(), s.render_now(id, 128, 128).unwrap().image.as_bytes());
+}
+
+#[test]
+fn camera_style_f_family_renders_distinct_color_and_filter_choices() {
+    camera_style_renders("fujifilm");
+}
+
+#[test]
+fn camera_style_s_family_renders_distinct_and_prioritizes_the_active_make() {
+    camera_style_renders("Sony");
+    let groups = crate::presets::rendering_groups("Sony");
+    let other = crate::presets::rendering_groups("FUJIFILM");
+    let rank = |groups: &[&str], maker: &str| groups.iter().position(|g| g.starts_with(maker)).unwrap();
+    assert!(rank(&groups, "SONY") < rank(&groups, "FUJIFILM"));
+    assert!(rank(&other, "FUJIFILM") < rank(&other, "SONY"));
+}
+
 /// Issue #4411: a regular album sorted by Capture Date lists its photos by capture date, as All Photos does,
 /// not in the order they were added to the album; descending is the reverse of ascending.
 #[test]

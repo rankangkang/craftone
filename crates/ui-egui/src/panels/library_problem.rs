@@ -16,25 +16,19 @@
 
 use std::path::{Path, PathBuf};
 
-use craft::behavior::Proposal;
-use craft::ui::buttons::Button;
-use craft::ui::contract::{Props as _, Show as _};
-use egui::{RichText, vec2};
+pub use lightcraft_workspace_api::host::{Launch, Unavailable};
+use lightcraft_workspace_api::library_problem::{BannerSnapshot, Intent, StartupProblem, WindowSnapshot};
+use lightcraft_workspace_ui::library_problem as view;
 use serde_json::json;
 
+use super::workspace_text::HostText;
 use crate::LightcraftApp;
 use crate::state::{AppSettings, LaunchLibrary};
-use crate::theme::Tokens;
-use crate::widgets::register;
 
 /// The framework dialog ids of the two blocking windows, which name their layers for the
 /// control-channel barrier.
-const ERROR_WINDOW_ID: &str = "library-problem";
-/// What the error window says about the library's safety and the way on (drawn as it is, not translated).
-const EXPLANATION: &str = "Your photos and edits in it are untouched. You can try again (e.g. after closing another program that has it open \
-                            or reconnecting its drive), open a different library or create a new one, or continue without a library — \
-                            then nothing you do is saved.";
-const CHOOSER_WINDOW_ID: &str = "library-chooser";
+const ERROR_WINDOW_ID: &str = lightcraft_workspace_api::library_problem::ERROR_WINDOW_ID;
+const CHOOSER_WINDOW_ID: &str = lightcraft_workspace_api::library_problem::CHOOSER_WINDOW_ID;
 
 /// The framework dialog id of a blocking library window.
 fn window_id(id: &str) -> egui::Id {
@@ -280,69 +274,24 @@ pub(crate) fn apply_completion(app: &mut LightcraftApp, completion: LibraryCompl
 /// How long after the window appears holding Alt/Option still asks (egui time, seconds). The
 /// modifier keys can't be read before the first frame, and macOS reports one held since before
 /// launch only once it changes, so it is watched over the first frames.
-pub const ALT_SECONDS: f64 = 2.0;
+pub const ALT_SECONDS: f64 = lightcraft_workspace_api::library_problem::ALT_SECONDS;
 
-/// What the desktop app opens at launch (issue #1290).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Launch {
-    /// Open this library folder (`None`: there is nowhere to keep one; the problem window says
-    /// so). `alt_asks`: holding Alt/Option as the window appears offers the recent libraries.
-    /// `remembered`: `dir` is the library last opened (Settings), not the default location, so a
-    /// missing one is reported instead of created anew (issue #3239).
-    Open { dir: Option<PathBuf>, alt_asks: bool, remembered: bool },
-    /// Open nothing yet: the window lists the recent libraries ([`LibraryProblem::choose`]).
-    Ask,
-}
-
+use lightcraft_workspace_runtime::lifecycle::unavailable;
 /// What to open at launch: `--library` (`flag`), else `$LIGHTCRAFT_LIBRARY` (`env`), else with
 /// *Ask me* the list, else the library last opened, else `default` (the default location).
 /// `settings` is `None` without a settings file; `memory` (`--memory`) never asks.
 pub fn launch_plan(memory: bool, flag: Option<PathBuf>, env: Option<PathBuf>, settings: Option<&AppSettings>, default: Option<PathBuf>) -> Launch {
-    if memory {
-        return Launch::Open { dir: None, alt_asks: false, remembered: false };
-    }
-    if let Some(dir) = flag.or(env) {
-        return Launch::Open { dir: Some(dir), alt_asks: false, remembered: false };
-    }
-    if settings.is_some_and(|s| s.at_launch == LaunchLibrary::Ask) {
-        return Launch::Ask;
-    }
-    let last = settings.map(|s| s.library_path.clone()).filter(|p| !p.is_empty()).map(PathBuf::from);
-    // the default location is made when it's missing (first launch); a remembered library isn't
-    let remembered = last.as_ref().is_some_and(|l| default.as_ref() != Some(l));
-    Launch::Open { dir: last.or(default), alt_asks: true, remembered }
+    lightcraft_workspace_runtime::library_problem::launch_plan(
+        memory,
+        flag,
+        env,
+        settings.is_some_and(|s| s.at_launch == LaunchLibrary::Ask),
+        settings.map(|s| s.library_path.as_str()),
+        default,
+    )
 }
 
-/// One library in the launch window's list.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RecentLibrary {
-    pub path: String,
-    /// When it was last opened (ISO 8601), if known.
-    pub opened: Option<String>,
-    /// Why it can't be opened (`None`: it can, or it is still being checked), as checked when
-    /// the window opened or when opening it failed.
-    pub unavailable: Option<String>,
-    /// Its check hasn't answered yet ([`RecentChecks`]).
-    pub checking: bool,
-    /// Its check has gone on for longer than [`SLOW_AFTER`] (the drive may be asleep or offline).
-    pub slow: bool,
-}
-
-/// The launch window's list of recent libraries (issue #1290).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Chooser {
-    /// Newest first, as File ▸ Open Recent Library lists them.
-    pub libraries: Vec<RecentLibrary>,
-    /// The highlighted row (`None`: the list is empty).
-    pub selected: Option<usize>,
-    /// The person moved the highlight: answers arriving later don't move it again.
-    pub touched: bool,
-    /// Its rows' checks were started ([`logic`]).
-    pub asked: bool,
-    /// The library open behind the window (Alt/Option held at launch), by
-    /// [`lightcraft_engine::Session::library_generation`]: Esc keeps it. `None`: no library is open.
-    pub over: Option<u64>,
-}
+pub use lightcraft_workspace_api::library_problem::{Chooser, RecentLibrary};
 
 /// Files that waited for a library (the command line, drops on the launch list) and found another
 /// import or a Synchronize Folder running when one opened: kept, and imported once it ends instead
@@ -381,7 +330,7 @@ pub struct LibraryProblem {
 impl LibraryProblem {
     /// The window for a library at `path` that failed to open with `error`.
     pub fn new(path: impl Into<String>, error: impl Into<String>) -> LibraryProblem {
-        LibraryProblem { path: path.into(), error: error.into(), can_retry: true, ..Default::default() }
+        StartupProblem::new(path, error).into()
     }
 
     /// The window listing the recent libraries, each checked now without writing anything
@@ -408,20 +357,14 @@ impl LibraryProblem {
     /// same rule as [`LibraryProblem::choose`] unless the person moved it.
     pub fn choose_later(settings: &AppSettings) -> LibraryProblem {
         // as many as File ▸ Open Recent Library keeps (a hand-edited settings file may hold more)
-        let libraries: Vec<RecentLibrary> = settings
+        let recent: Vec<(String, Option<String>)> = settings
             .recent_libraries
             .iter()
             .take(crate::state::RECENT_LIBRARIES)
-            .map(|path| RecentLibrary {
-                path: path.clone(),
-                opened: settings.recent_opened.get(path).cloned(),
-                unavailable: None,
-                checking: true,
-                slow: false,
-            })
+            .map(|path| (path.clone(), settings.recent_opened.get(path).cloned()))
             .collect();
-        let selected = libraries.iter().position(|l| l.path == settings.library_path).or((!libraries.is_empty()).then_some(0));
-        LibraryProblem { chooser: Some(Chooser { libraries, selected, over: None, touched: false, asked: false }), ..Default::default() }
+        let chooser = lightcraft_workspace_runtime::library_problem::choose_later(&recent, &settings.library_path);
+        LibraryProblem { chooser: Some(chooser), ..Default::default() }
     }
 
     /// The session promises to save nothing (the failed-library window or Continue Without
@@ -444,55 +387,25 @@ impl LibraryProblem {
     }
 }
 
+impl From<StartupProblem> for LibraryProblem {
+    fn from(problem: StartupProblem) -> Self {
+        Self { path: problem.path, error: problem.error, can_retry: problem.can_retry, existing_only: problem.existing_only, ..Self::default() }
+    }
+}
+
 /// The row first selected: the last library opened if it can be opened, else the first one that
 /// can, else the first row.
 fn initial_selection(libraries: &[RecentLibrary], last: &str) -> Option<usize> {
-    let can = |l: &RecentLibrary| l.unavailable.is_none();
-    libraries.iter().position(|l| l.path == last && can(l)).or_else(|| libraries.iter().position(can)).or((!libraries.is_empty()).then_some(0))
+    lightcraft_workspace_runtime::library_problem::initial_selection(libraries, last)
 }
 
-/// Why a recent library can't be opened, found on a worker and put into words on the UI thread
-/// (the interface language is per thread).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Unavailable {
-    /// Nothing at that path (moved, renamed, or on a disconnected drive).
-    NotFound,
-    /// A file, not a folder.
-    NotAFolder,
-    /// The folder can't be listed (the system's reason).
-    Unreadable(String),
-    /// The folder holds no LightCraft library any more.
-    NoLibrary,
-    /// The library's catalog file can't be opened (the system's reason).
-    CatalogUnreadable(String),
-    /// The check itself failed (its worker stopped, or couldn't start).
-    CheckFailed(String),
-    /// Looking at the path failed without saying it is gone (a parent folder it may not read, a
-    /// share that timed out; the system's reason).
-    LookupFailed(String),
+pub trait UnavailableText {
+    fn text(&self) -> String;
 }
-
-impl Unavailable {
-    /// The folder isn't a library that is there to open (gone, a file, or not a library any more):
-    /// what greys out File ▸ Open Recent Library and makes `app.recentLibraries` say `exists: false`.
-    /// A folder that can't be listed, an unreadable catalog or a check that failed doesn't say the
-    /// library is gone (the launch window still shows why, and offers Open only for one it checked).
-    pub fn is_missing(&self) -> bool {
-        // a folder that refuses to list is there (permissions, macOS privacy): opening it says why
-        matches!(self, Unavailable::NotFound | Unavailable::NotAFolder | Unavailable::NoLibrary)
-    }
-
+impl UnavailableText for Unavailable {
     /// In the interface language.
-    pub fn text(&self) -> String {
-        match self {
-            Unavailable::NotFound => crate::i18n::tr("Not found: moved, renamed or on a disconnected drive").to_string(),
-            Unavailable::NotAFolder => crate::i18n::tr("This is a file, not a library folder").to_string(),
-            Unavailable::Unreadable(e) => format!("{} {e}", crate::i18n::tr("This folder can't be read:")),
-            Unavailable::NoLibrary => crate::i18n::tr("There is no LightCraft library in this folder any more").to_string(),
-            Unavailable::CatalogUnreadable(e) => format!("{} {e}", crate::i18n::tr("The library's catalog can't be read:")),
-            Unavailable::CheckFailed(e) => e.clone(),
-            Unavailable::LookupFailed(e) => format!("{} {e}", crate::i18n::tr("This library couldn't be checked:")),
-        }
+    fn text(&self) -> String {
+        lightcraft_workspace_runtime::library_problem::unavailable_text(self, |key| crate::i18n::tr(key).to_string())
     }
 }
 
@@ -541,7 +454,7 @@ pub struct RecentChecks {
     /// Paths being checked, and since when.
     pending: std::collections::HashMap<String, web_time::Instant>,
     /// How one path is checked ([`unavailable`]; tests put a slow one here).
-    check: std::sync::Arc<dyn Fn(&str) -> Option<Unavailable> + Send + Sync>,
+    check: CheckPath,
     /// [`RECHECK_AFTER`] (shorter in tests).
     recheck_after: std::time::Duration,
     /// Whether the window had the focus on the last frame: answers are refreshed when it comes back.
@@ -627,9 +540,16 @@ impl RecentChecks {
     }
 }
 
-/// Check each of `paths` on a worker of its own (one that is being checked already is left to
-/// finish). The activity stack lists each check while it runs (a quick one doesn't show: rows
-/// appear after half a second); none can be stopped, as a stat that hangs can't be.
+pub(crate) type CheckPath = std::sync::Arc<dyn Fn(&str) -> Option<Unavailable> + Send + Sync>;
+pub(crate) fn checked(app: &mut LightcraftApp, ctx: &egui::Context, path: String, why: Option<Unavailable>) {
+    app.recent_checks.pending.remove(&path);
+    let delivered_frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    app.recent_checks.known.insert(path, Answer::from_check(why, delivered_frame));
+    apply_answers(app);
+    ctx.request_repaint();
+}
+
+/// A stalled volume must not block the other recent libraries.
 fn start_checks(app: &mut LightcraftApp, paths: Vec<String>) {
     for path in paths {
         if app.recent_checks.pending.contains_key(&path) {
@@ -639,17 +559,7 @@ fn start_checks(app: &mut LightcraftApp, paths: Vec<String>) {
         // on its row)
         let recheck = app.recent_checks.known.contains_key(&path);
         let check = app.recent_checks.check.clone();
-        let p = path.clone();
-        let started = crate::tasks::spawn(app, CHECK_LABEL, Some("library"), move || check(&p), {
-            let path = path.clone();
-            move |app, ctx, why| {
-                app.recent_checks.pending.remove(&path);
-                let delivered_frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-                app.recent_checks.known.insert(path, Answer::from_check(why, delivered_frame));
-                apply_answers(app);
-                ctx.request_repaint();
-            }
-        });
+        let started = crate::tasks::system(app, CHECK_LABEL, crate::tasks::System::Recent(check, path.clone()));
         match started {
             Ok(()) => {
                 // a row of the launch list waits for this answer again (a library not found looked for
@@ -708,53 +618,12 @@ fn apply_answers(app: &mut LightcraftApp) {
     }
 }
 
-/// Why the library at `path` can't be opened (`None`: as far as can be told without opening it).
-///
-/// Read-only: the folder and its catalog file are looked at, never locked or written (the list
-/// may name libraries on other drives, network shares or sleeping disks). A library another
-/// program has open is therefore found when Open is pressed: the open fails and the window says
-/// who has it. Runs on a worker: the reason is put into words on the UI thread.
-fn unavailable(path: &str) -> Option<Unavailable> {
-    let dir = Path::new(path);
-    // only a definite answer marks it missing: a lookup that fails otherwise (a parent folder it may
-    // not read, a share that timed out) is "couldn't check", and the library can still be opened
-    match std::fs::metadata(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Unavailable::NotFound),
-        Err(e) => return Some(Unavailable::LookupFailed(e.to_string())),
-        Ok(m) if !m.is_dir() => return Some(Unavailable::NotAFolder),
-        Ok(_) => {}
-    }
-    match std::fs::read_dir(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Some(Unavailable::Unreadable(e.to_string())),
-        Err(e) => return Some(Unavailable::LookupFailed(e.to_string())),
-        Ok(_) => {}
-    }
-    // opening would make a new, empty library in it
-    if !lightcraft_engine::library::is_library(dir) {
-        return Some(Unavailable::NoLibrary);
-    }
-    // the catalog the open reads first: the snapshot, else the log alone (opened to read, not read)
-    let snapshot = dir.join(lightcraft_catalog::journal::SNAPSHOT);
-    let catalog = if snapshot.is_file() { snapshot } else { dir.join(lightcraft_catalog::journal::LOG) };
-    if let Err(e) = std::fs::File::open(&catalog) {
-        return Some(Unavailable::CatalogUnreadable(e.to_string()));
-    }
-    None
-}
-
 /// Why the library at `dir` that has to exist already (a remembered one, issue #3239) can't be
 /// opened (`None`: it's there): the folder is there without a catalog, or the folder itself is
 /// missing. A folder that can't be looked into (no permission, a share that timed out) says so
 /// instead: the library may well be there.
 pub fn missing_library_reason(dir: &Path) -> Option<String> {
-    match lightcraft_engine::library::library_state(dir) {
-        Ok(true) => None,
-        Ok(false) if dir.exists() => Some(crate::i18n::tr("There is no LightCraft library in this folder any more.").to_string()),
-        Ok(false) => {
-            Some(crate::i18n::tr("The library isn't there: it was moved or renamed, or its drive or network share isn't connected.").to_string())
-        }
-        Err(e) => Some(format!("{} {e}", crate::i18n::tr("This folder can't be read:"))),
-    }
+    lightcraft_workspace_runtime::library_problem::missing_library_reason(dir, |key| crate::i18n::tr(key).to_string())
 }
 
 /// Try Again: reopen the problem's library. One that must exist already (`existing_only`) is
@@ -773,27 +642,10 @@ fn retry(app: &mut LightcraftApp, problem: LibraryProblem) {
     open(app, Some(problem.path));
 }
 
-/// What the user chose.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Choice {
-    Retry,
-    Choose,
-    Temporary,
-    Quit,
-    /// The launch list: open the selected library.
-    Open,
-    /// The launch list: forget the selected library.
-    Remove,
-    /// The launch list: make a library (New Library…).
-    New,
-    /// The launch list over a library already open: close the window and keep it.
-    Keep,
-}
-
 /// Whether dropped photos wait for a library ([`hold_dropped`]): none is open and the window
 /// asking for one is up (not dismissed by Continue Without Saving).
 pub fn holds_drops(app: &LightcraftApp) -> bool {
-    app.session.library.is_none() && app.library_problem.as_ref().is_some_and(|p| !p.dismissed)
+    app.holds_drops()
 }
 
 /// Whether the blocking library window must hold file drops back. While a library is already
@@ -810,14 +662,7 @@ pub fn holds_drops(app: &LightcraftApp) -> bool {
 /// picker that will open one) in front of the window would otherwise refuse the drop or consume it
 /// before the photos could reach [`hold_dropped`].
 pub fn blocks_file_drops(app: &LightcraftApp) -> bool {
-    if app.library_problem.as_ref().is_none_or(|p| p.dismissed) {
-        return false;
-    }
-    if app.session.library.is_none() {
-        let choosing = app.pending_picks.iter().any(|p| p.command == "app.newLibrary" || p.command == "app.openLibrary");
-        return app.ui.dialog.is_some() || choosing;
-    }
-    true
+    app.blocks_file_drops()
 }
 
 /// Photos dropped on the window while no library is open (the launch list, or the window of a
@@ -838,11 +683,11 @@ pub fn hold_dropped(app: &mut LightcraftApp, ctx: &egui::Context, photos: Vec<St
 /// Open `path` (`None`: ask for a folder) through `app.openLibrary`; on success the problem is
 /// over (and command-line files are imported), else it shows the new error.
 fn open(app: &mut LightcraftApp, path: Option<String>) {
-    let params = match &path {
-        Some(p) => json!({"path": p}),
-        None => json!({}),
+    let (command, params) = match &path {
+        Some(p) => lightcraft_workspace_runtime::library_problem::retry_command(p),
+        None => lightcraft_workspace_runtime::library_problem::choose_command(),
     };
-    match app.run("app.openLibrary", params) {
+    match app.run(command, params) {
         Ok(serde_json::Value::Null) => {} // folder dialog cancelled
         Ok(_) => {
             let files = app.library_problem.take().map(|p| p.pending_import).unwrap_or_default();
@@ -850,7 +695,7 @@ fn open(app: &mut LightcraftApp, path: Option<String>) {
         }
         Err(e) => {
             // a failed switch reopens the library that was open behind the launch list
-            let generation = app.session.library.as_ref().map(|_| app.session.library_generation());
+            let generation = app.open_library_id();
             if let Some(path) = path.as_deref() {
                 app.recent_checks.failed(path);
             }
@@ -904,8 +749,8 @@ pub(crate) fn import_waiting(app: &mut LightcraftApp, ctx: &egui::Context) {
 /// appears; and the list's keys.
 pub fn logic(app: &mut LightcraftApp, ctx: &egui::Context) {
     if let Some(p) = &app.library_problem
-        && app.session.library.is_some()
-        && p.chooser.as_ref().and_then(|c| c.over) != Some(app.session.library_generation())
+        && app.open_library_id().is_some()
+        && p.chooser.as_ref().and_then(|c| c.over) != app.open_library_id()
     {
         // files from the command line go into the library opened another way (New Library…,
         // File ▸ Open Library…), as through the window's own buttons
@@ -999,7 +844,7 @@ fn alt_at_launch(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
     let mut p = LibraryProblem::choose_later(&app.ui.settings);
     if let Some(c) = p.chooser.as_mut() {
-        c.over = app.session.library.as_ref().map(|_| app.session.library_generation());
+        c.over = app.open_library_id();
     }
     app.library_problem = Some(p);
     ctx.request_repaint();
@@ -1012,30 +857,17 @@ fn chooser_shown(app: &LightcraftApp) -> Option<&Chooser> {
 }
 
 /// ↑ / ↓ move the selection, Return opens it (unless a button has the keyboard focus: it acts
-/// itself). Taken before the shortcuts. Esc is the framework dialog's cancel ([`show_chooser`]):
+/// itself). Taken before the shortcuts. Esc is the framework dialog's cancel ([`show`]):
 /// it quits — or, over a library already open, keeps it.
 fn chooser_keys(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(c) = chooser_shown(app) else { return };
-    let (n, selected) = (c.libraries.len(), c.selected);
-    let focused = ctx.memory(|m| m.focused().is_some());
-    use egui::{Key, Modifiers};
-    let (up, down, enter) = ctx.input_mut(|i| {
-        let up = i.consume_key(Modifiers::NONE, Key::ArrowUp);
-        let down = i.consume_key(Modifiers::NONE, Key::ArrowDown);
-        let enter = !focused && i.consume_key(Modifiers::NONE, Key::Enter);
-        // (Escape is left for the framework dialog, which reads it during the pass)
-        (up, down, enter)
-    });
-    if (up || down) && n > 0 {
-        let at = match selected {
-            Some(s) if up => s.saturating_sub(1),
-            Some(s) => (s + 1).min(n - 1),
-            None => 0,
-        };
+    let (n, selected, over) = (c.libraries.len(), c.selected, c.over);
+    let (at, enter) = lightcraft_workspace_ui::library_problem::chooser_keys(ctx, n, selected, over);
+    if let Some(at) = at {
         select(app, at);
     }
-    if enter {
-        act(app, Choice::Open);
+    if enter && let Some(index) = selected {
+        apply(app, Intent::Open(index));
     }
 }
 
@@ -1049,87 +881,32 @@ fn select(app: &mut LightcraftApp, at: usize) {
     }
 }
 
-/// One action button of a blocking window: a framework button at least 26 points tall, registered
-/// as `button:{id}` with its real response. True when it was clicked this pass.
-fn action_button(ui: &mut egui::Ui, window: &str, id: &str, label: &str, enabled: bool) -> bool {
-    let enabled = enabled && ui.is_enabled();
-    let mut button = Button::new(crate::i18n::tr(label).to_owned()).id_salt((window, id)).size(craft::theme::ControlSize::Sm).enabled(enabled);
-    let size = button.measure_in(ui, Proposal::Ideal).max(vec2(0.0, 26.0));
-    let (_, rect) = ui.allocate_space(size);
-    let r = button.show_at(ui, rect);
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-    if real {
-        crate::widgets::register_response(format!("button:{id}"), r.response.rect, &r.response);
+fn window_snapshot(app: &LightcraftApp, problem: &LibraryProblem) -> WindowSnapshot {
+    let can_pick = app.services.pick_folder.is_some();
+    let open_now = app.library_dir().map(|dir| dir.to_string_lossy().into_owned());
+    let mut snapshot = lightcraft_workspace_runtime::library_problem::window_snapshot(
+        problem.chooser.as_ref(),
+        &problem.path,
+        &problem.error,
+        problem.can_retry,
+        can_pick,
+        open_now.as_deref(),
+    );
+    if let WindowSnapshot::Chooser(chooser) = &mut snapshot {
+        for row in &mut chooser.rows {
+            if let Some(day) = row.last_opened.take() {
+                row.last_opened = Some(crate::i18n::date_group_label(&day, false));
+            }
+        }
     }
-    real && enabled && (r.clicked() || crate::widgets::same_pass_click(&r.response))
+    snapshot
 }
 
-/// A blocking window: a modal framework dialog over a scrim that covers everything behind it, so
-/// nothing there can be used meanwhile (a `Middle` dialog such as Settings may be open underneath:
-/// the window opened later stands above it). Dialogs are drawn before this window, and a quit
-/// prompt or settings notice suppresses this window entirely (`show` returns early), so neither is
-/// covered by it. `footer` draws the action buttons; returns how the dialog closed this pass (its
-/// Escape) and its response.
-fn blocking_window(
-    ctx: &egui::Context,
-    id: &str,
-    title: &str,
-    width: f32,
-    body: impl FnMut(&mut egui::Ui),
-    footer: impl FnMut(&mut egui::Ui),
-) -> Option<(Option<craft::ui::runtime::overlay::CloseReason>, egui::Response)> {
-    use craft::ui::contract::{Bind, ShowContainer as _};
-    use craft::ui::dialog::Dialog;
-    use craft::ui::runtime::overlay::Backdrop;
-    let (mut body, mut footer) = (body, footer);
-    let mut shown = None;
-    // The dialog mounts its own modal layer; this area only gives it a parent `Ui`.
-    // Above the dialog it covers on the dialog stack, below a prompt.
-    craft::ui::runtime::overlay::stack_place(ctx, crate::dialogs::STACK_LIBRARY, window_id(id), || {
-        crate::dialogs::host_ui(ctx, egui::Id::unique((id, "host")), |ui| {
-            let output = Dialog::new(crate::i18n::tr(title).to_owned())
-                .id(window_id(id))
-                .opened(Bind::given(true))
-                .closable(false)
-                .backdrop(Backdrop::Scrim)
-                .overlay(|mut overlay| {
-                    // Arrow keys and Return act on the chooser's selection until a button takes focus.
-                    if id == CHOOSER_WINDOW_ID {
-                        overlay.focus = overlay.focus.initial(craft::ui::runtime::focus::Initial::Keep);
-                    }
-                    overlay
-                })
-                .footer(|ui, _| footer(ui))
-                .show(ui, |ui, _| {
-                    // a fixed width: a wrapped label in an auto-sized, centred window would move it every frame
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    // The framework sizes the window from a measuring run of the body, where the list's scroll area and
-                    // its rows (host targets only in a real pass) come out shorter: reserve the height the real body
-                    // took, so the footer's buttons sit below the last row instead of over it.
-                    let height_id = window_id(id).with("body-height");
-                    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
-                    let top = ui.cursor().top();
-                    if let Some(height) = ui.ctx().data(|d| d.get_temp::<f32>(height_id)) {
-                        ui.set_min_height(height);
-                    }
-                    body(ui);
-                    if real {
-                        // where the content ends (the cursor, which the reserved height does not move), so it can shrink
-                        let height = (ui.cursor().top() - ui.spacing().item_spacing.y - top).max(0.0);
-                        if ui.ctx().data(|d| d.get_temp::<f32>(height_id)).is_none_or(|kept| (kept - height).abs() > 0.5) {
-                            ui.ctx().data_mut(|d| d.insert_temp(height_id, height));
-                            ui.ctx().request_repaint();
-                        }
-                    }
-                })
-                .output;
-            if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ctx) {
-                shown = Some((output.closed, output.response));
-            }
-        })
-    });
-    shown
+fn chooser_snapshot(app: &LightcraftApp, problem: &LibraryProblem) -> Option<lightcraft_workspace_api::library_problem::ChooserSnapshot> {
+    match window_snapshot(app, problem) {
+        WindowSnapshot::Chooser(chooser) => Some(chooser),
+        WindowSnapshot::Error(_) => None,
+    }
 }
 
 /// The blocking window (until a choice is made). `blocked` freezes the barrier of a quit prompt
@@ -1144,84 +921,67 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, blocked: bool) {
     if problem.dismissed {
         return;
     }
-    if let Some(chooser) = &problem.chooser {
+    if problem.chooser.is_some() {
         // its own New Library name dialog goes first; the list comes back after it. An unrelated
         // dialog (Settings) does not hide the list: the blocking window stays above it.
         if !chooser_owns_dialog(app) {
             note_first_draw(app, WindowMode::Chooser);
-            show_chooser(app, ctx, &problem, chooser);
-            app.library_window_input.drawn = Some(WindowMode::Chooser);
+            let snapshot = window_snapshot(app, &problem);
+            let (drawn, intent) = crate::dialogs::host_ui(ctx, egui::Id::unique("library-window-host"), |ui| {
+                if lightcraft_workspace_ui::form::measuring(ui) {
+                    return (false, None);
+                }
+                (true, view::show(ui, &snapshot, &HostText, crate::dialogs::STACK_LIBRARY))
+            });
+            if drawn {
+                app.library_window_input.drawn = Some(WindowMode::Chooser);
+            }
+            if let Some(intent) = intent {
+                apply(app, intent);
+            }
         }
         return;
     }
-    let t = Tokens::get(ctx);
     note_first_draw(app, WindowMode::Error);
-    let mut choice = None;
-    // what the window says, in one piece, for a screen reader: the labels below are separate nodes
-    let description = if problem.path.is_empty() {
-        format!("{} {} {EXPLANATION}", crate::i18n::tr("LightCraft couldn't find where to keep your library."), problem.error)
-    } else {
-        format!("{} {}. {} {EXPLANATION}", crate::i18n::tr("LightCraft couldn't open the library at"), problem.path, problem.error)
-    };
-    let can_pick = app.services.pick_folder.is_some();
-    let shown = blocking_window(
-        ctx,
-        ERROR_WINDOW_ID,
-        "Your library couldn't be opened",
-        440.0,
-        |ui| {
-            if problem.path.is_empty() {
-                ui.label(RichText::new(crate::i18n::tr("LightCraft couldn't find where to keep your library.")).color(t.text));
-            } else {
-                ui.label(RichText::new(crate::i18n::tr("LightCraft couldn't open the library at")).color(t.text_label));
-                ui.add(egui::Label::new(RichText::new(&problem.path).font(t.semibold(12.5)).color(t.text)).selectable(true));
-            }
-            ui.add(egui::Label::new(RichText::new(&problem.error).color(t.caution)).wrap().selectable(true));
-            ui.label(RichText::new(EXPLANATION).color(t.text_dim));
-        },
-        |ui| {
-            for (id, label, enabled, c) in [
-                ("libraryRetry", "Try Again", problem.can_retry && !problem.path.is_empty(), Choice::Retry),
-                ("libraryChoose", "Choose Another Library…", can_pick, Choice::Choose),
-                ("libraryTemporary", "Continue Without Saving", true, Choice::Temporary),
-                ("libraryQuit", "Quit", true, Choice::Quit),
-            ] {
-                if action_button(ui, ERROR_WINDOW_ID, id, label, enabled) {
-                    choice = Some(c);
-                }
-            }
-        },
-    );
-    // (Esc has no choice of its own here: the window stays until one of its buttons is used)
-    if let Some((_, response)) = &shown {
-        crate::widgets::announce_dialog(ctx, response, crate::widgets::Modal::Alert);
-        crate::widgets::describe_dialog(ctx, response, &description);
+    let snapshot = window_snapshot(app, &problem);
+    let (drawn, intent) = crate::dialogs::host_ui(ctx, egui::Id::unique("library-window-host"), |ui| {
+        if lightcraft_workspace_ui::form::measuring(ui) {
+            return (false, None);
+        }
+        (true, view::show(ui, &snapshot, &HostText, crate::dialogs::STACK_LIBRARY))
+    });
+    if drawn {
+        app.library_window_input.drawn = Some(WindowMode::Error);
     }
-    app.library_window_input.drawn = Some(WindowMode::Error);
-    if let Some(c) = choice {
-        act(app, c);
+    if let Some(intent) = intent {
+        apply(app, intent);
     }
 }
 
-/// Carry out `choice` (a button or key of either window).
-fn act(app: &mut LightcraftApp, choice: Choice) {
+/// Carry out an intent from either window.
+fn apply(app: &mut LightcraftApp, intent: Intent) {
     let Some(problem) = app.library_problem.clone() else { return };
-    let chosen = problem.chooser.as_ref().and_then(|c| c.selected.and_then(|i| c.libraries.get(i)).map(|l| (l.clone(), c.over)));
-    match choice {
-        Choice::Retry => retry(app, problem),
-        Choice::Choose => open(app, None),
-        Choice::Open => {
-            let Some((library, over)) = chosen.filter(|(l, _)| l.unavailable.is_none()) else { return };
-            // the library already open behind the list: nothing to switch
-            let open_now = app.session.library.as_ref().filter(|l| l.on_disk).is_some_and(|l| l.dir == Path::new(&library.path));
-            if over.is_some() && open_now {
-                app.library_problem = None;
-            } else {
-                open(app, Some(library.path));
+    match intent {
+        Intent::Retry => retry(app, problem),
+        Intent::Choose => open(app, None),
+        Intent::Open(index) => {
+            let Some(library) = problem.chooser.as_ref().and_then(|c| c.libraries.get(index)).cloned().filter(|l| l.unavailable.is_none()) else {
+                return;
+            };
+            if problem.chooser.as_ref().and_then(|c| c.selected) != Some(index) {
+                select(app, index);
+            }
+            let plan = chooser_snapshot(app, &problem)
+                .map(|snapshot| lightcraft_workspace_runtime::library_problem::open_selected(app.workspace_runtime(), &snapshot, index));
+            match plan {
+                Some(Ok(plan)) if plan.keep_open_library => app.library_problem = None,
+                Some(Ok(_)) => open(app, Some(library.path)),
+                _ => {}
             }
         }
-        Choice::Remove => {
-            let Some((library, _)) = chosen else { return };
+        Intent::Select(index) => select(app, index),
+        Intent::Forget(index) => {
+            let Some(library) = problem.chooser.as_ref().and_then(|c| c.libraries.get(index)).cloned() else { return };
             crate::panels::settings::forget_library(&mut app.ui.settings, &library.path);
             app.recent_checks.forget(&library.path);
             if let Some(c) = app.library_problem.as_mut().and_then(|p| p.chooser.as_mut()) {
@@ -1229,198 +989,40 @@ fn act(app: &mut LightcraftApp, choice: Choice) {
                 c.selected = c.selected.map(|s| s.min(c.libraries.len().saturating_sub(1))).filter(|_| !c.libraries.is_empty());
             }
         }
-        Choice::New => {
+        Intent::New => {
             // asks for the name, then the place; the list shows again if that's cancelled
-            match app.run("app.newLibrary", json!({})) {
-                Ok(_) => {}
-                Err(e) => {
-                    if let Some(p) = app.library_problem.as_mut() {
-                        p.error = e;
-                    }
-                }
+            let (command, params) = lightcraft_workspace_runtime::library_problem::new_command();
+            if let Err(e) = app.run(command, params)
+                && let Some(p) = app.library_problem.as_mut()
+            {
+                p.error = e;
             }
         }
-        Choice::Keep => app.library_problem = None,
-        Choice::Temporary => {
-            if let Some(p) = app.library_problem.as_mut() {
+        Intent::Keep => app.library_problem = None,
+        Intent::Temporary => {
+            let plan = lightcraft_workspace_runtime::library_problem::temporary_session_plan();
+            if plan.dismiss_window
+                && let Some(p) = app.library_problem.as_mut()
+            {
                 p.dismissed = true;
             }
-            let files = app.library_problem.as_mut().map(|p| std::mem::take(&mut p.pending_import)).unwrap_or_default();
-            app.waiting_import.files.extend(files);
+            if plan.move_pending_import_to_waiting {
+                let files = app.library_problem.as_mut().map(|p| std::mem::take(&mut p.pending_import)).unwrap_or_default();
+                app.waiting_import.files.extend(files);
+            }
         }
-        Choice::Quit => app.ui.quit = true,
+        Intent::Quit => app.ui.quit = true,
+        Intent::Reopen => {}
     }
-}
-
-/// The launch list (issue #1290): the recent libraries, greyed out with the reason when they
-/// can't be opened, and Open / Open Another… / New Library… / Remove from List / Quit. Esc quits —
-/// or, over a library already open, keeps it.
-fn show_chooser(app: &mut LightcraftApp, ctx: &egui::Context, problem: &LibraryProblem, chooser: &Chooser) {
-    use craft::ui::runtime::overlay::CloseReason;
-    let t = Tokens::get(ctx);
-    let mut choice = None;
-    let mut clicked_row = None;
-    let can_pick = app.services.pick_folder.is_some();
-    let open_now = app.session.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.clone());
-    let selected = chooser.selected.and_then(|i| chooser.libraries.get(i));
-    let mut remove = false;
-    let shown = blocking_window(
-        ctx,
-        CHOOSER_WINDOW_ID,
-        "Open a Library",
-        500.0,
-        |ui| {
-            ui.label(RichText::new(crate::i18n::tr("Choose the library to open.")).color(t.text_label));
-            if chooser.libraries.is_empty() {
-                let r = ui.label(RichText::new(crate::i18n::tr("No recent libraries. Open one from a folder, or make a new one.")).color(t.text_dim));
-                register(ui, "indicator:noRecentLibraries", r.rect);
-            }
-            egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for (i, library) in chooser.libraries.iter().enumerate() {
-                    let (clicked, double) =
-                        recent_row(ui, &t, i, library, chooser.selected == Some(i), open_now.as_deref() == Some(Path::new(&library.path)));
-                    if double {
-                        clicked_row = Some((i, true));
-                    } else if clicked {
-                        clicked_row = Some((i, false));
-                    }
-                }
-            });
-            if !problem.error.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&problem.error).color(t.caution)).wrap().selectable(true));
-            }
-            ui.horizontal(|ui| {
-                remove |= action_button(ui, CHOOSER_WINDOW_ID, "libraryForget", "Remove from List", selected.is_some());
-                ui.label(RichText::new(crate::i18n::tr("The library itself stays where it is.")).size(11.0).color(t.text_dim));
-            });
-        },
-        |ui| {
-            for (id, label, enabled, c) in [
-                ("libraryOpen", "Open", selected.is_some_and(|l| l.unavailable.is_none()), Choice::Open),
-                ("libraryOpenAnother", "Open Another…", can_pick, Choice::Choose),
-                ("libraryNew", "New Library…", can_pick, Choice::New),
-                ("libraryQuit", "Quit", true, Choice::Quit),
-            ] {
-                if action_button(ui, CHOOSER_WINDOW_ID, id, label, enabled) {
-                    choice = Some(c);
-                }
-            }
-        },
-    );
-    if remove {
-        choice = Some(Choice::Remove);
-    }
-    if let Some((i, open)) = clicked_row {
-        select(app, i);
-        if open {
-            act(app, Choice::Open);
-        }
-    }
-    if choice.is_none() && shown.as_ref().is_some_and(|(closed, _)| *closed == Some(CloseReason::Escape)) {
-        choice = Some(if chooser.over.is_some() { Choice::Keep } else { Choice::Quit });
-    }
-    if let Some(c) = choice {
-        act(app, c);
-    }
-}
-
-/// One row of the launch list: the library's name and when it was last opened, the folder it is
-/// in, and why it can't be opened (then greyed out). Registered as `libraryRecent:<index>`.
-/// Returns whether it was clicked and whether that was a double click.
-fn recent_row(ui: &mut egui::Ui, t: &Tokens, i: usize, library: &RecentLibrary, selected: bool, open: bool) -> (bool, bool) {
-    let dir = Path::new(&library.path);
-    let name = crate::panels::settings::library_name(dir);
-    let parent = dir.parent().map(|p| p.display().to_string()).unwrap_or_default();
-    let ok = library.unavailable.is_none();
-    // a library that can't be opened reads muted, not disabled-faint: its name and folder stay legible beside why
-    let (main, dim) = if ok { (t.text, t.text_dim) } else { (t.text_dim, t.text_dim) };
-    let background = ui.painter().add(egui::Shape::Noop);
-    let inner = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 1.0;
-        ui.horizontal(|ui| {
-            ui.add(egui::Label::new(RichText::new(name.as_str()).font(t.semibold(12.5)).color(main)).truncate().selectable(false));
-            let when = if open {
-                Some(crate::i18n::tr("Open now").to_string())
-            } else {
-                library
-                    .opened
-                    .as_deref()
-                    .and_then(|iso| iso.get(..10))
-                    .map(|day| format!("{} {}", crate::i18n::tr("Last opened"), crate::i18n::date_group_label(day, false)))
-            };
-            if let Some(when) = when {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(when).size(11.0).color(dim)).selectable(false));
-                });
-            }
-        });
-        ui.add(egui::Label::new(RichText::new(parent).size(11.0).color(dim)).truncate().selectable(false));
-        if let Some(why) = &library.unavailable {
-            ui.add(egui::Label::new(RichText::new(why).size(11.0).color(t.caution)).wrap().selectable(false));
-        } else if library.checking {
-            let text =
-                if library.slow { crate::i18n::tr("Not answering yet: the drive may be asleep or offline") } else { crate::i18n::tr("Checking…") };
-            ui.add(egui::Label::new(RichText::new(text).size(11.0).color(dim)).wrap().selectable(false));
-        }
-    });
-    let rect = inner.response.rect;
-    // The row is app-painted; the framework senses it (click, double click, its accessible node). The launch list's
-    // own Up/Down/Enter move through the rows, so a row is no Tab stop of its own.
-    let mut picked = (false, false);
-    let mut hovered = false;
-    if crate::panels::detail::host::live(ui) {
-        let out = crate::panels::detail::host::target(
-            ui,
-            ("library-recent", i),
-            rect,
-            crate::panels::detail::host::Target::new(name.clone()).selected(selected).pointer_only(),
-        );
-        crate::widgets::register_response(format!("libraryRecent:{i}"), rect, &out.response);
-        picked = (out.clicked(), out.double_clicked());
-        hovered = out.response.hovered();
-    }
-    let fill = if selected {
-        Some(t.tool_active)
-    } else if hovered {
-        Some(t.hover)
-    } else {
-        None
-    };
-    if let Some(fill) = fill {
-        ui.painter().set(background, egui::Shape::rect_filled(rect, 4.0, fill));
-    }
-    picked
 }
 
 /// The banner under the top bar while the session is temporary (Continue Without Saving).
 pub fn banner(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    if !app.library_problem.as_ref().is_some_and(|p| p.dismissed) {
-        return;
-    }
-    let t = Tokens::get(ui.ctx());
-    let mut reopen = false;
-    egui::Panel::top("library-problem-banner")
-        .exact_size(30.0)
-        .frame(egui::Frame::NONE.fill(t.caution).inner_margin(egui::Margin::symmetric(12, 0)))
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                let r = ui.label(
-                    RichText::new(crate::i18n::tr("Temporary session — your library isn't open, and nothing you do here is saved."))
-                        .font(t.semibold(12.5))
-                        .color(t.canvas),
-                );
-                register(ui, "indicator:temporarySession", r.rect);
-                let b =
-                    Button::new(crate::i18n::tr("Open Library…").to_owned()).id_salt("libraryReopen").size(craft::theme::ControlSize::Sm).show(ui);
-                if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
-                    crate::widgets::register_response("button:libraryReopen", b.response.rect, &b.response);
-                    reopen = b.clicked() || crate::widgets::same_pass_click(&b.response);
-                }
-            });
-        });
-    if reopen && let Some(p) = app.library_problem.as_mut() {
+    let dismissed = app.library_problem.as_ref().is_some_and(|p| p.dismissed);
+    let snapshot = BannerSnapshot::new(dismissed);
+    if let Some(Intent::Reopen) = view::banner(ui, &snapshot, &HostText)
+        && let Some(p) = app.library_problem.as_mut()
+    {
         p.dismissed = false;
         // The banner was drawn before the window; reopening it here would otherwise settle in this
         // same pass, whose background already consumed its input. Shield the next frame's first

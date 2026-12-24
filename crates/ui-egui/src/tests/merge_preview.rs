@@ -73,6 +73,79 @@ fn a_click_on_the_merge_preview_zooms_in_and_a_drag_pans() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn brush_click_recomputes_the_preview_without_zooming_or_reusing_a_previous_selection() {
+    let dir = std::env::temp_dir().join(format!("lc-merge-brush-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(320, 240, &[-1.0, 0.0, 1.0]).unwrap().into_iter().enumerate() {
+        let path = dir.join(format!("frame-{i}.dng"));
+        std::fs::write(&path, bytes).unwrap();
+        paths.push(path);
+    }
+    let mut session = lightcraft_engine::Session::new().with_fs();
+    let r = session.execute("library.import", &json!({"paths":paths})).unwrap();
+    session.execute("library.select", &json!({"ids":r["imported"]})).unwrap();
+    let mut h = Headless::new(LightcraftApp::new(session, Services { png: None, ..Default::default() }), [1200.0, 800.0], 1.0);
+    h.settle(T);
+    crate::merge::open(&mut h.app, "merge.stack").unwrap();
+    assert!(h.step_until(T, |h| h.app.merge.preview.is_some() && h.app.merge.preview_task.is_none()));
+    h.settle(T);
+    let on = rect(&h, "merge.sourceBrush").center();
+    click_at(&mut h, on);
+    let pos = rect(&h, "merge.preview").center();
+    click_at(&mut h, pos);
+    let Some(crate::state::Dialog::Merge { opts }) = &h.app.ui.dialog else { panic!("missing stack dialog") };
+    assert_eq!(opts.strokes.len(), 1);
+    assert_eq!(h.app.merge.zoom, None);
+    assert!(h.step_until(T, |h| h.app.merge.preview.as_ref().is_some_and(|p| p.3["strokes"] == 1)));
+    crate::merge::open(&mut h.app, "merge.stack").unwrap();
+    let Some(crate::state::Dialog::Merge { opts }) = &h.app.ui.dialog else { panic!("missing stack dialog") };
+    assert!(opts.strokes.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn native_comparison_pans_both_panes_without_restarting_the_merge() {
+    let dir = std::env::temp_dir().join(format!("lc-inspect-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = vec![];
+    for (i, bytes) in lightcraft_merge::synth::bracket_dngs(640, 480, &[-1.0, 0.0, 1.0]).unwrap().into_iter().enumerate() {
+        let file = dir.join(format!("src{i}.dng"));
+        std::fs::write(&file, bytes).unwrap();
+        paths.push(file);
+    }
+    let mut session = lightcraft_engine::Session::new().with_fs();
+    let r = session.execute("library.import", &json!({"paths":paths})).unwrap();
+    session.execute("library.select", &json!({"ids":r["imported"]})).unwrap();
+    let mut h = Headless::new(LightcraftApp::new(session, Services { png: None, ..Default::default() }), [1200.0, 800.0], 1.0);
+    h.settle(T);
+    crate::merge::open(&mut h.app, "merge.hdr").unwrap();
+    assert!(h.step_until(T, |h| h.app.merge.preview.is_some() && h.app.merge.preview_task.is_none()));
+    h.settle(T);
+    let toggle = rect(&h, "merge.compare").center();
+    click_at(&mut h, toggle);
+    assert!(h.step_until(T, |h| h.app.merge.preview.as_ref().is_some_and(|v| v.3["inspectSource"].is_number())));
+    h.settle(T);
+    let before = h.app.merge.preview_pixels.clone().unwrap();
+    let start = rect(&h, "merge.preview").center() - egui::vec2(50.0, 0.0);
+    h.app.synthetic.push(egui::Event::PointerMoved(start));
+    press(&mut h, start, true);
+    h.step();
+    for i in 1..=6 {
+        h.app.synthetic.push(egui::Event::PointerMoved(start - egui::vec2(i as f32 * 6.0, 0.0)));
+        h.step();
+    }
+    press(&mut h, start - egui::vec2(36.0, 0.0), false);
+    h.settle(T);
+    let after = h.app.merge.preview_pixels.as_ref().unwrap();
+    for x in [0, before.width() / 2] {
+        assert!((0..before.height()).any(|y| before[(x + 60, y)] != after[(x + 60, y)]));
+    }
+    assert!(h.app.merge.preview_task.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A bracket of PNGs without exposure times is merged as it decodes, its camera's tone curve still in it: the dialog
 /// says so and why, as the merge's result does for automation (wanikhawar on #4854).
 #[test]

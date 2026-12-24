@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "LightCraft in the browser: the egui UI compiled to WASM (build with `cargo xtask web`)"
+description = "Craftone in the browser: the egui UI compiled to WASM (build with `cargo xtask web`)"
 
 [lints]
 workspace = true
@@ -15,6 +15,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 lightcraft-engine = { workspace = true }
 lightcraft-ui-egui = { workspace = true }
+lightcraft-workspace-api = { workspace = true }
+lightcraft-workspace-runtime = { workspace = true }
 lightcraft-codecs = { workspace = true }
 lightcraft-raster = { workspace = true }
 lightcraft-preview = { workspace = true }

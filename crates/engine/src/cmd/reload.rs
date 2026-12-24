@@ -97,6 +97,24 @@ pub struct Tickets {
     invalidated: std::collections::BTreeMap<PhotoId, u64>,
 }
 
+pub enum Start {
+    Worker(Vec<Item>),
+    Complete(Value),
+}
+
+/// A no-file selection completes immediately with a single ticket.
+pub fn start(s: &mut Session, p: &Value) -> Result<Start> {
+    let id = "photo.reload";
+    let spec = s.checked_command(id, p)?;
+    let items = plan(s, p)?;
+    if !items.is_empty() {
+        return Ok(Start::Worker(items));
+    }
+    let reply = s.run_command(id, spec.journal.then_some(p), |_| Ok(Reloaded::default().to_json()));
+    s.start_waiting();
+    reply.map(Start::Complete)
+}
+
 impl Tickets {
     /// Planning order shared by Reload and automatic raw rechecks.
     pub(crate) fn next(&mut self) -> u64 {

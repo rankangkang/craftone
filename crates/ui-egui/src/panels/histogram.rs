@@ -1,21 +1,25 @@
-//! The histogram's tonal zones, as in Lightroom Classic: hovering one names it and shows its value,
-//! dragging one sideways moves its Basic control, and a double-click puts that control back to its
-//! default.
+//! Host compatibility surface for the histogram's tonal zones.
 //!
-//! The zone a press landed in stays locked for the whole drag, so the pointer may cross the others;
-//! every step is a `develop.set` between `develop.beginInteraction` and `develop.endInteraction`, the
-//! path the panel's sliders take: the draft render follows the drag live and the whole drag lands as
-//! one undo step (`end_interaction`).
+//! The zone table, drag arithmetic, clipping geometry and interaction state live in
+//! `lightcraft-workspace-api` and `lightcraft-workspace-ui`; this module keeps the engine-control
+//! lookups and the existing host-facing signatures.
 
-use egui::{Painter, Pos2, Rect, Response, pos2};
+use egui::{Painter, Rect, Response, pos2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{ControlSpec, controls};
-use serde_json::json;
+use lightcraft_workspace_api::{
+    PhotoRef,
+    edit::Object,
+    histogram::{
+        Action, Clipping, ClippingSide, Zone as ApiZone, ZoneAction, ZoneActionKind, ZoneControl, ZoneState, dragged as api_dragged,
+        quantized as api_quantized, zone_at as api_zone_at,
+    },
+};
+use lightcraft_workspace_runtime::histogram as histogram_runtime;
+use lightcraft_workspace_ui::histogram as histogram_view;
 
 use crate::LightcraftApp;
-use crate::panels::detail::Gesture;
 use crate::theme::Tokens;
-use crate::widgets::{register, shown_value};
 
 /// One tonal zone across the histogram's plot.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,21 +31,24 @@ pub struct Zone {
     pub to: f32,
 }
 
+const fn zone(z: ApiZone) -> Zone {
+    Zone { control: z.control, from: z.from, to: z.to }
+}
+
 /// Lightroom Classic's five histogram regions, left to right: Blacks, Shadows, Exposure, Highlights,
 /// Whites. Each names the Basic panel's own control, so the zone has that control's range, default
 /// and steps.
 pub const ZONES: [Zone; 5] = [
-    Zone { control: "light.blacks", from: 0.00, to: 0.15 },
-    Zone { control: "light.shadows", from: 0.15, to: 0.35 },
-    Zone { control: "light.exposure", from: 0.35, to: 0.65 },
-    Zone { control: "light.highlights", from: 0.65, to: 0.85 },
-    Zone { control: "light.whites", from: 0.85, to: 1.00 },
+    zone(lightcraft_workspace_api::histogram::ZONES[0]),
+    zone(lightcraft_workspace_api::histogram::ZONES[1]),
+    zone(lightcraft_workspace_api::histogram::ZONES[2]),
+    zone(lightcraft_workspace_api::histogram::ZONES[3]),
+    zone(lightcraft_workspace_api::histogram::ZONES[4]),
 ];
 
-/// How far a sideways drag moves a control: crossing the whole plot sweeps the control's whole range,
-/// as dragging a slider's thumb across its track does. Shift is a tenth of that, as on the sliders.
-const SENSITIVITY: f64 = 1.0;
-const FINE: f64 = 0.1;
+const fn api_zone(zone: Zone) -> ApiZone {
+    ApiZone { control: zone.control, from: zone.from, to: zone.to }
+}
 
 impl Zone {
     /// The zone's control spec; `None` for an id the control table no longer has.
@@ -56,35 +63,19 @@ impl Zone {
     }
 }
 
-/// The zone covering `fx`, a position across the plot normalized to 0..1. `None` off the plot (NaN
-/// too); 1.0 is the last zone's, whose right edge is the plot's.
+/// The zone covering `fx`, a position across the plot normalized to 0..1.
 pub fn zone_at(fx: f32) -> Option<Zone> {
-    if !(0.0..=1.0).contains(&fx) {
-        return None;
-    }
-    ZONES.iter().copied().find(|zone| fx >= zone.from && fx < zone.to).or_else(|| ZONES.last().copied())
+    api_zone_at(fx).map(zone)
 }
 
-/// The value `base` moved by a sideways drag of `dx` points over a plot `width` points wide. The
-/// result is clamped to the control's range; a drag that can't be measured (no width, a hostile
-/// delta) or a non-finite `base` leaves `base` alone.
+/// The value `base` moved by a sideways drag of `dx` points over a plot `width` points wide.
 pub fn dragged(spec: &ControlSpec, base: f64, dx: f32, width: f32, fine: bool) -> f64 {
-    if !width.is_finite() || width <= 0.0 {
-        return base;
-    }
-    let travel = f64::from(dx) / f64::from(width) * if fine { FINE } else { SENSITIVITY };
-    let v = base + travel * (spec.max - spec.min);
-    if v.is_finite() { v.clamp(spec.min, spec.max) } else { base }
+    api_dragged(base, dx, width, fine, spec.min, spec.max)
 }
 
-/// `v` on the control's own steps, as the panel's sliders round and dispatch it. A non-finite `v`
-/// gives the control's default, as [`ControlSpec::clamp`] does.
+/// `v` on the control's own steps, as the panel's sliders round and dispatch it.
 pub fn quantized(spec: &ControlSpec, v: f64) -> f64 {
-    if !v.is_finite() {
-        return spec.default;
-    }
-    let step = spec.step.max(1e-9);
-    ((v / step).round() * step).clamp(spec.min, spec.max)
+    api_quantized(v, spec.min, spec.max, spec.step, spec.default)
 }
 
 /// What the histogram is acting on this frame.
@@ -102,9 +93,13 @@ impl Active {
     /// The readout under the histogram: "Exposure: +0.45 EV", "Shadows: +25".
     pub fn readout(&self) -> Option<String> {
         let spec = self.zone.spec()?;
-        let shown = shown_value(spec, self.value);
-        let value = if spec.id == "light.exposure" { format!("{shown} EV") } else { shown };
-        Some(format!("{}: {value}", crate::i18n::tr(spec.label)))
+        let state = ZoneState {
+            zone: api_zone(self.zone),
+            label: spec.label,
+            control: ZoneControl { min: spec.min, max: spec.max, default: spec.default, step: spec.step, decimals: spec.decimals },
+            value: self.value,
+        };
+        Some(state.readout(crate::i18n::tr(spec.label), self.value))
     }
 }
 
@@ -116,117 +111,100 @@ pub fn clipping_rects(ui: &egui::Ui, plot: Rect) -> [Rect; 2] {
 
 /// The clipping indicator rectangles for a given `plot` and scroll-bar geometry.
 pub fn clipping_rects_in(plot: Rect, scroll_bar_width: f32, scroll_bar_outer_margin: f32) -> [Rect; 2] {
-    let inset = 20.0 + scroll_bar_width + scroll_bar_outer_margin;
-    [
-        Rect::from_center_size(pos2(plot.left() + inset, plot.top() + 14.0), egui::vec2(24.0, 22.0)),
-        Rect::from_center_size(pos2(plot.right() - inset, plot.top() + 14.0), egui::vec2(24.0, 22.0)),
-    ]
+    histogram_view::clipping_rects_in(plot, scroll_bar_width, scroll_bar_outer_margin)
 }
 
-/// The histogram's pointer input for this frame: the press locks its zone and opens the interaction,
-/// the drag moves that control, a double-click resets it. Returns what the highlight and the readout
-/// should show, `None` when the pointer is nowhere near a zone.
-///
-/// Call it only on a pass that draws for real: it writes develop commands and closes the interaction, so a
-/// measuring run (a sizing pass, the SDK's measure) must not take the pointer's release (`histogram` gates it on
-/// `crate::panels::detail::host::live`).
-///
-/// `plot` is the plot's rect: the strip under it (the readout and the EXIF line) is not a zone, and
-/// neither are the clipping buttons in the plot's top corners, which take their own presses.
+/// Host compatibility wrapper over the standalone tonal-zone interaction.
 pub fn interact(app: &mut LightcraftApp, ui: &egui::Ui, resp: &Response, plot: Rect, id: PhotoId) -> Option<Active> {
-    let width = plot.width();
-    let clips = clipping_rects(ui, plot);
-    let in_plot = |q: Pos2| plot.contains(q) && !clips.iter().any(|c| c.contains(q));
-    let zone_of = |q: Pos2| in_plot(q).then(|| (q.x - plot.left()) / width).and_then(zone_at);
-    // the zone the pointer is over, and the one a press (or a double-click) landed in: the press's
-    // origin, so a drag is judged by where it started
-    let hovered = resp.hover_pos().and_then(zone_of);
-    let pressed = ui.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos()).and_then(zone_of);
-    let was_dragging = matches!(app.gesture, Some(Gesture::HistogramDrag { .. }));
-    // a drag cut short — the release went elsewhere, the panel closed — leaves the interaction open:
-    // with no button held the gesture is over, as the crop tool's gestures decide too
-    if was_dragging && !resp.drag_stopped() && !ui.input(|i| i.pointer.any_down()) {
-        finish(app);
+    let photo = PhotoRef { library: app.runtime().library_generation(), id: id.0 };
+    let zones = histogram_runtime::zones(app.runtime().session(), photo).ok()?;
+    let key = egui::Id::unique(("host-histogram-zone-state", photo.library, photo.id));
+    let mut state = ui.ctx().data(|d| d.get_temp::<histogram_view::State>(key)).unwrap_or_default();
+    let mut actions = Vec::new();
+    let active = histogram_view::interact(ui, &histogram_view::ZoneModel { photo, zones: &zones }, &mut state, resp, plot, &mut actions);
+    ui.ctx().data_mut(|d| d.insert_temp(key, state));
+    for action in actions {
+        if let Action::Zone(action) = action {
+            apply_zone_action(app, &action);
+        }
     }
-    // 1. the press locks its zone: one interaction holds the whole drag as one undo step
-    if resp.drag_started()
-        && !was_dragging
-        && let Some(zone) = pressed
-        && let Some(spec) = zone.spec()
-        && app.run("develop.beginInteraction", json!({"label": spec.label})).is_ok()
-    {
-        app.ui.dragging_control = Some(spec.id.to_string());
-        app.gesture = Some(Gesture::HistogramDrag { control: zone.control, value: value_of(app, id, spec) });
+    active.map(|a| Active { zone: zone(a.zone), value: a.value, dragging: a.dragging })
+}
+
+/// Execute one typed tonal-zone action through the runtime command mapping and track host drag state.
+pub(crate) fn apply_zone_action(app: &mut LightcraftApp, action: &ZoneAction) {
+    use lightcraft_workspace_api::edit::Gesture;
+    let begin = matches!(action.kind, ZoneActionKind::Begin { .. } | ZoneActionKind::Reset { .. });
+    if begin {
+        let Some(target) = lightcraft_workspace_runtime::edit::target(app.runtime().session(), Object::Global) else { return };
+        if !lightcraft_workspace_runtime::edit::current(app.runtime().session(), target, app.ui.eye) {
+            return;
+        }
     }
-    // 2. the drag moves the locked zone's control, wherever the pointer has gone since
-    if let Some(Gesture::HistogramDrag { control, value }) = app.gesture.clone()
-        && let Some(spec) = controls::find(control)
-    {
-        if resp.dragged() || resp.drag_stopped() {
-            // The frame a drag is first reported, take the whole travel from the press: egui only
-            // starts reporting a drag once the pointer has left its click threshold, and those first
-            // points are the user's movement too. Later frames add their own delta (a one-frame flick
-            // reports the drag as started and stopped together: then this is its delta), so Shift —
-            // a tenth — scales the travel it was held for, as the sliders' fine drag does. The
-            // unrounded value is kept from frame to frame, so a slow drag adds up instead of rounding
-            // back to the step it already has.
-            let dx = if resp.drag_started() {
-                ui.input(|i| i.pointer.total_drag_delta()).map_or(resp.drag_delta().x, |d| d.x)
-            } else {
-                resp.drag_delta().x
-            };
-            let next = dragged(spec, value, dx, width, ui.input(|i| i.modifiers.shift));
-            app.gesture = Some(Gesture::HistogramDrag { control, value: next });
-            let v = quantized(spec, next);
-            if value_of(app, id, spec) != v {
-                let _ = app.run("develop.set", json!({"control": control, "value": v}));
+    let control = match action.kind {
+        ZoneActionKind::Begin { control, .. }
+        | ZoneActionKind::Set { control, .. }
+        | ZoneActionKind::End { control }
+        | ZoneActionKind::Cancel { control }
+        | ZoneActionKind::Reset { control, .. } => control,
+    };
+    let result = histogram_runtime::commands(app.runtime().session(), action);
+    let mut ok = true;
+    if let Ok(commands) = result {
+        for (command, params) in commands {
+            if app.run(command, params).is_err() {
+                ok = false;
+                break;
             }
         }
-        if resp.drag_stopped() {
-            finish(app);
+    } else {
+        ok = false;
+    }
+    match action.kind {
+        ZoneActionKind::Begin { .. } if ok => {
+            if let (Some(target), Some(serial)) =
+                (lightcraft_workspace_runtime::edit::target(app.runtime().session(), Object::Global), app.runtime().interaction_serial())
+            {
+                app.caches.parameter_drag = Some(Gesture { target, control: control.to_owned(), serial });
+                app.ui.dragging_control = Some(control.to_owned());
+            }
         }
+        ZoneActionKind::End { .. } | ZoneActionKind::Cancel { .. } | ZoneActionKind::Reset { .. } => {
+            if app.caches.parameter_drag.as_ref().is_some_and(|g| g.control == control) {
+                app.caches.parameter_drag = None;
+            }
+            if app.ui.dragging_control.as_deref() == Some(control) {
+                app.ui.dragging_control = None;
+            }
+        }
+        _ => {}
     }
-    // 3. a double-click in a zone puts that control back to its default, in one undo step
-    if resp.double_clicked()
-        && let Some(zone) = pressed
-        && let Some(spec) = zone.spec()
-    {
-        let _ = app.run("develop.beginInteraction", json!({"label": spec.label}));
-        app.ui.dragging_control = Some(spec.id.to_string());
-        let _ = app.run("develop.set", json!({"control": spec.id, "value": spec.default}));
-        finish(app);
-    }
-    // the highlight and the readout follow the drag's locked zone, else the pointer's
-    let zone = match app.gesture {
-        Some(Gesture::HistogramDrag { control, .. }) => ZONES.iter().copied().find(|zone| zone.control == control),
-        _ => hovered,
-    }?;
-    let spec = zone.spec()?;
-    let dragging = matches!(app.gesture, Some(Gesture::HistogramDrag { .. }));
-    if dragging || hovered.is_some() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-    }
-    register(ui, "histogram:zone", zone.rect(plot));
-    Some(Active { zone, value: value_of(app, id, spec), dragging })
 }
 
-/// End the histogram drag: the interaction commits the whole drag as one undo step.
-fn finish(app: &mut LightcraftApp) {
-    app.gesture = None;
-    app.ui.dragging_control = None;
-    let _ = app.run("develop.endInteraction", json!({}));
-}
-
-/// A control's value on the photo, or its default when the photo has no settings yet.
-fn value_of(app: &LightcraftApp, id: PhotoId, spec: &ControlSpec) -> f64 {
-    controls::get(&app.session.develop_of(id).unwrap_or_default(), spec.id).unwrap_or(spec.default)
-}
-
-/// The band the active zone draws over the plot: a subtle translucent highlight, a little stronger
-/// while the zone is being dragged. Painted behind the histogram's curves.
+/// The band the active zone draws over the plot: a subtle translucent highlight.
 pub fn paint_zone(painter: &Painter, plot: Rect, active: &Active, tokens: &Tokens) {
-    let tint = if active.dragging { tokens.pressed } else { tokens.hover };
-    painter.rect_filled(active.zone.rect(plot), 0.0, tint.gamma_multiply(if active.dragging { 0.75 } else { 0.45 }));
+    let active = histogram_view::Active { zone: api_zone(active.zone), value: active.value, dragging: active.dragging };
+    histogram_view::paint_zone(painter, plot, &active, tokens);
+}
+
+/// The clipping warning state in the standalone API's plain form.
+pub(crate) fn api_clipping(ui: &crate::state::UiState) -> Clipping {
+    Clipping {
+        show: ui.show_clipping,
+        side: ui.clipping_side.map(|side| match side {
+            crate::state::ClippingSide::Shadows => ClippingSide::Shadows,
+            crate::state::ClippingSide::Highlights => ClippingSide::Highlights,
+        }),
+    }
+}
+
+/// Persist a clipping state returned by the runtime command mapping.
+pub(crate) fn set_clipping(ui: &mut crate::state::UiState, clipping: Clipping) {
+    ui.show_clipping = clipping.show;
+    ui.clipping_side = clipping.side.map(|side| match side {
+        ClippingSide::Shadows => crate::state::ClippingSide::Shadows,
+        ClippingSide::Highlights => crate::state::ClippingSide::Highlights,
+    });
 }
 
 #[cfg(test)]

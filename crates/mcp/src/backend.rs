@@ -12,6 +12,11 @@ const MAX_REPLY: usize = 64 * 1024 * 1024;
 /// Something that answers control-channel methods (`engine.execute`, `engine.commands`,
 /// `ui.render`, `ui.screenshot`, `ui.key`, …). See `docs/control-protocol.md`.
 pub trait Backend {
+    /// An embedded backend may be trusted by its owner. The CLI always
+    /// supplies explicit roots, including for operations before dispatch.
+    fn roots(&self) -> Option<&crate::Roots> {
+        None
+    }
     /// Call one method. `Ok` carries the `result`, `Err` the error message.
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String>;
     /// True when a real UI is attached (`ui.inspect`, `ui.clickWidget`, `ui.pointer` … work).
@@ -104,7 +109,7 @@ impl Remote {
 
     fn unknown_outcome(&self, method: &str, e: &std::io::Error) -> String {
         let addr = &self.addr;
-        format!("lost the LightCraft app at {addr} after sending `{method}` ({e}); the outcome is unknown and it was not resent, check the app")
+        format!("lost the Craftone app at {addr} after sending `{method}` ({e}); the outcome is unknown and it was not resent, check the app")
     }
 }
 
@@ -181,7 +186,7 @@ impl Backend for Remote {
                         return Err(self.unknown_outcome(method, &e));
                     }
                     if resent {
-                        return Err(format!("LightCraft app at {} is not reachable: {e} (start it with `lightcraft --control PORT`)", self.addr));
+                        return Err(format!("Craftone app at {} is not reachable: {e} (start it with `craftone --control PORT`)", self.addr));
                     }
                     resent = true;
                     continue;

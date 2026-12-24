@@ -20,7 +20,7 @@ const MAX_LSB: u8 = 3;
 const HDR_MEAN_STEPS: f64 = 0.02;
 const HDR_MAX_STEPS: f64 = 1.0;
 
-fn gpu() -> bool {
+pub(super) fn gpu() -> bool {
     let ok = lightcraft_gpu::available();
     if !ok {
         let why = lightcraft_gpu::unavailable_reason().unwrap_or_default();
@@ -201,6 +201,7 @@ fn signed_raw_retouch_matches_cpu() {
         feather: 30.0,
         opacity: 100.0,
         source_offset: offset,
+        ..Default::default()
     };
     for process in [Process::V13, Process::V18, Process::V19] {
         let mut s = DevelopSettings { process: process.version(), ..s.clone() };
@@ -298,7 +299,7 @@ fn proraw_tone() -> Arc<lightcraft_pipeline::proraw::ProRawTone> {
     Arc::new(lightcraft_pipeline::proraw::ProRawTone::new(knots, -0.3, Some(-4.0)).unwrap())
 }
 
-fn scene(i: usize, w: usize, h: usize) -> Arc<Rgb32f> {
+pub(super) fn scene(i: usize, w: usize, h: usize) -> Arc<Rgb32f> {
     Arc::new(lightcraft_scenes::demo_library()[i].render(w, h))
 }
 
@@ -318,7 +319,7 @@ fn diff(a: &Rgba8, b: &Rgba8) -> (f64, u8, f64) {
     (sum as f64 / n, max, over as f64 / n)
 }
 
-fn check(name: &str, src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest) -> (f64, u8) {
+pub(super) fn check(name: &str, src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest) -> (f64, u8) {
     let cpu = render(src, info, s, req).image;
     let gpu = lightcraft_gpu::render(src, info, s, req, None).expect("gpu render");
     let (mean, max, over) = diff(&cpu, &gpu.image);
@@ -2007,6 +2008,7 @@ fn spots_match() {
         feather,
         opacity: 100.0,
         source_offset: off.map(|o| Point::new(o.0, o.1)),
+        ..Default::default()
     };
     let sets: Vec<(&str, Vec<Spot>)> = vec![
         ("clone", vec![spot(SpotMode::Clone, &[(0.3, 0.4)], 0.04, 40.0, Some((0.15, 0.05)))]),
@@ -2152,7 +2154,7 @@ fn lens_blur_follows_mask_order_in_a_cached_window() {
     let blurred = draw(&s);
     assert!(blurred != sharp);
     // Same radius, but the selected side is now outside the window.
-    s.masks[limit].adjust = s.masks[limit - 1].adjust;
+    s.masks[limit].adjust = s.masks[limit - 1].adjust.clone();
     s.masks[limit].adjust.lens_blur_outside = true;
     s.masks.swap(limit - 1, limit);
     assert!(draw(&s) == sharp);

@@ -11,14 +11,11 @@
 //! the next request, so that asking again after a timeout is not another walk of the share that
 //! times out again.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use web_time::Instant;
 
-use lightcraft_catalog::PhotoId;
 use lightcraft_engine::cmd::missing;
 use serde_json::Value;
 
@@ -27,9 +24,6 @@ use crate::control::{self, Outcome};
 
 /// The activity stack's label (the command's name, already translated).
 pub const LABEL: &str = "Missing Photos";
-
-/// The activity row's kind.
-const KIND: &str = "missing";
 
 /// How long an answer nobody was waiting for is kept.
 const KEEP: Duration = Duration::from_secs(10 * 60);
@@ -71,11 +65,11 @@ impl State {
 /// waited for, or start the check, or join the one running for this library. The answer goes to
 /// `reply` when the check ends.
 pub fn ask(app: &mut LightcraftApp, reply: Sender<Value>) -> Outcome {
-    let library = app.session.library_generation();
+    let library = app.runtime().library_generation();
     if let Some(kept) = app.missing.kept.take()
         && kept.library == library
         && kept.at.elapsed() < KEEP
-        && kept.snapshot == missing::fingerprint(&app.session.catalog)
+        && kept.snapshot == missing::fingerprint(&app.runtime().session().catalog)
     {
         return Outcome::Done(kept.answer);
     }
@@ -83,38 +77,20 @@ pub fn ask(app: &mut LightcraftApp, reply: Sender<Value>) -> Outcome {
     if app.tasks.is_running(LABEL) && app.missing.waiting.iter().filter(|(l, _)| *l == library).count() > 1 {
         return Outcome::Later;
     }
-    let files = missing::checked(&app.session.catalog);
-    let snapshot = missing::fingerprint_of_checked(&files);
-    let total = files.len() as u64;
-    let exists = app.session.media.availability.probe();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let flag = cancel.clone();
-    let work = move |task: lightcraft_engine::activity::TaskHandle| {
-        task.progress(0, total);
-        // (a panic is this check's failure, answered to the callers: they would wait for it in vain)
-        lightcraft_engine::guard::catch("Missing Photos", || {
-            missing::sweep(files, |f| exists(f), || flag.load(Ordering::Relaxed), |done| task.progress(done as u64, total))
-        })
-    };
-    let done = move |app: &mut LightcraftApp, _ctx: &egui::Context, checked: Result<Option<Vec<(PhotoId, String)>>, String>| {
-        let (answer, complete) = match checked {
-            _ if app.session.library_generation() != library => {
-                (control::failure("Missing Photos: another library was opened before the check ended"), false)
-            }
-            Err(e) => (control::failure(e), false),
-            Ok(None) => (control::failure("Missing Photos: the check was stopped"), false),
-            Ok(Some(gone)) if missing::fingerprint(&app.session.catalog) == snapshot => (control::success(missing::missing_json(gone)), true),
-            // (photos changed while the files were checked, as an import does: the answer is what of the
-            // check still holds, and is not kept, for the next request must see the photos as they are then)
-            Ok(Some(gone)) => (control::success(missing::missing_json(missing::still_missing(&app.session.catalog, gone))), false),
-        };
-        let received = app.missing.answer(library, &answer);
-        if complete && !received {
-            app.missing.kept = Some(Kept { library, snapshot, at: Instant::now(), answer });
-        }
-    };
-    if let Err(e) = crate::tasks::spawn_tracked(app, LABEL, KIND, cancel, work, done) {
+    let work = lightcraft_workspace_runtime::maintenance::Check::missing(app.runtime().session());
+    if let Err(e) = crate::tasks::submit(app, LABEL, work, Default::default()) {
         app.missing.fail(library, &e);
     }
     Outcome::Later
+}
+
+pub(crate) fn finish(app: &mut LightcraftApp, library: u64, snapshot: u64, complete: bool, result: Result<Value, String>) {
+    let answer = match result {
+        Ok(value) => control::success(value),
+        Err(e) => control::failure(e),
+    };
+    let received = app.missing.answer(library, &answer);
+    if complete && !received {
+        app.missing.kept = Some(Kept { library, snapshot, at: Instant::now(), answer });
+    }
 }

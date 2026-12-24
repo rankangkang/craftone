@@ -112,7 +112,7 @@ pub fn ask(
         let kind = request.kind;
         match start(request) {
             Ok(rx) => {
-                let library = app.session.library_generation();
+                let library = app.runtime().library_generation();
                 app.pending_picks.push(Pending { command: command.to_string(), params: params.clone(), key, kind, rx, library });
                 return Picked::Later;
             }
@@ -163,8 +163,16 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
     app.pending_picks = waiting;
     for (p, paths) in answered {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(p.command.as_str(), "file.archiveLibrary" | "file.backupLibrary" | "file.restoreLibrary") {
+            if let Err(e) = crate::menus::archive::chosen(app, &p.params, &paths) {
+                app.toast_error(ctx, e);
+            }
+            continue;
+        }
+
         // photos named by id when the dialog opened: in a library opened since, those numbers are other photos
-        if p.params.get("ids").is_some() && p.library != app.session.library_generation() {
+        if p.params.get("ids").is_some() && p.library != app.runtime().library_generation() {
             app.toast_error(ctx, crate::i18n::tr("Another library was opened while the dialog was up: nothing was done").to_string());
             continue;
         }

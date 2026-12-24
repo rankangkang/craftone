@@ -4,6 +4,7 @@
 use crate::icc::{self, IccColorModel, IccKind};
 use crate::space::{NamedSpace, SourceSpace, SpaceOrigin, Trc};
 use crate::{DecodeOptions, Decoded, Error, Format, Result, exif};
+use craft_image_codecs::cicp::{self, Cicp};
 use lightcraft_raster::resample::{Filter, fit_size, resize};
 use lightcraft_raster::{Plane, Rgb32f, par_rows};
 
@@ -86,6 +87,8 @@ pub(crate) struct Meta {
     pub orientation: Option<u16>,
     /// Container-level colour description (PNG cHRM/gAMA/sRGB/cICP, JXL enum encoding, …).
     pub hint: Option<SourceSpace>,
+    /// Encoded RGB such as HEIF PQ or HLG when the profile cannot be applied.
+    pub hdr: Option<Cicp>,
     /// `image` already went through a CMS/transform producing this space (skip interpretation).
     pub already_linear: Option<SourceSpace>,
 }
@@ -100,7 +103,7 @@ pub(crate) fn check_size(format: Format, w: u64, h: u64, opts: &DecodeOptions) -
     Ok(())
 }
 
-pub(crate) fn finish(format: Format, raw: Raw, meta: Meta, source_dims: (u32, u32), opts: &DecodeOptions) -> Result<Decoded> {
+pub(crate) fn finish(format: Format, raw: Raw, mut meta: Meta, source_dims: (u32, u32), opts: &DecodeOptions) -> Result<Decoded> {
     let ch = raw.model.channels() + raw.alpha as usize;
     let buf_len =
         crate::checked_sample_buf_len(raw.width, raw.height, ch).ok_or_else(|| Error::Malformed(format, "sample buffer too short".into()))?;
@@ -132,13 +135,20 @@ pub(crate) fn finish(format: Format, raw: Raw, meta: Meta, source_dims: (u32, u3
         Some((tw.min(raw.width), th.min(raw.height), filter))
     });
     let parsed_icc = meta.icc.as_deref().and_then(icc::parse);
+    let preview = target.filter(|&(tw, _, _)| format == Format::Jpeg && !raw.alpha && tw <= raw.width / 2);
     let (image, space) = if let Some(space) = meta.already_linear.clone() {
         (to_rgb_passthrough(&raw, ch), space)
     } else if raw.model == Model::Cmyk {
         cmyk(&raw, ch, meta.icc.as_deref(), parsed_icc.as_ref(), meta.icc_invalid)
+    } else if let Some(converted) = profile_rgb_or_gray(&raw, ch, &meta, parsed_icc.as_ref(), preview) {
+        converted
+    } else if let Some(c) = meta.hdr.filter(|c| c.is_hdr() && raw.model == Model::Rgb) {
+        // The failed profile describes encoded samples. It must not be
+        // reapplied to the linear result by downstream display conversion.
+        meta.icc = None;
+        hdr_rgb(format, &raw, ch, c)?
     } else {
-        let preview = target.filter(|&(tw, _, _)| format == Format::Jpeg && !raw.alpha && tw <= raw.width / 2);
-        rgb_or_gray(&raw, ch, &meta, parsed_icc.as_ref(), float, preview)
+        unprofiled(&raw, ch, &meta, float, preview)
     };
 
     let mut image = image;
@@ -282,33 +292,31 @@ fn from_vec(w: usize, h: usize, data: Vec<[f32; 3]>) -> Rgb32f {
     Rgb32f { width: w, height: h, data }
 }
 
-fn rgb_or_gray(
+fn profile_rgb_or_gray(
     raw: &Raw,
     ch: usize,
     meta: &Meta,
     info: Option<&icc::IccInfo>,
-    float: bool,
     preview: Option<(usize, usize, Filter)>,
-) -> (Rgb32f, SourceSpace) {
+) -> Option<(Rgb32f, SourceSpace)> {
     let gray = raw.model == Model::Gray;
-    let convert = |trc: &[Trc; 3]| linearize(raw, ch, trc, preview);
     if let (Some(bytes), Some(info)) = (meta.icc.as_deref(), info) {
         match (&info.kind, gray) {
             (IccKind::MatrixTrc { to_xyz_d50, trc }, false) => {
                 let space = SourceSpace { named: info.named, to_xyz_d50: *to_xyz_d50, trc: Some(trc.clone()), origin: SpaceOrigin::IccMatrixTrc };
-                return (convert(trc), space);
+                return Some((linearize(raw, ch, trc, preview), space));
             }
             (IccKind::MatrixTrc { to_xyz_d50, trc }, true) => {
                 // Gray data with an RGB profile: neutral axis only needs the green curve.
                 let t = [trc[1].clone(), trc[1].clone(), trc[1].clone()];
                 let space = SourceSpace { named: info.named, to_xyz_d50: *to_xyz_d50, trc: Some(t.clone()), origin: SpaceOrigin::IccMatrixTrc };
-                return (convert(&t), space);
+                return Some((linearize(raw, ch, &t, preview), space));
             }
             (IccKind::Gray { trc }, true) => {
                 let t = [trc.clone(), trc.clone(), trc.clone()];
                 let mut space = SourceSpace::named(NamedSpace::Srgb, SpaceOrigin::IccMatrixTrc);
                 space.trc = Some(t.clone());
-                return (convert(&t), space);
+                return Some((linearize(raw, ch, &t, preview), space));
             }
             (IccKind::NeedsCms, _) => {
                 let wanted = if gray { IccColorModel::Gray } else { IccColorModel::Rgb };
@@ -318,22 +326,43 @@ fn rgb_or_gray(
                     if let Some(px) = icc::cms_to_linear_rec2020(bytes, &samples, nc) {
                         let mut s = SourceSpace::named(NamedSpace::Rec2020, SpaceOrigin::IccCms);
                         s.trc = None;
-                        return (from_vec(raw.width, raw.height, px), s);
+                        return Some((from_vec(raw.width, raw.height, px), s));
                     }
                 }
             }
             _ => {}
         }
     }
+    None
+}
+
+// Process the decoder's normalized channels in place in the new RGB plane.
+// The separate alpha plane and original integer sample depth are unchanged.
+fn hdr_rgb(format: Format, raw: &Raw, ch: usize, c: Cicp) -> Result<(Rgb32f, SourceSpace)> {
+    let space = SourceSpace::from_cicp(c.primaries, Cicp::TRANSFER_LINEAR).ok_or(Error::Unsupported(format, "Unsupported HDR color primaries"))?;
+    let primaries = space.named.ok_or(Error::Unsupported(format, "Unknown HDR primaries"))?;
+    let luma = primaries.rgb_space().luma().map(|x| x as f32);
+    let mut image = Rgb32f::new(raw.width, raw.height);
+    par_rows(&mut image.data, raw.width, |y, row| {
+        for (x, dest) in row.iter_mut().enumerate() {
+            let base = (y * raw.width + x) * ch;
+            let rgb = std::array::from_fn(|k| raw.buf.norm(base + k));
+            *dest = if c.transfer == Cicp::TRANSFER_PQ { rgb.map(cicp::pq_to_linear) } else { cicp::hlg_to_linear(rgb, luma) };
+        }
+    });
+    Ok((image, space))
+}
+
+fn unprofiled(raw: &Raw, ch: usize, meta: &Meta, float: bool, preview: Option<(usize, usize, Filter)>) -> (Rgb32f, SourceSpace) {
     if meta.icc.is_some() || meta.icc_invalid {
         // Present but unusable (malformed, mismatched model, CMS failure): assume sRGB.
         let s = SourceSpace::named(NamedSpace::Srgb, SpaceOrigin::IccUnsupported);
         let t = NamedSpace::Srgb.trc();
-        return (convert(&[t.clone(), t.clone(), t]), s);
+        return (linearize(raw, ch, &[t.clone(), t.clone(), t], preview), s);
     }
     if let Some(h) = &meta.hint {
         let t = h.trc.clone().unwrap_or([Trc::Srgb, Trc::Srgb, Trc::Srgb]);
-        return (convert(&t), h.clone());
+        return (linearize(raw, ch, &t, preview), h.clone());
     }
     let adobe = meta.exif.as_deref().map(exif::summarize).is_some_and(|s| s.adobe_rgb_hint);
     let mut s = if adobe {
@@ -346,7 +375,7 @@ fn rgb_or_gray(
         s.trc = Some([Trc::Linear, Trc::Linear, Trc::Linear]);
     }
     let t = s.trc.clone().unwrap_or([Trc::Srgb, Trc::Srgb, Trc::Srgb]);
-    (convert(&t), s)
+    (linearize(raw, ch, &t, preview), s)
 }
 
 fn cmyk(raw: &Raw, ch: usize, icc_bytes: Option<&[u8]>, info: Option<&icc::IccInfo>, icc_invalid: bool) -> (Rgb32f, SourceSpace) {

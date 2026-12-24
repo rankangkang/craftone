@@ -74,6 +74,7 @@ pub struct ImportJob {
 /// The outcome of [`ImportJob::prepare`] for one batch, in file order.
 #[derive(Debug, Default)]
 pub struct Prepared {
+    pub(crate) merge_project: Option<std::sync::Arc<lightcraft_catalog::MergeProject>>,
     pub scanned: usize,
     /// A Cancel left files of the batch undone (they have no item): the batch is not the whole of
     /// what was asked. A Cancel that came after the last file was prepared leaves this `false`.

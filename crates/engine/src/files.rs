@@ -20,9 +20,11 @@ mod fs;
 mod load;
 mod preview;
 mod probe;
+mod styles;
 
 pub use colour::bin_factor;
 pub(crate) use colour::clipped_white;
+pub(crate) use fs::modified_iso;
 #[cfg(test)]
 use fs::quick_image_srgb;
 pub use fs::{fs_hooks, fs_pair_loader, fs_reduced_loader};

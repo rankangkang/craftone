@@ -49,7 +49,7 @@ pub(crate) fn prepare_keys(app: &LightcraftApp, ctx: &egui::Context, raw: &mut e
     if app.ui.dragging_control.is_some() && ctx.input(|input| input.pointer.any_down()) {
         return;
     }
-    let Some(photo) = app.session.active() else { return };
+    let Some(photo) = app.runtime().active_photo_id() else { return };
     let focused = craft::ui::runtime::focus::focused_rec(ctx);
     // LightCraft has always accepted both decimal separators, independently of UI locale.
     // Limit normalization to a genuine currently registered tonal numeric editor; other
@@ -127,7 +127,7 @@ pub(super) fn apply_pending(app: &mut LightcraftApp, ui: &egui::Ui) {
     let ctx = ui.ctx();
     let key = egui::Id::unique(NUDGES);
     let Some(pending) = ctx.data(|data| data.get_temp::<Nudges>(key)) else { return };
-    if !available(app) || app.session.active() != Some(pending.photo) {
+    if !available(app) || app.runtime().active_photo_id() != Some(pending.photo) {
         // Nothing is nudged in a panel that is gone, or on another photo: the input is dropped.
         ctx.data_mut(|data| data.remove::<Nudges>(key));
         return;
@@ -148,7 +148,7 @@ pub(super) fn apply_pending(app: &mut LightcraftApp, ui: &egui::Ui) {
             continue;
         }
         let Some(spec) = controls::find(id) else { continue };
-        let settings = app.session.develop_of(pending.photo).unwrap_or_default();
+        let settings = app.runtime().session().develop_of(pending.photo).unwrap_or_default();
         let before = controls::get(&settings, id).unwrap_or(spec.default);
         let after = crate::widgets::nudged(spec, before, f64::from(steps));
         if after == before {
@@ -164,7 +164,7 @@ pub(super) fn apply_pending(app: &mut LightcraftApp, ui: &egui::Ui) {
 pub(super) fn control(app: &mut LightcraftApp, ui: &mut egui::Ui, settings: &DevelopSettings, id: &str, enabled: bool) {
     let Some(spec) = controls::find(id) else { return };
     let value = controls::get(settings, id).unwrap_or(spec.default);
-    let row = crate::widgets::SliderRow { spec, value, enabled, label: None, salt: egui::Id::unique(app.session.active()), record: None };
+    let row = crate::widgets::SliderRow { spec, value, enabled, label: None, salt: egui::Id::unique(app.runtime().active_photo_id()), record: None };
     let shown = crate::widgets::slider_field(ui, &row);
     if let Some(track) = shown.track
         && let Some(index) = TONAL.iter().position(|id| *id == spec.id)

@@ -1,4 +1,4 @@
-//! `lightcraft-cli mcp` with the suite's `AI-MCP` flag: tools go to the open LightCraft window while
+//! `craftone-cli mcp` with the suite's `AI-MCP` flag: tools go to the open LightCraft window while
 //! the ArtCraft Launcher's switch lets agents use it, found through the connection file the app
 //! publishes in its settings folder, and otherwise to a session without a window, as `mcp` always
 //! did (`--headless` forces that). The file is read again on every tool call, so the app may start,
@@ -31,9 +31,9 @@ use crate::{Backend, Headless, ProgressHook};
 pub const LAUNCHER_APP_ID: &str = "lightcraft";
 /// The app's name in the lookup's messages and in its default agent folder,
 /// `Documents/ArtCraft/Agents/LightCraft`.
-pub const APP_NAME: &str = "LightCraft";
+pub const APP_NAME: &str = "Craftone";
 /// The desktop app's file name beside the CLI (without `.exe`).
-const APP_EXE: &str = "lightcraft";
+const APP_EXE: &str = "craftone";
 
 /// Makes the session a headless call works in (the CLI's files, `--demo`, `--library`).
 pub type OpenHeadlessFn = Box<dyn Fn() -> Result<Headless, String> + Send + Sync>;
@@ -58,8 +58,7 @@ pub fn agent_folders(dir: Option<&Path>, default_folder: Option<&Path>) -> Value
     let settings = dir.map(agent_settings::load).unwrap_or_default();
     let mut answer = agents::folders_answer(&settings.folders_with(default_folder));
     answer["confined"] = json!(false);
-    answer["note"] =
-        json!("LightCraft does not restrict agents to these folders yet: open files from read_folder and save to write_folder yourself.");
+    answer["note"] = json!("Craftone does not restrict agents to these folders yet: open files from read_folder and save to write_folder yourself.");
     answer
 }
 
@@ -116,7 +115,7 @@ impl WindowClient {
             *conn = None;
             *conn = Some(WindowConnection::sign_in(self.addr, &self.token)?);
         }
-        let Some(client) = conn.as_mut() else { return Err("no connection to LightCraft".into()) };
+        let Some(client) = conn.as_mut() else { return Err("no connection to Craftone".into()) };
         client.call(method, params)
     }
 }
@@ -124,7 +123,7 @@ impl WindowClient {
 type Window = Arc<WindowClient>;
 type Session = Arc<Mutex<Headless>>;
 
-/// Plain `lightcraft-cli mcp`: each call goes where [`agents::Live`] says, the open window or a
+/// Plain `craftone-cli mcp`: each call goes where [`agents::Live`] says, the open window or a
 /// headless session.
 pub struct Live {
     shared: agents::Live<Window, Session>,
@@ -226,7 +225,7 @@ impl Backend for Live {
                             "`{method}` needs the {app} window, and this MCP session works without one: a session that started without a window keeps working without one. Restart the MCP server once {app} is open."
                         )
                     } else if !agents::mcp_flag() {
-                        format!("`{method}` needs the desktop app: start `lightcraft --control 7980` and run the MCP server with `--connect`")
+                        format!("`{method}` needs the desktop app: start `craftone --control 7980` and run the MCP server with `--connect`")
                     } else {
                         format!(
                             "`{method}` needs the {app} window, and agents can't use it now: turn {app} on in ArtCraft Launcher › Settings › AI agents, open {app}, and then restart the MCP server: a session that started without a window keeps working without one."
@@ -261,7 +260,7 @@ impl Backend for Live {
     }
 
     fn describe(&self) -> String {
-        "the open LightCraft window while it accepts agents, otherwise headless".into()
+        "the open Craftone window while it accepts agents, otherwise headless".into()
     }
 
     fn set_progress(&mut self, hook: Option<ProgressHook>) {
@@ -354,7 +353,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        write_connection(dir, &Connection::new(port, token_file, "LightCraft test")).unwrap();
+        write_connection(dir, &Connection::new(port, token_file, "Craftone test")).unwrap();
     }
 
     fn live(dir: &Path, allowed: fn() -> bool, when_closed: Option<WhenAppClosed>) -> Live {
@@ -407,7 +406,7 @@ mod tests {
         publish(&dir, port, TOKEN);
 
         let err = live(&dir, || true, Some(WhenAppClosed::Error)).call("ui.inspect", json!({})).unwrap_err();
-        assert!(err.contains("LightCraft"), "{err}");
+        assert!(err.contains("Craftone"), "{err}");
 
         let mut headless = live(&dir, || true, Some(WhenAppClosed::Headless));
         assert!(headless.call("engine.execute", json!({"command": "library.select", "params": {"ids": []}})).is_ok());

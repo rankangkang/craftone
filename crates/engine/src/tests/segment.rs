@@ -239,7 +239,7 @@ fn object_clicks_are_capped() {
             name: None,
             op: lightcraft_develop::MaskOp::Add,
             invert: false,
-            shape: lightcraft_develop::MaskShape::Object { hint: many, exclude: vec![], seg: None, detail: vec![], edge: 0.0 },
+            shape: lightcraft_develop::MaskShape::Object { bounds: None, hint: many, exclude: vec![], seg: None, detail: vec![], edge: 0.0 },
         }],
         ..Default::default()
     });
@@ -406,4 +406,30 @@ fn the_choice_of_where_ai_masks_run_is_kept() {
     let mut memory = Session::with_demo();
     assert_eq!(memory.execute("segment.settings", &json!({"runOn": "cpu"})).unwrap()["runOn"], "cpu");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn stored_rectangle_and_exclusions_reopen_and_invalid_boxes_do_not_edit() {
+    use lightcraft_develop::{DevelopSettings, MaskShape, SegMask};
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let stored = SegMask::from_logits(2, &[8., -8., -8., -8.]);
+    let bounds = [0.12, 0.15, 0.6, 0.7];
+    for r in [json!([0.8, 0.2, 0.1, 0.9]), json!([0.1, 0.2, 0.1, 0.7]), json!([0., 0., 1.2, 1.]), json!([0., 0., 1.])] {
+        assert!(s.execute("mask.add", &json!({"kind":"object","bounds":r,"seg":stored})).is_err());
+    }
+    assert!(s.develop_of(id).unwrap().masks.is_empty());
+    s.execute("mask.add", &json!({"kind":"object","bounds":bounds,"exclude":[[0.5,0.6]],"seg":stored})).unwrap();
+    let d = s.develop_of(id).unwrap();
+    let restored = DevelopSettings::from_json(&d.to_json()).unwrap();
+    let MaskShape::Object { bounds: Some(r), hint, exclude, seg: Some(seg), .. } = &restored.masks[0].components[0].shape else {
+        panic!("missing object")
+    };
+    assert_eq!(r, &bounds);
+    assert!(hint.is_empty() && exclude.len() == 1 && seg == &stored);
+    s.segmenter.dir = None;
+    assert!(s.execute("mask.objectBox", &json!({"bounds":[0.1,0.2,0.3,0.4]})).is_err());
+    assert_eq!(s.develop_of(id).unwrap(), d);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.develop_of(id).unwrap().masks.is_empty());
 }

@@ -164,33 +164,30 @@ pub fn pick_source(
     spot: &Spot,
     avoid: Option<Point>,
 ) -> Option<Point> {
-    SourceProxy::new(src, info, s)?.pick(spot, avoid)
+    SourcePicker::new(src, info, s).pick(spot, avoid)
 }
 
-/// The small render of a photo that sources are picked on, made once for all of its spots.
-pub(crate) struct SourceProxy {
-    img: Rgb32f,
-    frame: Frame,
+/// A framed proxy shared by all automatic repairs on one destination photo.
+pub struct SourcePicker {
+    frame: crate::geometry::Frame,
+    image: Rgb32f,
 }
 
-impl SourceProxy {
-    /// `None` when there is nothing to render.
-    pub(crate) fn new(src: &Rgb32f, info: &crate::SourceInfo, s: &DevelopSettings) -> Option<SourceProxy> {
+impl SourcePicker {
+    pub fn new(src: &Rgb32f, info: &crate::SourceInfo, s: &lightcraft_develop::DevelopSettings) -> Self {
         let frame = crate::frame_for(src, info, s, true);
         let (w, h) = frame.fit(512, 512);
+        let mut image = frame.sample(src, w, h);
+        crate::negative::apply_in(&mut image, s, Some(&frame));
+        Self { frame, image }
+    }
+
+    pub fn pick(&self, spot: &Spot, avoid: Option<Point>) -> Option<Point> {
+        let frame = &self.frame;
+        let (w, h) = (self.image.width, self.image.height);
         if w == 0 || h == 0 {
             return None;
         }
-        let mut img = frame.sample(src, w, h);
-        // the spot renders on the positive, so its source is chosen there
-        crate::negative::apply_in(&mut img, s, Some(&frame));
-        Some(SourceProxy { img, frame })
-    }
-
-    /// [`pick_source`] on this render.
-    pub(crate) fn pick(&self, spot: &Spot, avoid: Option<Point>) -> Option<Point> {
-        let (img, frame) = (&self.img, &self.frame);
-        let (w, h) = (img.width, img.height);
         let (to_out, to_norm) = (frame.norm_to_out(w, h), frame.out_to_norm(w, h));
         let t = to_out.apply(*spot.points.first()?);
         let r = radius_px(spot.size, frame.px_per_long(w)) as f32;
@@ -199,7 +196,22 @@ impl SourceProxy {
             ((b.x - a.x) as f32, (b.y - a.y) as f32)
         });
         let far = |d: &(f32, f32)| avoid.is_none_or(|a| ((d.0 - a.0).powi(2) + (d.1 - a.1).powi(2)).sqrt() > r);
-        let d = ranked_sources(img, (t.x as f32, t.y as f32), r).into_iter().find(far)?;
+        // One offset moves the entire brush path. A good match at the
+        // first dab may put the other end beyond the photo. The output is
+        // rectangular, so checking its extrema also covers every segment.
+        let mut extent = [t.x, t.y, t.x, t.y];
+        for point in &spot.points {
+            let q = to_out.apply(*point);
+            if !q.x.is_finite() || !q.y.is_finite() {
+                return None;
+            }
+            extent = [extent[0].min(q.x), extent[1].min(q.y), extent[2].max(q.x), extent[3].max(q.y)];
+        }
+        let inside = |&(dx, dy): &(f32, f32)| {
+            let (x, y, r) = (dx as f64, dy as f64, r as f64);
+            extent[0] + x >= r && extent[1] + y >= r && extent[2] + x + r <= w as f64 && extent[3] + y + r <= h as f64
+        };
+        let d = ranked_sources(&self.image, (t.x as f32, t.y as f32), r).into_iter().filter(far).find(inside)?;
         let (n0, n1) = (to_norm.apply(t), to_norm.apply(Point::new(t.x + d.0 as f64, t.y + d.1 as f64)));
         Some(Point::new(n1.x - n0.x, n1.y - n0.y))
     }
@@ -746,6 +758,7 @@ mod tests {
                     feather: 0.0,
                     opacity: 0.0,
                     source_offset: Some(Point::new(8.0 / 64.0, 0.0)),
+                    ..Default::default()
                 };
                 apply(&mut img, &[spot], &frame, frame.px_per_long(64), method);
                 for (i, (actual, expected)) in img.data.iter().zip(&original.data).enumerate() {
@@ -772,6 +785,7 @@ mod tests {
                 feather: 0.0,
                 opacity: 100.0,
                 source_offset: Some(Point::new(0.125, 0.0)),
+                ..Default::default()
             };
             apply(&mut img, &[spot], &frame, frame.px_per_long(w), method);
             let (x, y) = (cx as usize, cy as usize);
@@ -841,6 +855,7 @@ mod tests {
             feather: 50.0,
             opacity: 100.0,
             source_offset: Some(Point::new(off.0, off.1)),
+            ..Default::default()
         };
         let spots = [
             spot(SpotMode::Heal, 0.5, 0.5, (0.17, 0.06)),
@@ -948,6 +963,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn automatic_source_must_fit_the_entire_repair_stroke() -> Result<(), String> {
+        let image = Rgb32f::filled(256, 256, [0.2; 3]);
+        let picker = SourcePicker::new(&image, &crate::SourceInfo::default(), &DevelopSettings::default());
+        let mut spot = Spot { points: vec![Point::new(0.5, 0.5)], size: 0.04, ..Default::default() };
+        let delta = picker.pick(&spot, None).ok_or("missing valid offset")?;
+        let end = Point::new(0.5 + 0.47 * delta.x / delta.x.hypot(delta.y), 0.5 + 0.47 * delta.y / delta.x.hypot(delta.y));
+        spot.points.push(end);
+        let moved = picker.pick(&spot, None).ok_or("missing valid offset")?;
+        assert_ne!(delta, moved);
+        assert!((0.04..=0.96).contains(&(end.x + moved.x)) && (0.04..=0.96).contains(&(end.y + moved.y)));
+        spot.points.extend([Point::new(0.01, 0.5), Point::new(0.99, 0.5)]);
+        assert!(picker.pick(&spot, None).is_none());
+        Ok(())
+    }
+
     /// Clone copies the bright source half into a spot on the dark half and leaves pixels away from
     /// the spot alone, with either heal.
     #[test]
@@ -989,6 +1020,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.40, 0.0)),
+            ..Spot::default()
         };
         let spot2 = Spot {
             mode: SpotMode::Clone,
@@ -997,6 +1029,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(-0.30, 0.0)),
+            ..Spot::default()
         };
         let mut first = base.clone();
         apply(&mut first, &[spot1.clone(), spot2.clone()], &frame, ppl, HealMethod::Pinned);
@@ -1019,6 +1052,7 @@ mod tests {
             feather: 0.0,
             opacity,
             source_offset,
+            ..Spot::default()
         };
         let idle = [
             spot(3.0, 100.0, Some(Point::new(-2.7, 0.0))),
@@ -1052,6 +1086,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.40, 0.0)),
+            ..Spot::default()
         };
         let spot2 = Spot {
             mode: SpotMode::Remove,
@@ -1060,6 +1095,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: None,
+            ..Spot::default()
         };
         let mut first = base.clone();
         apply(&mut first, &[spot1.clone(), spot2.clone()], &frame, ppl, HealMethod::Pinned);
@@ -1247,6 +1283,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.1, 0.1)),
+            ..Spot::default()
         };
         let spot2 = Spot {
             mode: SpotMode::Clone,
@@ -1255,6 +1292,7 @@ mod tests {
             feather: 0.0,
             opacity: 50.0,
             source_offset: Some(Point::new(0.0, 0.0)),
+            ..Spot::default()
         };
         apply(&mut img, &[spot1, spot2], &frame, ppl, HealMethod::Pinned);
         let c = img.get(50, 50);
@@ -1276,6 +1314,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.30, 0.0)),
+            ..Spot::default()
         };
         let spot2 = Spot {
             mode: SpotMode::Clone,
@@ -1284,6 +1323,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(-0.10, 0.0)),
+            ..Spot::default()
         };
         let mut img = base.clone();
         apply(&mut img, &[spot1.clone(), spot2.clone()], &frame, ppl, HealMethod::Pinned);
@@ -1314,6 +1354,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: Some(Point::new(0.40, 0.0)),
+            ..Spot::default()
         };
         let spot2 = Spot {
             mode: SpotMode::Remove,
@@ -1322,6 +1363,7 @@ mod tests {
             feather: 0.0,
             opacity: 100.0,
             source_offset: None,
+            ..Spot::default()
         };
         let mut first = base.clone();
         apply(&mut first, &[spot1.clone(), spot2.clone()], &frame, ppl, HealMethod::Pinned);

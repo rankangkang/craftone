@@ -1,30 +1,32 @@
 #!/usr/bin/env bash
-# Regenerate every app icon file from assets/app-icon/lightcraft.svg.
+# Regenerate every app icon file from the approved Craftone graphite master.
 #
-# Needs: resvg (brew install resvg / cargo install resvg). On macOS, iconutil also writes the
+# Needs: rsvg-convert (librsvg). On macOS, iconutil also writes the
 # .icns. The outputs are committed, so building and packaging never need these tools.
 #
 #   packaging/icons.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="$ROOT/assets/app-icon"
-SVG="$DIR/lightcraft.svg"
-ID="ai.storyteller.lightcraft"
+SVG="$ROOT/docs/brand/craftone-icon-graphite.svg"
+cp "$SVG" "$DIR/lightcraft.svg"
+cp "$SVG" "$DIR/lightcraft-small.svg"
+ID="io.github.rankangkang.craftone"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-command -v resvg >/dev/null || { echo "error: resvg not found (brew install resvg)" >&2; exit 1; }
+command -v rsvg-convert >/dev/null || { echo "error: rsvg-convert not found (brew install librsvg)" >&2; exit 1; }
 
-# The SVG is the full-bleed 512 tile (rx=112). Windows and Linux use it as is, so the lynx reads at
+# The SVG is the full-bleed 1024 tile. Windows and Linux use it as is, so the dial reads at
 # 16-48 px. macOS icons follow Apple's grid: an 824/1024 body with a transparent margin, made by
-# widening the viewBox (512 / 0.805 = 636, so 62 units each side).
+# widening the viewBox (1024 / 0.805 = 1272, so 124 units each side).
 MAC="$TMP/macos.svg"
-sed 's/viewBox="0 0 512 512"/viewBox="-62 -62 636 636"/' "$SVG" >"$MAC"
-grep -q 'viewBox="-62 -62 636 636"' "$MAC" || { echo "error: unexpected viewBox in $SVG" >&2; exit 1; }
+sed 's/viewBox="0 0 1024 1024"/viewBox="-124 -124 1272 1272"/' "$SVG" >"$MAC"
+grep -q 'viewBox="-124 -124 1272 1272"' "$MAC" || { echo "error: unexpected viewBox in $SVG" >&2; exit 1; }
 
 render() {
   local src="$1" size="$2" out="$3"
-  resvg -w "$size" -h "$size" "$src" "$out" </dev/null
+  rsvg-convert -w "$size" -h "$size" "$src" -o "$out" </dev/null
 }
 
 render "$SVG" 1024 "$DIR/lightcraft-1024.png"

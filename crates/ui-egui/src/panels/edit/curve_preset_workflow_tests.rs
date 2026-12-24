@@ -56,11 +56,10 @@ impl PresetFrames {
         let _ = take_registries(&self.ctx);
         self.time += 0.02;
         let raw = crate::headless::HeadlessView::raw_input(Vec2::new(900.0, 1400.0), 1.0, self.time, events);
-        let settings = self.settings();
         let photo = self.app.session.active().unwrap();
         let mut output = self.ctx.run_ui(raw, |ui| {
             let mut draw = |ui: &mut egui::Ui| {
-                curve_editor(&mut self.app, ui, photo, &settings);
+                curve_editor(&mut self.app, ui, photo);
                 after(ui, &self.app);
             };
             match mode {

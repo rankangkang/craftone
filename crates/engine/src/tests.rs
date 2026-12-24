@@ -9,10 +9,12 @@ mod album_missing;
 mod album_order;
 mod album_remove;
 mod albums_local;
+mod auto;
 mod autosync_wb;
 mod batch_sidebar;
 mod bursts;
 mod color;
+mod color_craftone;
 mod constrain_crop;
 mod crop_angle;
 mod crop_aspect;
@@ -20,6 +22,7 @@ mod dcp;
 mod dcp_corpus;
 mod denoise;
 mod export;
+mod export_craftone;
 mod face_models;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod face_recognize;
@@ -34,6 +37,7 @@ mod history_cursor;
 mod hold_view;
 mod ids_params;
 mod import;
+mod import_craftone;
 mod import_move;
 mod interaction;
 mod keyword_list;
@@ -53,6 +57,8 @@ mod negative;
 #[cfg(unix)]
 mod opened_folder;
 mod organize;
+mod organize_craftone;
+mod people;
 mod persist;
 mod prefs;
 mod preset_groups;
@@ -74,6 +80,8 @@ mod slow_drive;
 mod spots;
 mod sync;
 mod task_queue;
+mod transfer;
+
 mod tracklog;
 mod vectorscope;
 mod view_follow;
@@ -1195,11 +1203,34 @@ fn auto_applies_to_every_selected_photo() {
     let ids: Vec<u64> = s.catalog.photos().take(3).map(|p| p.id.0).collect();
     assert_eq!(ids.len(), 3, "the demo library has enough photos to select");
     s.execute("library.select", &json!({"ids": ids.clone(), "active": ids[1]})).unwrap();
+    // Distinct prior colours and metering results catch both copying the active
+    // photo's Auto to its neighbours and resetting a user's creative controls.
+    let expected: Vec<_> = ids
+        .iter()
+        .map(|&id| {
+            let photo = PhotoId(id);
+            let mut original = (*s.develop_of(photo).unwrap()).clone();
+            original.color.vibrance = 30.0 - id as f64;
+            original.color.saturation = -(id as f64);
+            s.set_develop(photo, original.clone(), "Colour").unwrap();
+            let src = s.source_now(photo, crate::media::SourceLevel::Thumb).unwrap();
+            let a = lightcraft_pipeline::auto::auto_tone(&src, &s.source_info(photo), &original);
+            original.light = lightcraft_develop::Light {
+                exposure: a.exposure,
+                contrast: a.contrast,
+                highlights: a.highlights,
+                shadows: a.shadows,
+                whites: a.whites,
+                blacks: a.blacks,
+                ..original.light
+            };
+            original
+        })
+        .collect();
+    assert!(expected.windows(2).any(|pair| pair[0].light != pair[1].light));
     s.execute("develop.auto", &json!({})).unwrap();
-    for id in ids {
-        let d = (*s.develop_of(PhotoId(id)).unwrap()).clone();
-        assert_eq!(d.light.contrast, 68.0, "photo {id} got Auto's contrast");
-        assert_eq!(d.color.vibrance, 30.0, "photo {id} got Auto's vibrance");
+    for (id, want) in ids.into_iter().zip(expected) {
+        assert_eq!(*s.develop_of(PhotoId(id)).unwrap(), want, "photo {id} got its own Auto");
     }
 }
 
@@ -1213,8 +1244,14 @@ fn auto_skips_a_selected_photo_it_cannot_read() {
     let photo = Photo::new(missing, Source::File { path: "/lightcraft-test/missing.jpg".into() }, "missing.jpg", "JPEG", 100, 100, "");
     s.catalog.apply(Op::AddPhoto { photo: Box::new(photo) }).unwrap();
     s.execute("library.select", &json!({"ids": [missing.0, good.0], "active": good.0})).unwrap();
-    s.execute("develop.auto", &json!({})).unwrap();
-    assert_eq!(s.develop_of(PhotoId(good.0)).unwrap().color.vibrance, 30.0, "the readable photo got Auto");
+    let original = s.develop_of(good).unwrap();
+    let offline = s.develop_of(missing).unwrap();
+    let applied = s.execute("develop.auto", &json!({})).unwrap();
+    let d = s.develop_of(PhotoId(good.0)).unwrap();
+    assert_ne!(d.light, original.light, "the readable photo got Auto");
+    assert_eq!(d.color, original.color);
+    assert_eq!(applied["exposure"], d.light.exposure);
+    assert_eq!(s.develop_of(missing).unwrap(), offline);
     s.execute("library.select", &json!({"ids": [missing.0], "active": missing.0})).unwrap();
     assert!(s.execute("develop.auto", &json!({})).is_err(), "with nothing readable the error is reported");
     assert!(s.execute("develop.auto", &json!({"ids": [good.0, 999_999]})).is_err(), "a wrong id is refused, not skipped");
@@ -2812,7 +2849,7 @@ fn ai_masks_without_the_model_explain_themselves() {
     assert!(!e.contains("invalid parameters"), "shown as is: {e}");
     assert!(s.develop_of(id).unwrap().masks.is_empty());
     // an empty Object component (as an older document may hold) still takes clicks
-    let shape = lightcraft_develop::MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
+    let shape = lightcraft_develop::MaskShape::Object { bounds: None, hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
     let mut d = (*s.develop_of(id).unwrap()).clone();
     d.masks.push(lightcraft_develop::Mask {
         id: 1,

@@ -1,11 +1,10 @@
 //! The second window (Window ▸ Second Window): a selected, previewed or locked photo, fitted, in its own window —
 //! for a second display while the main window shows the grid or the tools.
 
-use egui::{Color32, Rect, pos2, vec2};
+use lightcraft_workspace_ui::slides;
 
 use crate::LightcraftApp;
 use crate::i18n::tr;
-use crate::render::Slot;
 use crate::state::SecondFollow;
 use lightcraft_catalog::PhotoId;
 use serde_json::{Value, json};
@@ -22,11 +21,11 @@ pub(crate) fn thumbnail(app: &mut LightcraftApp, id: PhotoId, response: &egui::R
 
 fn target(app: &LightcraftApp) -> Option<PhotoId> {
     match app.ui.second_follow {
-        SecondFollow::Normal => app.session.active(),
-        SecondFollow::Live => app.ui.second_hover.or_else(|| app.session.active()),
+        SecondFollow::Normal => app.active_photo_id(),
+        SecondFollow::Live => app.ui.second_hover.or_else(|| app.active_photo_id()),
         SecondFollow::Locked(id) => super::compare::live(app, id).then_some(id),
     }
-    .filter(|&id| app.session.catalog.photo(id).is_some())
+    .filter(|&id| app.photo_exists(id))
 }
 
 const MODES: [(&str, &str); 3] = [("Normal", "normal"), ("Live", "live"), ("Locked", "locked")];
@@ -40,7 +39,7 @@ fn choice(mode: SecondFollow) -> usize {
 }
 
 pub(crate) fn inspect(app: &LightcraftApp) -> Value {
-    json!({"show": app.ui.second_window, "mode": MODES[choice(app.ui.second_follow)].1, "id":target(app)})
+    json!({"show": app.ui.second_window, "mode": MODES[choice(app.ui.second_follow)].1, "id": target(app)})
 }
 
 pub(crate) fn configure(app: &mut LightcraftApp, p: &Value, show: Option<bool>) -> Result<Value, String> {
@@ -56,7 +55,7 @@ pub(crate) fn configure(app: &mut LightcraftApp, p: &Value, show: Option<bool>) 
             Some("locked") => {
                 let id = match reference {
                     Some(value) => value.as_u64().map(PhotoId),
-                    None => app.session.active(),
+                    None => app.active_photo_id(),
                 };
                 let Some(id) = id.filter(|&id| super::compare::live(app, id)) else {
                     return Err(tr("Select a photo to lock in the second window").to_string());
@@ -78,7 +77,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
         return;
     }
     let vid = egui::ViewportId::from_hash_of("lightcraft-second-window");
-    let builder = egui::ViewportBuilder::default().with_title(crate::i18n::tr("LightCraft — Second Window")).with_inner_size([960.0, 640.0]);
+    let builder = egui::ViewportBuilder::default().with_title(crate::i18n::tr("Craftone — Second Window")).with_inner_size([960.0, 640.0]);
     ctx.show_viewport_immediate(vid, builder, |ui, class| {
         // 0.37 passes the viewport's root `Ui` (not a `Context`). Do not enter `root_ui` from it.
         // (without native windows — web, headless — egui wraps this in a floating window)
@@ -106,10 +105,10 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         app.toast(ui.ctx(), e);
     }
     let photo = target(app);
-    let status = match (app.ui.second_follow, photo.and_then(|id| app.session.catalog.photo(id))) {
-        (SecondFollow::Normal, Some(p)) => crate::i18n::tr_format!("Selected photo · {}", p.file_name),
-        (SecondFollow::Live, Some(p)) => crate::i18n::tr_format!("Live preview · {}", p.file_name),
-        (SecondFollow::Locked(_), Some(p)) => crate::i18n::tr_format!("Locked photo · {}", p.file_name),
+    let status = match (app.ui.second_follow, photo.and_then(|id| app.photo_file_name(id))) {
+        (SecondFollow::Normal, Some(name)) => crate::i18n::tr_format!("Selected photo · {}", name),
+        (SecondFollow::Live, Some(name)) => crate::i18n::tr_format!("Live preview · {}", name),
+        (SecondFollow::Locked(_), Some(name)) => crate::i18n::tr_format!("Locked photo · {}", name),
         (SecondFollow::Locked(_), None) => tr("Locked photo unavailable").to_string(),
         _ => tr("No photo selected").to_string(),
     };
@@ -123,27 +122,13 @@ fn body(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let response = ui.allocate_rect(area, egui::Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &status));
     ui.painter().rect_filled(area, 0.0, t.canvas);
-    let Some(id) = photo else { return };
-    // a render sized for this window
+    let Some(id) = photo else {
+        slides::secondary(ui, area, Some(tr("No photo selected")), None);
+        return;
+    };
+    let photo = app.photo_ref(id);
     let ppp = ui.ctx().pixels_per_point();
-    let side = super::detail::texture_side(ui.ctx()).clamp(64, 4096);
-    let (w, h) = (((area.width() * ppp) as usize).clamp(64, side), ((area.height() * ppp) as usize).clamp(64, side));
-    if let Some(job) = app.session.loupe_job(id, w, h, true).map(|j| app.renderer.job_for(Slot::Second, j))
-        && app.renderer.textures.get(&Slot::Second).is_none_or(|t| t.key != job.key)
-        && !app.renderer.is_pending(Slot::Second)
-    {
-        app.renderer.request(Slot::Second, job, 95);
-    }
-    let mine = |s: Slot| app.renderer.textures.get(&s).filter(|t| t.photo == id);
-    // Main can be explicitly zoomed while this automatic Fit view is open. Do not borrow
-    // its nearest sampler: use the smooth thumbnail until this window's render is ready.
-    let tex =
-        mine(Slot::Second).or_else(|| app.renderer.main_for_fit(id, [area.width() * ppp, area.height() * ppp])).or_else(|| app.renderer.thumb(id));
-    if let Some(t) = tex {
-        // (the frame's size: a GPU-resident render's `tex` is only a placeholder)
-        let [tw, th] = t.size.map(|n| n.max(1));
-        let s = (area.width() / tw as f32).min(area.height() / th as f32);
-        let r = Rect::from_center_size(area.center(), vec2(tw as f32 * s, th as f32 * s));
-        ui.painter().image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
+    let size = slides::secondary_size(area, ppp, super::detail::texture_side(ui.ctx()));
+    let tex = app.secondary_texture(photo, size, [area.width() * ppp, area.height() * ppp]);
+    slides::secondary(ui, area, None, tex);
 }

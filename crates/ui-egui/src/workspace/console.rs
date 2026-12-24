@@ -1,0 +1,611 @@
+//! Photo controls stay beside the image in docked and floating layouts alike.
+use super::{
+    Mode,
+    bar::{execute, key},
+};
+use crate::icons::Icon;
+use crate::{
+    LightcraftApp, i18n,
+    state::{RightPanel, ViewMode},
+    theme::Tokens,
+    widgets,
+};
+use egui::{Align, Frame, Margin, RichText, Ui, vec2};
+use serde_json::json;
+
+pub(crate) fn comparison_tools(app: &mut LightcraftApp, ui: &mut Ui) {
+    let scoped = super::review::scoped(app);
+    let linked = app.ui.workflow.as_ref().is_none_or(|w| !w.review.unlocked);
+    use crate::panels::compare;
+    use lightcraft_workspace_ui::compare::{Toolbar, toolbar};
+    let position = if scoped {
+        let order = super::review::view(app, true).model;
+        order.position.map(|i| i18n::tr_format!("Photo {pos} of {total}", pos = i + 1, total = order.len))
+    } else {
+        None
+    };
+    let epoch = app.selection_seen.1;
+    let fit = app.ui.zoom == crate::state::Zoom::Fit;
+    let actual = matches!(app.ui.zoom, crate::state::Zoom::Percent(100.));
+    let (runtime, caches) = app.split_runtime_caches();
+    let name = runtime.active_photo_id().and_then(|id| caches.photos.row(runtime.session(), epoch, id)).map(|p| p.name);
+    let model = Toolbar { labels: ["Selected only", "100%", "Fit", "Link views"].map(i18n::tr), scoped, linked, position, name, fit, actual };
+    let style = super::sheet::palette(ui, &Tokens::get(ui.ctx()));
+    let (keys, title) = toolbar(ui, &style, model);
+    for (action, r) in keys {
+        widgets::register_response(format!("workspace:{}", compare::command_id(action)), r.rect, &r);
+        if r.clicked()
+            && let Err(e) = compare::apply(app, action)
+        {
+            app.toast_error(ui.ctx(), e);
+        }
+    }
+    if let Some(r) = title {
+        widgets::register_response("grid:title", r.rect, &r);
+    }
+}
+
+fn tools_menu(app: &mut LightcraftApp, ui: &mut Ui) {
+    if app.ui.right != RightPanel::None {
+        let floating = app.ui.docking.as_ref().is_some_and(|w| w.layout().floating.iter().any(|g| g.contains(&crate::docking::Panel::Tools)));
+        let label = if floating { "Dock panel" } else { "Float panel" };
+        if ui.button(i18n::tr(label)).clicked() {
+            let rect = ui.ctx().content_rect();
+            let width = app.ui.right_width.min(rect.width() * 0.65);
+            let args = if floating {
+                json!({"operation":"move","panel":"tools","target":"canvas","zone":"right"})
+            } else {
+                json!({"operation":"float","panel":"tools","rect":[rect.right()-width-18.,rect.top()+64.,width,(rect.height()-145.).max(150.)]})
+            };
+            if let Err(e) = app.run("ui.dock", args) {
+                app.toast_error(ui.ctx(), e);
+            }
+            ui.close();
+        }
+        ui.separator();
+    }
+    for (id, label) in [
+        ("panel.edit", "Adjustments"),
+        ("panel.crop", "Crop"),
+        ("panel.masking", "Masking"),
+        ("panel.remove", "Remove"),
+        ("panel.redeye", "Red Eye"),
+        ("panel.profiles", "Profiles"),
+        ("panel.presets", "Presets"),
+        ("panel.versions", "Versions"),
+        ("panel.activity", "History & Activity"),
+        ("panel.keywords", "Keywords"),
+        ("panel.info", "Info"),
+        ("panel.bursts", "Assisted Culling"),
+    ] {
+        if ui.button(i18n::tr(label)).clicked() {
+            execute(app, ui, id);
+            ui.close();
+        }
+    }
+}
+pub(crate) fn inspector(app: &mut LightcraftApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    Frame::NONE.fill(t.chrome).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let slot = ui.available_width() / 4.;
+            ui.spacing_mut().item_spacing = vec2(0., 2.);
+            let tools = if super::mode(&app.ui) == Some(Mode::Library) && !app.ui.right.is_edit_tool() {
+                [
+                    ("panel.info", "Info", RightPanel::Info),
+                    ("panel.keywords", "Keywords", RightPanel::Keywords),
+                    ("panel.versions", "Versions", RightPanel::Versions),
+                    ("panel.activity", "History", RightPanel::Activity),
+                ]
+            } else {
+                [
+                    ("panel.edit", "Adjust", RightPanel::Edit),
+                    ("panel.crop", "Crop", RightPanel::Crop),
+                    ("panel.remove", "Remove", RightPanel::Remove),
+                    ("panel.masking", "Masking", RightPanel::Masking),
+                ]
+            };
+            for (i, (id, label, panel)) in tools.into_iter().enumerate() {
+                let active = app.ui.right == panel || (app.ui.right == RightPanel::Profiles && panel == RightPanel::Edit);
+                super::bar::tool_key(app, ui, id, label, active, slot, i);
+            }
+        });
+    });
+}
+
+fn views(app: &mut LightcraftApp, ui: &mut Ui) {
+    for (id, label, v) in [
+        ("view.photoGrid", "Photo Grid", ViewMode::PhotoGrid),
+        ("view.squareGrid", "Square Grid", ViewMode::SquareGrid),
+        ("view.detail", "Loupe", ViewMode::Detail),
+        ("view.compare", "Compare", ViewMode::Compare),
+        ("view.survey", "Survey", ViewMode::Survey),
+        ("view.reference", "Reference", ViewMode::Reference),
+        ("view.people", "People", ViewMode::People),
+    ] {
+        if ui.selectable_label(app.ui.view == v, i18n::tr(label)).clicked() {
+            execute(app, ui, id);
+            ui.close();
+        }
+    }
+}
+
+fn decision(app: &mut LightcraftApp, ui: &Ui, value: lightcraft_workspace_api::Mark) {
+    let model = super::review::view(app, false).model;
+    let Some(active) = model.active else { return };
+    let req = lightcraft_workspace_api::Request::Mark { active, batch: super::review::grid_batch(app), value };
+    let result =
+        lightcraft_workspace_runtime::photos::command(app.runtime_mut().session_mut(), model, req).and_then(|(id, p)| super::mark(app, id, p, false));
+    if let Err(error) = result {
+        app.toast_error(ui.ctx(), error);
+    }
+}
+
+fn break_line(ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    let (r, _) = ui.allocate_exact_size(vec2(13., 20.), egui::Sense::hover());
+    ui.painter().vline(r.center().x, r.y_range(), egui::Stroke::new(1., t.text_dim.gamma_multiply(0.38)));
+}
+
+fn review(app: &mut LightcraftApp, ui: &mut Ui, colors: bool) {
+    use lightcraft_workspace_api::Mark;
+    use lightcraft_workspace_ui::decisions;
+    let Some(marks) = super::review::marks(app) else { return };
+    let t = Tokens::get(ui.ctx());
+    let style = super::sheet::palette(ui, &t);
+    if marks.mixed && ui.available_width() > 360. {
+        ui.label(RichText::new(i18n::tr("Mixed")).font(t.font(11.)));
+    }
+    let flags = decisions::flags(ui, &style, marks, ["Pick", "Unflag", "Reject"].map(i18n::tr));
+    let icons = [("pick", Icon::FlagPickFilled), ("none", Icon::FlagPick), ("reject", Icon::FlagReject)];
+    let mut action = None;
+    for (button, (id, icon)) in flags.into_iter().zip(icons) {
+        widgets::register_response(format!("icon:{id}"), button.response.rect, &button.response);
+        crate::icons::paint(ui.painter(), button.glyph, icon, button.ink);
+        if button.response.clicked() {
+            action = Some(button.value);
+        }
+    }
+    break_line(ui);
+    if let Some(value) = crate::rating::Rating::new("bottom", marks.rating).show(ui) {
+        action = Some(Mark::Rating(value));
+    }
+    if colors {
+        break_line(ui);
+        for color in lightcraft_catalog::ColorLabel::ALL {
+            let name = format!("{color:?}");
+            let value = lightcraft_workspace_runtime::photos::label(color);
+            let button = decisions::label(ui, &style, marks, value, i18n::tr(&name), crate::theme::label_color(color));
+            widgets::register_response(format!("workspace:label:{name}"), button.response.rect, &button.response);
+            if marks.label == Some(value) {
+                crate::icons::paint(ui.painter(), button.glyph, Icon::Check, button.ink);
+            }
+            if button.response.clicked() {
+                action = Some(button.value);
+            }
+        }
+    }
+    if let Some(value) = action
+        && !ui.is_sizing_pass()
+        && !craft::ui::runtime::measure::active(ui.ctx())
+    {
+        decision(app, ui, value);
+    }
+}
+
+fn change_view(app: &mut LightcraftApp, ui: &mut Ui) {
+    for (cmd, icon, label, v) in [
+        ("photoGrid", Icon::GridPhoto, "Photo Grid", ViewMode::PhotoGrid),
+        ("squareGrid", Icon::GridSquare, "Square Grid", ViewMode::SquareGrid),
+        ("detail", Icon::Single, "Loupe", ViewMode::Detail),
+        ("compare", Icon::Compare, "Compare", ViewMode::Compare),
+        ("survey", Icon::Survey, "Survey", ViewMode::Survey),
+    ] {
+        if widgets::instrument_key(ui, cmd, icon, vec2(28., 28.), app.ui.view == v, true, label).clicked() {
+            execute(app, ui, &format!("view.{cmd}"));
+        }
+    }
+    break_line(ui);
+}
+
+fn sort(app: &mut LightcraftApp, ui: &mut Ui) {
+    ui.menu_button(i18n::tr("Sort"), |ui| {
+        crate::panels::bottombar::workspace_sort_menu(app, ui);
+        ui.separator();
+        let r = ui.add(
+            egui::Slider::new(&mut app.ui.thumb_size, crate::state::THUMB_SIZE_MIN..=crate::state::THUMB_SIZE_MAX).text(i18n::tr("Thumbnail size")),
+        );
+        widgets::register_response("workspace:thumbSize", r.rect, &r);
+    });
+}
+
+fn options(app: &mut LightcraftApp, ui: &mut Ui, lib: bool, strip: bool, w: f32) {
+    let r = ui
+        .menu_button(i18n::tr("View"), |ui| {
+            if lib {
+                let focused = app.ui.workflow.as_ref().is_some_and(|w| w.review.shelves.is_some());
+                key(app, ui, "workspace.focusReview", "Focus review", Some(focused), true);
+                if app.ui.view == ViewMode::Survey {
+                    key(app, ui, "workspace.removeCandidate", "Remove from survey", None, app.runtime().session().selection.ids.len() > 1);
+                }
+                views(app, ui);
+                if app.ui.view == ViewMode::Compare {
+                    ui.separator();
+                    let scoped = super::review::scoped(app);
+                    let linked = app.ui.workflow.as_ref().is_none_or(|w| !w.review.unlocked);
+                    for (cmd, label, on) in [("workspace.compareScope", "Selected only", scoped), ("workspace.compareLink", "Link views", linked)] {
+                        if ui.selectable_label(on, i18n::tr(label)).clicked() {
+                            execute(app, ui, cmd);
+                            ui.close();
+                        }
+                    }
+                    for (cmd, name) in [("compare.makeSelect", "Make Candidate the Select"), ("compare.swap", "Swap")] {
+                        if ui.button(i18n::tr(name)).clicked() {
+                            execute(app, ui, cmd);
+                            ui.close();
+                        }
+                    }
+                }
+                ui.separator();
+                sort(app, ui);
+                key(app, ui, "view.autoAdvance", "Auto Advance", Some(app.ui.auto_advance), true);
+            } else {
+                if w < 360. {
+                    key(app, ui, "workspace.filmstrip", "Filmstrip", Some(strip), true);
+                }
+                key(app, ui, "view.filmstrip", "Pin Filmstrip", Some(app.ui.filmstrip), true);
+                if app.runtime().session().selection.ids.len() > 1 {
+                    key(app, ui, "workspace.syncSelection", "Synchronize", None, true);
+                    key(app, ui, "develop.autoSync", "Auto Sync", Some(app.runtime().auto_sync()), true);
+                }
+            }
+            for (id, l) in [
+                ("view.zoomFit", "Fit"),
+                ("view.zoom100", "100%"),
+                ("view.beforeAfter", "Before/After"),
+                ("view.reference", "Reference"),
+                ("view.softProof", "Soft Proofing"),
+                ("view.fullScreenPreview", "Full Screen Preview"),
+            ] {
+                if ui.button(i18n::tr(l)).clicked() {
+                    execute(app, ui, id);
+                    ui.close();
+                }
+            }
+        })
+        .response;
+    widgets::register_response("workspace:viewMenu", r.rect, &r);
+    if !lib && w < 360. {
+        super::strip::remember_opener(ui, r.id);
+    }
+}
+
+fn toolbar(app: &mut LightcraftApp, ui: &mut Ui, lib: bool) {
+    let w = ui.available_width();
+    let has = app.runtime().active_photo_id().is_some();
+    let strip = app.ui.workflow.as_ref().is_some_and(|s| s.navigation.strip.manual_strip) || app.ui.filmstrip;
+    ui.spacing_mut().item_spacing.x = 2.;
+    ui.spacing_mut().interact_size.y = 26.;
+    let t = Tokens::get(ui.ctx());
+    ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+    ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+    ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::new(1., t.button);
+    if lib && app.ui.workflow.as_ref().is_some_and(|w| w.review.shelves.is_some()) && w > 630. {
+        key(app, ui, "workspace.focusReview", "Focus review", Some(true), true);
+    }
+    if lib && w > 555. {
+        change_view(app, ui);
+    }
+    if !lib {
+        if w >= 360. {
+            key(app, ui, "workspace.library", "Library", None, true);
+            super::bar::command_key(app, ui, "workspace.filmstrip", "Filmstrip", Some(strip), true, Some(32.));
+        } else if widgets::instrument_key(ui, "returnLibrary", Icon::GridSquare, vec2(28., 28.), false, true, "Library").clicked() {
+            execute(app, ui, "workspace.library");
+        }
+    }
+    options(app, ui, lib, strip, w);
+    if lib && w > 735. {
+        sort(app, ui);
+    }
+    // Keep the rating keys together with navigation, clear of the view bank.
+    let comparing = lib && app.ui.view == ViewMode::Compare;
+    if lib && w > 845. && !comparing {
+        let bank = if w > 975. { 365. } else { 244. };
+        let gap = (w - bank) / 2. - (w - ui.available_width());
+        ui.add_space(gap.clamp(0., 210.));
+    }
+    if lib && w > 350. {
+        break_line(ui);
+        for (id, icon, tip) in [("workspace.previous", Icon::ChevronLeft, "Previous Photo"), ("workspace.next", Icon::ChevronRight, "Next Photo")] {
+            if widgets::instrument_key(ui, id, icon, vec2(26., 26.), false, has, tip).clicked() {
+                execute(app, ui, id);
+            }
+        }
+    }
+    if w > 460. {
+        review(app, ui, if lib { w > if comparing { 1060. } else { 975. } } else { w > 805. });
+    }
+    if lib && w > 745. && (!comparing || ui.available_width() > 367.) {
+        break_line(ui);
+        key(app, ui, "view.autoAdvance", "Auto Advance", Some(app.ui.auto_advance), true);
+        if ui.available_width() > 245. && !comparing {
+            key(app, ui, "album.toggleTarget", "Quick Collection", None, has);
+        }
+    }
+    let remaining = ui.available_width();
+    if remaining > 66. {
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.menu_button(i18n::tr("Tools"), |ui| tools_menu(app, ui));
+            if comparing && remaining > 210. {
+                super::bar::command_key(
+                    app,
+                    ui,
+                    "compare.makeSelect",
+                    "Make Candidate the Select",
+                    None,
+                    has,
+                    Some((remaining - 135.).clamp(74., 176.)),
+                );
+                key(app, ui, "compare.swap", "Swap", None, has);
+            }
+            if !lib {
+                use crate::state::Zoom;
+                if ui.available_width() > 328. {
+                    super::bar::command_key(app, ui, "view.reference", "Reference", Some(app.ui.view == ViewMode::Reference), has, Some(87.));
+                }
+                if ui.available_width() > 235. {
+                    key(app, ui, "view.beforeAfter", "Before/After", None, has);
+                }
+                if ui.available_width() > 136. {
+                    break_line(ui);
+                    super::bar::command_key(app, ui, "view.zoom100", "100%", Some(matches!(app.ui.zoom, Zoom::Percent(100.))), has, Some(62.));
+                    super::bar::command_key(app, ui, "view.zoomFit", "Fit", Some(matches!(app.ui.zoom, Zoom::Fit)), has, Some(55.));
+                }
+                if app.runtime().session().selection.ids.len() > 1 && ui.available_width() > 110. {
+                    key(app, ui, "develop.autoSync", "Auto Sync", Some(app.runtime().auto_sync()), true);
+                }
+            }
+        });
+    }
+}
+
+fn grid_controls(app: &mut LightcraftApp, ui: &mut Ui) {
+    let has = app.runtime().active_photo_id().is_some();
+    let width = ui.available_width();
+    ui.spacing_mut().item_spacing = vec2(2., 0.);
+    ui.allocate_ui_with_layout(vec2(width, 34.), egui::Layout::left_to_right(Align::Center), |ui| {
+        review(app, ui, width > 520.);
+        if ui.available_width() > 170. {
+            break_line(ui);
+            if ui.available_width() > 255. {
+                key(app, ui, "album.toggleTarget", "Quick Collection", None, has);
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                key(app, ui, "view.autoAdvance", "Auto Advance", Some(app.ui.auto_advance), true);
+            });
+        }
+    });
+    crate::widgets::divider(ui);
+    ui.allocate_ui_with_layout(vec2(width, 36.), egui::Layout::left_to_right(Align::Center), |ui| {
+        if width >= 480. {
+            change_view(app, ui);
+        }
+        options(app, ui, true, false, width);
+        if width > 565. {
+            sort(app, ui);
+        }
+        if width > 650. {
+            break_line(ui);
+            for (id, icon, name) in
+                [("workspace.previous", Icon::ChevronLeft, "Previous Photo"), ("workspace.next", Icon::ChevronRight, "Next Photo")]
+            {
+                if widgets::icon_button(ui, id, icon, vec2(25., 25.), false, has, name).clicked() {
+                    execute(app, ui, id);
+                }
+            }
+        }
+        let room = ui.available_width();
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.menu_button(i18n::tr("Tools"), |ui| tools_menu(app, ui));
+            if room > 145. {
+                key(app, ui, "workspace.focusReview", "Focus review", Some(false), true);
+            }
+            if ui.available_width() > 170. {
+                let r = ui.available_rect_before_wrap();
+                crate::panels::bottombar::right_side(app, ui, r, true);
+            }
+        });
+    });
+}
+
+pub(crate) fn console(app: &mut LightcraftApp, ui: &mut Ui, mode: Mode) {
+    let t = Tokens::get(ui.ctx());
+    let lib = mode == Mode::Library;
+    if lib
+        && matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid)
+        && crate::panels::empty_library::shown(app.runtime().session())
+        && app.runtime().session().filter == Default::default()
+        && !app.ui.focus_search
+        && !super::arranging(&app.ui)
+    {
+        return;
+    }
+    let focused = app.ui.workflow.as_ref().is_some_and(|w| w.review.shelves.is_some());
+    let grid = lib
+        && !focused
+        && matches!(app.ui.view, ViewMode::PhotoGrid | ViewMode::SquareGrid)
+        && ui.available_height() > 400.
+        && ui.available_width() > 430.;
+    if !super::edges::bottom_hidden(&app.ui) {
+        egui::Panel::bottom("bottom_bar")
+            .exact_size(if grid { 72. } else { 46. })
+            .frame(Frame::NONE.fill(t.chrome).inner_margin(Margin::symmetric(8, 0)))
+            .show(ui, |ui| {
+                super::material::rail(ui, ui.max_rect().expand2(vec2(8., 0.)), &t);
+                widgets::announce_region(ui, egui::accesskit::Role::Toolbar, i18n::tr("Photo controls"));
+                if grid {
+                    grid_controls(app, ui);
+                } else {
+                    ui.horizontal_centered(|ui| toolbar(app, ui, lib));
+                }
+            });
+    }
+    if !app.ui.fullscreen
+        && (!super::edges::top_hidden(&app.ui) || app.ui.focus_search || ui.memory(|m| m.has_focus(crate::text_field::id("field:search"))))
+    {
+        super::readout::show(app, ui, lib);
+    }
+}
+
+/// Keep edits and navigation in reach while either column scrolls.
+pub(crate) fn footer(app: &mut LightcraftApp, ui: &mut Ui, left: bool) {
+    if app.ui.workflow.is_none() || ui.available_height() < 230. {
+        return;
+    }
+    let t = Tokens::get(ui.ctx());
+    egui::Panel::bottom(if left { "shelf-actions" } else { "editor-actions" })
+        .exact_size(46.)
+        .frame(Frame::NONE.fill(t.chrome).inner_margin(Margin::symmetric(10, 0)))
+        .show(ui, |ui| {
+            let r = ui.max_rect().expand2(vec2(10., 0.));
+            super::material::rail(ui, r, &t);
+            ui.horizontal_centered(|ui| {
+                let has = app.runtime().active_photo_id().is_some();
+                ui.spacing_mut().item_spacing.x = 5.;
+                let width = ui.available_width();
+                if left {
+                    if super::mode(&app.ui) == Some(Mode::Library) {
+                        let enabled = crate::menus::ui_enabled(app, "file.addPhotos");
+                        super::bar::command_key(app, ui, "file.addPhotos", "Import Photos…", None, enabled, Some(width));
+                        return;
+                    }
+                    let w = Some((width - 5.) / 2.);
+                    super::bar::command_key(app, ui, "develop.copy", "Copy Edit Settings", None, has, w);
+                    super::bar::command_key(
+                        app,
+                        ui,
+                        "dialog.pasteSettings",
+                        "Paste Settings",
+                        None,
+                        has && app.runtime().session().clipboard.is_some(),
+                        w,
+                    );
+                } else {
+                    let short = (width * 0.16).clamp(40., 58.);
+                    for (command, label, enabled) in
+                        [("edit.undo", "Undo", app.runtime().can_undo()), ("edit.redo", "Redo", app.runtime().can_redo())]
+                    {
+                        super::bar::command_key(app, ui, command, label, None, enabled, Some(short));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        let in_tool = matches!(app.ui.right, RightPanel::Crop | RightPanel::Masking | RightPanel::Remove | RightPanel::RedEye);
+                        let (cmd, title) = if in_tool { ("tool.done", "Done") } else { ("develop.reset", "Reset") };
+                        super::bar::command_key(app, ui, cmd, title, None, has, Some(short));
+                        if super::mode(&app.ui) == Some(Mode::Library) {
+                            if ui.available_width() > 88. {
+                                key(app, ui, "workspace.editActive", "Develop", None, has);
+                            }
+                            return;
+                        }
+                        let (multi, prior) = {
+                            let session = app.runtime().session();
+                            (
+                                session.selection.ids.len() > 1,
+                                session.previous_active.is_some_and(|id| session.catalog.photo(id).is_some_and(|ph| !ph.deleted)),
+                            )
+                        };
+                        let w = ui.available_width().min(158.);
+                        if w >= 48. {
+                            if multi && app.runtime().auto_sync() {
+                                let title = match app.ui.right {
+                                    RightPanel::Masking | RightPanel::Remove | RightPanel::RedEye => i18n::tr("Auto Sync").to_string(),
+                                    _ => i18n::tr_format!("Auto Sync · {n}", n = app.runtime().session().selection.ids.len()),
+                                };
+                                super::bar::command_key(app, ui, "develop.autoSync", &title, Some(true), true, Some(w));
+                                return;
+                            }
+                            let (id, label) =
+                                if multi { ("workspace.syncSelection", "Synchronize") } else { ("develop.pastePrevious", "Paste from Previous") };
+                            super::bar::command_key(app, ui, id, label, None, has && (multi || prior), Some(w));
+                        }
+                    });
+                }
+            });
+        });
+}
+
+pub(super) fn status_style(t: &Tokens) -> lightcraft_workspace_ui::Style {
+    lightcraft_workspace_ui::Style {
+        normal: t.text_label,
+        dim: t.text_dim,
+        accent: t.accent,
+        label: t.font(11.5),
+        small: t.font(11.),
+        key: t.font(12.),
+    }
+}
+
+fn selection_text(status: lightcraft_workspace_api::Status, panel: RightPanel) -> String {
+    if status.syncing {
+        match panel {
+            RightPanel::Masking => i18n::tr("Auto Sync · Only linked masks without individual edits").to_owned(),
+            RightPanel::Remove | RightPanel::RedEye => i18n::tr("Auto Sync · Repairs stay on this photo").to_owned(),
+            _ => i18n::tr_format!("Auto Sync: edits apply to {n} photos", n = status.selected),
+        }
+    } else {
+        i18n::tr_format!(
+            "{sel_n} selected · {counted}",
+            sel_n = status.selected,
+            counted = crate::panels::chips::count_text(status.visible, status.filtered_total, status.filtered_total.is_some())
+        )
+    }
+}
+
+pub(crate) fn status(app: &mut LightcraftApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    if super::edges::bottom_hidden(&app.ui) {
+        egui::Panel::bottom("workspace-bottom-edge").exact_size(super::edges::RAIL).frame(Frame::NONE.fill(t.inset)).show(ui, |ui| {
+            super::edges::bottom(app, ui);
+        });
+        return;
+    }
+    egui::Panel::bottom("workspace-status-line").exact_size(25.).frame(Frame::NONE.fill(t.inset).inner_margin(Margin::symmetric(10, 0))).show(
+        ui,
+        |ui| {
+            let (status, tasks) = app.runtime_mut().status();
+            let selection = selection_text(status, app.ui.right);
+            let notice = app
+                .ui
+                .workflow
+                .as_ref()
+                .and_then(|w| w.panel_notice.as_ref())
+                .filter(|(_, until)| app.tick_now() < *until)
+                .map(|(message, _)| message.as_str());
+            let labels = lightcraft_workspace_ui::Labels { selection: &selection, activity: i18n::tr("Activity"), notice };
+            let summary = lightcraft_workspace_ui::activity_summary(&tasks, crate::panels::activity::SHOW_AFTER_MS);
+            let text = summary.as_ref().map(|(_, count)| i18n::tr_format!("Activity · {count}", count = count));
+            let running = summary.as_ref().zip(text.as_ref()).map(|((_, count), label)| (label.as_str(), count.as_str()));
+            let line = lightcraft_workspace_ui::status_line(ui, status, &status_style(&t), labels, running);
+            if let (Some(button), Some((hover, _))) = (line.running, summary)
+                && let Some(cancel) = super::bar::activity(&tasks, app.runtime().library_generation(), button, &t, hover)
+            {
+                let _ = app.runtime_mut().cancel_task(cancel);
+            }
+            widgets::register_response("workspace:selection", line.selection.rect, &line.selection);
+            if super::mode(&app.ui) == Some(Mode::Library) {
+                widgets::register_response("grid:count", line.selection.rect, &line.selection);
+            }
+            if let Some(r) = line.notice {
+                widgets::register_response("workspace:toolStatus", r.rect, &r);
+            }
+            if let Some(r) = line.activity {
+                widgets::register_response("workspace:showActivity", r.rect, &r);
+                if r.clicked() {
+                    execute(app, ui, "panel.activity");
+                }
+            }
+            super::edges::bottom(app, ui);
+        },
+    );
+}

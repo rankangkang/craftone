@@ -1,5 +1,7 @@
 //! Base rendering profiles, backed by `craft_develop::profiles`.
 
+pub mod camera;
+
 use std::borrow::Cow;
 
 use lightcraft_develop::DevelopSettings;
@@ -8,6 +10,10 @@ pub use craft_develop::profiles::LOOK_IDS;
 
 /// The settings the pipeline actually renders: user settings plus the profile's look.
 pub fn effective(s: &DevelopSettings) -> Cow<'_, DevelopSettings> {
+    if let Some(style) = camera::find(&s.profile.id) {
+        let amount = (s.profile.amount / 100.).clamp(0., 2.);
+        return if amount > 0. { Cow::Owned(style.apply(s, amount)) } else { Cow::Borrowed(s) };
+    }
     let craft = crate::bridge::to_craft_settings(s);
     match craft_develop::profiles::effective(&craft) {
         Cow::Borrowed(_) => Cow::Borrowed(s),

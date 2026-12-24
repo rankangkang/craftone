@@ -202,3 +202,22 @@ fn auto_sync_to_auto_names_the_photos_it_could_not_read() {
     assert_eq!(r["autoWbKept"], json!([gone.0]), "{r}");
     assert_eq!(s.develop_of(b).unwrap().wb.mode, WbMode::Auto, "the readable photo follows");
 }
+
+/// Auto Sync to Auto names a cropped photo whose visible pixels contain no usable neutral colours.
+#[test]
+fn auto_sync_to_auto_names_a_crop_without_neutral_colours() {
+    use lightcraft_catalog::Op;
+    let (mut s, [a, b, _]) = three_raws();
+    let red = std::sync::Arc::new(lightcraft_raster::Rgb32f::filled(48, 32, [0.8, 0.1, 0.1]));
+    let info = s.source_info(b);
+    s.media.insert_with_info(b, crate::media::SourceLevel::Thumb, red.clone(), info.clone());
+    s.media.insert_with_info(b, crate::media::SourceLevel::Preview, red, info);
+    let mut d = (*s.develop_of(b).unwrap()).clone();
+    d.crop.geometry.rect = lightcraft_geom::Rect::new(0.25, 0.25, 0.75, 0.75);
+    let before = d.wb;
+    s.catalog.apply(Op::SetDevelop { id: b, settings: std::sync::Arc::new(d), label: "crop".into(), edited: None }).unwrap();
+    s.execute("library.select", &json!({"ids": [a.0, b.0], "active": a.0})).unwrap();
+    let r = s.execute("develop.wb", &json!({"mode": "auto"})).unwrap();
+    assert_eq!(r["autoWbKept"], json!([b.0]), "{r}");
+    assert_eq!(s.develop_of(b).unwrap().wb, before, "the crop with no neutral colours keeps its white balance");
+}

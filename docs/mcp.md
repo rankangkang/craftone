@@ -1,26 +1,42 @@
-# LightCraft MCP server
+# Craftone MCP server
 
-`lightcraft-cli mcp` exposes LightCraft to AI agents through the
+`craftone-cli mcp` exposes Craftone to AI agents through the
 [Model Context Protocol](https://modelcontextprotocol.io): newline-delimited JSON-RPC 2.0 over
 stdio (protocol revision `2025-06-18`; `2025-03-26` and `2024-11-05` clients are accepted). The
 server lives in `crates/mcp` (`lightcraft-mcp`, layer L5) and is hand-written: no async runtime,
 no C dependencies.
 
-It runs in one of these modes:
+Every stdio invocation requires both `--automation-read-root DIR` and `--automation-write-root DIR`.
+Choose existing directories containing only the inputs and outputs you intend to share.
+Use the same directory for both if the session needs to reopen a writable library there.
+The headless build (`cargo build --locked -p lightcraft-cli --no-default-features`) supports MCP,
+rendering and commands. Default builds also include the `snapshot` feature.
+
+The CLI checks file arguments before opening a library, expanding imports and dispatching commands.
+It creates the temporary preview directory under the write root. A persistent library needs read and
+write access, and its referenced source files need read access. Use explicit output destinations.
+Operations without a bounded file contract, including arbitrary window input, file pickers, implicit
+original-folder exports and external programs, are refused even if the underlying registry lists them.
+The same policy applies to aliases and each step of a command batch. These checks govern MCP request
+paths. The host still manages its own installation, settings, cache and models. Use a dedicated
+headless session to keep the server separate from a desktop library.
+
+The mode names below omit the two required root arguments for brevity.
 
 | Mode | Command | What it drives |
 |---|---|---|
-| **Open window** | `lightcraft-cli mcp [--when-closed launch\|headless\|error]` | While the open LightCraft window accepts agents (Settings › AI Agents shows whether it does), each tool call goes to it, found by itself: no port, token or flag in the client's configuration. Otherwise a session without a window. See [Agents in the open window](#agents-in-the-open-window). |
-| **Headless** | `lightcraft-cli mcp --headless`, or with `--demo`, `--library DIR` or FILES/FOLDERS | An in-process engine `Session`. Develop, render and export without a window. Plain `mcp` is this mode while no window accepts agents. |
-| **Connect** | `lightcraft-cli mcp --connect [127.0.0.1:7980]` | A running desktop app started with `lightcraft --control 7980`, through its loopback JSON-lines control channel ([control-protocol.md](control-protocol.md)). Use the same port in both. |
+| **Open window** | `craftone-cli mcp [--when-closed launch\|headless\|error]` | While the open Craftone window accepts agents (Settings › AI Agents shows whether it does), each tool call goes to it, found by itself: no port, token or flag in the client's configuration. Otherwise a session without a window. See [Agents in the open window](#agents-in-the-open-window). |
+| **Headless** | `craftone-cli mcp --headless`, or with `--demo`, `--library DIR` or FILES/FOLDERS | An in-process engine `Session`. Develop, render and export without a window. Plain `mcp` is this mode while no window accepts agents. |
+| **Connect** | `craftone-cli mcp --connect [127.0.0.1:7980]` | A running desktop app started with `craftone --control 7980`, through its loopback JSON-lines control channel ([control-protocol.md](control-protocol.md)). Use the same port in both. |
 
-The connect mode, and the open-window mode while it can reach a window, add the UI tools (screenshot, clicks, keys, pointer gestures); a session without a window doesn't list them, with the exceptions below. In the open-window mode that means an established headless session (it stays headless until the MCP server restarts) and a session where agents aren't allowed. The exception: before a route is established, with agents allowed, the UI tools are listed even without an open window when the closed-app choice is `launch` (a UI call opens the app) or `error` (the call's message says to open it); with `headless` and no open window they are not listed.
+Connect mode and an available open window list additional UI tools. The scoped server accepts
+inspection and screenshot requests. A tool listed by a window can still be refused at dispatch.
 
-Options: `--library DIR` opens (or creates) a persistent LightCraft library — the same crash-safe
+Options: `--library DIR` opens (or creates) a persistent Craftone library — the same crash-safe
 format the desktop app uses (`~/Pictures/LightCraft Library` by default there) — so ratings, edits and albums
 survive between sessions (with `--demo`, a new library is seeded with the demo photos). A library
 is open in one program at a time (`catalog.lock` in the library folder): while the desktop app has
-it open, `--library` on the same folder fails with "This library is already open in LightCraft
+it open, `--library` on the same folder fails with "This library is already open in Craftone
 (process N …)" — use connect mode to work with the running app instead;
 `--demo` starts the headless session with the procedurally generated demo library;
 `--command-tools` also lists one tool per command (see below; by default only the helper tools are
@@ -50,7 +66,7 @@ port), it:
 
 - serves its control channel for agents on `127.0.0.1` (Settings › AI Agents › Control Port; 0, the default,
   picks a free port), with a token kept in its settings folder (`agent-control.token`, readable by its owner only);
-- publishes where in `agent-connection.json` beside it, which `lightcraft-cli mcp` reads on every tool call, so
+- publishes where in `agent-connection.json` beside it, which `craftone-cli mcp` reads on every tool call, so
   the app may start, quit or change port while the MCP client stays connected;
 - stops the server and removes the file as soon as it stops accepting agents, without a restart. A file a crashed
   launch left behind is removed at the next start.
@@ -60,39 +76,38 @@ never crosses the wire, so a program that took the port of an app that quit lear
 requests run through the same control methods as `--control` ([control-protocol.md](control-protocol.md));
 replies are capped at 8 MiB on this channel, so ask for screenshots and renders with a `path` or a `maxSize`.
 
-While agents may use LightCraft but it is closed, Settings › AI Agents › *When LightCraft is closed* decides
-(`--when-closed` overrides it for one session): open LightCraft and wait for it, work without a window, or an
+While agents may use Craftone but it is closed, Settings › AI Agents › *When Craftone is closed* decides
+(`--when-closed` overrides it for one session): open Craftone and wait for it, work without a window, or an
 error that tells the agent to ask you to open it. A session that went headless stays headless, so the library
 doesn't change under the agent. Listing the tools never starts the app; only a tool call does.
 
-`lightcraft --control PORT` keeps its own server for the whole run, which connect mode reaches; Settings › AI
-Agents then says the launch options manage the connection. LightCraft Nightly and in-memory sessions (`--memory`, `--demo`) take no agents this way, and the web version has no
+`craftone --control PORT` keeps its own server for the whole run, which connect mode reaches; Settings › AI
+Agents then says the launch options manage the connection. Craftone Nightly and in-memory sessions (`--memory`, `--demo`) take no agents this way, and the web version has no
 connection for them.
 
 Settings › AI Agents changes only by your own input: no command writes it, and a change made by control input
-(an agent's click or typing) is not saved. The folders there are what the `agent_folders` tool tells the
-agent (empty: `Documents/ArtCraft/Agents/LightCraft`). LightCraft doesn't hold an agent to them yet, on any
-path, and `agent_folders` says so (`"confined": false`). Their Browse… buttons don't open a folder picker yet;
-type the path.
+(an agent's click or typing) is not saved. The `agent_folders` result distinguishes desktop folder
+suggestions (`confined: false`) from this process's enforced `automationRoots.read` and
+`automationRoots.write`. A desktop setting cannot widen the CLI grant.
 
-LightCraft writes no MCP client configuration itself: add `lightcraft-cli mcp` to your client as below. To drive
-a window that doesn't accept agents, start it with `lightcraft --control 7980` and use connect mode.
+Craftone writes no MCP client configuration itself: add `craftone-cli mcp` to your client as below. To drive
+a window that doesn't accept agents, start it with `craftone --control 7980` and use connect mode.
 
 ## Wiring it into a client
 
-Build once: `cargo build --release -p lightcraft-cli` (binary: `target/release/lightcraft-cli`).
+Build once: `cargo build --release -p lightcraft-cli` (binary: `target/release/craftone-cli`).
 
 ### Claude Code
 
 ```sh
 # headless, with a folder of photos imported at start
-claude mcp add lightcraft -- /path/to/lightcraft/target/release/lightcraft-cli mcp ~/Pictures/shoot
+claude mcp add craftone -- /path/to/lightcraft/target/release/craftone-cli mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work /absolute/path/work/shoot
 
 # or: the open desktop app, while it accepts agents
-claude mcp add lightcraft-app -- /path/to/lightcraft/target/release/lightcraft-cli mcp
+claude mcp add craftone-app -- /path/to/lightcraft/target/release/craftone-cli mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work
 
-# or: a desktop app started with `lightcraft --control 7980`
-claude mcp add lightcraft-app -- /path/to/lightcraft/target/release/lightcraft-cli mcp --connect 127.0.0.1:7980
+# or: a desktop app started with `craftone --control 7980`
+claude mcp add craftone-app -- /path/to/lightcraft/target/release/craftone-cli mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work --connect 127.0.0.1:7980
 ```
 
 Or check a project-scoped `.mcp.json` into your repo:
@@ -100,9 +115,9 @@ Or check a project-scoped `.mcp.json` into your repo:
 ```json
 {
   "mcpServers": {
-    "lightcraft": {
-      "command": "/path/to/lightcraft/target/release/lightcraft-cli",
-      "args": ["mcp"]
+    "craftone": {
+      "command": "/path/to/lightcraft/target/release/craftone-cli",
+      "args": ["mcp", "--automation-read-root", "/absolute/path/work", "--automation-write-root", "/absolute/path/work"]
     }
   }
 }
@@ -110,7 +125,7 @@ Or check a project-scoped `.mcp.json` into your repo:
 
 ### Codex
 
-The macOS release includes a separate `lightcraft-cli-<version>-macos-universal.zip`;
+The macOS release includes a separate `craftone-cli-<version>-macos-universal.zip`;
 unpack it alongside the desktop app if you do not want to build from source. Use the CLI
 and app from the same release. Verify both downloads against that release's `SHA256SUMS.txt`.
 
@@ -118,14 +133,14 @@ Register the CLI's stdio server with Codex using its **absolute** installed path
 
 ```sh
 # Headless: a persistent library whose edits survive MCP restarts.
-codex mcp add lightcraft -- "/absolute/path/lightcraft-cli" mcp --library "/absolute/path/library"
+codex mcp add craftone -- "/absolute/path/craftone-cli" mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work --library "/absolute/path/work/library"
 
 # Live desktop: the open window, while it accepts agents.
-codex mcp add lightcraft-app -- "/absolute/path/lightcraft-cli" mcp
+codex mcp add craftone-app -- "/absolute/path/craftone-cli" mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work
 
 # Live desktop on a loopback port: start the app first, on the matching port.
-"/absolute/path/LightCraft.app/Contents/MacOS/LightCraft" --library "/absolute/path/library" --control 7980
-codex mcp add lightcraft-app -- "/absolute/path/lightcraft-cli" mcp --connect 127.0.0.1:7980
+"/absolute/path/Craftone.app/Contents/MacOS/Craftone" --library "/absolute/path/library" --control 7980
+codex mcp add craftone-app -- "/absolute/path/craftone-cli" mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work --connect 127.0.0.1:7980
 ```
 
 ### Clients that start several connections
@@ -156,9 +171,9 @@ Check the active photo before editing.
 
 Choose one mode for a library: a headless server cannot open a library already locked by
 the desktop app. The open-window and connect modes edit the window's actual library and find
-the app again after it restarts. An external library path keeps the catalog on that drive. Copy/move imports
-default to the library's `Originals/` folder; add-mode imports keep the originals at their
-existing paths. The library path does not relocate settings, logs or optional models (see
+the app again after it restarts. An external library path keeps the catalog on that drive. Copy and move imports
+require an explicit destination under the write root. Moving also needs write access to the source.
+Add-mode imports keep the originals at their existing paths. The library path does not relocate settings, logs or optional models (see
 the README's settings/log locations). Make sure an external drive is mounted before
 starting either process.
 
@@ -182,19 +197,19 @@ expected library before editing. Configuration options are in the
 
 ### From an installed release
 
-The release packages ship `lightcraft-cli` alongside the desktop app, so no build is needed:
+The release packages ship `craftone-cli` alongside the desktop app, so no build is needed:
 
 | Install | CLI |
 |---|---|
-| Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\LightCraft\lightcraft-cli.exe` by default (`C:\Program Files\ArtCraft\LightCraft\lightcraft-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
-| Linux (deb, rpm) | `/usr/bin/lightcraft-cli` |
-| macOS | `LightCraft.app/Contents/MacOS/lightcraft-cli` (inside the app), or the separate `lightcraft-cli-<version>-macos-<arch>.zip` release asset |
+| Windows (MSI) | `%LOCALAPPDATA%\Programs\rankangkang\Craftone\craftone-cli.exe` by default (`C:\Program Files\rankangkang\Craftone\craftone-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
+| Linux (deb, rpm) | `/usr/bin/craftone-cli` |
+| macOS | `Craftone.app/Contents/MacOS/craftone-cli` (inside the app), or the separate `craftone-cli-<version>-macos-<arch>.zip` release asset |
 
 ```sh
 # Windows (PowerShell), default install folder
-claude mcp add lightcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\LightCraft\lightcraft-cli.exe" mcp
+claude mcp add craftone -- "$env:LOCALAPPDATA\Programs\rankangkang\Craftone\craftone-cli.exe" mcp --automation-read-root C:\Work --automation-write-root C:\Work
 # Linux, or macOS with the CLI unzipped onto PATH
-claude mcp add lightcraft -- lightcraft-cli mcp
+claude mcp add craftone -- craftone-cli mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work
 ```
 
 ### Other clients (Claude Desktop, Cursor, …)
@@ -205,15 +220,15 @@ Every stdio MCP client takes the same shape: a `command` plus `args`. For exampl
 ```json
 {
   "mcpServers": {
-    "lightcraft": {
-      "command": "/path/to/lightcraft/target/release/lightcraft-cli",
-      "args": ["mcp", "--demo"]
+    "craftone": {
+      "command": "/path/to/lightcraft/target/release/craftone-cli",
+      "args": ["mcp", "--automation-read-root", "/absolute/path/work", "--automation-write-root", "/absolute/path/work", "--demo"]
     }
   }
 }
 ```
 
-During development you can also point the client at `cargo run --release -p lightcraft-cli -- mcp`
+During development you can also point the client at `cargo run --release -p lightcraft-cli -- mcp --automation-read-root /absolute/path/work --automation-write-root /absolute/path/work`
 (with `"cwd"` set to the repository), at the cost of a slower start.
 
 ## Shared core tools
@@ -274,18 +289,18 @@ per-request `_meta` receive `resultType: complete` and list/read cache hints; re
 | Tool | Does |
 |---|---|
 | `command_list {filter?, enabled_only?}` | Every command: id, label, menu, shortcut, parameter doc, enabled now |
-| `command_run {id, params?}` | Run any command by id. `develop.beginInteraction` returns `{interaction: number}`; passing `interaction` in `params` on follow-up commands (`develop.set`, `crop.*`, `develop.endInteraction`, `develop.cancelInteraction`) rejects the call with an error (`interaction <n> was replaced by interaction <m>` or `interaction <n> has ended`) instead of writing into or ending another client's interaction. Omitting `interaction` keeps the unscoped behaviour. |
+| `command_run {id, params?}` | Run a permitted command by id. `develop.beginInteraction` returns `{interaction: number}`; passing `interaction` in `params` on follow-up commands (`develop.set`, `crop.*`, `develop.endInteraction`, `develop.cancelInteraction`) rejects the call with an error (`interaction <n> was replaced by interaction <m>` or `interaction <n> has ended`) instead of writing into or ending another client's interaction. Omitting `interaction` keeps the unscoped behaviour. |
 | `import {paths, album?, mode?, destination?, organize?, rename?}` | Import files/folders (folders are scanned recursively); the first new photo becomes active. `mode: "copy"` copies into `destination` (default: the library's Originals/), `mode: "move"` moves there (each original and its XMP sidecars are removed from the source only after the copy is verified and catalogued; duplicates and failures keep their sources; the result's `moved` / `kept` list what moved and what stayed, and why; undo leaves the moved files at the destination), filed by `organize`: `date` (YYYY/YYYY-MM-DD), `month`, `flat` or a folder template such as `{date:%Y}/{date:%Y%m%d}` (→ `2026/20260114`) or `{date:%Y}/{date:%B}` (→ `2026/January`; capture date, else the import date; always inside the destination), and named by the `rename` template (`command_run photo.renameTokens` lists the tags) |
 | `query_photos {filter?, sort?, offset?, limit?}` | Photos in the current view (or matching a catalog `Filter`, e.g. `{"rating":3}`). Unknown filter fields return an error with the valid names. Use `{"filter":{"text":"-keyword:Occasion"}}` to find photos without the keyword Occasion or any of its descendants. The same text works in the rules of `album.createSmart`. |
 | `select_photos {ids, active?, mode?}` | Set the selection / active photo. Every id (and `active`) must be in the library: an unknown id is a tool error (`no such photo 9999`) and the selection and active photo are left as they were |
 | `list_controls {section?}` | Every develop slider: id (`light.exposure`…), range, default, current value |
 | `get_develop {id?}` | Full develop-settings JSON, with `process`: the rendering process the photo is on ([process-versions.md](process-versions.md)) |
-| `set_develop {id?, values?, settings?, label?}` | `values`: `{controlId: number}`; `settings`: partial develop JSON deep-merged. Undoable. A `crop.angle` value turns the crop as `crop.straighten` does: kept if it still fits, else shrunk to the largest crop of its aspect inside the photo (`settings` is merged as given, unfitted). White balance: `values` with `wb.temp` / `wb.tint` is Kelvin on raws with colour matrices (DNG, and cameras LightCraft has matrices for) and relative (6500 = as shot) elsewhere; a `settings.wb` with `temp` / `tint` and no `"scale": "kelvin"` is read on the relative scale on every raw, and one that names only `temp` or only `tint` resolves the field it leaves out against the photo, so that field keeps its look; on a photo still on As Shot (or on a named white balance preset, on a raw with matrices) the white it really renders is written out as Custom values first, so the number named takes effect instead of being stored unread (#2910, and its review); `apply_preset` resolves a preset that names one number the same way (see [control-protocol.md](control-protocol.md)) |
+| `set_develop {id?, values?, settings?, label?}` | `values`: `{controlId: number}`; `settings`: partial develop JSON deep-merged. Undoable. A `crop.angle` value turns the crop as `crop.straighten` does: kept if it still fits, else shrunk to the largest crop of its aspect inside the photo (`settings` is merged as given, unfitted). White balance: `values` with `wb.temp` / `wb.tint` is Kelvin on raws with colour matrices (DNG, and cameras Craftone has matrices for) and relative (6500 = as shot) elsewhere; a `settings.wb` with `temp` / `tint` and no `"scale": "kelvin"` is read on the relative scale on every raw, and one that names only `temp` or only `tint` resolves the field it leaves out against the photo, so that field keeps its look; on a photo still on As Shot (or on a named white balance preset, on a raw with matrices) the white it really renders is written out as Custom values first, so the number named takes effect instead of being stored unread (#2910, and its review); `apply_preset` resolves a preset that names one number the same way (see [control-protocol.md](control-protocol.md)) |
 | `apply_preset {preset, amount?, ids?}` | Apply a preset (ids from the `presets.list` command) |
 | `crop {id?, rect?, angle?, reset?}` | Normalized crop rect `[x0,y0,x1,y1]` and straighten angle; at least one of `rect`, `angle`, `reset: true`. The crop always ends inside the photo: an `angle` alone keeps the crop if it still fits, else shrinks it to the largest of its aspect that does |
 | `render_photo {id?, size?, format?, path?}` | Render with current settings → **image content** (PNG, or JPEG with `format: "jpeg"`), long edge `size` (default 1024) |
 | `export {path \| dir, id? \| ids?, format?, longEdge? \| shortEdge? \| width?/height? \| megapixels? \| percent?, dontEnlarge?, ppi?, quality?, colorSpace?, bitDepth?, watermark?, …}` | Full-quality render to `.png` / `.jpg` / `.tif` / `.webp` / `.avif` / `.jxl` (`jxlLossless`, `jxlEffort`, `jxlProgressive`); `format: "original"` copies the file + an XMP sidecar with the edits, `format: "dng"` writes raw photos as DNG with the edits embedded. No size param = 3000 px long edge; `longEdge: 0` = full size (cropped, native resolution); `width` + `height` fit either orientation (Lightroom's Dimensions); with `fit: "widthHeight"` they limit the width and the height as the photo stands (Width & Height); `dontEnlarge` defaults to true |
-| `agent_folders` | Where to open and save files: `read_folder` and `write_folder` (Settings › AI Agents, else `Documents/ArtCraft/Agents/LightCraft`), and `confined: false` (LightCraft doesn't hold an agent to them yet) |
+| `agent_folders` | Desktop suggestions (`read_folder`, `write_folder`, `confined: false`) and the CLI grants in `automationRoots` |
 
 For rendered exports, `"watermark": {"text": "{title} — {caption}", "photoTags": true}`
 draws each photo’s own text. A plain string or an object without `photoTags: true` prints
@@ -321,7 +336,7 @@ In headless mode these return a tool error explaining how to start the app.
 
 ### One tool per command
 
-Everything is a command in LightCraft. With `--command-tools`, `tools/list` also contains one tool per
+Everything is a command in Craftone. With `--command-tools`, `tools/list` also contains one tool per
 entry of the command registry (engine commands, plus the app's UI commands such as `view.detail` when
 connected): the id with `.` replaced by `_` and a `cmd_` prefix — `photo.rate` → `cmd_photo_rate`,
 `develop.set` → `cmd_develop_set`, `edit.undo` → `cmd_edit_undo`. Arguments are the command's
@@ -352,9 +367,9 @@ error. With `wait: true` the call blocks and replies with the result.
 
 ### Preview-only raws after an update
 
-A raw LightCraft couldn't decode when it was imported is shown from its embedded preview
+A raw Craftone couldn't decode when it was imported is shown from its embedded preview
 (`previewOnly` in `catalog.query`). The desktop app rechecks such photos in the background when a
-library opens in a newer (or older) LightCraft version, so a raw the new decoder handles develops
+library opens in a newer (or older) Craftone version, so a raw the new decoder handles develops
 from its raw data without a manual Reload. Headless sessions don't do this on their own: call
 `command_run` with `id: "library.recheckPreviewOnly"` (`params: {all: true}` ignores the version stamps, e.g. to test a decoder
 build) → `{checked, updated, cleared}`. Like the app's recheck, it isn't an undo step and keeps
@@ -405,10 +420,10 @@ standard error codes (-32700 parse, -32600 invalid request, -32601 method not fo
 invalid params, -32002 resource not found).
 
 With `--library`, a command whose change can't be written to disk (disk full, …) is an error too:
-`saved in memory but not written to disk: <reason>; LightCraft will retry` — the change is applied in the session and
+`saved in memory but not written to disk: <reason>; Craftone will retry` — the change is applied in the session and
 written by the next successful save (see [control-protocol.md](control-protocol.md#when-the-library-cant-be-saved)).
 
-## One-shot commands: `lightcraft-cli run`
+## One-shot commands: `craftone-cli run`
 
 For agents that prefer a shell over an MCP session: run any chain of commands in one process and read one JSON
 line per command (`{"command", "ok", "result" | "error", "ms"}`; non-zero exit status on failure). A word without
@@ -417,27 +432,27 @@ JSON object into the params. Quote values with brackets or spaces for your shell
 
 ```sh
 # headless: import, edit, export
-lightcraft-cli run --import ~/Pictures/a.dng develop.set control=light.exposure value=0.7 \
+craftone-cli run --import ~/Pictures/a.dng develop.set control=light.exposure value=0.7 \
     develop.auto app.export path=/tmp/a.jpg shortEdge=1080 colorSpace=displayP3
 # a persistent library: edits are saved, later invocations see them
-lightcraft-cli run --library ~/lc-lib --import ~/Pictures/shoot library.info
-lightcraft-cli run --library ~/lc-lib library.select ids=[3] develop.get
+craftone-cli run --library ~/lc-lib --import ~/Pictures/shoot library.info
+craftone-cli run --library ~/lc-lib library.select ids=[3] develop.get
 # the running app (same commands, plus ui.* methods)
-lightcraft-cli run --connect ui.set view=detail ui.screenshot path=/tmp/ui.png
+craftone-cli run --connect ui.set view=detail ui.screenshot path=/tmp/ui.png
 # JSON lines from a file or stdin: {"command": id, "params": {…}} or {"method": "ui.inspect"}
-lightcraft-cli run --demo --script steps.jsonl --keep-going
+craftone-cli run --demo --script steps.jsonl --keep-going
 ```
 
 ## Other CLI subcommands
 
 ```sh
-lightcraft-cli render in.dng -o out.tif --opt colorSpace=displayP3 --opt bitDepth=16 --opt percent=50
-lightcraft-cli render in.dng -o out.jpg --set light.exposure=0.5 --set light.contrast=20 --size 2048
-lightcraft-cli render in.jpg -o out.png --settings look.json --preset <presetId>
-lightcraft-cli render in.dng -o out.jpg --opt addToPhotos=true --opt photosAlbum=Trip   # macOS: then into Apple Photos
-lightcraft-cli commands [--json]   # the command registry
-lightcraft-cli controls [--json]   # develop control ids and ranges
-lightcraft-cli calibrate --max 300 ~/Pictures/2026   # camera colour profiles (docs/camera-preview-colour.md)
+craftone-cli render in.dng -o out.tif --opt colorSpace=displayP3 --opt bitDepth=16 --opt percent=50
+craftone-cli render in.dng -o out.jpg --set light.exposure=0.5 --set light.contrast=20 --size 2048
+craftone-cli render in.jpg -o out.png --settings look.json --preset <presetId>
+craftone-cli render in.dng -o out.jpg --opt addToPhotos=true --opt photosAlbum=Trip   # macOS: then into Apple Photos
+craftone-cli commands [--json]   # the command registry
+craftone-cli controls [--json]   # develop control ids and ranges
+craftone-cli calibrate --max 300 ~/Pictures/2026   # camera colour profiles (docs/camera-preview-colour.md)
 ```
 
 ## Tests
@@ -445,23 +460,23 @@ lightcraft-cli calibrate --max 300 ~/Pictures/2026   # camera colour profiles (d
 - `crates/mcp/tests/it/e2e.rs` — M0.9 acceptance: over the stdio framing, set exposure and render;
   checks the decoded PNG gets brighter/darker. Runs headless and through the TCP transport
   (`Remote`) against a stand-in control server; also import → render → JPEG export of a real file.
-- `apps/lightcraft-cli/tests/it/cli.rs` — spawns `lightcraft-cli mcp` with real pipes; `render`;
+- `apps/lightcraft-cli/tests/it/cli.rs` — spawns `craftone-cli mcp` with real pipes; `render`;
   `commands`.
 
 ## Add to Apple Photos (macOS)
 
-`app.export` (MCP `export` tool, `lightcraft-cli run`, the desktop app) takes `addToPhotos: true` and
+`app.export` (MCP `export` tool, `craftone-cli run`, the desktop app) takes `addToPhotos: true` and
 `photosAlbum` to hand the files it wrote to Apple Photos, into that album (a top-level album of exactly that
 name, made when missing). The result's `applePhotos` is the import job: `{job, running, requested, album}`
 plus `{imported, ids, warning?}`, `{error}` or `{skipped}` (with `cancelled: true` when the export was cancelled) once Photos is done; the files are written either
-way. Headless (this server, `lightcraft-cli`) waits for Photos by default; the desktop app (connect mode)
+way. Headless (this server, `craftone-cli`) waits for Photos by default; the desktop app (connect mode)
 answers with the running job and `export.photosImports {job}` gives the outcome. `export.addToPhotos {paths,
 album?, wait?}` does the same for files already on disk (`wait` defaults to true headless, false in the desktop
 app, which refuses `wait: true`; with `wait: false` headless, the server waits for the import before it exits at end of input). One import
 runs at a time, and an export adding to Photos reserves it before it writes: another is refused, naming the
 job in the way. On other platforms `addToPhotos: true` is refused before anything is written, and
-`export.addToPhotos` is disabled with the reason. The first time, macOS asks the user to allow LightCraft (or
-the terminal running `lightcraft-cli`) to control Photos. After that, any client can add any file LightCraft can
+`export.addToPhotos` is disabled with the reason. The first time, macOS asks the user to allow Craftone (or
+the terminal running `craftone-cli`) to control Photos. After that, any client can add any file Craftone can
 read to the user's Photos library (and so to iCloud Photos when that is on), not only exported ones: see [Who
 can add what](apple-photos.md#how-it-works).
 

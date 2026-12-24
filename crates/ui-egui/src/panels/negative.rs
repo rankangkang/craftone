@@ -1,156 +1,213 @@
-//! The Convert Negative panel (Photo ▸ Convert Negative): a scanned film negative as a positive.
+//! Host adapter for the Convert Negative panel (Photo ▸ Convert Negative).
 //!
-//! Simple shows the film preset and six sliders. Advanced adds the film base and a gray point
-//! picked from the scan with the selector (the `negBase` / `negGray` canvas tools, which run
-//! `develop.negativePick`), how the measurement balances colour, the tone profile, white balance,
-//! colour look and the tone sliders. The sliders are develop controls (`negative.*`); everything
-//! else goes through `develop.negative`.
+//! The display model and registered-command mapping live in `lightcraft-workspace-api` and
+//! `lightcraft-workspace-runtime`; the engine-free surface lives in `lightcraft-workspace-ui`.
+//! This module keeps host state: the session cache, armed tool, interaction lease and toasts.
+use std::sync::Arc;
 
-use egui::{Color32, Sense, vec2};
 use lightcraft_catalog::PhotoId;
-use lightcraft_pipeline::negative::film::PRESETS;
-use serde_json::{Value, json};
+use lightcraft_engine::Session;
+use lightcraft_workspace_api::{
+    edit::{EditPhase, Gesture, Object, Target},
+    negative::{Action, Change, Edit, Picker},
+};
+use lightcraft_workspace_runtime::{edit as edit_runtime, negative as negative_runtime, photos};
+use lightcraft_workspace_ui::{labels::Labels, negative as negative_view, slider as slider_view};
+use serde_json::Value;
 
-use super::edit::control;
-use super::right::header;
 use crate::LightcraftApp;
-use crate::icons::Icon;
-use crate::theme::Tokens;
-use crate::widgets::{divider, register, text_button, text_button_quiet};
 
-/// The Simple panel's sliders.
-const SIMPLE: [&str; 6] = ["negative.exposure", "negative.brightness", "negative.contrast", "negative.temp", "negative.tint", "negative.saturation"];
+type Command = (&'static str, Value);
 
-/// The tone sliders Advanced adds.
-const ADVANCED: [&str; 7] =
-    ["negative.highlights", "negative.shadows", "negative.whites", "negative.blacks", "negative.fade", "negative.glow", "negative.range"];
-
-/// Menu labels of the tone profiles, colour looks and white-balance presets, by the film model's
-/// names.
-const TONES: [(&str, &str); 13] = [
-    ("lab_standard", "Lab Standard"),
-    ("lab_soft", "Lab Soft"),
-    ("lab_hard", "Lab Hard"),
-    ("lab_highlight_soft", "Lab Highlight Soft"),
-    ("lab_highlight_hard", "Lab Highlight Hard"),
-    ("lab_shadow_soft", "Lab Shadow Soft"),
-    ("lab_shadow_hard", "Lab Shadow Hard"),
-    ("linear", "Linear"),
-    ("linear_deep", "Linear Deep"),
-    ("linear_flat", "Linear Flat"),
-    ("cinematic", "Cinematic"),
-    ("cinematic_flat", "Cinematic Flat"),
-    ("cinematic_rich", "Cinematic Rich"),
-];
-const LOOKS: [(&str, &str); 5] = [("neutral", "Neutral"), ("lab_warm", "Lab Warm"), ("lab_cool", "Lab Cool"), ("print", "Print"), ("clean", "Clean")];
-const WBS: [(&str, &str); 4] = [("as_is", "As Shot"), ("warm", "Warm"), ("cool", "Cool"), ("tungsten_film", "Tungsten Film")];
-/// How the measurement balances colour: the channel medians brought together (a grey scene
-/// average), or the scene's own colour kept.
-const BALANCES: [(&str, &str); 2] = [("neutral", "Neutral"), ("scene", "Scene Color")];
-
-fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 6 }).show(ui, add);
+fn slider_context(ui: &egui::Ui) -> slider_view::Context {
+    let workspace = crate::workspace::in_workspace(ui.ctx());
+    let epoch = crate::workspace::parameter_scope(ui, egui::Id::NULL).epoch;
+    slider_view::Context { workspace, epoch }
 }
 
-/// Runs `develop.negative` with `p`, telling the user when it fails.
-fn set(app: &mut LightcraftApp, ui: &egui::Ui, p: Value) {
-    if let Err(e) = app.run("develop.negative", p) {
-        app.toast(ui.ctx(), e);
+fn words(ctx: &egui::Context) -> Arc<Labels> {
+    type Cached = (crate::i18n::Locale, Arc<Labels>);
+    let language = crate::i18n::language();
+    let id = egui::Id::unique("workspace-negative-words");
+    if let Some((_, text)) = ctx.data(|data| data.get_temp::<Cached>(id)).filter(|(old, _)| *old == language) {
+        return text;
+    }
+    let text = Arc::new(Labels::new(negative_view::KEYS.iter().map(|key| {
+        let value = match *key {
+            "The film base and levels are measured inside the crop, {} % in from each edge. Crop to the frame and measure again if the holder or the border shows." => {
+                crate::i18n::tr_format!(
+                    "The film base and levels are measured inside the crop, {} % in from each edge. Crop to the frame and measure again if the holder or the border shows.",
+                    "{}"
+                )
+            }
+            other => crate::i18n::tr(other).to_owned(),
+        };
+        (*key, value)
+    })));
+    ctx.data_mut(|data| data.insert_temp(id, (language, text.clone())));
+    text
+}
+
+fn run(app: &mut LightcraftApp, commands: Vec<Command>) {
+    for (id, params) in commands {
+        let _ = app.run(id, params);
     }
 }
 
-/// A labelled dropdown of `options` (value, label) plus "From Preset" (the empty value) when
-/// `from_preset` names what the preset uses; picking one sets `key`.
-fn choice(app: &mut LightcraftApp, ui: &mut egui::Ui, key: &str, label: &str, current: &str, options: &[(&str, &str)], from_preset: Option<&str>) {
-    let t = Tokens::get(ui.ctx());
-    let from = from_preset.map(|p| format!("{} ({})", crate::i18n::tr("From Preset"), crate::i18n::tr(p)));
-    let mut items: Vec<(&str, &str, &str)> = Vec::with_capacity(options.len() + 1);
-    if let Some(from) = &from {
-        items.push(("", from, "preset"));
+fn clear_lease(app: &mut LightcraftApp, lease: &Gesture) {
+    if app.caches.parameter_drag.as_ref().is_some_and(|g| g.serial == lease.serial && g.control == lease.control) {
+        app.caches.parameter_drag = None;
     }
-    items.extend(options.iter().map(|(value, name)| (*value, *name, *value)));
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr(label)).font(t.font(13.0)).color(t.text_dim));
-            if let Some(value) = crate::widgets::menu_dropdown(ui, &format!("negative-{key}"), label, "", &items, current) {
-                set(app, ui, json!({ key: value }));
-            }
-        });
-    });
+    if app.ui.dragging_control.as_deref() == Some(lease.control.as_str()) {
+        app.ui.dragging_control = None;
+    }
 }
 
-/// A linear channel as 0–255 sRGB, as a colour picker reports it.
-fn enc(v: f64) -> u8 {
-    (lightcraft_color::transfer::linear_to_srgb(v.clamp(0.0, 1.0) as f32) * 255.0).round() as u8
+fn lease_for(app: &LightcraftApp, control: &str, target: Target) -> Option<Gesture> {
+    app.caches.parameter_drag.as_ref().filter(|g| g.control == control && g.target == target).cloned()
 }
 
-/// The film base / gray point row: a swatch of the picked colour (none: what is used instead),
-/// the selector and a clear button.
-fn picker_row(app: &mut LightcraftApp, ui: &mut egui::Ui, tool: &str, label: &str, picked: Option<[f64; 3]>, fallback: &str) {
-    let t = Tokens::get(ui.ctx());
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr(label)).font(t.font(13.0)).color(t.text_dim));
-            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-            // (the swatch is painted: its node carries the name and the colour's numbers)
-            let name = crate::i18n::tr(if tool == "negBase" { "Film Base color" } else { "Gray Point color" });
-            let value = match picked {
-                Some(c) => format!("RGB {} {} {}", enc(c[0]), enc(c[1]), enc(c[2])),
-                None => crate::i18n::tr(fallback).to_string(),
-            };
-            ui.ctx().accesskit_node_builder(resp.id, |node| {
-                node.set_role(egui::accesskit::Role::Image);
-                node.set_label(name);
-                node.set_value(value.clone());
-            });
-            match picked {
-                Some(c) => {
-                    let colour = Color32::from_rgb(enc(c[0]), enc(c[1]), enc(c[2]));
-                    ui.painter().rect_filled(r, 4.0, colour);
-                    ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
-                    // (the numbers of the colour shown, 0–255 sRGB, as a colour picker reports them)
-                    resp.on_hover_text(value);
-                }
-                None => {
-                    ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
-                    ui.label(egui::RichText::new(crate::i18n::tr(fallback)).font(t.font(12.0)).color(t.text_dim));
+fn begin_lease(app: &mut LightcraftApp, control: &str, target: Target, map: impl FnOnce(&Session) -> Result<Vec<Command>, String>) -> bool {
+    if !edit_runtime::current(app.runtime().session(), target, app.ui.eye) {
+        return false;
+    }
+    let Ok(commands) = map(app.runtime().session()) else { return false };
+    for (id, params) in commands {
+        if app.run(id, params).is_err() {
+            return false;
+        }
+    }
+    let Some(serial) = app.runtime().interaction_serial() else { return false };
+    app.caches.parameter_drag = Some(Gesture { target, control: control.to_owned(), serial });
+    app.ui.dragging_control = Some(control.to_owned());
+    true
+}
+
+fn step_lease(
+    app: &mut LightcraftApp,
+    control: &str,
+    target: Target,
+    phase: EditPhase,
+    map: impl FnOnce(&Session, u64) -> Result<Vec<Command>, String>,
+) {
+    let Some(lease) = lease_for(app, control, target) else { return };
+    let live = edit_runtime::owns(app.runtime().session(), &lease) && edit_runtime::current(app.runtime().session(), lease.target, app.ui.eye);
+    if !live {
+        crate::workspace::editing::close(app, control, true);
+        return;
+    }
+    match phase {
+        EditPhase::Cancel => crate::workspace::editing::close(app, control, true),
+        EditPhase::End => {
+            if let Ok(commands) = map(app.runtime().session(), lease.serial) {
+                run(app, commands);
+            }
+            clear_lease(app, &lease);
+        }
+        EditPhase::Live | EditPhase::Commit => {
+            match map(app.runtime().session(), lease.serial) {
+                Ok(commands) => run(app, commands),
+                Err(e) => {
+                    crate::workspace::editing::close(app, control, true);
+                    app.ui.status = e;
+                    return;
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let active = app.ui.tool == tool;
-                // (named by the row's label, the instruction as its hint)
-                let how = if tool == "negBase" { "Pick the film base from the unexposed border" } else { "Pick something that should be gray" };
-                let tip = format!("{} ({})", crate::i18n::tr(label), crate::i18n::tr(how));
-                if crate::widgets::icon_button(ui, tool, Icon::Picker, vec2(28.0, 28.0), active, true, &tip).clicked() {
-                    if active {
-                        app.ui.tool.clear();
-                    } else if let Err(e) = app.run(&format!("tool.{tool}"), json!({})) {
-                        app.toast(ui.ctx(), e);
-                    }
-                }
-                let clear = if tool == "negBase" { "clearBase" } else { "clearGray" };
-                if picked.is_some() {
-                    let b = text_button_quiet(ui, &format!("negative-{clear}"), "Clear", false);
-                    // (the visible text stays "Clear"; the name says which row it clears)
-                    let name = if tool == "negBase" { "Clear Film Base" } else { "Clear Gray Point" };
-                    crate::widgets::screen_reader_name(ui.ctx(), b.response.id, crate::i18n::tr(name));
-                    if b.clicked() {
-                        set(app, ui, json!({ clear: true }));
-                    }
-                }
+            if phase == EditPhase::Commit {
+                clear_lease(app, &lease);
+            }
+        }
+        EditPhase::Begin | EditPhase::Set | EditPhase::Direct => {}
+    }
+}
+
+fn apply_edit(app: &mut LightcraftApp, edit: Edit) {
+    let control = edit.control;
+    let target = Target { photo: edit.photo, object: Object::Global };
+    match edit.phase {
+        EditPhase::Begin => {
+            let _ = begin_lease(app, control, target, |s| {
+                let mut first = edit.clone();
+                first.interaction = None;
+                negative_runtime::commands(s, &Action::Edit(first))
             });
-        });
-    });
+        }
+        EditPhase::Set | EditPhase::Direct => {
+            if !edit_runtime::current(app.runtime().session(), target, app.ui.eye) {
+                return;
+            }
+            if let Ok(commands) = negative_runtime::commands(app.runtime().session(), &Action::Edit(edit.clone())) {
+                run(app, commands);
+            }
+            if edit.phase == EditPhase::Set
+                && let Some(lease) = lease_for(app, control, target)
+            {
+                clear_lease(app, &lease);
+            }
+        }
+        _ => step_lease(app, control, target, edit.phase, |s, serial| {
+            let mut next = edit.clone();
+            next.interaction = Some(serial);
+            negative_runtime::commands(s, &Action::Edit(next))
+        }),
+    }
+}
+
+fn apply_action(app: &mut LightcraftApp, ctx: &egui::Context, action: Action) {
+    match action {
+        Action::Set { photo, change } => {
+            let roll = matches!(change, Change::MeasureRoll);
+            if matches!(change, Change::Enabled(false) | Change::Advanced(false)) {
+                put_selector_away(app);
+            }
+            if roll {
+                app.end_drag();
+            }
+            match negative_runtime::commands(app.runtime().session(), &Action::Set { photo, change }) {
+                Ok(commands) => {
+                    for (id, params) in commands {
+                        if let Err(error) = app.run(id, params) {
+                            if roll {
+                                app.toast_error(ctx, error);
+                            } else {
+                                app.toast(ctx, error);
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    if roll {
+                        app.toast_error(ctx, error);
+                    } else {
+                        app.toast(ctx, error);
+                    }
+                }
+            }
+        }
+        Action::ArmSelector { photo, picker } => {
+            if app.ui.tool == picker.tool() {
+                app.ui.tool.clear();
+            } else {
+                match negative_runtime::commands(app.runtime().session(), &Action::ArmSelector { photo, picker }) {
+                    Ok(commands) => run(app, commands),
+                    Err(error) => app.toast(ctx, error),
+                }
+            }
+        }
+        Action::ClearTool => app.ui.tool.clear(),
+        Action::Done => match negative_runtime::commands(app.runtime().session(), &Action::Done) {
+            Ok(commands) => run(app, commands),
+            Err(error) => app.toast_error(ctx, error),
+        },
+        Action::Edit(edit) => apply_edit(app, edit),
+    }
 }
 
 /// Whether the active photo converts and shows its Film Base and Gray Point rows: the conversion is
 /// on in Advanced and its section is shown (the eye is on). The selector tools need all of it, so a
 /// click can't switch another photo's conversion on.
 pub fn selectors_available(app: &LightcraftApp) -> bool {
-    app.session
-        .active()
-        .and_then(|id| app.session.develop_of(id))
-        .is_some_and(|d| d.negative.enabled && d.negative.advanced && d.section_enabled("negative"))
+    negative_runtime::selectors_available(app.runtime().session())
 }
 
 /// Puts away an armed Film Base or Gray Point selector (its row is gone, or the conversion is off).
@@ -160,122 +217,37 @@ pub fn put_selector_away(app: &mut LightcraftApp) {
     }
 }
 
-/// The Done button: as Return (`tool.done`), back to the Edit panel.
-fn done_button(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    if text_button(ui, "negative-done", "Done", false).clicked()
-        && let Err(error) = app.run("tool.done", json!({}))
-    {
-        app.toast_error(ui.ctx(), error);
-    }
-}
-
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let d = app.session.develop_of(id).unwrap_or_default();
-    let n = d.negative.clone();
-    let t = Tokens::get(ui.ctx());
     // an armed selector belongs to the photo it was armed on: another photo's panel may have no row for it
     // (the renderer converts only while the section's eye is on too, so the panel shows that as on)
-    let hidden = n.enabled && !d.section_enabled("negative");
-    let shown = n.enabled && !hidden;
-    if !shown || !n.advanced {
+    if !selectors_available(app) {
         put_selector_away(app);
     }
-    header(ui, "Convert Negative");
-    padded(ui, |ui| {
-        let mut on = shown;
-        let r = ui.checkbox(&mut on, crate::i18n::tr("Film negative"));
-        register(ui, "check:negativeOn", r.rect);
-        if r.changed() {
-            if !on {
-                put_selector_away(app);
-            }
-            set(app, ui, json!({"on": on}));
-        }
-        ui.add_space(6.0);
-        // (a conversion whose section is hidden keeps its mode until it is shown: a mode change sends
-        // `on`, and either value would change more than the mode)
-        ui.add_enabled_ui(!hidden, |ui| {
-            ui.horizontal(|ui| {
-                for (label, advanced) in [("Simple", false), ("Advanced", true)] {
-                    let key = if advanced { "negativeMode-advanced" } else { "negativeMode-simple" };
-                    if text_button(ui, key, label, n.advanced == advanced).clicked() && n.advanced != advanced {
-                        if !advanced {
-                            put_selector_away(app);
-                        }
-                        // (the mode alone: a conversion that is off stays off)
-                        set(app, ui, json!({"advanced": advanced, "on": n.enabled}));
-                    }
-                }
-            });
-        });
-    });
-    if !shown {
-        padded(ui, |ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Switch on to render this scan of a film negative as a positive.")).color(t.text_dim));
-            ui.add_space(6.0);
-            done_button(app, ui);
-        });
-        return;
+    let photo = photos::key(app.runtime().session(), id);
+    let model = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.negative.read(runtime.session(), photo)
+    };
+    let Some(model) = model else { return };
+    let armed = match app.ui.tool.as_str() {
+        "negBase" => Some(Picker::Base),
+        "negGray" => Some(Picker::Gray),
+        _ => None,
+    };
+    let text = words(ui.ctx());
+    let context = slider_context(ui);
+    let output = negative_view::panel_view(ui, &model, negative_view::Host { armed }, context, &text);
+    let ctx = ui.ctx().clone();
+    for action in output.actions {
+        apply_action(app, &ctx, action);
     }
-    let preset = lightcraft_pipeline::negative::preset_of(&n);
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Film")).font(t.font(13.0)).color(t.text_dim));
-            let items: Vec<(&str, &str, &str)> = PRESETS.iter().map(|p| (p.name, p.name, p.name)).collect();
-            if let Some(name) = crate::widgets::menu_dropdown(ui, "negative-preset", "Film", "", &items, preset.name) {
-                set(app, ui, json!({"preset": name}));
-            }
-        });
-    });
-    if n.advanced {
-        picker_row(app, ui, "negBase", "Film Base", n.base, if n.measured.is_some() { "Measured" } else { "From Preset" });
-        picker_row(app, ui, "negGray", "Gray Point", n.gray, "None");
-        choice(app, ui, "balance", "Measure", if n.measure_neutral { "neutral" } else { "scene" }, &BALANCES, None);
+    for root in output.focus {
+        crate::widgets::note_slider_focus(ui.ctx(), root);
     }
-    for c in SIMPLE {
-        control(app, ui, &d, c, true);
-    }
-    if n.advanced {
-        divider(ui);
-        choice(app, ui, "tone", "Tone", &n.tone, &TONES, Some(label_of(&TONES, preset.tone.name())));
-        choice(app, ui, "look", "Color", &n.look, &LOOKS, Some(label_of(&LOOKS, preset.look.name())));
-        let wb = if n.wb.is_empty() { "as_is" } else { n.wb.as_str() };
-        choice(app, ui, "wb", "White Balance", wb, &WBS, None);
-        for c in ADVANCED {
-            control(app, ui, &d, c, true);
-        }
-    }
-    divider(ui);
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            if text_button(ui, "negative-measure", "Measure Again", false).clicked() {
-                set(app, ui, json!({"measure": true}));
-            }
-            done_button(app, ui);
-        });
-        // (several frames selected: the roll's frames measured together, one measurement for all of them)
-        if app.session.selected().len() > 1 && text_button(ui, "negative-roll", "Measure Selection as a Roll", false).clicked() {
-            // (a slider drag still open on one of the frames would make the command refuse)
-            app.end_drag();
-            if let Err(e) = app.run("develop.negativeRoll", json!({})) {
-                app.toast_error(ui.ctx(), e);
-            }
-        }
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(crate::i18n::tr_format!(
-                "The film base and levels are measured inside the crop, {} % in from each edge. Crop to the frame and measure again if the holder or the border shows.",
-                format!("{}", (n.measure_border * 1e8).round() / 1e6)
-            ))
-            .font(t.font(12.0))
-            .color(t.text_dim),
-        );
-    });
 }
 
-fn label_of(options: &[(&'static str, &'static str)], name: &str) -> &'static str {
-    options.iter().find(|(k, _)| *k == name).map_or("", |(_, l)| *l)
-}
+#[cfg(test)]
+use lightcraft_workspace_api::negative::{LOOKS, TONES, WBS};
 
 #[cfg(test)]
 mod tests {

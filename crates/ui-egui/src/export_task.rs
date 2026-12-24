@@ -1,201 +1,107 @@
-//! Background export: the Export dialog, File → Export with Preset and Export with Previous hand
-//! their batch to a worker thread so the window stays responsive. Photos are prepared on the UI
-//! thread ([`lightcraft_engine::export::prepare_export`]: cheap, needs the session) and rendered,
-//! encoded and written on the worker (several side by side: [`run_batch`]); its row in the
-//! activity stack shows the count, the file in progress and ✕ (issue #345).
-//!
-//! Needs [`crate::Services::write_shared`] (a thread-safe writer); without it (web) the batch runs
-//! synchronously as before.
-
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
-
-use lightcraft_engine::activity::{Cancel, TaskGuard};
-use lightcraft_engine::export::{AfterExport, Destination, ExportOptions, PreparedExport, run_batch};
-use serde_json::{Value, json};
-
+//! Present progress and completion of deliveries owned by the runtime.
 use crate::LightcraftApp;
+pub use delivery::ExportTask;
+use lightcraft_workspace_runtime::delivery;
+use serde_json::{Value, json};
+#[cfg(test)]
+use std::sync::{Arc, Mutex, atomic::Ordering, mpsc::channel};
 
-pub struct ExportTask {
-    pub total: usize,
-    /// Photos started so far and the file in progress.
-    pub progress: Arc<Mutex<(usize, String)>>,
-    pub cancel: Arc<AtomicBool>,
-    /// The files (per-photo results), what [`AfterExport`] did with them (`applePhotos`) and
-    /// whether the export was cancelled (as the worker saw it when the batch ended).
-    rx: Receiver<Result<(Vec<Value>, Option<Value>, bool), String>>,
-    /// The export's row in the activity stack (`activity.cancel` sets `cancel`).
-    guard: TaskGuard,
-    /// Why the files' folder isn't what the settings suggest (English, the translation key): `{album}` in the
-    /// subfolder came out empty ([`lightcraft_engine::export::subfolder_album_warning`]). Said when the batch ends.
-    warning: Option<String>,
-}
-
-impl ExportTask {
-    /// `{total, done, current}` for `ui.inspect`.
-    pub fn status(&self) -> Value {
-        let (done, current) = self.progress.lock().map(|g| g.clone()).unwrap_or_default();
-        json!({"total": self.total, "done": done, "current": current})
-    }
-}
-
-/// Start exporting `items` in the background, then do `after` with the files written (Add to Apple
-/// Photos). Errors per photo are collected, not fatal. `warning` is added to what the finished export says.
-pub fn start(
-    app: &mut LightcraftApp,
-    items: Vec<PreparedExport>,
-    opts: ExportOptions,
-    to: Destination,
-    after: AfterExport,
-    warning: Option<String>,
-) -> Result<Value, String> {
-    if app.export.is_some() {
+fn available(app: &LightcraftApp) -> Result<(), String> {
+    if app.export.is_some() || app.runtime().session().activity.any_of(&["multiExport"]) {
         return Err("an export is already running".into());
     }
-    let write = app.services.write_shared.clone().ok_or("no background writer")?;
-    let total = items.len();
-    let progress = Arc::new(Mutex::new((0, String::new())));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = channel();
-    let (p, c) = (progress.clone(), cancel.clone());
-    let guard = app.session.activity.start("export", "Exporting", Cancel::Flag(cancel.clone()));
-    guard.progress(0, total as u64);
-    let row = guard.handle();
-    // translated here: the language is the UI thread's, and the worker would show English
-    let adding = crate::i18n::tr("Adding to Apple Photos…").to_string();
-    let work = move || {
-        let mut w = |path: &str, bytes: &[u8]| write(path, bytes);
-        let r = run_batch(items, &opts, &to, &mut w, lightcraft_engine::export::Disk::native(), false, &mut |done, name| {
-            if let Ok(mut g) = p.lock() {
-                *g = (done, name.to_string());
-            }
-            !c.load(Ordering::Relaxed)
-        });
-        let r = r.map(|files| {
-            if !after.is_none() {
-                // Photos can't be stopped once asked: no ✕ from here, before the last look at
-                // the cancel flag, so a cancel either stops the export before Photos or is refused
-                row.set_cancellable(false);
-                if let Ok(mut g) = p.lock() {
-                    g.1 = adding;
-                }
-            }
-            let cancelled = c.load(Ordering::Relaxed);
-            let photos = after.run(&files, cancelled);
-            (files, photos, cancelled)
-        });
-        let _ = tx.send(r);
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::Builder::new().name("export".into()).spawn(work).map_err(|e| e.to_string())?;
-    #[cfg(target_arch = "wasm32")]
-    work();
-    app.export = Some(ExportTask { total, progress, cancel, rx, guard, warning });
-    Ok(json!({"background": true, "total": total}))
+    Ok(())
 }
 
-/// Export a single paginated PDF with the same activity row and cancellation as image exports.
+pub(crate) fn images(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
+    let shared = app.services.write_shared.is_some();
+    let plan = delivery::Images::prepare(app.runtime_mut().session_mut(), p, crate::control::default_export_dir(), shared)?;
+    let create = plan.create_new();
+    if plan.background {
+        available(app)?;
+    }
+    let (out, task) = {
+        let (runtime, services) = app.split_runtime_services();
+        let writer = if plan.background {
+            delivery::Output::Worker {
+                write: services.export_worker(create).ok_or("no background writer")?,
+                adding: crate::i18n::tr("Adding to Apple Photos…").to_string(),
+            }
+        } else {
+            delivery::Output::Inline(services.export_writer(create)?.as_mut())
+        };
+        plan.deliver(runtime.session_mut(), writer)?
+    };
+    if let Some(task) = task {
+        app.export = Some(task)
+    } else if app.ui.workflow.is_some() {
+        crate::workspace::record_export(app, out.clone());
+    }
+    Ok(out)
+}
+
+pub(crate) fn variants(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
+    if app.export.is_some() || app.runtime().session().activity.any_of(&["multiExport"]) {
+        return Err("An export is running".into());
+    }
+    let plan = delivery::Variants::prepare(app.runtime_mut().session_mut(), p)?;
+    if p.get("background").and_then(Value::as_bool) != Some(true) || app.services.write_shared.is_none() {
+        let writer = app.services.export_writer(true)?;
+        return plan.inline(writer.as_mut());
+    }
+    let writer = app.services.export_worker(true).ok_or("No background writer")?;
+    let total = plan.total();
+    crate::tasks::submit(app, "Exporting multiple outputs", crate::tasks::Work::Outputs(Box::new(plan), writer), Default::default())?;
+    Ok(json!({"started":true,"total":total}))
+}
+
+pub(crate) fn present(app: &mut LightcraftApp, ctx: &egui::Context, result: Result<Value, String>) {
+    match result {
+        Ok(report) => {
+            let written = report["written"].as_u64().unwrap_or_default();
+            let total = report["total"].as_u64().unwrap_or_default();
+            let failed = report["failed"].as_u64().unwrap_or_default();
+            let verified = report["verified"].as_u64().unwrap_or_default();
+            let message = if report["cancelled"] == true {
+                crate::i18n::tr_format!("Export cancelled. Wrote {written} of {total} files.", written = written, total = total)
+            } else {
+                crate::i18n::tr_format!(
+                    "Wrote {written} files. Verified {verified} existing files. Failed {failed}.",
+                    written = written,
+                    verified = verified,
+                    failed = failed
+                )
+            };
+            crate::workspace::record_export(app, report);
+            if failed > 0 {
+                app.toast_error(ctx, message);
+            } else {
+                app.toast(ctx, message);
+            }
+        }
+        Err(e) => app.toast_error(ctx, e),
+    }
+}
+
+fn started(app: &mut LightcraftApp, task: ExportTask) -> Value {
+    let total = task.total;
+    app.export = Some(task);
+    json!({"background":true,"total":total})
+}
 pub fn start_contact_sheet(app: &mut LightcraftApp, params: &Value) -> Result<Value, String> {
-    if app.export.is_some() {
-        return Err("an export is already running".into());
-    }
-    let path = params.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("missing path")?.to_string();
-    app.session.check_write_target(&path)?;
-    let guard = app.session.original_guard();
-    let prepared = lightcraft_engine::contact_sheet::prepare(&mut app.session, params)?;
-    let total = prepared.len();
+    available(app)?;
     let write = app.services.write_shared.clone();
-    let progress = Arc::new(Mutex::new((0, String::new())));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let (p, c) = (progress.clone(), cancel.clone());
-    let (tx, rx) = channel();
-    let work = move || {
-        let result = prepared
-            .run(&mut |done, name| {
-                if let Ok(mut g) = p.lock() {
-                    *g = (done, name.to_string());
-                }
-                !c.load(Ordering::Relaxed)
-            })
-            .and_then(|doc| {
-                if c.load(Ordering::Relaxed) {
-                    return Err("Contact sheet cancelled".into());
-                }
-                guard.check(std::path::Path::new(&path))?;
-                match write {
-                    Some(write) => write(&path, &doc.bytes)?,
-                    None => lightcraft_engine::export::write_file(&path, &doc.bytes)?,
-                }
-                Ok(vec![json!({"path": path, "pages": doc.pages, "photos": doc.photos, "bytes": doc.bytes.len(), "contactSheet": true})])
-            });
-        // a PDF isn't something Photos imports: contact sheets never add to Apple Photos
-        let _ = tx.send(result.map(|files| (files, None, c.load(Ordering::Relaxed))));
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::Builder::new().name("contact-sheet".into()).spawn(work).map_err(|e| e.to_string())?;
-    #[cfg(target_arch = "wasm32")]
-    work();
-    let row = app.session.activity.start("export", "Exporting contact sheet", Cancel::Flag(cancel.clone()));
-    row.progress(0, total as u64);
-    app.export = Some(ExportTask { total, progress, cancel, rx, guard: row, warning: None });
-    Ok(json!({"background": true, "total": total}))
+    let task = delivery::start_contact_sheet(app.runtime_mut().session_mut(), params, write)?;
+    Ok(started(app, task))
 }
-
-/// Print the session's current print (`print.get`) to a PDF in the background, with the same
-/// activity row and cancellation as the other exports.
 pub fn start_print(app: &mut LightcraftApp, params: &Value) -> Result<Value, String> {
-    use lightcraft_engine::print::{compose, output};
-    if app.export.is_some() {
-        return Err("an export is already running".into());
-    }
-    let path = params.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("missing path")?.to_string();
-    app.session.check_write_target(&path)?;
-    let guard = app.session.original_guard();
-    let settings = app.session.print.clone();
-    let ids = app.session.targets(params).map_err(|e| e.to_string())?;
-    let prepared = compose::prepare(&mut app.session, &settings, &ids)?;
-    let total = prepared.len();
-    let title = std::path::Path::new(&path).file_stem().and_then(|n| n.to_str()).unwrap_or("Print").to_string();
+    available(app)?;
     let write = app.services.write_shared.clone();
-    let progress = Arc::new(Mutex::new((0, String::new())));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let (p, c) = (progress.clone(), cancel.clone());
-    let (tx, rx) = channel();
-    let photos = ids.len();
-    let work = move || {
-        let result = prepared
-            .run(&mut |done, name| {
-                if let Ok(mut g) = p.lock() {
-                    *g = (done, name.to_string());
-                }
-                !c.load(Ordering::Relaxed)
-            })
-            .and_then(|pages| {
-                if c.load(Ordering::Relaxed) {
-                    return Err("Print cancelled".into());
-                }
-                let bytes = output::write(&pages, &settings.job, &title)?;
-                guard.check(std::path::Path::new(&path))?;
-                match write {
-                    Some(write) => write(&path, &bytes)?,
-                    None => lightcraft_engine::export::write_file(&path, &bytes)?,
-                }
-                Ok(vec![json!({"path": path, "pages": pages.len(), "photos": photos, "bytes": bytes.len(), "print": true})])
-            });
-        let _ = tx.send(result.map(|files| (files, None, c.load(Ordering::Relaxed))));
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::Builder::new().name("print".into()).spawn(work).map_err(|e| e.to_string())?;
-    #[cfg(target_arch = "wasm32")]
-    work();
-    let row = app.session.activity.start("export", "Printing to PDF", Cancel::Flag(cancel.clone()));
-    row.progress(0, total as u64);
-    app.export = Some(ExportTask { total, progress, cancel, rx, guard: row, warning: None });
-    Ok(json!({"background": true, "total": total}))
+    let task = delivery::start_print(app.runtime_mut().session_mut(), params, write)?;
+    Ok(started(app, task))
 }
 
-/// The toast's account of [`AfterExport::run`]'s Apple Photos outcome.
+/// The toast's account of [`lightcraft_engine::export::AfterExport::run`]'s Apple Photos outcome.
 pub fn apple_photos_note(outcome: &Value) -> String {
     if let Some(e) = outcome.get("error").and_then(Value::as_str) {
         return crate::i18n::tr_format!("not added to Apple Photos: {e}", e = e);
@@ -221,7 +127,7 @@ pub fn apple_photos_note(outcome: &Value) -> String {
 /// without `background`, `export.addToPhotos`), say how it went.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll_photos(app: &mut LightcraftApp, ctx: &egui::Context) {
-    let jobs = app.session.apple_photos_imports.all();
+    let jobs = app.runtime().session().apple_photos_imports.all();
     if jobs.iter().any(|j| !j.finished()) {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -259,7 +165,9 @@ fn export_summary(files: &[Value], photos: Option<&Value>, total: usize, cancell
         m += &crate::i18n::tr_format!(" · {skipped} skipped (file exists)", skipped = skipped);
     }
     if let Some(first) = failed.first() {
-        m += &crate::i18n::tr_format!(" · {} failed: {}", failed.len(), first["error"].as_str().unwrap_or("error"));
+        let reason = first["error"].as_str().unwrap_or("error");
+        let details = first["file"].as_str().map_or_else(|| reason.to_string(), |file| format!("{file} — {reason}"));
+        m += &crate::i18n::tr_format!(" · {} failed: {}", failed.len(), details);
     }
     if cancelled {
         m += " · cancelled";
@@ -274,6 +182,11 @@ fn export_summary(files: &[Value], photos: Option<&Value>, total: usize, cancell
 /// Per frame: keep the activity row up to date; when the batch finishes, report it.
 pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(task) = &app.export else { return };
+    if !task.current(app.runtime().session()) {
+        task.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        app.export = None;
+        return;
+    }
     match task.rx.try_recv() {
         Ok(r) => {
             let cancelled = matches!(&r, Ok((_, _, true)));
@@ -293,10 +206,13 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
                         m += crate::i18n::tr(w);
                         last["warning"] = json!(w);
                     }
-                    app.last_export_result = Some(last);
+                    crate::workspace::record_export(app, last);
                     m
                 }
-                Err(e) => e,
+                Err(e) => {
+                    crate::workspace::record_export(app, json!({"error": e}));
+                    e
+                }
             };
             if photos_failed || warned {
                 app.toast_for(ctx, msg, 15.0);
@@ -305,9 +221,7 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
             }
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => {
-            let (done, current) = task.progress.lock().map(|g| g.clone()).unwrap_or_default();
-            task.guard.progress(done as u64, task.total as u64);
-            task.guard.detail(&current);
+            task.progress();
         }
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
             app.export = None;
@@ -426,6 +340,33 @@ mod contact_sheet_tests {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_file_claimed_during_multi_output_delivery_is_never_replaced() {
+        let root = std::env::temp_dir().join(format!(
+            "lc-competing-export-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let mut app = LightcraftApp::new(
+            lightcraft_engine::Session::with_demo(),
+            crate::Services {
+                write: Some(Box::new(lightcraft_engine::export::write_file)),
+                write_new: Some(Box::new(|path, data| {
+                    // Simulate another app publishing a file after path selection.
+                    lightcraft_engine::export::write_file_new(path, b"other app")?;
+                    lightcraft_engine::export::write_file_new(path, data)
+                })),
+                ..Default::default()
+            },
+        );
+        let result = variants(&mut app, &json!({"dir":root,"variants":[{"subfolder":"web","longEdge":60}]})).unwrap();
+        assert_eq!(result["failed"], 1, "{result}");
+        assert_eq!(result["written"], 0);
+        let file = std::fs::read_dir(root.join("web")).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(std::fs::read(file).unwrap(), b"other app");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// `{album}` in the subfolder with no album shown: the Export dialog's background export, Export with Previous and
     /// Export with Preset each say so when they finish, and the results keep the `warning`. Nothing is written: the
     /// writer only records the paths.
@@ -540,7 +481,7 @@ mod tests {
         let partial = apple_photos_note(&json!({"imported": 1, "requested": 2, "warning": "Photos added 1 of 2 files"}));
         assert_eq!(partial, "1 added to Apple Photos (Photos added 1 of 2 files)");
         let denied = apple_photos_note(
-            &json!({"error": "LightCraft isn't allowed to control Photos. Allow it in System Settings › Privacy & Security › Automation"}),
+            &json!({"error": "Craftone isn't allowed to control Photos. Allow it in System Settings › Privacy & Security › Automation"}),
         );
         assert!(denied.starts_with("not added to Apple Photos: ") && denied.contains("Automation"), "{denied}");
         assert_eq!(apple_photos_note(&json!({"skipped": "the export was cancelled", "cancelled": true})), "not added to Apple Photos (cancelled)");

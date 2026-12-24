@@ -1,14 +1,14 @@
 # From-source Flatpak packaging
 
-`ai.storyteller.lightcraft.yml` builds LightCraft and `lightcraft-cli` from this
+`io.github.rankangkang.craftone.yml` builds Craftone and `craftone-cli` from this
 repository inside the Flatpak SDK. Flatpak builders have no network access, so
 `cargo-sources.json` lists every crate and git source with a fixed checksum or
 commit. Regenerate it after changing `Cargo.lock`:
 
 ```sh
 ./packaging/linux/flatpak/generate-cargo-sources.py
-flatpak-builder --user --install --force-clean build-flatpak packaging/linux/flatpak/ai.storyteller.lightcraft.yml
-flatpak run ai.storyteller.lightcraft
+flatpak-builder --user --install --force-clean build-flatpak packaging/linux/flatpak/io.github.rankangkang.craftone.yml
+flatpak run io.github.rankangkang.craftone
 ```
 
 ## Regeneration wrapper
@@ -27,7 +27,7 @@ Requirements: Python 3.9+ with `aiohttp` and `tomlkit` (`PyYAML` is optional and
 only needed for upstream's YAML output), plus `git` and network access to fetch
 the generator and git dependencies. Crate archive URLs and checksums are read
 from Cargo.lock; Flatpak downloads those archives when materializing the sources. The generator clones git
-repositories into `$XDG_CACHE_HOME/lightcraft-flatpak-cargo` by default, or the
+repositories into `$XDG_CACHE_HOME/craftone-flatpak-cargo` by default, or the
 directory passed with `--cache-dir`; the wrapper refuses a cache inside the
 checkout or `CARGO_TARGET_DIR`. `cargo-sources.json` is written to a temporary
 file and atomically renamed only after the generator succeeds, so a failed run

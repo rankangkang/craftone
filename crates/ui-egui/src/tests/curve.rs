@@ -635,6 +635,86 @@ fn the_four_regions_tile_the_graph() {
     }
 }
 
+#[test]
+fn targeted_canvas_drag_keeps_the_press_region_until_release_and_undo() {
+    let mut h = curve_open("parametric");
+    let orig = develop(&h);
+    let id = h.app.session.active().unwrap();
+    // Bright above / dark below: re-sampling after the +180 px drag would hit darks instead of the press region.
+    let img = std::sync::Arc::new(lightcraft_raster::Rgb32f::from_fn(64, 48, |_, y| if y < 24 { [0.5; 3] } else { [0.01; 3] }));
+    h.app.session.media.insert(id, lightcraft_engine::SourceLevel::Full, img);
+    h.app.ui.tool = "tat:curve".into();
+    let before = h.app.session.commits();
+    let r = h.request("ui.dragWidget", json!({"id":"canvas:image","fx":0.5,"fy":0.35,"dx":-55.0,"dy":180.0,"steps":9}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(h.step_until(T, |h| !h.app.tasks.is_running("Sample Original")));
+    let d = develop(&h);
+    assert!(d.curve.lights < 0.0 || d.curve.highlights < 0.0, "{:?} {:?}", d.curve, h.app.ui.toast);
+    assert_eq!((d.curve.shadows, d.curve.darks), (orig.curve.shadows, orig.curve.darks));
+    assert!(h.app.session.interaction.is_none());
+    assert_eq!(h.app.session.commits(), before + 1);
+    exec(&mut h, "edit.undo", json!({}));
+    assert_eq!(develop(&h), orig);
+}
+
+#[test]
+fn targeted_fringe_button_picks_the_same_edge_at_fit_and_double_size() {
+    let mut h = curve_open("parametric");
+    h.app.ui.solo_section("optics");
+    if !h.app.ui.flyout_open("defringe") {
+        h.app.ui.toggle_flyout("defringe");
+    }
+    h.step();
+    h.step();
+    click_widget(&mut h, "button:tat-defringe", 1);
+    assert_eq!(h.app.ui.tool, "tat:defringe");
+    let id = h.app.session.active().unwrap();
+    let img = std::sync::Arc::new(lightcraft_raster::Rgb32f::from_fn(2001, 1335, |x, _| match x {
+        0..1000 => [0.02; 3],
+        1000 => [0.34, 0.03, 0.54],
+        _ => [0.88; 3],
+    }));
+    let mut picked = None;
+    for zoom in [crate::state::Zoom::Fit, crate::state::Zoom::Percent(200.)] {
+        h.app.ui.zoom = zoom;
+        h.app.session.media.insert(id, lightcraft_engine::SourceLevel::Full, img.clone());
+        h.step();
+        let r = h.request("ui.clickWidget", json!({"id":"canvas:image","fx":0.5,"fy":0.5}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(h.step_until(T, |h| !h.app.tasks.is_running("Sample Original")));
+        let optics = develop(&h).optics;
+        assert!(optics.defringe_purple_amount > 0.0, "{zoom:?} {:?}", h.app.ui.toast);
+        if let Some(prev) = picked {
+            assert_eq!(optics, prev);
+        }
+        picked = Some(optics);
+        exec(&mut h, "edit.undo", json!({}));
+    }
+    let r = h.request("ui.key", json!({"key":"esc"}), T);
+    assert_eq!(r["ok"], true);
+    assert!(h.app.ui.tool.is_empty());
+}
+
+#[test]
+fn exposure_zones_reset_keeps_basic_light_and_undo_restores_zones() {
+    let mut h = curve_open("master");
+    h.app.ui.toggle_flyout("curve");
+    exec(&mut h, "develop.set", json!({"control":"light.exposure","value":0.5}));
+    h.step();
+    let basic = develop(&h);
+    click_widget(&mut h, "flyout:lightZones", 1);
+    h.step();
+    let r = h.request("ui.clickWidget", json!({"id":"slider:light.zoneMidtones","fx":0.75}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    let changed = develop(&h);
+    assert!(changed.light.zone_midtones > basic.light.zone_midtones);
+    assert_eq!(changed.light.exposure, basic.light.exposure);
+    click_widget(&mut h, "button:resetLightZones", 1);
+    assert_eq!(develop(&h).light, basic.light);
+    exec(&mut h, "edit.undo", json!({}));
+    assert_eq!(develop(&h).light, changed.light);
+}
+
 /// Keep native decode and render jobs, but bound the fixture's work: settling a whole demo library
 /// also waits for unrelated procedural thumbnails and neighbour previews on slow CI machines.
 fn curve_input_open() -> Headless {

@@ -7,7 +7,7 @@ use craft::ui::buttons::{IconButton, Link};
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::primitives::IconSpec;
 use egui::{Align, Layout, Margin, RichText, Sense, Stroke, pos2, vec2};
-use lightcraft_engine::activity::{TaskInfo, Unit};
+use lightcraft_workspace_api::activity::{Task as TaskInfo, Unit};
 use serde_json::json;
 
 use crate::LightcraftApp;
@@ -71,7 +71,8 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
         return;
     }
     // Waiting tasks have no visible progress yet; automation still sees them in activity.list.
-    let all: Vec<TaskInfo> = app.session.activity.list().into_iter().filter(|t| !t.waiting).collect();
+    let all: Vec<TaskInfo> =
+        app.runtime().session().activity.list().into_iter().filter(|t| !t.waiting).map(lightcraft_workspace_runtime::task).collect();
     if all.is_empty() {
         app.activity_expanded = false;
         return;
@@ -88,7 +89,8 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
     let mut cancel = None;
     let mut toggle = false;
     let frame = egui::Frame::NONE.fill(t.chrome).stroke(Stroke::new(1.0, t.field_border)).corner_radius(6).inner_margin(Margin::same(MARGIN));
-    let area_resp = egui::Area::new(egui::Id::unique("activity-stack"))
+    let stack_id = "activity-stack";
+    let area_resp = egui::Area::new(egui::Id::unique(stack_id))
         .order(egui::Order::Middle)
         .default_pos(pos2(8.0, t.top_bar_h + 8.0))
         .movable(true)
@@ -161,11 +163,11 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
 /// ✕ on task `id`'s row. The task may have just finished or stopped being cancellable: nothing to tell the user then,
 /// so the command goes to the engine directly (`LightcraftApp::run` would put its error in the status bar).
 pub(crate) fn cancel(app: &mut LightcraftApp, id: u64) {
-    let _ = app.session.execute("activity.cancel", &json!({"id": id}));
+    let _ = app.runtime_mut().execute("activity.cancel", &json!({"id": id}));
 }
 
 /// One task: name and ✕, the bar, the detail line. Returns `(cancel_clicked, cross_hovered)`.
-fn row_with_hover(ui: &mut egui::Ui, t: &Tokens, task: &TaskInfo, width: f32) -> (bool, bool) {
+pub(crate) fn row_with_hover(ui: &mut egui::Ui, t: &Tokens, task: &TaskInfo, width: f32) -> (bool, bool) {
     let mut clicked = false;
     let mut cross_hovered = false;
     let r = ui.vertical(|ui| {

@@ -40,6 +40,7 @@ pub(crate) struct Indexes {
     /// File name, lower-cased ([`file_name_index_key`]) → the photos whose file has it (same
     /// states as `folders`).
     names: OnceLock<HashMap<String, HashSet<PhotoId>>>,
+    stems: OnceLock<HashMap<String, HashSet<PhotoId>>>,
     /// The library's keywords, and the photos that have them.
     keywords: OnceLock<KeywordIndex>,
     /// Deepest listed keyword with synonyms. Zero avoids any work per photo
@@ -175,6 +176,9 @@ impl Indexes {
         if let Some(m) = self.folders.get_mut() {
             rekey(m, id, old.and_then(photo_folder_index_key), new.and_then(photo_folder_index_key));
         }
+        if let Some(m) = self.stems.get_mut() {
+            rekey(m, id, old.and_then(crate::pairs::key), new.and_then(crate::pairs::key));
+        }
         if let Some(m) = self.names.get_mut() {
             rekey(m, id, old.and_then(file_name_index_key), new.and_then(file_name_index_key));
         }
@@ -245,8 +249,17 @@ pub(crate) struct PhotoText {
 
 impl PhotoText {
     /// The fields of `p` that the text joins before its keywords and people.
-    fn fields(p: &Photo) -> [&String; 7] {
-        [&p.file_name, &p.meta.title, &p.meta.caption, &p.meta.camera, &p.meta.lens, &p.meta.location, &p.format]
+    fn fields(p: &Photo) -> [&str; 8] {
+        [
+            &p.file_name,
+            &p.meta.title,
+            &p.meta.caption,
+            &p.meta.camera,
+            &p.meta.lens,
+            &p.meta.location,
+            &p.format,
+            p.copy_name.as_deref().unwrap_or_default(),
+        ]
     }
 
     pub(crate) fn of(p: &Photo) -> PhotoText {
@@ -275,7 +288,7 @@ impl PhotoText {
     }
 
     /// Whether the lower-cased word `t` is in the file name, title, caption, camera, lens,
-    /// location, format, a keyword or the name of a person.
+    /// location, format, copy name, a keyword or the name of a person.
     pub(crate) fn contains(&self, t: &str) -> bool {
         self.text.contains(t)
     }
@@ -283,12 +296,7 @@ impl PhotoText {
     /// [`PhotoText::contains`] read from `p`'s fields one by one, for a word that holds NUL: the joined text can't tell
     /// the NUL that separates two fields from one inside a field, and a word never runs over two fields.
     pub(crate) fn field_contains(p: &Photo, t: &str) -> bool {
-        Self::fields(p)
-            .into_iter()
-            .map(String::as_str)
-            .chain(p.meta.keywords.iter().map(String::as_str))
-            .chain(p.people())
-            .any(|f| f.to_lowercase().contains(t))
+        Self::fields(p).into_iter().chain(p.meta.keywords.iter().map(String::as_str)).chain(p.people()).any(|f| f.to_lowercase().contains(t))
     }
 
     #[cfg(test)]
@@ -645,6 +653,10 @@ impl Catalog {
     /// builds the index in one pass over the library; it costs about one set entry per photo.
     pub fn photos_in_folder_any_case(&self, folder_key: &str) -> Vec<PhotoId> {
         sorted(self.index.folders.get_or_init(|| self.file_index("folder", photo_folder_index_key)).get(folder_key))
+    }
+
+    pub(crate) fn photos_at_stem(&self, stem: &str) -> Vec<PhotoId> {
+        sorted(self.index.stems.get_or_init(|| self.file_index("original pairs", crate::pairs::key)).get(stem))
     }
 
     /// The photos whose file is named `name_lower` (lower-cased, as [`file_name_index_key`] gives),

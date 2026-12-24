@@ -269,7 +269,7 @@ fn the_menu_entry_mid_drag_finishes_the_targeted_adjustment() {
     h.app.run("develop.beginInteraction", json!({"label": "Targeted Adjustment"})).unwrap();
     assert!(h.app.session.interaction.is_some());
     h.app.ui.tool = "tat:hue".into();
-    h.app.gesture = Some(crate::panels::detail::Gesture::Targeted { at: lightcraft_geom::Point::new(0.5, 0.5), acc: 0.0 });
+    h.app.gesture = Some(crate::panels::detail::target::test_drag(lightcraft_geom::Point::new(0.5, 0.5), 0.0));
     let r = h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
     assert_eq!(r["ok"], true, "{r}");
     h.settle(SETTLE);
@@ -299,7 +299,7 @@ fn arming_a_selector_mid_drag_finishes_the_targeted_adjustment() {
         assert_eq!(h.app.session.develop_of(id), before, "arming edits nothing");
         h.app.run("develop.beginInteraction", json!({"label": "Targeted Adjustment"})).unwrap();
         assert!(h.app.session.interaction.is_some());
-        h.app.gesture = Some(crate::panels::detail::Gesture::Targeted { at: lightcraft_geom::Point::new(0.5, 0.5), acc: 0.0 });
+        h.app.gesture = Some(crate::panels::detail::target::test_drag(lightcraft_geom::Point::new(0.5, 0.5), 0.0));
         let r = h.request("ui.menu.invoke", json!({"command": format!("tool.{tool}")}), T);
         assert_eq!(r["ok"], true, "{r}");
         assert!(h.app.gesture.is_none() && h.app.session.interaction.is_none(), "the drag is finished by arming {tool}");

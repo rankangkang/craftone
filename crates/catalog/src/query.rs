@@ -20,7 +20,7 @@ pub enum RatingOp {
 #[serde(default, rename_all = "camelCase")]
 pub struct Filter {
     /// Free-text search: every token must match filename, title, caption, keywords or synonyms, camera, lens,
-    /// location or format. Tokens like `rating:3`, `rating:>=3`, `flag:pick`, `iso:>800`, `camera:x2` are fielded.
+    /// location, format or copy name. Tokens like `rating:3`, `rating:>=3`, `flag:pick`, `iso:>800`, `camera:x2` are fielded.
     /// `keyword:travel` includes the named keyword and its descendants. `-keyword:travel` excludes them.
     pub text: String,
     pub rating: u8,
@@ -100,6 +100,10 @@ pub enum SortKey {
     Rating,
     /// Picks first in descending order, rejects first in ascending order.
     Flag,
+    ColorLabel,
+    Extension,
+    FileModified,
+    AspectRatio,
     FileSize,
     /// A shuffle fixed by [`Sort::seed`]: the same seed always gives the same order, and photos
     /// added or edited later never reshuffle the others. Pick a new seed to reshuffle.
@@ -120,6 +124,9 @@ pub struct Sort {
 impl Sort {
     /// Which of two photos comes first in this order (never `Equal` for two photos: the id decides last).
     pub fn order(&self, a: &Photo, b: &Photo) -> std::cmp::Ordering {
+        if self.key == SortKey::FileModified && a.file_modified.is_none() != b.file_modified.is_none() {
+            return a.file_modified.is_none().cmp(&b.file_modified.is_none());
+        }
         let o = match self.key {
             SortKey::CaptureDate => a.captured.cmp(&b.captured).then_with(|| a.imported.cmp(&b.imported)),
             SortKey::ImportDate => a.imported.cmp(&b.imported),
@@ -127,6 +134,18 @@ impl Sort {
             SortKey::FileName => cmp_name(&a.file_name, &b.file_name),
             SortKey::Rating => a.rating.cmp(&b.rating),
             SortKey::Flag => flag_rank(a.flag).cmp(&flag_rank(b.flag)),
+            SortKey::ColorLabel => a.label.cmp(&b.label),
+            SortKey::Extension => cmp_extension(&a.file_name, &b.file_name),
+            SortKey::FileModified => a.file_modified.cmp(&b.file_modified),
+            SortKey::AspectRatio => {
+                let ratio = |p: &Photo| if p.width == 0 || p.height == 0 { (0_u64, 0_u64) } else { (u64::from(p.width), u64::from(p.height)) };
+                let (aw, ah) = ratio(a);
+                let (bw, bh) = ratio(b);
+                if (ah == 0) != (bh == 0) {
+                    return (ah == 0).cmp(&(bh == 0));
+                }
+                (aw * bh).cmp(&(bw * ah))
+            }
             SortKey::FileSize => a.file_size.cmp(&b.file_size),
             SortKey::Random => shuffle_rank(self.seed, a.id).cmp(&shuffle_rank(self.seed, b.id)),
         }
@@ -268,6 +287,7 @@ fn token_matches(p: &Photo, t: &str, hay: &Hay) -> bool {
             "edited" => (val == "true" || val == "yes") == p.is_edited(),
             "date" => p.captured.as_deref().is_some_and(|c| c.get(..val.len()).is_some_and(|h| h.eq_ignore_ascii_case(val))),
             "copy" | "virtual" => (val == "true" || val == "yes") == p.copy_of.is_some(),
+            "copyname" => p.copy_name.as_ref().is_some_and(|name| name.to_lowercase().contains(val)),
             "name" | "file" => contains_lowered(&p.file_name, val),
             // Not a known field: the colon is part of a plain word ("10:30", "Re:"), its value unquoted
             // (`re:"a b"` is the text `re:a b`).
@@ -627,6 +647,14 @@ impl Filter {
         let hay = Hay { p, cat, whole: prepared.whole, kept: std::cell::OnceCell::new(), own: std::cell::OnceCell::new() };
         prepared.tokens.iter().all(|t| token_matches(p, t, &hay))
     }
+}
+
+/// Group files by their final extension. A leading dot alone does not make an extension.
+pub fn cmp_extension(a: &str, b: &str) -> std::cmp::Ordering {
+    fn suffix(name: &str) -> &str {
+        std::path::Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or_default()
+    }
+    cmp_name(suffix(a), suffix(b))
 }
 
 /// File name order, without allocating: letters ignore case (per-character `char::to_lowercase`) and

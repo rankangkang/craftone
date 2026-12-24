@@ -66,6 +66,7 @@ pub mod output;
 pub mod profiles;
 pub mod proraw;
 pub mod redeye;
+pub mod sampling;
 pub mod spots;
 pub mod straighten;
 pub mod tone;
@@ -607,9 +608,8 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
     // a window must not choose a spot's source from the pixels it happens to hold: fix them
     // from a fixed-size render of the whole frame first
     if req.window.is_some() && settings.spots.iter().any(|sp| sp.source_offset.is_none()) {
-        let proxy = spots::SourceProxy::new(src, info, &settings);
-        let picked: Vec<Option<lightcraft_geom::Point>> =
-            settings.spots.iter().map(|sp| sp.source_offset.or_else(|| proxy.as_ref()?.pick(sp, None))).collect();
+        let proxy = spots::SourcePicker::new(src, info, &settings);
+        let picked: Vec<Option<lightcraft_geom::Point>> = settings.spots.iter().map(|sp| sp.source_offset.or_else(|| proxy.pick(sp, None))).collect();
         for (sp, o) in settings.to_mut().spots.iter_mut().zip(picked) {
             sp.source_offset = o;
         }
@@ -1232,6 +1232,8 @@ mod tests_legacy;
 mod tests_light;
 #[cfg(test)]
 mod tests_local;
+#[cfg(test)]
+mod tests_local_craftone;
 #[cfg(test)]
 mod tests_mask_geometry;
 #[cfg(test)]

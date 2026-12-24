@@ -73,6 +73,18 @@ impl SourceLevel {
             SourceLevel::Full => usize::MAX,
         }
     }
+    /// Leave enough independent samples across a tight crop. Never meter
+    /// sensor data from the camera JPEG that a thumbnail loader may return.
+    pub fn for_analysis(photo: &Photo, d: &DevelopSettings) -> Self {
+        let edge = source_edge_needed(photo, &d.effective(), true, 160);
+        let level = Self::for_size(edge);
+        if level == Self::Thumb && photo.develops_raw() && !matches!(photo.source, lightcraft_catalog::Source::Demo { .. }) {
+            Self::Preview
+        } else {
+            level
+        }
+    }
+
     /// Smallest level that can serve an output of `long_edge` pixels.
     pub fn for_size(long_edge: usize) -> SourceLevel {
         match long_edge {

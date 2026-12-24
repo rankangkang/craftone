@@ -20,6 +20,13 @@ pub use view::{
     THUMB_SIZE_STEP, ToolOverlay, ViewMode, Zoom,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClippingSide {
+    Shadows,
+    Highlights,
+}
+
 /// Which photo to show on the second display. Photo ids only apply
 /// to the open library, so a lock lives for that session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -288,6 +295,8 @@ impl PixelFormat {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
+    #[serde(default, deserialize_with = "crate::workspace::read_workflow", skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<crate::workspace::Workflow>,
     /// How large the app's window was and whether it was zoomed, to open it like that again (the
     /// desktop app; absent until a window has rested at a size). Read leniently: a window that
     /// is not one reads as none, and never costs the other settings.
@@ -389,6 +398,9 @@ pub struct UiState {
     /// a settings file from before #3638 kept them on when they only drew a frame, and every photo
     /// opened painted after the update (#3888). The control channel still reads and sets them.
     pub show_clipping: bool,
+    /// With warnings enabled, None shows both ends of the histogram.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clipping_side: Option<ClippingSide>,
     /// Session-only thirds over the loupe and Survey photos, independent of Crop's guides.
     pub composition_grid: bool,
     pub histogram: bool,
@@ -433,6 +445,10 @@ pub struct UiState {
     /// Not the mask's own row: there its effect is judged.
     #[serde(skip)]
     pub mask_hover: Option<(lightcraft_engine::catalog::PhotoId, u32)>,
+    #[serde(skip)]
+    pub component_preview: Option<(lightcraft_engine::catalog::PhotoId, u32, usize, String)>,
+    #[serde(skip)]
+    pub mask_focus: Option<(lightcraft_engine::catalog::PhotoId, u32, usize)>,
     #[serde(skip)]
     pub mask_hover_prev: Option<(lightcraft_engine::catalog::PhotoId, u32)>,
     /// The masks (of their photos) whose automatic overlay O hid, each until O shows it again.
@@ -620,7 +636,7 @@ pub struct UiState {
     /// Colour grading wheels (shadows, midtones, highlights) hidden for viewing by their eye, and
     /// the photo that applies to: not an edit, and forgotten on moving to another photo or quitting.
     #[serde(skip)]
-    pub grading_hidden: Option<(lightcraft_catalog::PhotoId, [bool; 3])>,
+    pub grading_hidden: Option<(lightcraft_workspace_api::PhotoRef, [bool; 3])>,
     /// Active on-canvas tool: "", "brush", "linear", "radial", "wbPicker", "mixerPicker", "negBase", "negGray", "straighten", "remove",
     /// "lensBlurFocus" / "lensBlurBlur" (Lens Blur Brush Refinement, in the Edit panel).
     /// "draw:linear" / "draw:radial": picked, the next drag on the photo draws one ("draw:linear:subtract",
@@ -729,6 +745,8 @@ pub struct UiState {
     /// Compare view: (select, candidate) photo ids.
     #[serde(skip)]
     pub compare: Option<(u64, u64)>,
+    #[serde(skip)]
+    pub stack_review: Option<crate::panels::compare::StackTour>,
     /// Keep the Select above the Candidate across Compare sessions.
     pub compare_top_bottom: bool,
     /// Reference view: the reference photo.
@@ -747,6 +765,9 @@ pub struct UiState {
     /// The outcome (success or error) of the last Find Missing Photos task.
     #[serde(skip)]
     pub last_find_missing_result: Option<Result<serde_json::Value, String>>,
+    /// Wait until the current dialog closes before presenting background diagnostics.
+    #[serde(skip)]
+    pub camera_report: Option<lightcraft_engine::camera_check::Report>,
     /// Injected delay for Find Missing Photos worker (test-only, for timeout testing).
     #[cfg(test)]
     #[serde(skip)]
@@ -769,6 +790,8 @@ pub struct UiState {
     pub status: String,
     #[serde(skip)]
     pub dialog: Option<Dialog>,
+    #[serde(skip)]
+    pub replace_local_edits: bool,
     /// The last app version whose startup dialog was shown; `None` = the dialog was never
     /// presented (never run, pre-feature settings, or a file saved before it was shown — that is
     /// why `None` serializes, as `null`, instead of being omitted: a settings file from this
@@ -911,6 +934,7 @@ impl Default for UiState {
     /// Initialize the library and import review sizes as independent app preferences.
     fn default() -> Self {
         UiState {
+            workflow: None,
             window: None,
             docking: None,
             docking_version: crate::docking::DOCKING_VERSION,
@@ -947,6 +971,7 @@ impl Default for UiState {
             open_flyouts: vec![],
             single_panel: false,
             show_clipping: false,
+            clipping_side: None,
             composition_grid: false,
             histogram: true,
             scopes: ScopeStack::default(),
@@ -964,6 +989,8 @@ impl Default for UiState {
             mask_overlay: false,
             masks_hidden: None,
             mask_hover: None,
+            component_preview: None,
+            mask_focus: None,
             mask_hover_prev: None,
             mask_overlay_hidden: Vec::new(),
             mask_overlay_mode: "color".into(),
@@ -1074,12 +1101,14 @@ impl Default for UiState {
             local_roots: Vec::new(),
             local_browse_root: None,
             compare: None,
+            stack_review: None,
             compare_top_bottom: false,
             reference: None,
             toast: None,
             kept_wb_toast: None,
             last_find_missing: None,
             last_find_missing_result: None,
+            camera_report: None,
             #[cfg(test)]
             find_missing_test_delay: None,
             rechecked_library: None,
@@ -1089,6 +1118,7 @@ impl Default for UiState {
             lens_lookup_ids: Vec::new(),
             status: String::new(),
             dialog: None,
+            replace_local_edits: false,
             print: Default::default(),
             map: MapUi::default(),
         }
@@ -1098,6 +1128,7 @@ impl Default for UiState {
 /// The panels Hide All Panels (Shift+Tab) hid, to bring back exactly those.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HiddenPanels {
+    pub(crate) bars: crate::workspace::edges::Bars,
     pub left_panel: bool,
     pub right: RightPanel,
     pub presets: bool,
@@ -1105,9 +1136,12 @@ pub struct HiddenPanels {
 }
 
 impl UiState {
-    /// The side panels, the Presets column and the filmstrip are all hidden.
+    /// All panels, including the optional workspace bars, are hidden.
     pub fn no_panel_shown(&self) -> bool {
-        !self.left_panel && self.right == RightPanel::None && !self.presets && !self.filmstrip
+        !self.left_panel
+            && self.right == RightPanel::None
+            && !self.presets
+            && self.workflow.as_ref().map_or(!self.filmstrip, |w| w.bars.top_hidden && w.bars.bottom_hidden)
     }
 
     /// Hide All Panels is in effect: its snapshot is kept and nothing has been shown since. (Showing
@@ -1134,6 +1168,14 @@ impl UiState {
     /// Which colour grading wheels (shadows, midtones, highlights) are hidden for viewing `photo`.
     pub fn grading_hidden_for(&self, photo: lightcraft_catalog::PhotoId) -> [bool; 3] {
         match self.grading_hidden {
+            Some((p, h)) if p.id == photo.0 => h,
+            _ => [false; 3],
+        }
+    }
+
+    /// Which grading wheels are hidden for viewing exactly this library photo.
+    pub fn grading_hidden_for_ref(&self, photo: lightcraft_workspace_api::PhotoRef) -> [bool; 3] {
+        match self.grading_hidden {
             Some((p, h)) if p == photo => h,
             _ => [false; 3],
         }
@@ -1141,7 +1183,13 @@ impl UiState {
 
     /// Show or hide colour grading wheel `i` (0 shadows, 1 midtones, 2 highlights) on `photo`.
     pub fn set_grading_hidden(&mut self, photo: lightcraft_catalog::PhotoId, i: usize, hidden: bool) {
-        let mut h = self.grading_hidden_for(photo);
+        let library = self.grading_hidden.map_or(0, |(p, _)| p.library);
+        self.set_grading_hidden_ref(lightcraft_workspace_api::PhotoRef { library, id: photo.0 }, i, hidden);
+    }
+
+    /// Show or hide colour grading wheel `i` on exactly this library photo.
+    pub fn set_grading_hidden_ref(&mut self, photo: lightcraft_workspace_api::PhotoRef, i: usize, hidden: bool) {
+        let mut h = self.grading_hidden_for_ref(photo);
         if let Some(slot) = h.get_mut(i) {
             *slot = hidden;
         }

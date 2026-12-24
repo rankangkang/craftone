@@ -4,7 +4,7 @@ use super::{FieldEdit, current, draft};
 
 /// A draft as `meta_field` keeps it while a field is edited, last under way in pass `seen`.
 fn edit(seen: u64) -> FieldEdit {
-    FieldEdit { text: "A's title".into(), start: String::new(), ids: vec![7], mixed: false, typed: true, seen }
+    FieldEdit { text: "A's title".into(), start: String::new(), ids: [super::PhotoId(7)].into(), mixed: false, typed: true, seen }
 }
 
 /// A draft kept in pass N is the field's in passes N and N+1 (egui may run a pass again) and in no

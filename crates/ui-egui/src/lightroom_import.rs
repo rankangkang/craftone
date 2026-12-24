@@ -4,28 +4,38 @@
 //! removable or network drive.  This task keeps that work off the owner thread, commits prepared
 //! data only on the owner thread, then finishes the archive index on a worker.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, mpsc};
 
+#[cfg(not(target_arch = "wasm32"))]
 use lightcraft_engine::activity::{Cancel, TaskGuard};
+#[cfg(not(target_arch = "wasm32"))]
 use lightcraft_engine::lightroom_job::{LightroomProgress, LightroomStep};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
+use serde_json::json;
 
 use crate::LightcraftApp;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 enum Kind {
     Inspect,
     Import,
 }
 
-enum Message {
-    Inspected(Result<Value, String>),
-    Prepared(Result<Box<lightcraft_engine::lightroom_job::PreparedLightroom>, String>),
-    Finalized(Result<(), String>),
-}
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use lightcraft_workspace_runtime::catalog_import::inspect_report;
+#[cfg(not(target_arch = "wasm32"))]
+use lightcraft_workspace_runtime::catalog_import::{self, Committed, Message, spawn_finalize};
+#[cfg(not(target_arch = "wasm32"))]
+use lightcraft_workspace_runtime::catalog_import::{spawn_inspect, spawn_prepare};
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Reading,
@@ -34,7 +44,9 @@ enum Phase {
 }
 
 /// A Lightroom task in flight.  The receiver is polled from the egui owner thread; the activity stack shows it.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct LightroomTask {
+    library: u64,
     kind: Kind,
     path: PathBuf,
     cancel: Arc<AtomicBool>,
@@ -45,8 +57,11 @@ pub struct LightroomTask {
     guard: TaskGuard,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub enum LightroomTask {}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl LightroomTask {
-    #[cfg(not(target_arch = "wasm32"))]
     fn new(
         s: &lightcraft_engine::Session,
         kind: Kind,
@@ -60,7 +75,7 @@ impl LightroomTask {
             Kind::Import => "Importing Lightroom catalog",
         };
         let guard = s.activity.start("lightroom", label, Cancel::Flag(cancel.clone()));
-        let task = Self { kind, path, cancel, progress, rx, phase: Phase::Reading, cancelled: false, guard };
+        let task = Self { library: s.library_generation(), kind, path, cancel, progress, rx, phase: Phase::Reading, cancelled: false, guard };
         task.refresh();
         task
     }
@@ -93,7 +108,6 @@ impl LightroomTask {
         self.guard.detail(detail);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn status(&self) -> Value {
         let kind = match self.kind {
             Kind::Inspect => "inspect",
@@ -127,8 +141,20 @@ impl LightroomTask {
         self.cancelled = true;
         self.cancel.store(true, Ordering::Relaxed);
     }
+
+    fn matches_path(&self, first: &str) -> bool {
+        self.path == std::path::Path::new(first)
+    }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl LightroomTask {
+    fn matches_path(&self, _first: &str) -> bool {
+        match *self {}
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for LightroomTask {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -141,7 +167,7 @@ pub(crate) const UNSUPPORTED_IN_BROWSER: &str =
 
 #[cfg(target_arch = "wasm32")]
 fn unsupported_wasm() -> Result<Value, String> {
-    Err(UNSUPPORTED_IN_BROWSER.into())
+    Err("Lightroom catalog import is unavailable in browser builds; open the catalog in the native Craftone app".into())
 }
 
 /// Tests: a catalog import that never ends while the returned value lives, so a drop meets it pending.
@@ -176,98 +202,13 @@ fn busy(app: &LightcraftApp) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn spawn_inspect(
-    path: PathBuf,
-    temp: Option<PathBuf>,
-    cancel: Arc<AtomicBool>,
-    progress: LightroomProgress,
-    tx: mpsc::Sender<Message>,
-    ctx: egui::Context,
-) -> Result<(), String> {
-    std::thread::Builder::new()
-        .name("lc-lightroom-inspect".into())
-        .spawn(move || {
-            let result = lightcraft_engine::guard::catch("Lightroom inspect", || {
-                lightcraft_engine::lightroom_catalog::read_source(&path, temp.as_deref(), &cancel, &progress.catalog_total, &progress.catalog_done)
-            })
-            .and_then(|r| r.map(inspect_report));
-            let _ = tx.send(Message::Inspected(result));
-            ctx.request_repaint();
-        })
-        .map(|_| ())
-        .map_err(|e| format!("could not start Lightroom inspect: {e}"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn spawn_prepare(
-    mut job: lightcraft_engine::lightroom_job::LightroomJob,
-    cancel: Arc<AtomicBool>,
-    tx: mpsc::Sender<Message>,
-    ctx: egui::Context,
-) -> Result<(), String> {
-    std::thread::Builder::new()
-        .name("lc-lightroom-import".into())
-        .spawn(move || {
-            let result =
-                lightcraft_engine::guard::catch("Lightroom import", || job.prepare(&cancel)).and_then(|r| r.map(Box::new).map_err(|e| e.to_string()));
-            if let Err(mpsc::SendError(Message::Prepared(Ok(prepared)))) = tx.send(Message::Prepared(result)) {
-                // The owner dropped the task (for example while closing): staged copies/moves
-                // must be put back even though no UI receiver remains to accept the result.
-                prepared.rollback();
-            }
-            ctx.request_repaint();
-        })
-        .map(|_| ())
-        .map_err(|e| format!("could not start Lightroom import: {e}"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn spawn_finalize(
-    finalization: lightcraft_engine::lightroom_job::LightroomArchiveFinalization,
-    tx: mpsc::Sender<Message>,
-    ctx: egui::Context,
-) -> Result<(), String> {
-    std::thread::Builder::new()
-        .name("lc-lightroom-finalize".into())
-        .spawn(move || {
-            let result = lightcraft_engine::guard::catch("Lightroom archive finalization", || finalization.finish())
-                .and_then(|r| r.map_err(|e| e.to_string()));
-            let _ = tx.send(Message::Finalized(result));
-            ctx.request_repaint();
-        })
-        .map(|_| ())
-        .map_err(|e| format!("could not start Lightroom archive finalization: {e}"))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn spawn_finalize(
-    _finalization: lightcraft_engine::lightroom_job::LightroomArchiveFinalization,
-    _tx: mpsc::Sender<Message>,
-    _ctx: egui::Context,
-) -> Result<(), String> {
-    unsupported_wasm().map(|_| ())
-}
-
-/// What `status` and the result window show for an inspected catalog: counts, missing originals,
-/// warnings and skipped images.
-#[cfg(not(target_arch = "wasm32"))]
-fn inspect_report(data: lightcraft_engine::lightroom_catalog::CatalogImport) -> Value {
-    json!({
-        "photos": data.photos.len(),
-        "collections": data.collections.iter().filter(|r| r.get("systemOnly").and_then(Value::as_f64).unwrap_or(0.0) == 0.0).count(),
-        "missing": data.photos.iter().filter(|p| !p.original_is_file()).map(|p| &p.path).collect::<Vec<_>>(),
-        "warnings": data.warnings,
-        "skipped": data.skipped,
-    })
-}
-
 /// The task is over: keep its result (with the catalog's `path`) for `status` and say how it went.
+#[cfg(not(target_arch = "wasm32"))]
 fn terminal(app: &mut LightcraftApp, ctx: &egui::Context, task: &LightroomTask, mut value: Value) {
     let kind = task.kind;
     if let Some(o) = value.as_object_mut() {
         o.entry("path").or_insert_with(|| json!(task.path));
-        if let Some(library) = app.session.library.as_ref().filter(|l| l.on_disk) {
+        if let Some(library) = app.runtime().session().library.as_ref().filter(|l| l.on_disk) {
             o.entry("library").or_insert_with(|| json!(library.dir.to_string_lossy()));
         }
     }
@@ -308,7 +249,7 @@ fn terminal(app: &mut LightcraftApp, ctx: &egui::Context, task: &LightroomTask, 
         }
     };
     if matches!(kind, Kind::Import) && value.get("cancelled") != Some(&Value::Bool(true)) {
-        app.lightroom_results.push(result_dialog(&value, &message, &app.session.catalog));
+        app.lightroom_results.push(result_dialog(&value, &message, &app.runtime().session().catalog));
         show_result(app);
     }
     let imported = matches!(kind, Kind::Import) && value.get("cancelled") != Some(&Value::Bool(true)) && value.get("error").is_none();
@@ -319,7 +260,7 @@ fn terminal(app: &mut LightcraftApp, ctx: &egui::Context, task: &LightroomTask, 
     // import, or another library open by now, ends the batch. Only the end of the import the batch follows moves it.
     let batch = if matches!(kind, Kind::Import) { app.lightroom_queue.take_if(|b| std::path::Path::new(&b.after) == task.path) } else { None };
     if let Some(batch) = batch.filter(|_| imported) {
-        if batch.library != app.session.library_generation() {
+        if batch.library != app.runtime().library_generation() {
             app.toast_for(ctx, crate::i18n::tr("Another library was opened: the other Lightroom catalogs were not imported").to_string(), 6.0);
         } else if let Some((next, rest)) = batch.rest.split_first() {
             let req = crate::lightroom_destination::Request { into: Some(crate::lightroom_destination::Destination::Open), ..Default::default() };
@@ -350,8 +291,8 @@ pub(crate) fn import_batch(
 ) -> Result<Value, String> {
     let r = crate::lightroom_destination::import(app, first, req)?;
     if !rest.is_empty() {
-        if app.lightroom.as_ref().is_some_and(|t| t.path == std::path::Path::new(first)) {
-            app.lightroom_queue = Some(Batch { after: first.to_string(), library: app.session.library_generation(), rest: rest.to_vec() });
+        if app.lightroom.as_ref().is_some_and(|t| t.matches_path(first)) {
+            app.lightroom_queue = Some(Batch { after: first.to_string(), library: app.runtime().library_generation(), rest: rest.to_vec() });
         } else if let Some(crate::state::Dialog::LightroomDestination { catalog, then, .. }) = app.ui.dialog.as_mut()
             && catalog == first
         {
@@ -370,6 +311,7 @@ fn show_result(app: &mut LightcraftApp) {
 /// The lasting result window for an inspect or import: counts, failures, missing originals, the
 /// skipped images (one line, in the UI language) and at most eight warnings. Show in Library goes
 /// to the lowest mapped photo that is not in Recently Deleted, where All Photos can show it.
+#[cfg(not(target_arch = "wasm32"))]
 fn result_dialog(value: &Value, summary: &str, catalog: &lightcraft_catalog::Catalog) -> crate::state::Dialog {
     let report = value.get("report").unwrap_or(value);
     let mut details = Vec::new();
@@ -435,23 +377,24 @@ fn start_inspect(app: &mut LightcraftApp, path: PathBuf, ctx: &egui::Context) ->
     let cancel = Arc::new(AtomicBool::new(false));
     let progress = LightroomProgress::default();
     let (tx, rx) = mpsc::channel();
-    let temp = lightcraft_engine::lightroom_catalog::backup_temp_root(&app.session);
-    spawn_inspect(path.clone(), temp, cancel.clone(), progress.clone(), tx, ctx.clone())?;
+    let temp = lightcraft_engine::lightroom_catalog::backup_temp_root(app.runtime().session());
+    spawn_inspect(path.clone(), temp, cancel.clone(), progress.clone(), tx, crate::tasks::waker(ctx))?;
     app.lightroom_last = None;
-    app.lightroom = Some(LightroomTask::new(&app.session, Kind::Inspect, path.clone(), cancel, progress, rx));
+    app.lightroom = Some(LightroomTask::new(app.runtime().session(), Kind::Inspect, path.clone(), cancel, progress, rx));
     Ok(json!({"running": true, "kind": "inspect", "path": path}))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn start_import(app: &mut LightcraftApp, path: PathBuf, update_existing: bool, ctx: &egui::Context) -> Result<Value, String> {
     busy(app)?;
-    let job = lightcraft_engine::lightroom_job::LightroomJob::new(&mut app.session, path.clone(), update_existing).map_err(|e| e.to_string())?;
+    let job = lightcraft_engine::lightroom_job::LightroomJob::new(app.runtime_mut().session_mut(), path.clone(), update_existing)
+        .map_err(|e| e.to_string())?;
     let cancel = Arc::new(AtomicBool::new(false));
     let progress = job.progress();
     let (tx, rx) = mpsc::channel();
-    spawn_prepare(job, cancel.clone(), tx, ctx.clone())?;
+    spawn_prepare(job, cancel.clone(), tx, crate::tasks::waker(ctx))?;
     app.lightroom_last = None;
-    app.lightroom = Some(LightroomTask::new(&app.session, Kind::Import, path.clone(), cancel, progress, rx));
+    app.lightroom = Some(LightroomTask::new(app.runtime().session(), Kind::Import, path.clone(), cancel, progress, rx));
     Ok(json!({"running": true, "kind": "import", "path": path}))
 }
 
@@ -492,9 +435,16 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value, ctx: &egui::Context
 }
 
 /// Poll owner-thread work, commit a prepared import, and finish its archive index.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
     show_result(app);
     let Some(mut task) = app.lightroom.take() else { return };
+    if task.library != app.runtime().library_generation() {
+        task.cancel.store(true, Ordering::Relaxed);
+        app.lightroom_last = None;
+        app.lightroom_queue = None;
+        return;
+    }
     let message = match task.rx.try_recv() {
         Ok(m) => m,
         Err(mpsc::TryRecvError::Empty) => {
@@ -528,38 +478,16 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
                     return;
                 }
             };
-            if task.cancel.load(Ordering::Relaxed) || prepared.is_cancelled() || !prepared.token().matches(&app.session) {
-                prepared.rollback();
-                terminal(
-                    app,
-                    ctx,
-                    &task,
-                    if task.cancel.load(Ordering::Relaxed) {
-                        json!({"cancelled": true})
-                    } else {
-                        json!({"error": "Lightroom import belongs to a different open library"})
-                    },
-                );
-                return;
-            }
             task.enter(Phase::Committing);
-            let mut finalization = None;
-            let mut report = None;
-            let committed = app.session.execute_fn("library.importLightroom", |s| {
-                let completion = lightcraft_engine::lightroom_job::commit_prepared(s, *prepared)?;
-                report = Some(completion.report.clone());
-                finalization = Some(completion.finalization);
-                Ok(completion.report)
-            });
-            let report = report.unwrap_or(Value::Null);
+            let Committed { finalization, report, commit_error } =
+                match catalog_import::apply(app.runtime_mut().session_mut(), prepared, &task.cancel) {
+                    Ok(Some(ready)) => ready,
+                    Ok(None) => return terminal(app, ctx, &task, json!({"cancelled":true})),
+                    Err(e) => return terminal(app, ctx, &task, json!({"error":e})),
+                };
             task.enter(Phase::Finalizing);
             let (tx, rx) = mpsc::channel();
-            let commit_error = committed.as_ref().err().map(ToString::to_string);
-            let Some(finalization) = finalization else {
-                terminal(app, ctx, &task, json!({"error": commit_error.clone().unwrap_or_else(|| "Lightroom import did not commit".into())}));
-                return;
-            };
-            if let Err(e) = spawn_finalize(finalization, tx, ctx.clone()) {
+            if let Err(e) = spawn_finalize(finalization, tx, crate::tasks::waker(ctx)) {
                 let mut result = json!({"report": report, "indexWarning": e});
                 if let Some(error) = commit_error {
                     result["error"] = json!(error);
@@ -593,6 +521,11 @@ pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
         }
     }
     ctx.request_repaint();
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn tick(app: &mut LightcraftApp, _ctx: &egui::Context) {
+    show_result(app);
 }
 
 /// Wait for a task in control/headless mode while still applying owner-thread completion.
@@ -801,16 +734,9 @@ mod tests {
     /// whose new virtual copy the import added (#2589), and nowhere when no mapped photo is shown.
     #[test]
     fn show_in_library_skips_photos_in_recently_deleted() {
-        use lightcraft_catalog::{Op, Photo, Source};
-        let mut s = lightcraft_engine::Session::new();
-        let mut add = |deleted: bool| {
-            let id = s.catalog.alloc_photo_id();
-            let mut p = Photo::new(id, Source::File { path: format!("/p/{}.jpg", id.0) }, "a.jpg", "JPEG", 2, 2, "now");
-            p.deleted = deleted;
-            s.commit("Add", Op::AddPhoto { photo: Box::new(p) }).unwrap();
-            id.0
-        };
-        let (trashed, live) = (add(true), add(false));
+        let mut s = lightcraft_engine::Session::with_demo();
+        let (trashed, live) = (1, 2);
+        s.execute("photo.delete", &json!({"ids":[trashed]})).unwrap();
         assert!(trashed < live);
         let first = |mapping: Value| {
             let crate::state::Dialog::LightroomResult { first, .. } = result_dialog(&json!({"report": {"mapping": mapping}}), "done", &s.catalog)

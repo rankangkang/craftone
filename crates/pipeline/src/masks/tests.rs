@@ -22,7 +22,7 @@ fn stored_segmentations_render_at_any_size_and_follow_the_crop() {
     let logits: Vec<f32> = (0..side * side).map(|i| if i % side < side / 2 { 12.0 } else { -12.0 }).collect();
     let seg = SegMask::from_logits(side, &logits);
     for shape in [
-        MaskShape::Object { hint: vec![Point::new(0.25, 0.5)], exclude: vec![], seg: Some(seg.clone()), detail: vec![], edge: 0.0 },
+        MaskShape::Object { bounds: None, hint: vec![Point::new(0.25, 0.5)], exclude: vec![], seg: Some(seg.clone()), detail: vec![], edge: 0.0 },
         MaskShape::Prompt { text: "left".into(), seg: Some(seg.clone()), detail: vec![], edge: 0.0 },
     ] {
         for (w, h) in [(40, 20), (400, 200)] {
@@ -50,7 +50,8 @@ fn detail_patches_replace_the_coarse_mask_inside_their_rectangle() {
     let side = 16;
     let l: Vec<f32> = (0..side * side).map(|i| if i % side < side / 2 { 12.0 } else { -12.0 }).collect();
     let patch = SegMask::from_logits_in(side, &l, [0.5, 0.0, 1.0, 1.0]);
-    let shape = MaskShape::Object { hint: vec![Point::new(0.6, 0.5)], exclude: vec![], seg: Some(coarse), detail: vec![patch], edge: 0.0 };
+    let shape =
+        MaskShape::Object { bounds: None, hint: vec![Point::new(0.6, 0.5)], exclude: vec![], seg: Some(coarse), detail: vec![patch], edge: 0.0 };
     let (w, h) = (200, 100);
     let a = shape_alpha(&shape, &frame(w, h), w, h, &Rgb32f::new(w, h), &Plane::new(w, h), 0.0, None);
     assert!(a.get(20, 50) < 0.01, "outside the patch: the coarse mask");
@@ -65,7 +66,8 @@ fn a_hostile_number_of_detail_patches_is_capped() {
     let side = 1024;
     let l: Vec<f32> = vec![12.0; side * side];
     let patch = SegMask::from_logits_in(side, &l, [0.0, 0.0, 0.5, 1.0]);
-    let shape = MaskShape::Object { hint: vec![Point::new(0.2, 0.5)], exclude: vec![], seg: None, detail: vec![patch; 20_000], edge: 0.0 };
+    let shape =
+        MaskShape::Object { bounds: None, hint: vec![Point::new(0.2, 0.5)], exclude: vec![], seg: None, detail: vec![patch; 20_000], edge: 0.0 };
     let (w, h) = (64, 32);
     let t = std::time::Instant::now();
     let a = shape_alpha(&shape, &frame(w, h), w, h, &Rgb32f::new(w, h), &Plane::new(w, h), 0.0, None);
@@ -203,7 +205,7 @@ fn ai_shapes_without_a_segmentation_select_nothing() {
     let f = frame(30, 30);
     let (img, l) = (Rgb32f::new(30, 30), Plane::new(30, 30));
     for shape in [
-        MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 },
+        MaskShape::Object { bounds: None, hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 },
         MaskShape::Prompt { text: "sky".into(), seg: None, detail: vec![], edge: 0.0 },
         MaskShape::Prompt {
             text: "sky".into(),
@@ -690,9 +692,9 @@ fn people_and_subject_use_person_mattes() {
     assert!(subject.get(10, 50) > 0.99 && subject.get(190, 50) > 0.99 && subject.get(100, 50) < 0.01);
     let background = eval(&MaskShape::Background);
     assert!(background.get(100, 50) > 0.99 && background.get(10, 50) < 0.01);
-    let hair = eval(&MaskShape::People { person: 0, parts: vec!["Hair".into()] });
+    let hair = eval(&MaskShape::People { person: 0, seg: None, parts: vec!["Hair".into()] });
     assert!(hair.get(190, 50) > 0.99 && hair.get(10, 50) < 0.01);
-    let lips = MaskShape::People { person: 0, parts: vec!["Lips".into()] };
+    let lips = MaskShape::People { person: 0, seg: None, parts: vec!["Lips".into()] };
     assert_eq!(eval(&lips), shape_alpha(&lips, &f, w, h, &img, &l, 0.0, None));
 }
 
@@ -826,6 +828,23 @@ fn intersect_first_component_selects_its_shape() {
     let m = Mask { components: vec![MaskComponent { name: None, op: MaskOp::Intersect, invert: false, shape }], ..Default::default() };
     let a = evaluate_one(&m, &f, 100, 100, &img, &l, 0.0, None);
     assert!(a.get(50, 50) > 0.99 && a.get(5, 5) < 0.01, "intersect first: {} {}", a.get(50, 50), a.get(5, 5));
+}
+
+#[test]
+fn saved_people_follow_rotation_without_replacing_selection_with_current_mattes() {
+    let (w, h) = (96, 64);
+    let mut mattes = Mattes::default();
+    mattes.push(MatteKind::Person, left_matte(w, h, 0.4));
+    let seg = mattes.people_selection(Orientation::Rotate90).unwrap();
+    let s = lightcraft_develop::DevelopSettings { orientation: Orientation::Rotate90, ..Default::default() };
+    let f = Frame::new(w, h, &s, true);
+    let img = Rgb32f::filled(h, w, [0.2; 3]);
+    let l = img.map(crate::local::log_lum);
+    let shape = MaskShape::People { person: 0, parts: vec![], seg: Some(seg) };
+    let saved = shape_alpha(&shape, &f, h, w, &img, &l, 0., None);
+    assert!(saved.get(h / 2, 6) > 0.95 && saved.get(h / 2, w - 6) < 0.05);
+    mattes.push(MatteKind::Person, Image::filled(w, h, 255));
+    assert_eq!(saved, shape_alpha(&shape, &f, h, w, &img, &l, 0., Some(&mattes)));
 }
 
 /// A straight stroke of radius 20 px along y = 50 of a 400 × 100 frame on `process`.

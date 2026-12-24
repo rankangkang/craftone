@@ -31,7 +31,8 @@ pub(crate) fn frame_begin(app: &mut LightcraftApp, ctx: &egui::Context) {
     let key = egui::Id::unique(ACTIVE);
     let active = ctx.data(|data| data.get_temp::<Active>(key));
     let Some(active) = active else { return };
-    if available(app) && app.session.active() == Some(active.photo) && app.ui.dragging_control.as_deref() == Some(active.control.as_str()) {
+    if available(app) && app.runtime().active_photo_id() == Some(active.photo) && app.ui.dragging_control.as_deref() == Some(active.control.as_str())
+    {
         return;
     }
     ctx.data_mut(|data| data.remove::<Active>(key));
@@ -80,7 +81,7 @@ pub(crate) fn prepare_keys(app: &LightcraftApp, ctx: &egui::Context, raw: &mut e
     if app.ui.dragging_control.is_some() && ctx.input(|input| input.pointer.any_down()) {
         return;
     }
-    let Some(photo) = app.session.active() else { return };
+    let Some(photo) = app.runtime().active_photo_id() else { return };
     let focused = craft::ui::runtime::focus::focused_rec(ctx);
     if focused.as_ref().is_some_and(|rec| rec.stop.text) || ctx.egui_wants_keyboard_input() && !crate::widgets::slider_has_focus(ctx) {
         return;
@@ -143,13 +144,13 @@ pub(super) fn apply_pending(app: &mut LightcraftApp, ctx: &egui::Context) {
         data.remove::<Nudges>(key);
         pending
     });
-    let Some(pending) = pending.filter(|pending| available(app) && app.session.active() == Some(pending.photo)) else { return };
+    let Some(pending) = pending.filter(|pending| available(app) && app.runtime().active_photo_id() == Some(pending.photo)) else { return };
     for (id, steps) in NUMERIC.iter().zip(pending.steps) {
         if steps == 0 {
             continue;
         }
         let Some(spec) = spec(id) else { continue };
-        let settings = app.session.develop_of(pending.photo).unwrap_or_default();
+        let settings = app.runtime().session().develop_of(pending.photo).unwrap_or_default();
         let before = if id.starts_with("wb.") {
             let (raw, temp, tint) = shown_wb(app, pending.photo, &settings);
             if id.ends_with("Rel") == raw {
@@ -178,11 +179,11 @@ fn spec(id: &str) -> Option<&'static ControlSpec> {
 
 /// Match the panel's effective As Shot/preset numbers, including embedded-JPEG raws.
 fn shown_wb(app: &LightcraftApp, photo: lightcraft_catalog::PhotoId, settings: &DevelopSettings) -> (bool, f64, f64) {
-    let raw = app.session.catalog.photo(photo).is_some_and(|p| p.develops_raw() && !p.relative_wb());
-    let (temp, tint) = if settings.wb.mode == WbMode::AsShot && app.session.catalog.photo(photo).is_some_and(|p| p.relative_wb()) {
+    let raw = app.runtime().session().catalog.photo(photo).is_some_and(|p| p.develops_raw() && !p.relative_wb());
+    let (temp, tint) = if settings.wb.mode == WbMode::AsShot && app.runtime().session().catalog.photo(photo).is_some_and(|p| p.relative_wb()) {
         (6500.0, 0.0)
     } else if raw {
-        lightcraft_engine::pipeline::local::effective_wb(&app.session.source_info(photo), settings)
+        lightcraft_engine::pipeline::local::effective_wb(&app.runtime().session().source_info(photo), settings)
     } else {
         (settings.wb.temp, settings.wb.tint)
     };
@@ -221,9 +222,11 @@ pub(super) fn preset(app: &mut LightcraftApp, ui: &mut egui::Ui, mode: WbMode) {
     let t = crate::theme::Tokens::get(ui.ctx());
     let opener = crate::widgets::dropdown(ui, "wbMode", crate::i18n::tr(mode.label()), t.font(14.0), t.text_label);
     let mut picked = None;
-    Menu::new(crate::i18n::tr("White Balance")).id_salt(("wbMode", app.session.active())).values().opened_by(&opener, Trigger::Click).show(
-        ui,
-        |ui, _| {
+    Menu::new(crate::i18n::tr("White Balance"))
+        .id_salt(("wbMode", app.runtime().active_photo_id()))
+        .values()
+        .opened_by(&opener, Trigger::Click)
+        .show(ui, |ui, _| {
             for (index, value) in WbMode::ALL.into_iter().enumerate() {
                 if value == WbMode::Custom {
                     continue;
@@ -244,8 +247,7 @@ pub(super) fn preset(app: &mut LightcraftApp, ui: &mut egui::Ui, mode: WbMode) {
                     }
                 }
             }
-        },
-    );
+        });
     if craft::ui::runtime::measure::active(ui.ctx()) {
         return;
     }
@@ -260,7 +262,7 @@ pub(super) fn preset(app: &mut LightcraftApp, ui: &mut egui::Ui, mode: WbMode) {
 /// A numeric value in the existing Color section, on its original displayed scale, on the shared develop slider
 /// row (the Kelvin temperature has the track the Temp slider scale setting picks there).
 fn control(app: &mut LightcraftApp, ui: &mut egui::Ui, spec: &ControlSpec, value: f64, enabled: bool) {
-    let row = crate::widgets::SliderRow { spec, value, enabled, label: None, salt: egui::Id::unique(app.session.active()), record: None };
+    let row = crate::widgets::SliderRow { spec, value, enabled, label: None, salt: egui::Id::unique(app.runtime().active_photo_id()), record: None };
     let shown = crate::widgets::slider_field_on(ui, &row, None, app.ui.settings.temp_scale);
     if let Some(track) = shown.track
         && let Some(index) = NUMERIC.iter().position(|id| *id == spec.id)
@@ -315,7 +317,7 @@ fn apply<T>(
         ctx.data(|data| data.get_temp::<Active>(key)).is_some_and(|active| {
             active.gesture == gesture
                 && active.control == control
-                && app.session.active() == Some(active.photo)
+                && app.runtime().active_photo_id() == Some(active.photo)
                 && app.ui.dragging_control.as_deref() == Some(control)
         })
     };
@@ -327,7 +329,7 @@ fn apply<T>(
     }
     let result = match event {
         EditEvent::Begin { id, .. } => {
-            let Some(photo) = app.session.active() else { return };
+            let Some(photo) = app.runtime().active_photo_id() else { return };
             app.run("develop.beginInteraction", json!({"label": label})).map(|_| {
                 app.ui.dragging_control = Some(control.to_owned());
                 ctx.data_mut(|data| data.insert_temp(key, Active { gesture: *id, photo, control: control.to_owned() }));

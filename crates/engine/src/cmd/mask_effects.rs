@@ -14,29 +14,44 @@ use super::mask_effect_files as files;
 use super::{CommandSpec, always, bad, cmd, has_active, str_param};
 use crate::{Result, Session};
 
-/// The local sliders an effect can set (`LocalAdjustments` field names; Amount aside).
-pub const FIELDS: &[&str] = &[
-    "temp",
-    "tint",
-    "exposure",
-    "contrast",
-    "highlights",
-    "shadows",
-    "whites",
-    "blacks",
-    "texture",
-    "clarity",
-    "dehaze",
-    "hue",
-    "saturation",
-    "sharpness",
-    "noise",
-    "moire",
-    "defringe",
-    "lens_blur",
-    "color_hue",
-    "color_sat",
-];
+// Read scalar fields directly. The panel polls these on every frame and must not
+// serialize the mask's potentially large curve data for each slider or preset.
+macro_rules! effect_sliders {
+    ($($slider:ident),+ ; $($extra:ident),+) => {
+        /// Numeric sliders only. Callers can reset all of these to zero.
+        pub const FIELDS: &[&str] = &[$(stringify!($slider)),+];
+        /// Fields a preset can carry. Amount is a separate option.
+        pub const EFFECT_FIELDS: &[&str] = &[$(stringify!($slider)),+, "curves"];
+
+        pub fn get(a: &LocalAdjustments, k: &str) -> f64 {
+            match k {
+                $(stringify!($slider) => a.$slider,)+
+                $(stringify!($extra) => a.$extra,)+
+                _ => 0.,
+            }
+        }
+
+        pub fn set(a: &LocalAdjustments, k: &str, v: f64) -> LocalAdjustments {
+            let mut out = a.clone();
+            if v.is_finite() {
+                match k {
+                    $(stringify!($slider) => out.$slider = v,)+
+                    $(stringify!($extra) => out.$extra = v,)+
+                    _ => {}
+                }
+            }
+            out
+        }
+    };
+}
+
+effect_sliders!(
+    temp, tint, exposure, contrast, highlights, shadows, whites, blacks,
+    texture, clarity, dehaze, hue, saturation, sharpness, sharpen_radius, sharpen_masking, noise, nr_luminance, nr_color, moire,
+    defringe, lens_blur, color_hue, color_sat,
+    zone_blacks, zone_shadows, zone_midtones, zone_highlights, zone_whites;
+    amount, lens_blur_boost, lens_blur_transition
+);
 
 /// Brush settings an effect can carry (Lightroom keeps these per brush, not in presets).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -84,7 +99,7 @@ pub struct MaskEffect {
     pub group: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub favorite: bool,
-    /// The sliders this effect sets ([`FIELDS`] names); empty = all of them.
+    /// The sliders this effect sets ([`EFFECT_FIELDS`] names); empty = all of them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<String>,
     /// Applying sets the mask's Amount to `adjust.amount` too.
@@ -114,25 +129,12 @@ impl Default for MaskEffect {
     }
 }
 
-/// Field `k` of `a` (0 for an unknown name).
-pub fn get(a: &LocalAdjustments, k: &str) -> f64 {
-    serde_json::to_value(a).ok().and_then(|v| v.get(k).and_then(Value::as_f64)).unwrap_or(0.0)
-}
-
-/// `a` with field `k` set to `v` (unchanged for an unknown name). A [`FIELDS`] slider counts as
-/// known also while its JSON leaves it out at 0 (`lens_blur`).
-pub fn set(a: &LocalAdjustments, k: &str, v: f64) -> LocalAdjustments {
-    let Ok(Value::Object(mut o)) = serde_json::to_value(a) else { return *a };
-    if !(o.contains_key(k) || FIELDS.contains(&k)) || !v.is_finite() {
-        return *a;
-    }
-    o.insert(k.into(), json!(v));
-    serde_json::from_value(Value::Object(o)).unwrap_or(*a)
-}
-
 /// The sliders of `a` away from 0 (the colour's hue only with its saturation).
 pub fn changed_fields(a: &LocalAdjustments) -> Vec<String> {
     let mut out: Vec<String> = FIELDS.iter().filter(|k| get(a, k).abs() > 1e-9 && **k != "color_hue").map(|k| k.to_string()).collect();
+    if a.curves.is_some() {
+        out.push("curves".into());
+    }
     if a.color_sat.abs() > 1e-9 {
         out.push("color_hue".into());
     }
@@ -142,14 +144,25 @@ pub fn changed_fields(a: &LocalAdjustments) -> Vec<String> {
 impl MaskEffect {
     /// The sliders this effect sets.
     pub fn field_list(&self) -> Vec<&str> {
-        if self.fields.is_empty() { FIELDS.to_vec() } else { FIELDS.iter().copied().filter(|k| self.fields.iter().any(|f| f == k)).collect() }
+        if self.fields.is_empty() {
+            EFFECT_FIELDS.to_vec()
+        } else {
+            EFFECT_FIELDS.iter().copied().filter(|k| self.fields.iter().any(|f| f == k)).collect()
+        }
     }
     /// `a` with this preset's sliders (and Amount, if it carries it).
     pub fn apply(&self, a: &LocalAdjustments) -> LocalAdjustments {
         let mut out = if self.fields.is_empty() {
-            LocalAdjustments { amount: a.amount, ..self.adjust }
+            LocalAdjustments { amount: a.amount, ..self.adjust.clone() }
         } else {
-            self.field_list().iter().fold(*a, |acc, k| set(&acc, k, get(&self.adjust, k)))
+            self.field_list().into_iter().fold(a.clone(), |mut acc, k| {
+                if k == "curves" {
+                    acc.curves = self.adjust.curves.clone();
+                    acc
+                } else {
+                    set(&acc, k, get(&self.adjust, k))
+                }
+            })
         };
         if self.with_amount {
             out.amount = self.adjust.amount;
@@ -161,7 +174,7 @@ impl MaskEffect {
     pub fn matches(&self, a: &LocalAdjustments) -> bool {
         let fields = self.field_list();
         let colorless = |x: &LocalAdjustments| x.color_sat.abs() < 1e-9;
-        let same = |k: &str| (get(&self.adjust, k) - get(a, k)).abs() < 1e-6;
+        let same = |k: &str| if k == "curves" { self.adjust.curves == a.curves } else { (get(&self.adjust, k) - get(a, k)).abs() < 1e-6 };
         fields.iter().all(|k| *k == "color_hue" && colorless(&self.adjust) && colorless(a) || same(k))
             && (!self.with_amount || (self.adjust.amount - a.amount).abs() < 1e-6)
     }
@@ -175,13 +188,13 @@ impl MaskEffect {
         self.group = self.group.trim().to_string();
         let amount = if self.with_amount { self.adjust.amount } else { 100.0 };
         self.adjust = super::masks::clamp_local(LocalAdjustments { amount, ..self.adjust });
-        self.fields.retain(|f| FIELDS.contains(&f.as_str()));
+        self.fields.retain(|f| EFFECT_FIELDS.contains(&f.as_str()));
         if self.fields.iter().any(|f| f == "color_sat") && !self.fields.iter().any(|f| f == "color_hue") {
             self.fields.push("color_hue".into());
         }
-        self.fields.sort_by_key(|f| FIELDS.iter().position(|k| k == f));
+        self.fields.sort_by_key(|f| EFFECT_FIELDS.iter().position(|k| k == f));
         self.fields.dedup();
-        if self.fields.len() == FIELDS.len() {
+        if self.fields.len() == EFFECT_FIELDS.len() {
             self.fields.clear();
         }
         self.brush = self.brush.map(BrushSettings::clamped);
@@ -315,7 +328,7 @@ fn list(s: &Session) -> Value {
     let current = s
         .active()
         .and_then(|id| s.develop_of(id))
-        .and_then(|d| s.active_mask.and_then(|mid| d.masks.iter().find(|m| m.id == mid).map(|m| m.adjust)))
+        .and_then(|d| s.active_mask.and_then(|mid| d.masks.iter().find(|m| m.id == mid).map(|m| m.adjust.clone())))
         .and_then(|a| matching_effect(s, &a));
     let groups: Vec<Value> = menu_order(&s.mask_effects)
         .into_iter()
@@ -407,8 +420,8 @@ fn fields_param(p: &Value, a: &LocalAdjustments, c: &str) -> Result<Vec<String>>
             if f.is_empty() { Err(bad(c, "the mask changes no slider; nothing to save")) } else { Ok(f) }
         }
         Some(Value::Array(v)) => {
-            let f: Vec<String> = v.iter().filter_map(Value::as_str).filter(|k| FIELDS.contains(k)).map(str::to_string).collect();
-            if f.is_empty() { Err(bad(c, format!("`fields` names no slider (one of {})", FIELDS.join(", ")))) } else { Ok(f) }
+            let f: Vec<String> = v.iter().filter_map(Value::as_str).filter(|k| EFFECT_FIELDS.contains(k)).map(str::to_string).collect();
+            if f.is_empty() { Err(bad(c, format!("`fields` names no slider (one of {})", EFFECT_FIELDS.join(", ")))) } else { Ok(f) }
         }
         Some(_) => Err(bad(c, "`fields` is \"all\", \"changed\" or a list of slider names")),
     }
@@ -428,9 +441,9 @@ fn save_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let group = str_param(p, "group").map(|g| g.trim().to_string()).unwrap_or_default();
     let e = MaskEffect {
         name,
-        adjust,
         group,
         fields: fields_param(p, &adjust, C)?,
+        adjust,
         with_amount: p.get("amount").and_then(Value::as_bool).unwrap_or(false),
         brush: brush_param(p, C)?,
         ..Default::default()
@@ -451,7 +464,7 @@ fn update_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let e = s.mask_effects.get_mut(i).ok_or_else(|| bad(C, format!("no effect `{name}`")))?;
     let mut next = MaskEffect { adjust, extra: Map::new(), ..e.clone() };
     if let Some(f) = p.get("fields").filter(|v| !v.is_null()) {
-        next.fields = fields_param(&json!({"fields": f}), &adjust, C)?;
+        next.fields = fields_param(&json!({"fields": f}), &next.adjust, C)?;
     }
     if let Some(a) = p.get("amount").and_then(Value::as_bool) {
         next.with_amount = a;

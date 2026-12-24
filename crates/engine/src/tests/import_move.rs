@@ -829,3 +829,28 @@ fn a_move_keeps_the_original_when_its_backup_is_gone_before_the_end() {
     assert!(card.join("a.png").is_file(), "the original stays: {r}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn rollback_keeps_a_replacement_and_the_only_copy() {
+    let root = temp_dir("rollback-replaced");
+    let out = root.join("placed");
+    for case in ["clean", "replaced", "only"] {
+        let source = root.join(format!("{case}.png"));
+        write_png(&source, 17);
+        let staged = crate::import_move::place(&source, &out, "photo.png", true).unwrap();
+        let bytes = std::fs::read(&source).unwrap();
+        if case == "replaced" {
+            std::fs::rename(&staged.dst, root.join("moved-away.png")).unwrap();
+            std::fs::write(&staged.dst, b"other data").unwrap();
+        } else if case == "only" {
+            std::fs::remove_file(&source).unwrap();
+        }
+        crate::import_move::rollback(&staged);
+        match case {
+            "replaced" => assert_eq!(std::fs::read(staged.dst).unwrap(), b"other data"),
+            "only" => assert_eq!(std::fs::read(staged.dst).unwrap(), bytes),
+            _ => assert!(!staged.dst.exists() && source.exists()),
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

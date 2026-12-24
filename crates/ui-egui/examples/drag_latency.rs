@@ -111,7 +111,8 @@ fn main() {
         s.catalog.photos().find(|p| p.file_name == name).map(|p| p.id).expect("photo in library")
     });
     s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
-    let mut app = LightcraftApp::new(s, Services::default());
+    let mut app = LightcraftApp::new_workspace(s, Services::default());
+    app.run("workspace.develop", json!({})).unwrap();
     app.ui.settings.gpu = gpu;
     let mut h = Headless::new(app, [w, hgt], scale);
     let t = Duration::from_secs(60);

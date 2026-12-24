@@ -8,7 +8,7 @@ use lightcraft_pipeline::finish::{FinishParams, GrainModel, MASK_TERMS, srgb_lut
 use crate::ctx::{FailKind, fail};
 
 /// Entries per tone-curve table (`lightcraft_pipeline::finish` builds them at this size).
-pub const CURVE_N: u32 = 1024;
+pub const CURVE_N: u32 = lightcraft_pipeline::finish::advanced::TABLE_SIZE as u32;
 
 /// Set on every word of a float render's output: the values are at least 0, so the sign bit is
 /// free, and it tells a written 0 from a word the kernel never reached.
@@ -20,6 +20,10 @@ const FIELDS: &[(&str, usize)] = &[
     ("H", 1),
     ("NMASK", 1),
     ("MASK_OFF", 1),
+    ("ZONE_OFF", 1),
+    ("ZONE_COUNT", 1),
+    ("LOCAL_CURVE_OFF", 1),
+    ("LOCAL_CURVE_COUNT", 1),
     ("SRGB_OFF", 1),
     ("CURVE_OFF", 1),
     ("CURVES", 1),
@@ -351,6 +355,26 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     for m in masks {
         aux.extend_from_slice(m);
     }
+    // Only masks using the new controls occupy extra storage. Curve tables are
+    // contiguous in channel order, with a four-bit presence mask before each group.
+    let advanced = &fp.advanced;
+    let zone_off = if advanced.has_zones() { aux.len() } else { 0 };
+    if advanced.has_zones() {
+        aux.extend_from_slice(&advanced.global);
+        for (index, z) in &advanced.zones {
+            aux.push(*index as f32);
+            aux.extend_from_slice(z);
+        }
+    }
+    let local_curve_off = aux.len();
+    for (index, channels) in &advanced.curves {
+        aux.push(*index as f32);
+        let flags = channels.iter().enumerate().fold(0u32, |bits, (i, c)| bits | (u32::from(c.is_some()) << i));
+        aux.push(flags as f32);
+        for channel in channels.iter().flatten() {
+            aux.extend_from_slice(&channel.v);
+        }
+    }
     let light_off = aux.len();
     let light = fp.light.as_ref().map_or(&[][..], |l| &l.ops[..]);
     let light = &light[..light.len().min(2)];
@@ -391,6 +415,10 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     p.u("H", fp.h as u32);
     p.u("NMASK", masks.len() as u32);
     p.u("MASK_OFF", mask_off as u32);
+    p.u("ZONE_OFF", zone_off as u32);
+    p.u("ZONE_COUNT", advanced.zones.len() as u32);
+    p.u("LOCAL_CURVE_OFF", local_curve_off as u32);
+    p.u("LOCAL_CURVE_COUNT", advanced.curves.len() as u32);
     p.u("SRGB_OFF", srgb_off as u32);
     p.u("CURVE_OFF", curve_off as u32);
     p.b("CURVES", fp.curves.is_some());
@@ -497,31 +525,34 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
         p.b("PROOF_DEST_WARN", pp.dest_warning);
         p.b("PROOF_DISP_WARN", pp.display_warning);
     }
-    if let Some(model) = &fp.grain {
-        p.b("GRAIN", true);
-        match model {
-            GrainModel::Value(g) => {
-                p.u("GRAIN_MODEL", 0);
-                p.f("GRAIN_AMT", g.amt);
-                p.f("GRAIN_SC", fp.px_per_long as f32 / g.cell);
-                p.f("GRAIN_ROUGH", g.rough);
-                p.u("GRAIN_SEED", g.seed);
-            }
-            GrainModel::Crystal(g) => {
-                p.u("GRAIN_MODEL", 1);
-                p.f("GRAIN_K", g.k);
-                p.f("GRAIN_FOOT", g.foot);
-                if let Some(i) = index("GRAIN_SAT") {
-                    for (slot, off) in p.0.iter_mut().skip(i).zip(sat_off) {
-                        *slot = off;
-                    }
+    grain_fields(&mut p, fp, sat_off);
+    (p.0, aux)
+}
+
+fn grain_fields(p: &mut Block, fp: &FinishParams, sat_off: [u32; 2]) {
+    let Some(model) = &fp.grain else { return };
+    p.b("GRAIN", true);
+    match model {
+        GrainModel::Value(g) => {
+            p.u("GRAIN_MODEL", 0);
+            p.f("GRAIN_AMT", g.amt);
+            p.f("GRAIN_SC", fp.px_per_long as f32 / g.cell);
+            p.f("GRAIN_ROUGH", g.rough);
+            p.u("GRAIN_SEED", g.seed);
+        }
+        GrainModel::Crystal(g) => {
+            p.u("GRAIN_MODEL", 1);
+            p.f("GRAIN_K", g.k);
+            p.f("GRAIN_FOOT", g.foot);
+            if let Some(i) = index("GRAIN_SAT") {
+                for (slot, off) in p.0.iter_mut().skip(i).zip(sat_off) {
+                    *slot = off;
                 }
             }
         }
-        let long = fp.ow.max(fp.oh);
-        let [a, b, c, d, e, f] = fp.out_to_norm.0;
-        let (kx, ky) = (fp.ow / long, fp.oh / long);
-        p.fs("GRAIN_AFF", &[(a * kx) as f32, (b * ky) as f32, (c * kx) as f32, (d * ky) as f32, (e * kx) as f32, (f * ky) as f32]);
     }
-    (p.0, aux)
+    let long = fp.ow.max(fp.oh);
+    let [a, b, c, d, e, f] = fp.out_to_norm.0;
+    let (kx, ky) = (fp.ow / long, fp.oh / long);
+    p.fs("GRAIN_AFF", &[(a * kx) as f32, (b * ky) as f32, (c * kx) as f32, (d * ky) as f32, (e * kx) as f32, (f * ky) as f32]);
 }

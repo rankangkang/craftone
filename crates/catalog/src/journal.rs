@@ -76,8 +76,20 @@
 //! | 18 | probed source classification and white balance on Relink and Reload | `Op::Relink.kind`, `Op::SetSourceWb`, `Photo.source_relative_wb` |
 //! | 19 | the measurement border kept per photo | `Negative.measure_border` (develop settings) |
 //!
+//! Legacy workspace versions (unattributed v15–20 had a separate release line; v20 is refused,
+//! and the split release wrote `1_017_001`):
+//!
+//! | Version | Written by | Adds |
+//! |---|---|---|
+//! | 15 | paired originals, local detail and frozen selections | `Op::PairOriginals`, `Catalog.original_pairs`, mask controls and saved grids |
+//! | 16 | detected camera style | `Meta.camera_style` |
+//! | 17 | original modification time | `Photo.file_modified`, `Op::SetFileModified` |
+//! | 18 | rename a virtual copy | `Op::SetCopyName` |
+//! | 19 | retained earlier edits | `Photo.earlier_edits`, `Op::SetEarlierEdits` |
+//! | 20 | merge project on a master | `Photo.merge_project` |
+//!
 //! Rules:
-//! - **Bump [`VERSION`]** (and add a row above) in the change that adds an [`Op`] variant or a
+//! - **Bump `WORKSPACE_VERSION` for fork changes** (and add a row above) in the change that adds an [`Op`] variant or a
 //!   serialized field to the catalog, a photo, an album, a stack or develop settings that an older
 //!   build would misread or silently drop. New fields must deserialize from older data
 //!   (`#[serde(default)]`), so newer builds keep reading every older format.
@@ -106,8 +118,10 @@
 //!   (the snapshot, and the log up to where it ended then) and is not written when it can't. Those
 //!   files stay even if that snapshot then fails and the library is still in its old format.
 //!   Until the new snapshot is written, ops carrying a denoiser pin use a journal tag older
-//!   builds refuse (while the library is below the format that records denoiser choices).
-//!   Otherwise they would accept the op and silently drop the new field.
+//!   builds refuse (while the library is below the format that records denoiser choices), ops
+//!   carrying workspace-only fields are tagged so stock readers refuse them, and ops carrying
+//!   source facts (`Op::Relink.kind`, `Op::SetSourceWb`, `Photo.source_relative_wb`) are refused:
+//!   an older build (including a `1_017_001` one) would otherwise silently drop them.
 //! - **A newer format is refused, untouched**: a snapshot whose `version` is above [`VERSION`],
 //!   or a log record whose CRC matches (so it is exactly what was written) but whose op doesn't
 //!   parse, fails [`Journal::open`] with [`CatalogError::Newer`] before any file is modified — it
@@ -128,11 +142,18 @@ pub const SNAPSHOT: &str = "catalog.snap";
 pub const LOG: &str = "catalog.log";
 const FORMAT: &str = "lightcraft-catalog";
 const DENOISER_FORMAT_VERSION: u32 = 15;
-/// The format that records and replays source facts (`Op::Relink.kind`, `Op::SetSourceWb`, `Photo.source_relative_wb`).
-const SOURCE_FACTS_FORMAT_VERSION: u32 = 18;
 /// The catalog format this build writes (and the newest it reads). See the module docs →
 /// *Format versions*; bump it whenever an [`Op`] variant or a serialized field is added.
-pub const VERSION: u32 = 19;
+pub const UPSTREAM_VERSION: u32 = 19;
+const WORKSPACE_VERSION: u32 = 1;
+/// The split release before stock formats 18 and 19: still read, never written.
+const PRIOR_WORKSPACE_VERSIONS: &[u32] = &[1_017_001];
+// Reserve a separate range so stock readers reject snapshots with workspace-only
+// edits. Never treat an arbitrary smaller version as compatible.
+pub const VERSION: u32 = 1_000_000 + 1000 * UPSTREAM_VERSION + WORKSPACE_VERSION;
+fn readable(version: u32) -> bool {
+    version <= UPSTREAM_VERSION || PRIOR_WORKSPACE_VERSIONS.contains(&version) || version == VERSION
+}
 
 /// When [`Journal::wants_snapshot`] says it's time to compact the log.
 #[derive(Clone, Copy, Debug)]
@@ -329,11 +350,30 @@ fn record(seq: u64, body: String) -> String {
     format!("{{\"seq\":{seq},\"crc\":{crc},\"op\":{body}}}")
 }
 
-/// A log-only tag for an edit whose snapshot does not yet protect its denoiser pin.
+/// Log-only tags keep older readers from discarding fields before a deferred upgrade lands.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum ProtectedOp<T> {
     PinnedDenoise { change: T },
+    WorkspaceV1 { change: T },
+    WorkspaceV2 { change: T },
+}
+
+// A stock reader can deserialize an otherwise familiar op while losing its
+// workspace-only fields. Protect the entire batch, including nested edits.
+fn needs_workspace_stamp(op: &Op) -> bool {
+    match op {
+        Op::AddPhoto { .. }
+        | Op::SetDevelop { .. }
+        | Op::SetMeta { .. }
+        | Op::SetVersions { .. }
+        | Op::SetHistory { .. }
+        | Op::PushHistory { .. }
+        | Op::SetEarlierEdits { .. }
+        | Op::SetEmbeddedLens { .. } => true,
+        Op::Batch { ops } => ops.iter().any(needs_workspace_stamp),
+        _ => false,
+    }
 }
 
 fn has_denoiser_pin(op: &Op) -> bool {
@@ -379,7 +419,11 @@ fn decode_line(line: &str) -> Line {
     if crc32fast::hash(body.as_bytes()) != crc {
         return Line::Bad;
     }
-    match serde_json::from_str(body).or_else(|_| serde_json::from_str(body).map(|ProtectedOp::PinnedDenoise { change }| change)) {
+    match serde_json::from_str(body).or_else(|_| {
+        serde_json::from_str(body).map(|op| match op {
+            ProtectedOp::PinnedDenoise { change } | ProtectedOp::WorkspaceV1 { change } | ProtectedOp::WorkspaceV2 { change } => change,
+        })
+    }) {
         Ok(op) => Line::Record(seq, op),
         Err(_) => Line::Newer(seq),
     }
@@ -387,7 +431,7 @@ fn decode_line(line: &str) -> Line {
 
 /// The error for a library written by a newer LightCraft.
 fn newer(what: String) -> CatalogError {
-    CatalogError::Newer(format!("{what}; this version reads catalog format v{VERSION} and older"))
+    CatalogError::Newer(format!("{what}; this workspace reads catalog format v{VERSION}, v1017001 and stock formats through v{UPSTREAM_VERSION}"))
 }
 
 #[cfg(test)]
@@ -612,7 +656,7 @@ impl<'de> serde::de::Visitor<'de> for OnePassVisitor {
                 "version" if version.is_none() => version = Some(map.next_value()?),
                 "seq" if seq.is_none() => seq = Some(map.next_value()?),
                 // the catalog only once the stamp says this version can read it
-                "catalog" if catalog.is_none() && format.as_deref() == Some(FORMAT) && version.is_some_and(|v| v <= VERSION) => {
+                "catalog" if catalog.is_none() && format.as_deref() == Some(FORMAT) && version.is_some_and(readable) => {
                     catalog = Some(map.next_value()?)
                 }
                 // an unknown or repeated key, or the catalog before a readable stamp
@@ -640,9 +684,9 @@ fn read_snapshot(store: &mut dyn Store, bytes: &[u8]) -> Result<(SnapFile, u32)>
     // the header first: a newer snapshot may not parse as this version's catalog
     let h: SnapHeader = serde_json::from_slice(bytes).map_err(|e| CatalogError::Corrupt(format!("{SNAPSHOT}: {e}")))?;
     if h.format != FORMAT {
-        return Err(CatalogError::Corrupt(format!("{SNAPSHOT}: not a LightCraft catalog (format {:?})", h.format)));
+        return Err(CatalogError::Corrupt(format!("{SNAPSHOT}: not a Craftone catalog (format {:?})", h.format)));
     }
-    if h.version > VERSION {
+    if !readable(h.version) {
         return Err(newer(format!("{SNAPSHOT} is catalog format v{}", h.version)));
     }
     // a readable stamp, but a layout this version doesn't read: refused untouched (#3962)
@@ -1028,7 +1072,9 @@ impl Journal {
 
     /// Older readers cannot replay these source facts, so the library needs a current snapshot.
     pub fn needs_snapshot_for(&self, ops: &[Op]) -> bool {
-        if !self.behind.is_some_and(|version| version < SOURCE_FACTS_FORMAT_VERSION) {
+        // Unattributed v18/v19 and `1_017_001` builds lack the source facts even though their
+        // stamps look recent, so every deferred upgrade protects them.
+        if self.behind.is_none() {
             return false;
         }
         let mut pending: Vec<_> = ops.iter().collect();
@@ -1058,6 +1104,8 @@ impl Journal {
             seq = seq.checked_add(1).ok_or_else(|| CatalogError::Corrupt(format!("{LOG}: op counter overflow")))?;
             let line = if self.behind.is_some_and(|version| version < DENOISER_FORMAT_VERSION) && has_denoiser_pin(op) {
                 record(seq, serde_json::to_string(&ProtectedOp::PinnedDenoise { change: op }).unwrap_or_default())
+            } else if self.behind.is_some() && needs_workspace_stamp(op) {
+                record(seq, serde_json::to_string(&ProtectedOp::WorkspaceV2 { change: op }).unwrap_or_default())
             } else {
                 encode_record(seq, op)
             };

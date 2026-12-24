@@ -5,13 +5,13 @@ use super::{Dialog, LightcraftApp, Value, json};
 /// says so. True when the key was handled here, false outside albums (then it deletes the photos
 /// from the library). Photo ▸ Delete Photo still deletes from the library everywhere.
 pub fn delete_in_album(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
-    let lightcraft_engine::LibrarySource::Album(aid) = app.session.source else { return false };
-    let Some(album) = app.session.catalog.album(aid) else { return false };
+    let lightcraft_engine::LibrarySource::Album(aid) = app.runtime().session().source else { return false };
+    let Some(album) = app.runtime().session().catalog.album(aid) else { return false };
     if album.is_smart() {
         app.toast(ctx, crate::i18n::tr("Smart albums update automatically: change their rules, or use Photo → Delete Photo"));
         return true;
     }
-    if app.session.selected().is_empty() {
+    if app.runtime().session().selected().is_empty() {
         return true;
     }
     match app.run("album.removePhotos", json!({"id": aid.0})) {
@@ -33,7 +33,10 @@ pub fn confirm_delete(app: &mut LightcraftApp) -> bool {
     if !app.ui.settings.confirm_delete {
         return false;
     }
-    let count = app.session.selected().iter().filter(|id| app.session.catalog.photo(**id).is_some_and(|p| !p.deleted)).count();
+    let count = {
+        let session = app.runtime().session();
+        session.selected().iter().filter(|id| session.catalog.photo(**id).is_some_and(|p| !p.deleted)).count()
+    };
     if count == 0 {
         return false;
     }
@@ -81,21 +84,11 @@ pub fn reveal_path(app: &mut LightcraftApp, path: &str) -> Result<bool, String> 
 /// opened one folder while other paths are elsewhere. The command's own result only means the
 /// reveal was started.
 fn reveal_in_background(app: &mut LightcraftApp, reveal: crate::services::RevealManyFn, paths: Vec<String>) -> Result<(), String> {
-    crate::tasks::spawn(
-        app,
-        "Show in File Manager",
-        Some("revealFiles"),
-        move || reveal(&paths),
-        |app, ctx, result| match result {
-            Ok(crate::services::Revealed::All) => {}
-            Ok(crate::services::Revealed::OneFolder { folder, missed }) => app.toast(ctx, partial_reveal_text(&folder, missed)),
-            Err(e) => app.toast_error(ctx, e),
-        },
-    )
+    crate::tasks::system(app, "Show in File Manager", crate::tasks::System::Reveal(reveal, paths))
 }
 
 /// The toast for a reveal that opened only `folder`, with `missed` paths in other folders.
-fn partial_reveal_text(folder: &str, missed: usize) -> String {
+pub(crate) fn partial_reveal_text(folder: &str, missed: usize) -> String {
     if missed == 1 {
         crate::i18n::tr_format!(
             "The file manager couldn't select the photos, so only {folder} opened; 1 photo in another folder isn't shown",
@@ -118,13 +111,14 @@ fn partial_reveal_text(folder: &str, missed: usize) -> String {
 /// `open -R`, Windows `explorer /select`): the active photo when it is among the targets, else
 /// the first listed.
 pub(super) fn show_in_finder(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    let ids = app.session.targets(p).map_err(|e| e.to_string())?;
+    let ids = app.runtime().session().targets(p).map_err(|e| e.to_string())?;
     if ids.is_empty() {
         return Err("no photo selected".into());
     }
     let mut paths = Vec::new();
     for id in &ids {
-        if let Some(lightcraft_engine::catalog::Source::File { path }) = app.session.catalog.photo(*id).map(|photo| photo.source.clone()) {
+        if let Some(lightcraft_engine::catalog::Source::File { path }) = app.runtime().session().catalog.photo(*id).map(|photo| photo.source.clone())
+        {
             paths.push(path);
         }
     }
@@ -149,7 +143,7 @@ pub(super) fn show_in_finder(app: &mut LightcraftApp, p: &Value) -> Result<Value
 
 /// The active photo's file path, if it has one.
 fn active_file_path(app: &LightcraftApp) -> Option<String> {
-    let photo = app.session.active().and_then(|id| app.session.catalog.photo(id))?;
+    let photo = app.runtime().active_photo_id().and_then(|id| app.runtime().session().catalog.photo(id))?;
     match &photo.source {
         lightcraft_engine::catalog::Source::File { path } => Some(path.clone()),
         _ => None,
@@ -160,7 +154,7 @@ fn active_file_path(app: &LightcraftApp) -> Option<String> {
 /// photo straight in a disk's root is in the root). `None` for a demo scene, a photo only browsed
 /// in Local or in Recently Deleted, and one on the startup disk's root, which has no row to show.
 fn photo_folder(app: &LightcraftApp, id: Option<lightcraft_catalog::PhotoId>) -> Option<String> {
-    let photo = id.or_else(|| app.session.active()).and_then(|id| app.session.catalog.photo(id)).filter(|p| p.in_library())?;
+    let photo = id.or_else(|| app.runtime().active_photo_id()).and_then(|id| app.runtime().session().catalog.photo(id)).filter(|p| p.in_library())?;
     let lightcraft_engine::catalog::Source::File { path } = &photo.source else { return None };
     let dir = path.rfind(['/', '\\']).and_then(|i| path.get(..i.max(1)))?;
     (!lightcraft_catalog::folders::is_startup_disk(dir)).then(|| dir.to_string())
@@ -171,7 +165,7 @@ fn photo_folder(app: &LightcraftApp, id: Option<lightcraft_catalog::PhotoId>) ->
 /// look in, the folder alone decides, and the command still checks.
 pub fn show_in_folders_enabled(app: &LightcraftApp, id: Option<lightcraft_catalog::PhotoId>) -> bool {
     let Some(dir) = photo_folder(app, id) else { return false };
-    app.caches.folder_tree_if_fresh(&app.session.catalog).is_none_or(|tree| crate::panels::left::folder_row_of(&tree, &dir).is_some())
+    app.caches.folder_tree_if_fresh(&app.runtime().session().catalog).is_none_or(|tree| crate::panels::left::folder_row_of(&tree, &dir).is_some())
 }
 
 /// Photo ▸ Show in Folders (Lightroom's Go to Folder in Library): show the folder of photo `id`
@@ -180,7 +174,10 @@ pub fn show_in_folders_enabled(app: &LightcraftApp, id: Option<lightcraft_catalo
 /// section and the folders above it open, and it scrolls there (`reveal_folder`).
 pub(super) fn show_in_folders(app: &mut LightcraftApp, id: Option<lightcraft_catalog::PhotoId>) -> Result<Value, String> {
     let dir = photo_folder(app, id).ok_or("this photo is not in a folder of the library")?;
-    let tree = app.caches.folder_tree(&app.session.catalog);
+    let tree = {
+        let (runtime, caches) = app.split_runtime_caches();
+        caches.folder_tree(&runtime.session().catalog)
+    };
     // the row's own spelling (forward slashes): what its click hands `library.source`, and its id
     let path = crate::panels::left::folder_row_of(&tree, &dir).map(|n| n.path.clone()).ok_or("this photo's folder is not in Folders")?;
     app.run("library.source", json!({"kind": "libraryFolder", "path": path}))?;
@@ -217,7 +214,7 @@ fn edit_in_inner(app: &mut LightcraftApp, ctx: &egui::Context, p: &Value, photoc
             o.insert(k.clone(), v.clone());
         }
     }
-    let r = app.session.execute("photo.editExternal", &params).map_err(|e| e.to_string())?;
+    let r = app.runtime_mut().session_mut().execute("photo.editExternal", &params).map_err(|e| e.to_string())?;
     // every selected photo got a copy (#920); each opens in the editor
     let copies: Vec<(String, Option<u64>)> = r["copies"]
         .as_array()
@@ -286,7 +283,7 @@ pub(super) fn open_original_in(app: &mut LightcraftApp, ctx: &egui::Context, p: 
 }
 
 fn open_originals(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
-    let mut ids = app.session.targets(p).map_err(|e| e.to_string())?;
+    let mut ids = app.runtime().session().targets(p).map_err(|e| e.to_string())?;
     ids.dedup();
     if ids.is_empty() {
         return Err("no photo selected".into());
@@ -299,7 +296,7 @@ fn open_originals(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
     for id in ids {
         // the path may come from an imported catalog: only a photo file LightCraft reads is
         // handed to the opener, never a program (#2135)
-        match app.session.catalog.photo(id).map(|ph| (ph.file_name.clone(), ph.source.clone())) {
+        match app.runtime().session().catalog.photo(id).map(|ph| (ph.file_name.clone(), ph.source.clone())) {
             Some((name, lightcraft_engine::catalog::Source::File { path })) => match lightcraft_engine::open_path::openable(&path, &name) {
                 Ok(absolute) => files.push((id, absolute)),
                 Err(reason) => skipped.push(json!({"id": id.0, "reason": reason})),

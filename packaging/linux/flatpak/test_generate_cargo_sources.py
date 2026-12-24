@@ -1,4 +1,4 @@
-"""Failure-path and cancellation checks for the LightCraft inventory wrapper."""
+"""Failure-path and cancellation checks for the Craftone inventory wrapper."""
 import importlib.util
 import io
 import hashlib
@@ -326,7 +326,7 @@ class InventoryFailures(unittest.TestCase):
             raise
 
     def _new_temp_root(self):
-        temp = tempfile.TemporaryDirectory(prefix='lightcraft-flatpak-test-')
+        temp = tempfile.TemporaryDirectory(prefix='craftone-flatpak-test-')
         self.addCleanup(temp.cleanup)
         root = Path(temp.name).resolve()
         # Registered after temp.cleanup, so addCleanup's LIFO order stops any
@@ -426,7 +426,7 @@ class InventoryFailures(unittest.TestCase):
 
     @staticmethod
     def _preserve_failure_evidence(root, label):
-        destination = Path(tempfile.mkdtemp(prefix=f'lightcraft-flatpak-{label}-'))
+        destination = Path(tempfile.mkdtemp(prefix=f'craftone-flatpak-{label}-'))
         for path in root.rglob('*'):
             if not path.is_file():
                 continue

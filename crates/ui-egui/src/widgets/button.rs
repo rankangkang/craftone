@@ -581,6 +581,9 @@ impl<'a> Button<'a> {
             face = face.tooltip(tip);
         }
         let shown = face.show_at(ui, rect);
+        if crate::workspace::in_workspace(ui.ctx()) && !super::measuring(ui) && !matches!(self.kind, Kind::Ghost) {
+            crate::workspace::material::key_edges(ui, &t, &shown.response, enabled && shown.response.is_pointer_button_down_on());
+        }
         if let Some(w) = self.widget
             && !super::measuring(ui)
         {

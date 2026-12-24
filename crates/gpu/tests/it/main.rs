@@ -5,6 +5,7 @@
 //! window's device, once per process.
 
 mod equivalence;
+mod equivalence_craftone;
 mod fallback;
 #[cfg(not(target_arch = "wasm32"))]
 mod gpu_probe;

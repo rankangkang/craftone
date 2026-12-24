@@ -10,38 +10,42 @@
 //! (files are probed, copied or moved there) and its batches join the catalog between frames, with
 //! a row and ✕ in the activity stack (issue #345); the whole import is one undo step.
 
-use egui::{Color32, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
-use lightcraft_engine::import::{
-    ImportCandidate, ImportUprightMode, ImportWarning, ImportWarningCode, ScanInput, ScanOutput, ScanProgress, scan_with,
-};
+#[cfg(test)]
+use egui::{Rect, pos2, vec2};
+use lightcraft_engine::import::ImportCandidate;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::sync::atomic::Ordering;
+#[cfg(test)]
+use serde_json::json;
 
 use crate::LightcraftApp;
-use crate::render::Slot;
-use crate::theme::Tokens;
+use lightcraft_workspace_api::dialogs::import as view;
+use lightcraft_workspace_api::files::ImportDraft;
+use lightcraft_workspace_runtime::dialogs::import as runtime;
+use lightcraft_workspace_runtime::intake;
 
 mod body;
 mod controls;
 mod scan;
 #[cfg(test)]
 mod sdk_tests;
-mod tags;
+pub(super) mod tags;
 mod task;
 
-#[cfg(test)]
-pub(crate) use body::grid_height;
-use body::recipe_items;
 pub(crate) use body::scan_note;
 #[cfg(test)]
-pub(crate) use body::thumb_edge;
+use body::{RECIPE_CONTROLS, candidate_tip, dup_counts, note_recipe_value, recipe_items};
+pub use body::{body, example_destination, source_summary};
 #[cfg(test)]
-use body::{DEFAULT_BELOW_GRID, badge_rect, candidate_tip, dup_counts};
-pub use body::{DEFAULT_FOLDER_TEMPLATE, body, example_destination, source_summary};
-pub(crate) use body::{DIALOG_SIZE, THUMB_SIZE_DEFAULT, note_body_room, note_dialog_bottom, thumb_size};
+use lightcraft_workspace_api::dialogs::import::DEFAULT_BELOW_GRID;
 #[cfg(test)]
-use body::{RECIPE_CONTROLS, note_recipe_value};
+pub(crate) use lightcraft_workspace_api::dialogs::import::grid_height;
+#[cfg(test)]
+pub(crate) use lightcraft_workspace_api::dialogs::import::thumb_edge;
+pub(crate) use lightcraft_workspace_api::dialogs::import::{DIALOG_SIZE, THUMB_SIZE_DEFAULT, thumb_size};
+pub(crate) use lightcraft_workspace_ui::dialogs::import::{note_body_room, note_dialog_bottom};
+#[cfg(test)]
+use lightcraft_workspace_ui::files::badge_rect;
+pub use lightcraft_workspace_ui::import::DEFAULT_FOLDER_TEMPLATE;
 pub(crate) use scan::StoppingScans;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use scan::cards_seen;
@@ -49,8 +53,9 @@ pub(crate) use scan::cards_seen;
 pub(crate) use scan::{HELD_RESOLVES, ScanEnd, scan_by_hand, stall_scan, stall_scan_of};
 pub use scan::{ScanTask, browse, open, poll_scan, running};
 #[cfg(test)]
+pub(crate) use tags::insert_at_cursor;
+#[cfg(test)]
 pub(crate) use tags::tag_toggle;
-pub(crate) use tags::{insert_at_cursor, tag_help, template_field, unknown_tags_warning};
 pub use task::{ImportTask, start, start_paths, tick};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -100,12 +105,12 @@ pub struct ImportDialog {
     /// (imported as a new photo, the old record deleted) or "" (leave them) — the `onDeleted` param.
     pub on_deleted: String,
     /// The scan's folder walk stopped at a depth or entry limit: there may be more photos than the
-    /// review lists ([`ScanOutput::truncated`]; `scanLimited` in the `library.importPreview` reply).
+    /// review lists ([`lightcraft_engine::import::ScanOutput::truncated`]; `scanLimited` in the `library.importPreview` reply).
     pub scan_limited: bool,
-    /// Folders the scan couldn't list ([`ScanOutput::unreadable`]).
+    /// Folders the scan couldn't list ([`lightcraft_engine::import::ScanOutput::unreadable`]).
     pub unreadable: usize,
     /// Files in the scanned folders that are not a supported photo type, XMP sidecars not counted
-    /// ([`ScanOutput::unsupported`]).
+    /// ([`lightcraft_engine::import::ScanOutput::unsupported`]).
     pub unsupported: usize,
     /// The candidate clicked last: where a Shift-click range starts ([`ImportDialog::click`]).
     #[serde(skip)]
@@ -116,202 +121,213 @@ pub struct ImportDialog {
     pub library: Option<u64>,
 }
 
-/// A candidate's file type, as the review groups them: its format, or its extension when the
-/// probe named none (`JPEG` and `JPG` are one type).
-fn file_type(c: &ImportCandidate) -> String {
-    let f = if c.format.trim().is_empty() {
-        std::path::Path::new(&c.path).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default()
-    } else {
-        c.format.clone()
-    };
-    match f.trim().to_uppercase().as_str() {
-        "JPEG" => "JPG".into(),
-        "TIFF" => "TIF".into(),
-        "" => "?".into(),
-        other => other.to_string(),
-    }
-}
-
 impl ImportDialog {
     pub fn new(candidates: Vec<ImportCandidate>) -> Self {
-        let checked = candidates.iter().map(|c| c.duplicate.is_none() && c.error.is_none()).collect();
-        ImportDialog { candidates, checked, on_deleted: "restore".into(), ..Default::default() }
+        let mut dialog = ImportDialog { candidates, on_deleted: "restore".into(), ..Default::default() };
+        dialog.check_all();
+        dialog
+    }
+
+    fn candidate(&self, i: usize) -> Option<view::Candidate<'_>> {
+        self.candidates.get(i).map(|c| runtime::candidate_with_trash(c, self.is_trashed(i)))
+    }
+
+    fn snapshot(&self) -> Vec<view::Candidate<'_>> {
+        runtime::candidates(&self.candidates, &self.trashed)
+    }
+
+    fn selection(&self) -> view::Selection {
+        view::Selection {
+            checked: self.checked.clone(),
+            trashed: self.trashed.clone(),
+            copy: self.copy,
+            move_files: self.move_files,
+            on_deleted: self.on_deleted.clone(),
+            last_clicked: self.last_clicked,
+        }
+    }
+
+    fn draft(&self) -> ImportDraft {
+        ImportDraft {
+            copy: self.copy,
+            move_files: self.move_files,
+            dng: self.dng,
+            album: self.album,
+            new_album: self.new_album.clone(),
+            preset: self.preset.clone(),
+            metadata_preset: self.metadata_preset.clone(),
+            recipe: self.recipe.clone(),
+            recipe_name: self.recipe_name.clone(),
+            keywords: self.keywords.clone(),
+            destination: self.destination.clone(),
+            backup: self.backup.clone(),
+            organize: self.organize.clone(),
+            folder_template: self.folder_template.clone(),
+            rename: self.rename.clone(),
+            on_deleted: self.on_deleted.clone(),
+        }
+    }
+
+    pub(super) fn commit_selection(&mut self, selection: view::Selection) {
+        self.checked = selection.checked;
+        self.trashed = selection.trashed;
+        self.copy = selection.copy;
+        self.move_files = selection.move_files;
+        self.on_deleted = selection.on_deleted;
+        self.last_clicked = selection.last_clicked;
+    }
+
+    pub(super) fn commit_draft(&mut self, draft: &ImportDraft) {
+        self.dng = draft.dng;
+        self.album = draft.album;
+        self.new_album.clone_from(&draft.new_album);
+        self.preset.clone_from(&draft.preset);
+        self.metadata_preset.clone_from(&draft.metadata_preset);
+        self.recipe.clone_from(&draft.recipe);
+        self.recipe_name.clone_from(&draft.recipe_name);
+        self.keywords.clone_from(&draft.keywords);
+        self.destination.clone_from(&draft.destination);
+        self.backup.clone_from(&draft.backup);
+        self.organize.clone_from(&draft.organize);
+        self.folder_template.clone_from(&draft.folder_template);
+        self.rename.clone_from(&draft.rename);
     }
 
     /// Whether the library the scan was made in is still the open one (a review that names none counts).
     fn in_library(&self, app: &LightcraftApp) -> bool {
-        self.library.is_none_or(|g| g == app.session.library_generation())
+        runtime::in_library(app.runtime().session(), self.library)
     }
+
     /// Mark the candidates whose photo is in Recently Deleted. They are checked when the choice
     /// for them (`on_deleted`) imports them — by default it restores them, so a photo deleted by
     /// mistake comes back by importing its file again (issue #706).
     pub fn set_trashed(&mut self, trashed: Vec<bool>) {
-        self.trashed = trashed;
-        for i in 0..self.candidates.len() {
-            if !self.is_trashed(i) {
-                continue;
-            }
-            let on = self.checked_by_default(i);
-            if let Some(c) = self.checked.get_mut(i) {
-                *c = on;
-            }
-        }
+        let snap = runtime::candidates(&self.candidates, &trashed);
+        let mut selection = self.selection();
+        selection.set_trashed(&snap, trashed);
+        self.checked = selection.checked;
+        self.trashed = selection.trashed;
     }
+
     /// Candidate `i` is a file whose photo is only browsed (Local): the scan offers it (it isn't in the
     /// library). Importing it brings that record into the library where
     /// the file is, whatever the transfer mode.
     pub fn is_browsed(&self, i: usize) -> bool {
-        self.candidates.get(i).is_some_and(|c| c.error.is_none() && c.duplicate.is_none() && c.local)
+        self.candidate(i).is_some_and(view::is_browsed)
     }
+
     /// Candidate `i` can be checked: a readable file the library doesn't have, or one whose photo
     /// is in Recently Deleted — even with "Leave them", a click picks it (issue #1285). A browsed
     /// photo can't be copied or moved: the engine would add it in place, so copying leaves it out
     /// (and brings in its first twin instead, [`ImportDialog::is_copy_twin`]).
     pub fn importable(&self, i: usize) -> bool {
-        self.candidates.get(i).is_some_and(|c| c.error.is_none() && (c.duplicate.is_none() || self.is_trashed(i)))
-            && !(self.copy && self.candidates.get(i).is_some_and(|c| c.local))
-            || self.is_copy_twin(i)
+        self.candidate(i).is_some_and(|c| view::importable(c, self.is_trashed(i), self.copy))
     }
+
     /// Copying leaves a browsed photo out, so a file with the same bytes that no library photo has
     /// is what brings that content in: candidate `i` is that file (the scan names the browsed photo
     /// it stands in for, `browsed_twin`, on the first one only).
     pub fn is_copy_twin(&self, i: usize) -> bool {
-        self.copy
-            && self.candidates.get(i).is_some_and(|c| {
-                c.browsed_twin.is_some() && !c.local && c.error.is_none() && c.duplicate.as_deref() == Some("content") && c.existing.is_none()
-            })
+        self.candidate(i).is_some_and(|c| view::is_copy_twin(c, self.copy))
     }
+
     /// Choose how the files are brought in. Switching to copying offers the file that stands in for
     /// a browsed photo ([`ImportDialog::is_copy_twin`]), checked; switching to adding in place takes
     /// it away again.
     pub fn set_transfer(&mut self, copy: bool, move_files: bool) {
-        let switched = copy != self.copy;
-        self.copy = copy;
-        self.move_files = copy && move_files;
-        for i in (0..self.candidates.len()).filter(|_| switched) {
-            if self.candidates[i].browsed_twin.is_some() && !self.candidates[i].local {
-                // (a dialog read back may hold fewer check marks than candidates)
-                let twin = self.is_copy_twin(i);
-                if let Some(checked) = self.checked.get_mut(i) {
-                    *checked = twin;
-                }
-            }
-        }
+        let snap = self.snapshot();
+        let mut selection = self.selection();
+        selection.set_transfer(&snap, copy, move_files);
+        self.commit_selection(selection);
     }
+
     /// Candidate `i` is checked by Check All and the file type toggles: with "Leave them", a file in
     /// Recently Deleted is only checked by hand.
     pub fn checked_by_default(&self, i: usize) -> bool {
-        self.importable(i) && !(self.is_trashed(i) && self.on_deleted.is_empty())
+        self.candidate(i).is_some_and(|c| view::checked_by_default(c, self.is_trashed(i), self.copy, &self.on_deleted))
     }
+
     /// The file types among the candidates (`ARW`, `JPG`…, upper case, sorted) and how many of each.
     pub fn file_types(&self) -> Vec<(String, usize)> {
-        let mut types: std::collections::BTreeMap<String, usize> = Default::default();
-        for c in &self.candidates {
-            *types.entry(file_type(c)).or_default() += 1;
-        }
-        types.into_iter().collect()
+        view::file_types(&self.snapshot())
     }
+
     /// Any file of type `ty` is checked.
     pub fn type_checked(&self, ty: &str) -> bool {
-        self.candidates.iter().zip(&self.checked).enumerate().any(|(i, (c, on))| *on && self.importable(i) && file_type(c) == ty)
+        let snap = self.snapshot();
+        self.selection().type_checked(&snap, ty)
     }
+
     /// Check (the importable ones) or uncheck every file of type `ty`: the raws only, say, and not
     /// the JPEGs kept beside them (issue #344).
     pub fn check_type(&mut self, ty: &str, on: bool) {
-        for i in 0..self.candidates.len() {
-            let same = self.candidates.get(i).is_some_and(|c| file_type(c) == ty);
-            let importable = self.checked_by_default(i);
-            if same && let Some(c) = self.checked.get_mut(i) {
-                *c = on && importable;
-            }
-        }
+        let snap = self.snapshot();
+        let mut selection = self.selection();
+        selection.check_type(&snap, ty, on);
+        self.commit_selection(selection);
     }
+
     /// Candidate `i` is a file whose photo is in Recently Deleted.
     pub fn is_trashed(&self, i: usize) -> bool {
         self.trashed.get(i).copied().unwrap_or(false)
     }
+
     /// Choose what happens to the files in Recently Deleted (`""`, `restore` or `fresh`); they are
     /// checked once there is a choice and unchecked again without one.
     pub fn set_on_deleted(&mut self, choice: &str) {
-        // switching between restore and fresh keeps the user's per-cell choices
-        let changed = self.on_deleted.is_empty() != choice.is_empty();
-        self.on_deleted = choice.to_string();
-        for i in (0..self.candidates.len()).filter(|_| changed) {
-            if self.is_trashed(i)
-                && let Some(c) = self.checked.get_mut(i)
-            {
-                *c = !choice.is_empty();
-            }
-        }
+        let snap = self.snapshot();
+        let mut selection = self.selection();
+        selection.set_on_deleted(&snap, choice);
+        self.commit_selection(selection);
     }
+
     /// A click on candidate `i` toggles its checkbox. With `shift`, every importable candidate
     /// from the last clicked one to `i` takes `i`'s new state, as in a file manager: click the
     /// first, Shift-click the last, and the whole range is checked (or unchecked).
     pub fn click(&mut self, i: usize, shift: bool) {
-        if !self.importable(i) {
-            return;
-        }
-        let Some(on) = self.checked.get(i).map(|c| !c) else { return };
-        let from = if shift { self.last_clicked.filter(|a| *a < self.checked.len()).unwrap_or(i) } else { i };
-        for k in from.min(i)..=from.max(i) {
-            if self.importable(k)
-                && let Some(c) = self.checked.get_mut(k)
-            {
-                *c = on;
-            }
-        }
-        self.last_clicked = Some(i);
+        let snap = self.snapshot();
+        let mut selection = self.selection();
+        selection.click(&snap, i, shift);
+        self.commit_selection(selection);
     }
+
     /// How many of the checked files come back as the photo Recently Deleted holds: the import restores
     /// those without copying or moving their files (only "Import as new" imports them like any other file).
     pub fn restored_count(&self) -> usize {
-        let restoring = self.on_deleted != "fresh";
-        let checked = self.checked.iter().enumerate().filter(|(i, on)| **on && self.importable(*i));
-        checked.filter(|(i, _)| restoring && self.is_trashed(*i)).count()
+        let snap = self.snapshot();
+        self.selection().restored_count(&snap)
     }
+
+    pub(crate) fn selected_count(&self) -> usize {
+        let snap = self.snapshot();
+        self.selection().selected_count(&snap)
+    }
+
     pub fn selected_paths(&self) -> Vec<String> {
-        self.candidates
-            .iter()
-            .zip(&self.checked)
-            .enumerate()
-            .filter(|(i, (_, on))| **on && self.importable(*i))
-            .map(|(_, (c, _))| c.path.clone())
-            .collect()
+        let snap = self.snapshot();
+        self.selection().selected_paths(&snap)
     }
+
+    pub(crate) fn check_all(&mut self) {
+        let snap = self.snapshot();
+        let mut selection = self.selection();
+        selection.check_all(&snap);
+        self.commit_selection(selection);
+    }
+
     /// The `organize` param of `library.import` (`None` = the default, by day); an unusable
     /// custom folder template is an error.
     pub fn organize_param(&self) -> Result<Option<String>, String> {
-        match self.organize.as_str() {
-            "" => Ok(None),
-            "custom" => {
-                let t = self.folder_template.trim();
-                if let Some(e) = lightcraft_engine::rename::folder_template_error(t) {
-                    return Err(e);
-                }
-                // a plain folder name ("Imports") is a one-level template too
-                Ok(Some(if t.contains(['{', '/', '\\']) { t.to_string() } else { format!("{t}/") }))
-            }
-            o => Ok(Some(o.to_string())),
-        }
+        intake::organize(&self.organize, &self.folder_template)
     }
-    /// Importing checked candidate `i` as it stands joins the library with the browsed record it
-    /// names, as the engine's `Promote` does: a browsed file the library doesn't have, or one whose
-    /// content is in Recently Deleted under "Import as new" (which replaces the trashed photo).
-    /// "Restore them" brings the trashed photo back instead and "Leave them" skips the file.
-    fn promotes_browsed(&self, i: usize) -> bool {
-        !self.copy
-            && self.checked.get(i).copied().unwrap_or(false)
-            && self.candidates.get(i).is_some_and(|c| c.local && c.error.is_none())
-            && (self.is_browsed(i) || (self.is_trashed(i) && self.on_deleted == "fresh"))
-    }
+
     /// Keywords or a preset are set while a checked browsed photo would join the library as it is:
     /// the engine applies them to new files only, so the review says so.
+    #[cfg(test)]
     fn options_skip_browsed(&self) -> bool {
-        let has_options = !self.keywords().is_empty() || !self.preset.is_empty() || !self.metadata_preset.is_empty();
-        has_options && (0..self.candidates.len()).any(|i| self.promotes_browsed(i))
-    }
-    fn keywords(&self) -> Vec<String> {
-        self.keywords.split(',').map(str::trim).filter(|k| !k.is_empty()).map(str::to_string).collect()
+        let snap = self.snapshot();
+        let has_options = view::has_options(&self.keywords, &self.preset, &self.metadata_preset);
+        self.selection().options_skip_browsed(&snap, has_options)
     }
 }
 

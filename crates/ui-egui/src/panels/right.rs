@@ -9,11 +9,12 @@ use crate::LightcraftApp;
 use crate::icons::{Icon, paint};
 use crate::state::RightPanel;
 use crate::theme::Tokens;
-use crate::widgets::{divider, register, slider, text_button, text_button_quiet};
+use crate::widgets::register;
 
 mod crop;
 mod history;
 mod info;
+pub(crate) use info::{camera_card, rename_copy};
 mod keywords;
 
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub(crate) use crop::{tool_overlay_options, upright_note};
 #[cfg(test)]
 use history::{HistoryRow, history_row, short_time};
 use history::{activity, versions};
+pub(crate) use history::{copy_saved, earlier_edits};
 use info::info;
 #[cfg(test)]
 pub(crate) use info::mixed_meta;
@@ -36,19 +38,25 @@ fn scroll_salt(panel: RightPanel) -> (&'static str, RightPanel) {
 }
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    show_panel(app, ui, false);
+}
+pub fn show_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, secondary: bool) {
     let t = Tokens::get(ui.ctx());
     let panel_rect = ui.max_rect();
     let frame = egui::Frame::NONE.fill(t.chrome).stroke(egui::Stroke::new(1.0, t.divider));
     frame.show(ui, |ui| {
         // the bursts are the view's, not a photo's: they are there without a selection
         if app.ui.right == RightPanel::Bursts {
+            if app.ui.presentation().workspace_controls {
+                crate::workspace::inspector(app, ui);
+            }
             super::bursts::show(app, ui);
             return;
         }
         // (taken on every pass the panel is drawn; one from earlier than the pass before is forgotten)
         // (a sizing or measuring run in the pass leaves it for the real draw, which would else find it gone)
         let held = if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) { None } else { held_offset(ui.ctx()) };
-        let Some(id) = app.session.active() else {
+        let Some(id) = app.runtime().active_photo_id() else {
             // the Keyword List is the library's, not a photo's: it is there without a selection
             if app.ui.right == RightPanel::Keywords {
                 // (without a selection there is no Add keyword box for Add Keywords to put the cursor in)
@@ -69,7 +77,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             // drew its border round an empty rect, a stray dot under the tab
             ui.allocate_rect(r, egui::Sense::hover());
             // every tab (Edit, Info, Versions…) says it: nothing to show until photos come in
-            if super::empty_library::shown(&app.session) {
+            if super::empty_library::shown(app.runtime().session()) {
                 super::empty_message(ui, r, "No photos yet", "Import photos to get started");
             } else {
                 super::empty_message(ui, r, "No photo selected", "Select a photo to edit");
@@ -77,9 +85,22 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             return;
         };
         // the Edit panel's histogram stays above its sliders as they scroll (#2679)
-        if app.ui.right == RightPanel::Edit && app.ui.histogram {
+        if (app.ui.right == RightPanel::Edit
+            || (app.ui.presentation().workspace_controls && app.ui.right == RightPanel::Info)
+            || crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop) && app.ui.right.is_edit_tool())
+            && app.ui.histogram
+        {
             ui.spacing_mut().item_spacing.y = 0.0;
-            super::edit::histogram(app, ui, id);
+            if app.ui.presentation().workspace_controls {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 0 })
+                    .show(ui, |ui| super::edit::histogram(app, ui, id));
+            } else {
+                super::edit::histogram(app, ui, id);
+            }
+        }
+        if app.ui.presentation().workspace_controls {
+            crate::workspace::inspector(app, ui);
         }
         // under it, also above the scrolling sliders: the values of the pixel under the pointer
         // (Window ▸ Pixel Values) and the scope chosen in Window ▸ Vectorscope
@@ -92,7 +113,8 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             super::scopes::show(app, ui, id);
         }
         // each panel keeps its own scroll position: Edit is where it was after Masking or Crop
-        let mut area = egui::ScrollArea::vertical().id_salt(scroll_salt(app.ui.right)).auto_shrink([false, false]);
+        let inspector = if secondary && app.ui.right == RightPanel::Profiles { RightPanel::Edit } else { app.ui.right };
+        let mut area = egui::ScrollArea::vertical().id_salt(scroll_salt(inspector)).auto_shrink([false, false]);
         if let Some(offset) = held {
             area = area.vertical_scroll_offset(offset);
         }
@@ -113,11 +135,12 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         }
         let scrolled = area.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            match app.ui.right {
+            match inspector {
                 RightPanel::Edit => super::edit::show(app, ui, id),
                 RightPanel::Profiles => super::profiles::show(app, ui, id),
                 RightPanel::Crop => crop(app, ui, id),
                 RightPanel::Remove => remove(app, ui, id),
+                RightPanel::Masking if secondary => super::masking::panel(app, ui, id, true),
                 RightPanel::Masking => super::masking::show_in_panel(app, ui, id, panel_rect),
                 RightPanel::RedEye => red_eye(app, ui, id),
                 RightPanel::Negative => super::negative::show(app, ui, id),
@@ -212,7 +235,12 @@ pub fn label_row(ui: &mut egui::Ui, label: &str, value: &str) {
 }
 
 fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 6 }).show(ui, add);
+    let margin = if crate::workspace::in_workspace(ui.ctx()) {
+        egui::Margin::symmetric(13, 8)
+    } else {
+        egui::Margin { left: 24, right: 22, top: 6, bottom: 6 }
+    };
+    egui::Frame::NONE.inner_margin(margin).show(ui, add);
 }
 
 #[cfg(test)]

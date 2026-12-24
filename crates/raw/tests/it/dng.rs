@@ -112,6 +112,7 @@ fn writer_camera_identity_tags_roundtrip() {
         (Some(""), Some(""), "LightCraft"),
         (None, Some("EOS R6"), "EOS R6"),
         (Some("Canon"), None, "Canon"),
+        (None, Some("Craftone"), "Craftone"),
         (None, None, "LightCraft"),
     ];
     for (make, model, unique) in cases {
@@ -1161,8 +1162,12 @@ fn legacy_lightcraft_dng_keeps_the_sensor_anchored_pattern() {
         decode(&dng(raw, ByteOrder::Little)).unwrap()
     };
     assert_eq!(build("LightCraft").cfa.unwrap().name(), "GRBG");
+    // Neither the fork's product name nor the current writer is the old format marker.
+    assert_eq!(build("Craftone").cfa.unwrap().name(), "BGGR");
+    assert_eq!(build(lightcraft_raw::dngwrite::SOFTWARE).cfa.unwrap().name(), "BGGR");
     assert_eq!(build("Adobe Photoshop Lightroom").cfa.unwrap().name(), "BGGR");
     assert_ne!(lightcraft_raw::dngwrite::SOFTWARE, "LightCraft");
+    assert_ne!(lightcraft_raw::dngwrite::SOFTWARE, "Craftone");
 }
 
 /// The DJI compatibility fix in craft-raw #2042 must reach the application decoder,

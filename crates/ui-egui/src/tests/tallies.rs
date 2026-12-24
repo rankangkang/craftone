@@ -108,7 +108,7 @@ fn a_tally_kept_through_an_edit_is_the_tally_made_from_every_photo() {
             7 => a.session.execute("develop.set", &json!({"control": "light.exposure", "value": 0.1 * roll(9) as f64})),
             8 => a.session.execute("photo.delete", &json!({})),
             9 => a.session.execute("photo.label", &json!({"label": "red"})),
-            _ => a.session.undo_step().map(|_| serde_json::Value::Null),
+            _ => a.session.undo_step().map(|_| serde_json::Value::Null).map_err(|e| e.to_string()),
         };
         // (not every frame asks for every tally: sometimes several edits pass between two looks)
         if roll(3) > 0 {

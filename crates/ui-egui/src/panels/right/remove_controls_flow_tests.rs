@@ -68,6 +68,8 @@ impl Fixture {
             if spots {
                 d.spots = vec![
                     Spot {
+                        auto_source: None,
+                        sync: Some(lightcraft_develop::LocalSync { key: 1, received: None }),
                         mode: SpotMode::Heal,
                         points: vec![Point::new(0.3, 0.4)],
                         size: 0.02,
@@ -76,6 +78,8 @@ impl Fixture {
                         source_offset: Some(Point::new(0.2, 0.0)),
                     },
                     Spot {
+                        auto_source: None,
+                        sync: Some(lightcraft_develop::LocalSync { key: 2, received: None }),
                         mode: SpotMode::Clone,
                         points: vec![Point::new(0.55, 0.6)],
                         size: 0.03,
@@ -451,6 +455,7 @@ fn remove_selected_refresh_and_delete_run_existing_actions_once_with_one_target_
     let refreshed = f.develop();
     let mut wanted = before.clone();
     wanted.spots[1].source_offset = refreshed.spots[1].source_offset;
+    wanted.spots[1].auto_source = Some(true);
     assert_ne!(wanted.spots[1].source_offset, before.spots[1].source_offset, "actual engine picks another source");
     assert_eq!(refreshed, wanted);
     assert_eq!(f.other(), other);

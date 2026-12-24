@@ -52,7 +52,7 @@ fn balance(p: &Value, c: &str) -> Result<Option<bool>> {
 
 /// The scan the measurement and the pickers read: the preview-size source, so a picked colour and
 /// the measurement it sits next to come from the same pixels.
-const SCAN: SourceLevel = SourceLevel::Preview;
+pub(crate) const SCAN: SourceLevel = SourceLevel::Preview;
 
 /// Measures photo `id` inside its crop, straightened as the render shows it, `border` in from each
 /// edge. `neutral` is the stored choice of how the measurement balances colour.
@@ -293,7 +293,7 @@ pub(crate) struct Unmeasured {
 }
 
 /// What measuring a frame found: its measurement, or why it has none.
-type Found = std::result::Result<lightcraft_develop::NegativeMeasurement, Unmeasured>;
+pub(crate) type Found = std::result::Result<lightcraft_develop::NegativeMeasurement, Unmeasured>;
 
 /// The reason an error gives, without the command it came from.
 fn reason(e: crate::EngineError) -> String {
@@ -308,30 +308,12 @@ fn read_batch() -> usize {
     rayon::current_num_threads().clamp(1, 16)
 }
 
-/// Measures each photo of `asked` on its own scan, with its own settings (crop, orientation, border and balance
-/// choice). The scans are read and measured in parallel, a few at a time. A photo that can't be measured (its scan
-/// doesn't load, the crop has no pixels, the frame is flat) has the reason instead, with `flat` telling the last from
-/// the others.
-pub(crate) fn measure_each(s: &mut Session, asked: &[(crate::PhotoId, std::sync::Arc<DevelopSettings>)], c: &str) -> Vec<(crate::PhotoId, Found)> {
-    use rayon::prelude::*;
-    let mut out = Vec::with_capacity(asked.len());
-    for chunk in asked.chunks(read_batch()) {
-        let wanted: Vec<_> = chunk.iter().map(|(id, d)| (*id, Some(d.clone()))).collect();
-        let reads = s.sources_with(&wanted, SCAN);
-        let found: Vec<Found> = reads
-            .into_par_iter()
-            .zip(chunk.par_iter())
-            .map(|((_, read), (_, d))| {
-                let (src, _) = read.map_err(|why| Unmeasured { why, flat: false })?;
-                match try_measure_scan(&src, d, d.negative.measure_border, d.negative.measure_neutral, c) {
-                    Ok(found) => found.map_err(|why| Unmeasured { why, flat: true }),
-                    Err(e) => Err(Unmeasured { why: reason(e), flat: false }),
-                }
-            })
-            .collect();
-        out.extend(chunk.iter().map(|(id, _)| *id).zip(found));
+/// Measure pixels that were already read with the photo's settings `d`.
+pub(crate) fn measure_loaded(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings, c: &str) -> Found {
+    match try_measure_scan(src, d, d.negative.measure_border, d.negative.measure_neutral, c) {
+        Ok(found) => found.map_err(|why| Unmeasured { why, flat: true }),
+        Err(e) => Err(Unmeasured { why: reason(e), flat: false }),
     }
-    out
 }
 
 /// The photos a command acts on: `photos` (photo ids, each once), else the active photo.
@@ -356,30 +338,6 @@ fn photos_param(s: &Session, p: &Value, c: &str) -> Result<Vec<crate::PhotoId>> 
         }
         Some(_) => Err(bad(c, "`photos` must be a list of photo ids")),
     }
-}
-
-/// The settings `items` of a paste or sync that came with the conversion on and no measurement, when the paste
-/// `partial` named none (the conversion was copied without it): each such photo is measured on its own scan. The photos that
-/// could not be measured, with the reason, are returned; they convert from the preset's levels.
-pub(crate) fn measure_unmeasured(s: &mut Session, items: &mut [(crate::PhotoId, DevelopSettings)], partial: &Value) -> Vec<(crate::PhotoId, String)> {
-    // only a paste that brings the conversion (a key of `negative` that is not part of the measurement) without a
-    // measurement of its own measures; one of other settings leaves an unmeasured photo as it is
-    let named = partial.get("negative").and_then(Value::as_object);
-    let converts = named.is_some_and(|n| n.keys().any(|k| !lightcraft_develop::presets::MEASUREMENT_KEYS.contains(&k.as_str())));
-    let carries = named.is_some_and(|n| n.contains_key("measured"));
-    if !converts || carries {
-        return Vec::new();
-    }
-    let needy: Vec<usize> = (0..items.len()).filter(|i| items[*i].1.negative.enabled && items[*i].1.negative.measured.is_none()).collect();
-    let asked: Vec<_> = needy.iter().map(|i| (items[*i].0, std::sync::Arc::new(items[*i].1.clone()))).collect();
-    let mut failed = Vec::new();
-    for (i, (id, found)) in needy.into_iter().zip(measure_each(s, &asked, "paste")) {
-        match found {
-            Ok(m) => items[i].1.negative.measured = Some(m),
-            Err(u) => failed.push((id, u.why)),
-        }
-    }
-    failed
 }
 
 /// `[{id, reason}]` for the photos that could not be measured.

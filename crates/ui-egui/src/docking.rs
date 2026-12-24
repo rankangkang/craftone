@@ -9,8 +9,9 @@ use craft::behavior::dock::{
 use craft::behavior::{Axis, CancelReason};
 use craft::host::target::WindowKind;
 use craft::ui::contract::{Bind, BodyCx, PlainData, SizeLimits, Tracked};
-use craft::ui::docking::{DockConfig, DockPanels, GroupAt, PanelSpec, PanelSpecs};
+use craft::ui::docking::{DockPanels, GroupAt, PanelSpec, PanelSpecs};
 use craft::ui::patterns::dock::DockArea;
+use lightcraft_workspace_ui::docking as dock_layout;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -94,11 +95,6 @@ fn split(axis: Axis, size: SplitSize, first: Node<Panel>, second: Node<Panel>) -
 /// `[x, y, width, height]`, as the control channel and saved settings write a rect.
 fn rect4(rect: [f32; 4]) -> egui::Rect {
     egui::Rect::from_min_size(egui::pos2(rect[0], rect[1]), egui::vec2(rect[2], rect[3]))
-}
-
-/// `rect` with its width replaced by `width`, keeping its position and height.
-fn with_width(rect: egui::Rect, width: f32) -> egui::Rect {
-    egui::Rect::from_min_size(rect.min, egui::vec2(width, rect.height()))
 }
 
 type DockModel = craft::behavior::dock::Workspace<Panel>;
@@ -210,24 +206,10 @@ pub fn validate(workspace: &Workspace) -> Result<(), String> {
     if let Some(saved) = &workspace.saved {
         saved.validate().map_err(error)?;
     }
-    let mut nodes: Vec<_> = workspace.layout().root.iter().collect();
-    let mut alone = false;
-    while let Some(node) = nodes.pop() {
-        match node {
-            Node::Split { first, second, .. } => {
-                nodes.push(first);
-                nodes.push(second);
-            }
-            Node::Tabs { panels, .. } => alone |= panels.as_slice() == [Panel::Canvas],
-            _ => {}
-        }
-    }
-    if !alone {
+    if !dock_layout::document_alone(workspace.layout(), Panel::Canvas) {
         return Err("The document view must stay docked in a group of its own".into());
     }
-    if workspace.hidden().iter().any(|(_, location)| {
-        location.anchor == Some(Panel::Canvas) && matches!(location.placement, DockPlacement::Tab { .. } | DockPlacement::Split(DockSide::Center))
-    }) {
+    if dock_layout::hidden_restores_over_document(workspace.hidden(), &Panel::Canvas) {
         return Err("A hidden panel cannot restore over the document view".into());
     }
     Ok(())
@@ -458,6 +440,28 @@ fn sync(workspace: &mut Workspace, app: &crate::LightcraftApp) -> Result<(), Str
     Ok(())
 }
 
+pub(crate) fn standard_columns(app: &crate::LightcraftApp, workspace: &Workspace) -> bool {
+    let layout = workspace.layout();
+    if app.ui.presets || !layout.floating.is_empty() {
+        return false;
+    }
+    // Reopening the same docks may rebuild the split with the opposite
+    // nesting order. The standard workspace supplies its own resize seams.
+    let left = Node::dock(DockEdge::Start, vec![column(Panel::Library, crate::state::LEFT_WIDTH.clamp(app.ui.left_width))]);
+    let right = Node::dock(DockEdge::End, vec![column(Panel::Tools, crate::state::RIGHT_WIDTH.clamp(app.ui.right_width))]);
+    let Some(mut node) = layout.root.as_ref() else { return false };
+    while let Node::Split { axis: Axis::X, first, second, .. } = node {
+        if **first == left {
+            node = second;
+        } else if **second == right {
+            node = first;
+        } else {
+            return false;
+        }
+    }
+    *node == tabs(Panel::Canvas)
+}
+
 fn publish_visibility(app: &mut crate::LightcraftApp, workspace: &Workspace) {
     let layout = workspace.layout();
     app.ui.left_panel = layout.contains(&Panel::Library);
@@ -473,16 +477,7 @@ fn publish_visibility(app: &mut crate::LightcraftApp, workspace: &Workspace) {
         let Ok(location) = layout.location(&panel) else {
             continue;
         };
-        let column = location.group.as_ref().and_then(|group| group.column);
-        let value = match (location.floating, column, &location.placement, location.size) {
-            (Some(rect), ..) => Some(rect.width()),
-            (None, Some(column), ..) => column.width,
-            (None, None, DockPlacement::Split(DockSide::Start), Some(SplitSize::FixedFirst(width)))
-            | (None, None, DockPlacement::Split(DockSide::End), Some(SplitSize::FixedSecond(width))) => Some(width),
-            // A vertical split stores height, and the opposite fixed side sizes a sibling.
-            _ => None,
-        };
-        if let Some(value) = value {
+        if let Some(value) = dock_layout::published_width(&location) {
             *width = limits.clamp(value);
         }
     }
@@ -527,6 +522,11 @@ pub(crate) fn drop_target(ui: &egui::Ui, rect: egui::Rect, pointer: Option<egui:
             && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
             && !under_floating_window(ui.ctx(), rect.intersect(ui.clip_rect()), pos)
     })
+}
+
+pub(crate) fn floating_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
+    let Some(Some(rendered)) = ctx.data(|data| data.get_temp::<Option<Arc<Workspace>>>(rendered_key())) else { return Vec::new() };
+    rendered.layout().floating.iter().map(|window| window.rect).collect()
 }
 
 /// Whether a floating dock window the last pass drew lies under `pos`. The framework's floating windows are not egui
@@ -615,60 +615,13 @@ thread_local! {
     static SPECS: RefCell<Option<Arc<Tracked<Specs>>>> = const { RefCell::new(None) };
 }
 
-/// Room the dock takes beyond its columns' minimum widths: a column's card inset, and the gap between a dock and the
-/// photo. Generous rather than exact (the framework's values follow the theme), so a fit that counts them never
-/// leaves the columns spilling over the photo.
-const COLUMN_CHROME: f32 = 16.0;
-const DOCK_GAP: f32 = 8.0;
-
-/// One docked column as the fit sees it: a panel of its first group, its stored width and the least width its
-/// panels allow.
-struct DockedColumn {
-    first: Panel,
-    width: f32,
-    min: f32,
-}
-
-/// The docked columns that have a width of their own, and how many docks hold them.
-fn docked_columns(workspace: &Workspace) -> (Vec<DockedColumn>, usize) {
-    let mut docked = Vec::new();
-    let mut docks = 0;
-    let mut nodes: Vec<_> = workspace.layout().root.iter().collect();
-    while let Some(node) = nodes.pop() {
-        match node {
-            Node::Split { first, second, .. } => nodes.extend([&**first, &**second]),
-            Node::Dock { columns, .. } => {
-                let before = docked.len();
-                for column in columns {
-                    let panels = || column.groups.iter().flat_map(|group| group.panels.iter().copied());
-                    if let (Some(width), Some(first)) = (column.width, panels().next()) {
-                        let min = panels().map(|panel| panel_limits(panel).min.x).fold(0.0, f32::max);
-                        docked.push(DockedColumn { first, width, min });
-                    }
-                }
-                docks += usize::from(docked.len() > before);
-            }
-            _ => {}
-        }
-    }
-    (docked, docks)
-}
-
 /// `workspace` with its dock columns narrowed to leave the photo [`crate::state::MIN_PHOTO_WIDTH`] of `room`: each
 /// column gives way in proportion to its width above its minimum. Unchanged when everything fits.
 fn narrowed(workspace: &Workspace, room: f32) -> Workspace {
-    let (docked, _) = docked_columns(workspace);
-    let excess = docked.iter().map(|column| column.width).sum::<f32>() + crate::state::MIN_PHOTO_WIDTH - room;
-    let give: f32 = docked.iter().map(|column| (column.width - column.min).max(0.0)).sum();
-    // (`>` rather than `>=` so a NaN width or room leaves the workspace as it is)
-    let narrows = room.is_finite() && excess > 0.0 && give > 0.0;
-    if !narrows {
-        return workspace.clone();
-    }
-    let share = (excess / give).min(1.0);
+    let plan = dock_layout::narrow_plan(workspace.layout(), room, crate::state::MIN_PHOTO_WIDTH, |panel| panel_limits(panel).min.x);
     let mut narrowed = workspace.clone();
-    for DockedColumn { first, width, min } in docked {
-        let _ = apply(&mut narrowed, Action::resize_column(first, width - (width - min).max(0.0) * share));
+    for (first, width) in plan {
+        let _ = apply(&mut narrowed, Action::resize_column(first, width));
     }
     narrowed
 }
@@ -676,39 +629,22 @@ fn narrowed(workspace: &Workspace, room: f32) -> Workspace {
 /// Whether the docked columns at their minimum widths leave the photo its minimum in `room`. Always when `room` is
 /// not a number.
 fn fits_at_minimum(workspace: &Workspace, room: f32) -> bool {
-    let (docked, docks) = docked_columns(workspace);
-    let columns: f32 = docked.iter().map(|column| column.min + COLUMN_CHROME).sum();
-    // (a NaN room counts as fitting; written without a negated comparison, which clippy rejects on floats)
-    room.is_nan() || columns + docks as f32 * DOCK_GAP + crate::state::MIN_PHOTO_WIDTH <= room
+    dock_layout::fits_at_minimum(workspace.layout(), room, crate::state::MIN_PHOTO_WIDTH, |panel| panel_limits(panel).min.x)
 }
 
 /// `workspace` with the photo-side column of one dock that has two or more merged into the column outside it, its
 /// panels as tabs of that column's first group, which keeps the tab that was in front, or `front` if that joined it.
 /// `None` when no dock has two columns.
 fn merged_innermost(workspace: &Workspace, front: Option<Panel>) -> Option<Workspace> {
-    let mut nodes: Vec<_> = workspace.layout().root.iter().collect();
-    while let Some(node) = nodes.pop() {
-        match node {
-            Node::Split { first, second, .. } => nodes.extend([&**first, &**second]),
-            Node::Dock { columns, .. } => {
-                let [.., outer, inner] = columns.as_slice() else { continue };
-                let Some(group) = outer.groups.first() else { continue };
-                let Some(target) = group.panels.first().copied() else { continue };
-                let moving: Vec<Panel> = inner.groups.iter().flat_map(|group| group.panels.iter().copied()).collect();
-                let shown = front.filter(|panel| moving.contains(panel)).or_else(|| group.active_panel().copied()).unwrap_or(target);
-                let mut merged = workspace.clone();
-                // only what is drawn merges, never the saved layout: a lock must not keep the docks over the photo
-                merged.locked = false;
-                for panel in moving {
-                    apply(&mut merged, Action::move_beside(panel, target, DockPlacement::tab(None))).ok()?;
-                }
-                apply(&mut merged, Action::activate(shown)).ok()?;
-                return Some(merged);
-            }
-            _ => {}
-        }
+    let merge = dock_layout::merge_plan(workspace.layout(), front)?;
+    let mut merged = workspace.clone();
+    // only what is drawn merges, never the saved layout: a lock must not keep the docks over the photo
+    merged.locked = false;
+    for panel in merge.moving {
+        apply(&mut merged, Action::move_beside(panel, merge.target, DockPlacement::tab(None))).ok()?;
     }
-    None
+    apply(&mut merged, Action::activate(merge.active)).ok()?;
+    Some(merged)
 }
 
 /// `workspace` as it is shown in `room`, which the saved layout is left as: its dock columns narrowed to leave the
@@ -764,12 +700,6 @@ fn specs() -> Arc<Tracked<Specs>> {
             }
         }
     })
-}
-
-/// How LightCraft's dock behaves: a panel dropped at an empty window edge makes a dock, the photo
-/// takes no tabs, and floating panels stay in the app window (they had no OS windows before).
-fn dock_config() -> DockConfig {
-    DockConfig::default().side_edge_zones(false).new_dock_zones(true).close_others_item(true).native_windows(false)
 }
 
 /// The panel bodies, and the photo view's place: the photo is drawn after the dock, so tool and
@@ -887,12 +817,21 @@ pub fn show(app: &mut crate::LightcraftApp, ui: &mut egui::Ui) {
     crate::panels::map::sync_location_filter(app);
     // a track log read on a worker thread lands here
     crate::panels::map::tracks::poll(app, ui.ctx());
+    if app.ui.presentation().standard_shelves && standard_columns(app, &workspace) {
+        let mut canvas = None;
+        crate::workspace::standard_layout(app, ui, &mut canvas);
+        app.map_drawn = Default::default();
+        draw_canvas(app, canvas, &t);
+        crate::panels::map::tiles::end_frame(app.runtime().session(), ui.ctx());
+        remember_rendered(ui.ctx(), app);
+        return;
+    }
     let (output, canvas) = {
         let mut content = Content { app: &mut *app, canvas: None };
         let area = if workspace.locked {
-            DockArea::read_only(AREA, &shown, &*specs, &mut content, dock_config())
+            DockArea::read_only(AREA, &shown, &*specs, &mut content, dock_layout::dock_config())
         } else {
-            DockArea::new(AREA, Bind::given(shown), &*specs, &mut content, dock_config())
+            DockArea::new(AREA, Bind::given(shown), &*specs, &mut content, dock_layout::dock_config())
         };
         let output = area.show(ui);
         (output, content.canvas.take())
@@ -912,30 +851,9 @@ pub fn show(app: &mut crate::LightcraftApp, ui: &mut egui::Ui) {
     #[cfg(test)]
     ui.ctx().data_mut(|data| data.insert_temp(columns_key(), output.columns.clone()));
     register_column_widths(ui.ctx(), &output.columns);
-    if let Some(mut canvas) = canvas {
-        let ui = &mut canvas;
-        crate::panels::bottombar::show(app, ui);
-        let bg = if matches!(
-            app.ui.view,
-            crate::state::ViewMode::Detail | crate::state::ViewMode::Compare | crate::state::ViewMode::Survey | crate::state::ViewMode::Reference
-        ) {
-            t.canvas
-        } else {
-            t.grid_bg
-        };
-        crate::panels::compare::prepare(app);
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(bg)).show(ui, |ui| match app.ui.view {
-            crate::state::ViewMode::PhotoGrid | crate::state::ViewMode::SquareGrid => crate::panels::grid::show(app, ui),
-            crate::state::ViewMode::Detail => crate::panels::detail::show(app, ui),
-            crate::state::ViewMode::Compare => crate::panels::compare::show_compare(app, ui),
-            crate::state::ViewMode::Survey => crate::panels::compare::show_survey(app, ui),
-            crate::state::ViewMode::Reference => crate::panels::compare::show_reference(app, ui),
-            crate::state::ViewMode::People => crate::panels::people::show(app, ui),
-            crate::state::ViewMode::Map => crate::panels::map::show(app, ui),
-        });
-    }
+    draw_canvas(app, canvas, &t);
     // no map drawn for two frames: the tile service stops fetching (only what is in view)
-    crate::panels::map::tiles::end_frame(&app.session, ui.ctx());
+    crate::panels::map::tiles::end_frame(app.runtime().session(), ui.ctx());
 
     let rendered = workspace;
     let mut workspace = current(app);
@@ -1008,7 +926,7 @@ pub(crate) fn set_widths(state: &mut crate::UiState, params: &Value) -> Result<(
             let mut hidden = workspace.hidden().to_vec();
             if let Some((_, location)) = hidden.iter_mut().find(|(id, _)| *id == panel) {
                 if let Some(rect) = &mut location.floating {
-                    *rect = with_width(*rect, width);
+                    *rect = dock_layout::rect_with_width(*rect, width);
                 }
                 if let Some(column) = location.group.as_mut().and_then(|group| group.column.as_mut()) {
                     column.width = Some(width);
@@ -1024,7 +942,7 @@ pub(crate) fn set_widths(state: &mut crate::UiState, params: &Value) -> Result<(
             continue;
         }
         if let Some(window) = workspace.layout().floating.iter().find(|window| window.contains(&panel)) {
-            let rect = with_width(window.rect, width);
+            let rect = dock_layout::rect_with_width(window.rect, width);
             apply(workspace, Action::move_floating(panel, rect))?;
             continue;
         }
@@ -1032,34 +950,7 @@ pub(crate) fn set_widths(state: &mut crate::UiState, params: &Value) -> Result<(
             apply(workspace, Action::resize_column(panel, width))?;
             continue;
         }
-        let mut change = None;
-        {
-            let mut nodes = workspace.layout().root.as_ref().map(|node| vec![(node, Vec::new())]).unwrap_or_default();
-            while let Some((node, path)) = nodes.pop() {
-                if let Node::Split { axis, first, second, .. } = node {
-                    let contains = |node: &Node<Panel>| match node {
-                        Node::Tabs { panels, .. } => panels.contains(&panel),
-                        Node::Stack { entries, .. } => entries.iter().any(|entry| entry.panel == panel),
-                        _ => false,
-                    };
-                    if *axis == Axis::X {
-                        if contains(first) {
-                            change = Some(Action::resize_split(path.clone(), SplitSize::FixedFirst(width)));
-                        }
-                        if contains(second) {
-                            change = Some(Action::resize_split(path.clone(), SplitSize::FixedSecond(width)));
-                        }
-                    }
-                    let mut second_path = path.clone();
-                    second_path.push(true);
-                    let mut first_path = path;
-                    first_path.push(false);
-                    nodes.push((second, second_path));
-                    nodes.push((first, first_path));
-                }
-            }
-        }
-        if let Some(action) = change {
+        if let Some(action) = dock_layout::split_resize_for_panel(workspace.layout(), panel, width) {
             apply(workspace, action)?;
         }
     }
@@ -1080,20 +971,78 @@ fn panel_limits(panel: Panel) -> SizeLimits {
 /// each group. A column without a width of its own reads as NaN.
 #[cfg(test)]
 pub(crate) fn columns(workspace: &Workspace, side: DockEdge) -> Vec<(f32, Vec<Vec<Panel>>)> {
-    let mut nodes: Vec<_> = workspace.layout().root.iter().collect();
-    while let Some(node) = nodes.pop() {
-        match node {
-            Node::Split { first, second, .. } => nodes.extend([&**first, &**second]),
-            Node::Dock { side: dock, columns, .. } if *dock == side => {
-                return columns
-                    .iter()
-                    .map(|column| (column.width.unwrap_or(f32::NAN), column.groups.iter().map(|group| group.panels.clone()).collect()))
-                    .collect();
+    dock_layout::side_columns(workspace.layout(), side)
+}
+
+pub(crate) fn draw_panel(app: &mut crate::LightcraftApp, ui: &mut egui::Ui, panel: Panel, canvas: &mut Option<egui::Ui>, secondary: bool) {
+    match panel {
+        Panel::Canvas => {
+            let child = ui.new_child(egui::UiBuilder::new().id_salt("photo-view").max_rect(ui.max_rect()));
+            crate::widgets::announce_region(&child, egui::accesskit::Role::Main, crate::i18n::tr(Panel::Canvas.label()));
+            *canvas = Some(child);
+        }
+        Panel::Library => {
+            crate::widgets::announce_region(ui, egui::accesskit::Role::Navigation, crate::i18n::tr(Panel::Library.label()));
+            crate::widgets::register(ui, "panel:left_panel", ui.max_rect());
+            crate::workspace::footer(app, ui, true);
+            if crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop) {
+                crate::workspace::navigator(app, ui);
             }
-            _ => {}
+            if crate::workspace::mode(&app.ui) == Some(crate::workspace::Mode::Develop) {
+                crate::workspace::develop_shelf(app, ui);
+            } else {
+                crate::panels::left::show(app, ui);
+            }
+        }
+        Panel::Tools => {
+            crate::widgets::announce_region(ui, egui::accesskit::Role::Complementary, crate::i18n::tr(Panel::Tools.label()));
+            crate::widgets::register(ui, "panel:right_panel", ui.max_rect());
+            crate::workspace::footer(app, ui, false);
+            crate::panels::right::show_panel(app, ui, secondary);
+        }
+        Panel::Presets => {
+            crate::widgets::announce_region(ui, egui::accesskit::Role::Complementary, crate::i18n::tr(Panel::Presets.label()));
+            crate::panels::presets::show(app, ui);
         }
     }
-    Vec::new()
+}
+
+fn draw_canvas(app: &mut crate::LightcraftApp, canvas: Option<egui::Ui>, t: &crate::theme::Tokens) {
+    if let Some(mut canvas) = canvas {
+        let ui = &mut canvas;
+        if let Some(mode) = crate::workspace::mode(&app.ui) {
+            crate::workspace::console(app, ui, mode);
+        } else {
+            crate::panels::bottombar::show(app, ui);
+        }
+        let bg = if app.ui.presentation().workspace_controls
+            && matches!(app.ui.view, crate::state::ViewMode::PhotoGrid | crate::state::ViewMode::SquareGrid)
+        {
+            t.grid_bg
+        } else if app.ui.presentation().workspace_controls {
+            crate::workspace::material::surround(ui)
+        } else if matches!(
+            app.ui.view,
+            crate::state::ViewMode::Detail | crate::state::ViewMode::Compare | crate::state::ViewMode::Survey | crate::state::ViewMode::Reference
+        ) {
+            t.canvas
+        } else {
+            t.grid_bg
+        };
+        crate::panels::compare::prepare(app);
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(bg)).show(ui, |ui| {
+            match app.ui.view {
+                crate::state::ViewMode::PhotoGrid | crate::state::ViewMode::SquareGrid => crate::panels::grid::show(app, ui),
+                crate::state::ViewMode::Detail => crate::panels::detail::show(app, ui),
+                crate::state::ViewMode::Compare => crate::panels::compare::show_compare(app, ui),
+                crate::state::ViewMode::Survey => crate::panels::compare::show_survey(app, ui),
+                crate::state::ViewMode::Reference => crate::panels::compare::show_reference(app, ui),
+                crate::state::ViewMode::People => crate::panels::people::show(app, ui),
+                crate::state::ViewMode::Map => crate::panels::map::show(app, ui),
+            }
+            crate::workspace::overlay(app, ui);
+        });
+    }
 }
 
 #[cfg(test)]

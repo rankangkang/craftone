@@ -332,8 +332,8 @@ def run_generator(
 def default_cache_dir() -> Path:
     base = os.environ.get("XDG_CACHE_HOME")
     if base:
-        return Path(base) / "lightcraft-flatpak-cargo"
-    return Path.home() / ".cache" / "lightcraft-flatpak-cargo"
+        return Path(base) / "craftone-flatpak-cargo"
+    return Path.home() / ".cache" / "craftone-flatpak-cargo"
 
 
 def ensure_outside_source(cache: Path, repo_root: Path) -> None:
@@ -370,8 +370,8 @@ def main() -> int:
         "--cache-dir",
         default=None,
         help=(
-            "git clone cache root (default: $XDG_CACHE_HOME/lightcraft-flatpak-cargo, "
-            "or ~/.cache/lightcraft-flatpak-cargo)"
+            "git clone cache root (default: $XDG_CACHE_HOME/craftone-flatpak-cargo, "
+            "or ~/.cache/craftone-flatpak-cargo)"
         ),
     )
     args = parser.parse_args()
@@ -388,7 +388,7 @@ def main() -> int:
     generator = patched_upstream(download_upstream())
 
     cancelled = None
-    with tempfile.TemporaryDirectory(prefix="lightcraft-flatpak-generator-") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="craftone-flatpak-generator-") as tmpdir:
         script = Path(tmpdir) / "flatpak-cargo-generator.py"
         script.write_bytes(generator)
 

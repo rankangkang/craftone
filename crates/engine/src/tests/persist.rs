@@ -79,7 +79,7 @@ fn failed_append_fails_the_command_and_is_retried() {
     assert!(matches!(e, EngineError::NotSaved(_)), "{e:?}");
     let msg = e.to_string();
     assert!(
-        msg.starts_with("saved in memory but not written to disk: ") && msg.contains("disk full") && msg.ends_with("LightCraft will retry"),
+        msg.starts_with("saved in memory but not written to disk: ") && msg.contains("disk full") && msg.ends_with("Craftone will retry"),
         "{msg}"
     );
     // applied in memory, undoable, queued
@@ -859,4 +859,32 @@ fn ownership_due_at_close_is_written_after_the_closing_snapshot() {
     let prefs = files.files.lock().unwrap().get("prefs.json").cloned().unwrap_or_default();
     let v: serde_json::Value = serde_json::from_slice(&prefs).unwrap();
     assert_eq!(v["gpsOwned"], json!([id.0]), "written after the snapshot");
+}
+
+#[test]
+fn deferred_auto_is_journaled_once_and_failed_storage_retries_only_the_save() {
+    use crate::cmd::auto;
+    let store = Flaky::default();
+    let mut s = open(&store, true);
+    let id = s.active().unwrap();
+    let params = json!({"id":id, "colorPolicy":"preserve"});
+    let before = s.develop_of(id).unwrap();
+    let commits = s.commits();
+    let done = auto::prepare(&mut s, &params).unwrap().run(None).unwrap();
+    store.set_failing(true);
+    assert!(matches!(done.finish(&mut s), Err(EngineError::NotSaved(_))));
+    let after = s.develop_of(id).unwrap();
+    assert_ne!(after.light, before.light);
+    assert_eq!(after.color, before.color);
+    assert!(s.unsaved().is_some());
+    assert_eq!(open(&store.crash_copy(), false).develop_of(id).unwrap(), before);
+    store.set_failing(false);
+    s.execute("library.info", &json!({})).unwrap();
+    assert!(s.unsaved().is_none());
+    assert_eq!(open(&store.crash_copy(), false).develop_of(id).unwrap(), after);
+    assert_eq!(s.commits(), commits + 1);
+    let writes: Vec<_> = s.journal.iter().filter(|(name, _)| name == auto::COMMAND).map(|(_, p)| p).collect();
+    assert_eq!(writes, [&params]);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.develop_of(id).unwrap(), before);
 }

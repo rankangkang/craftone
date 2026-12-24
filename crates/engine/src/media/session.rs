@@ -685,7 +685,12 @@ impl crate::Session {
     /// catalog. A source that has something to teach the catalog ([`Self::learn_as_shot_wb`]) is not kept, so the
     /// next ordinary render decodes the file again and its `accept` learns it.
     pub fn cache_source_read_only(&mut self, r: &RenderResult) {
-        let teaches = r.loaded.as_ref().and_then(|src| src.info.as_ref()).is_some_and(|info| self.as_shot_wb_to_learn(r.photo, info).is_some());
+        let teaches = r
+            .loaded
+            .as_ref()
+            .and_then(|src| src.info.as_ref())
+            .and_then(Self::decoded_as_shot_wb)
+            .is_some_and(|read| self.needs_as_shot_wb(r.photo, read));
         if !teaches {
             self.cache_source(r);
         }
@@ -714,21 +719,27 @@ impl crate::Session {
     /// change (the pipeline reads the stored settings against the real as-shot white either way), only what As Shot
     /// says and what a smart preview renders with. Only for raws edited in Kelvin.
     fn learn_as_shot_wb(&mut self, id: PhotoId, info: &SourceInfo) {
-        let Some(read) = self.as_shot_wb_to_learn(id, info) else { return };
-        if let Err(e) = self.apply_system(Op::SetAsShotWb { id, wb: Some(read) }) {
-            log::warn!("photo {}: as-shot white balance not recorded: {e}", id.0);
+        if let Some(read) = Self::decoded_as_shot_wb(info) {
+            self.record_as_shot_wb(id, read);
         }
     }
 
-    /// The as-shot white balance [`Self::learn_as_shot_wb`] would record from `info`; `None` when the catalog
-    /// already has it or it doesn't apply.
-    fn as_shot_wb_to_learn(&self, id: PhotoId, info: &SourceInfo) -> Option<(f64, f64)> {
-        let p = self.catalog.photo(id)?;
-        if !info.raw || info.relative_wb || !p.develops_raw() || p.relative_wb() {
-            return None;
-        }
+    /// Keep only the decoder's measured pair when the source is released on a worker.
+    pub(crate) fn decoded_as_shot_wb(info: &SourceInfo) -> Option<(f64, f64)> {
         let read = (info.as_shot_temp, info.as_shot_tint);
-        (read.0.is_finite() && read.1.is_finite() && p.as_shot_wb != Some(read)).then_some(read)
+        (info.raw && !info.relative_wb && read.0.is_finite() && read.1.is_finite()).then_some(read)
+    }
+
+    fn needs_as_shot_wb(&self, id: PhotoId, read: (f64, f64)) -> bool {
+        self.catalog.photo(id).is_some_and(|p| p.develops_raw() && !p.relative_wb() && p.as_shot_wb != Some(read))
+    }
+
+    pub(crate) fn record_as_shot_wb(&mut self, id: PhotoId, read: (f64, f64)) {
+        if self.needs_as_shot_wb(id, read)
+            && let Err(e) = self.apply_system(Op::SetAsShotWb { id, wb: Some(read) })
+        {
+            log::warn!("photo {}: as-shot white balance not recorded: {e}", id.0);
+        }
     }
 
     /// Synchronous render (CLI, MCP, tests).
@@ -817,6 +828,17 @@ impl crate::Session {
         let profile = self.media.camera_profile_of(photo).map(|(tag, _)| tag);
         let lens = super::cache::chosen_lens(photo);
         self.media.source_facts(photo.id, source_info(photo), profile.as_deref(), lens.as_deref())
+    }
+
+    pub(crate) fn analysis_level(&self, id: PhotoId) -> SourceLevel {
+        self.catalog.photo(id).map_or(SourceLevel::Thumb, |p| SourceLevel::for_analysis(p, &p.develop))
+    }
+
+    /// Return the decoder metadata alongside the pixels even when loading the
+    /// full image evicts a previously cached preview or thumbnail.
+    pub(crate) fn analysis_source(&mut self, id: PhotoId) -> Result<(Arc<Rgb32f>, SourceInfo), String> {
+        let level = self.analysis_level(id);
+        self.sources_with(&[(id, None)], level).pop().ok_or("no analysis photo")?.1
     }
 
     /// The source proxy for pixel-statistics commands (auto tone/WB), loading synchronously.

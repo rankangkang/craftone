@@ -62,6 +62,14 @@ pub fn slider(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label_
 /// [`slider`] with an already translated spoken name, distinct from the short painted caption.
 /// HSL's All view repeats each colour under three group headings.
 pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label: Option<&str>, spoken: Option<&str>) -> SliderOut {
+    if crate::workspace::in_workspace(ui.ctx()) {
+        return super::workspace_slider::show(
+            ui,
+            &Row { spec, value, enabled, label, salt: egui::Id::NULL, record: None },
+            spoken,
+            KelvinScale::default(),
+        );
+    }
     let row = Row { spec, value, enabled, label, salt: egui::Id::NULL, record: None };
     let shown = field_named(ui, &row, spoken);
     if !real(ui) {
@@ -72,9 +80,13 @@ pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, 
 
 /// [`slider_salted`] that paints `short` and is heard by its control's own label: the Channel Mixer draws "Red",
 /// "Green" and "Blue" under each output's sub-title, and a screen reader hears "Blue from Red" (issue #2158).
+#[cfg(test)]
 pub(crate) fn slider_short(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, short: &str, salt: egui::Id) -> SliderOut {
     let spoken = crate::i18n::tr(spec.label).to_owned();
     let row = Row { spec, value, enabled, label: Some(short), salt, record: None };
+    if crate::workspace::in_workspace(ui.ctx()) {
+        return super::workspace_slider::show(ui, &row, Some(&spoken), KelvinScale::default());
+    }
     let shown = field_named(ui, &row, Some(&spoken));
     if !real(ui) {
         return SliderOut::default();
@@ -94,6 +106,9 @@ pub(crate) fn slider_on(
     kelvin: KelvinScale,
 ) -> SliderOut {
     let row = Row { spec, value, enabled, label, salt, record: None };
+    if crate::workspace::in_workspace(ui.ctx()) {
+        return super::workspace_slider::show(ui, &row, None, kelvin);
+    }
     let shown = field_on(ui, &row, None, kelvin);
     if !real(ui) {
         return SliderOut::default();
@@ -108,6 +123,9 @@ pub(crate) fn slider_salted(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled
 
 /// [`slider`] for a full [`Row`].
 pub(crate) fn slider_row(ui: &mut Ui, row: &Row<'_>) -> SliderOut {
+    if crate::workspace::in_workspace(ui.ctx()) {
+        return super::workspace_slider::show(ui, row, None, KelvinScale::default());
+    }
     let shown = field(ui, row);
     if !real(ui) {
         return SliderOut::default();
@@ -397,7 +415,7 @@ pub(crate) fn value_nudge_pending(ctx: &egui::Context) -> bool {
 }
 
 /// Takes the waiting nudge when it is for the control named `control`.
-fn take_value_nudge(ctx: &egui::Context, control: &str) -> Option<i32> {
+pub(crate) fn take_value_nudge(ctx: &egui::Context, control: &str) -> Option<i32> {
     ctx.data_mut(|data| {
         let key = value_nudge_key();
         let pending = data.get_temp::<ValueNudge>(key).filter(|pending| same_target(&pending.control, control))?;
@@ -485,6 +503,17 @@ fn publish(
                     // thumbs. Naming that span keeps a fraction along `slider:` the same fraction of the scale.
                     target = rect.shrink2(egui::vec2((thumb.bounds.width() * 0.5).min(rect.width() * 0.5), 0.0));
                     ctx.data_mut(|data| data.insert_temp(id.with("span"), target.width()));
+                    if crate::workspace::in_workspace(ui.ctx()) {
+                        let tokens = crate::theme::Tokens::get(ui.ctx());
+                        crate::workspace::material::fader(
+                            ui,
+                            thumb.bounds.center(),
+                            &tokens,
+                            focus.is_some() || ui.rect_contains_pointer(rect),
+                            row.value != spec.default,
+                            row.enabled && ui.is_enabled(),
+                        );
+                    }
                     super::register_hit(ctx, format!("sliderThumb:{}", spec.id), thumb.bounds, hit);
                     hint(ui, element.id, thumb.bounds, row.enabled.then_some(reset_hint.as_str()));
                 }

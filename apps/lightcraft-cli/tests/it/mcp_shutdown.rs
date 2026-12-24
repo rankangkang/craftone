@@ -1,12 +1,12 @@
 //! A broken protocol output must not require the client to close its input pipe.
 
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 #[test]
 fn broken_stdout_exits_with_stdin_still_open() {
-    let mut child = Command::new(super::binary()).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = super::mcp_command().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     drop(child.stdout.take());
     input.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n{\"jsonrpc\":").unwrap();
@@ -16,7 +16,7 @@ fn broken_stdout_exits_with_stdin_still_open() {
     child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
     assert!(stderr.contains("serving MCP on stdio"), "CLI must reach the MCP transport: {stderr}");
     assert!(!status.success(), "broken protocol output must be reported: {stderr}");
-    assert!(stderr.contains("lightcraft-cli:"), "CLI must report the transport error: {stderr}");
+    assert!(stderr.contains("craftone-cli:"), "CLI must report the transport error: {stderr}");
     drop(input);
 }
 

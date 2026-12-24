@@ -61,26 +61,36 @@ const NATIVE_FOCUS: &[(&str, &str, bool, bool)] = &[
     ("picker-forward-13", "effectInclude:hue", true, true),
     ("picker-forward-14", "effectInclude:saturation", true, true),
     ("picker-forward-15", "effectInclude:sharpness", true, true),
-    ("picker-forward-16", "effectInclude:noise", true, true),
-    ("picker-forward-17", "effectInclude:moire", true, true),
-    ("picker-forward-18", "effectInclude:defringe", true, true),
-    ("picker-forward-19", "effectInclude:lens_blur", true, true),
-    ("picker-forward-20", "effectInclude:color_sat", true, true),
-    ("picker-forward-21", "effectInclude:all", true, true),
-    ("picker-forward-22", "effectInclude:none", true, true),
-    ("picker-forward-23", "effectInclude:changed", true, true),
-    ("picker-forward-24", "check:effectAmount", true, true),
-    ("picker-forward-25", "check:effectBrush", true, true),
-    ("picker-forward-26", "button:dialogCancel", true, true),
-    ("picker-forward-27", "button:dialogOk", true, true),
-    ("picker-forward-28", "field:effectName", true, true),
-    ("picker-forward-29", "field:effectGroup", true, true),
-    ("picker-forward-30", "button:effectGroupPick", true, true),
-    ("picker-forward-31", "popup:None", true, true),
-    ("picker-forward-32", "popup:Existing Group", true, true),
-    ("picker-forward-33", "effectInclude:temp", true, true),
-    ("picker-forward-34", "effectInclude:tint", true, true),
-    ("picker-forward-35", "effectInclude:exposure", true, true),
+    ("picker-forward-16", "effectInclude:sharpen_radius", true, true),
+    ("picker-forward-17", "effectInclude:sharpen_masking", true, true),
+    ("picker-forward-18", "effectInclude:noise", true, true),
+    ("picker-forward-19", "effectInclude:nr_luminance", true, true),
+    ("picker-forward-20", "effectInclude:nr_color", true, true),
+    ("picker-forward-21", "effectInclude:moire", true, true),
+    ("picker-forward-22", "effectInclude:defringe", true, true),
+    ("picker-forward-23", "effectInclude:lens_blur", true, true),
+    ("picker-forward-24", "effectInclude:color_sat", true, true),
+    ("picker-forward-25", "effectInclude:zone_blacks", true, true),
+    ("picker-forward-26", "effectInclude:zone_shadows", true, true),
+    ("picker-forward-27", "effectInclude:zone_midtones", true, true),
+    ("picker-forward-28", "effectInclude:zone_highlights", true, true),
+    ("picker-forward-29", "effectInclude:zone_whites", true, true),
+    ("picker-forward-30", "effectInclude:curves", true, true),
+    ("picker-forward-31", "effectInclude:all", true, true),
+    ("picker-forward-32", "effectInclude:none", true, true),
+    ("picker-forward-33", "effectInclude:changed", true, true),
+    ("picker-forward-34", "check:effectAmount", true, true),
+    ("picker-forward-35", "check:effectBrush", true, true),
+    ("picker-forward-36", "button:dialogCancel", true, true),
+    ("picker-forward-37", "button:dialogOk", true, true),
+    ("picker-forward-38", "field:effectName", true, true),
+    ("picker-forward-39", "field:effectGroup", true, true),
+    ("picker-forward-40", "button:effectGroupPick", true, true),
+    ("picker-forward-41", "popup:None", true, true),
+    ("picker-forward-42", "popup:Existing Group", true, true),
+    ("picker-forward-43", "effectInclude:temp", true, true),
+    ("picker-forward-44", "effectInclude:tint", true, true),
+    ("picker-forward-45", "effectInclude:exposure", true, true),
     ("picker-reverse-00", "effectInclude:tint", true, true),
     ("picker-reverse-01", "effectInclude:temp", true, true),
     ("picker-reverse-02", "popup:Existing Group", true, true),
@@ -95,28 +105,38 @@ const NATIVE_FOCUS: &[(&str, &str, bool, bool)] = &[
     ("picker-reverse-11", "effectInclude:changed", true, true),
     ("picker-reverse-12", "effectInclude:none", true, true),
     ("picker-reverse-13", "effectInclude:all", true, true),
-    ("picker-reverse-14", "effectInclude:color_sat", true, true),
-    ("picker-reverse-15", "effectInclude:lens_blur", true, true),
-    ("picker-reverse-16", "effectInclude:defringe", true, true),
-    ("picker-reverse-17", "effectInclude:moire", true, true),
-    ("picker-reverse-18", "effectInclude:noise", true, true),
-    ("picker-reverse-19", "effectInclude:sharpness", true, true),
-    ("picker-reverse-20", "effectInclude:saturation", true, true),
-    ("picker-reverse-21", "effectInclude:hue", true, true),
-    ("picker-reverse-22", "effectInclude:dehaze", true, true),
-    ("picker-reverse-23", "effectInclude:clarity", true, true),
-    ("picker-reverse-24", "effectInclude:texture", true, true),
-    ("picker-reverse-25", "effectInclude:blacks", true, true),
-    ("picker-reverse-26", "effectInclude:whites", true, true),
-    ("picker-reverse-27", "effectInclude:shadows", true, true),
-    ("picker-reverse-28", "effectInclude:highlights", true, true),
-    ("picker-reverse-29", "effectInclude:contrast", true, true),
-    ("picker-reverse-30", "effectInclude:exposure", true, true),
-    ("picker-reverse-31", "effectInclude:tint", true, true),
-    ("picker-reverse-32", "effectInclude:temp", true, true),
-    ("picker-reverse-33", "popup:Existing Group", true, true),
-    ("picker-reverse-34", "popup:None", true, true),
-    ("picker-reverse-35", "button:effectGroupPick", true, true),
+    ("picker-reverse-14", "effectInclude:curves", true, true),
+    ("picker-reverse-15", "effectInclude:zone_whites", true, true),
+    ("picker-reverse-16", "effectInclude:zone_highlights", true, true),
+    ("picker-reverse-17", "effectInclude:zone_midtones", true, true),
+    ("picker-reverse-18", "effectInclude:zone_shadows", true, true),
+    ("picker-reverse-19", "effectInclude:zone_blacks", true, true),
+    ("picker-reverse-20", "effectInclude:color_sat", true, true),
+    ("picker-reverse-21", "effectInclude:lens_blur", true, true),
+    ("picker-reverse-22", "effectInclude:defringe", true, true),
+    ("picker-reverse-23", "effectInclude:moire", true, true),
+    ("picker-reverse-24", "effectInclude:nr_color", true, true),
+    ("picker-reverse-25", "effectInclude:nr_luminance", true, true),
+    ("picker-reverse-26", "effectInclude:noise", true, true),
+    ("picker-reverse-27", "effectInclude:sharpen_masking", true, true),
+    ("picker-reverse-28", "effectInclude:sharpen_radius", true, true),
+    ("picker-reverse-29", "effectInclude:sharpness", true, true),
+    ("picker-reverse-30", "effectInclude:saturation", true, true),
+    ("picker-reverse-31", "effectInclude:hue", true, true),
+    ("picker-reverse-32", "effectInclude:dehaze", true, true),
+    ("picker-reverse-33", "effectInclude:clarity", true, true),
+    ("picker-reverse-34", "effectInclude:texture", true, true),
+    ("picker-reverse-35", "effectInclude:blacks", true, true),
+    ("picker-reverse-36", "effectInclude:whites", true, true),
+    ("picker-reverse-37", "effectInclude:shadows", true, true),
+    ("picker-reverse-38", "effectInclude:highlights", true, true),
+    ("picker-reverse-39", "effectInclude:contrast", true, true),
+    ("picker-reverse-40", "effectInclude:exposure", true, true),
+    ("picker-reverse-41", "effectInclude:tint", true, true),
+    ("picker-reverse-42", "effectInclude:temp", true, true),
+    ("picker-reverse-43", "popup:Existing Group", true, true),
+    ("picker-reverse-44", "popup:None", true, true),
+    ("picker-reverse-45", "button:effectGroupPick", true, true),
     ("picker-escape-press", "none", false, true),
     ("picker-escape-release", "none", false, true),
     ("picker-escape-quiet", "none", false, true),
@@ -147,11 +167,21 @@ fn include_keys() -> Vec<String> {
         "hue",
         "saturation",
         "sharpness",
+        "sharpen_radius",
+        "sharpen_masking",
         "noise",
+        "nr_luminance",
+        "nr_color",
         "moire",
         "defringe",
         "lens_blur",
         "color_sat",
+        "zone_blacks",
+        "zone_shadows",
+        "zone_midtones",
+        "zone_highlights",
+        "zone_whites",
+        "curves",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -579,7 +609,7 @@ impl Review {
         let id = s.active().unwrap();
         let d = s.develop_of(id).unwrap();
         let mask = d.masks.iter().find(|mask| Some(mask.id) == s.active_mask).unwrap();
-        let mut expected = MaskEffect { name: name.into(), group: group.into(), adjust: mask.adjust, ..Default::default() };
+        let mut expected = MaskEffect { name: name.into(), group: group.into(), adjust: mask.adjust.clone(), ..Default::default() };
         let mut params =
             json!({"name":name,"group":group,"amount":subset,"fields":if subset {json!(["exposure","color_sat","color_hue"])} else {json!("all")}});
         if subset {
@@ -698,7 +728,7 @@ fn save_effect_actual_group_picker_natural_tab_reverse_tab_and_escape_preserve_d
     // Baseline receipts freeze the real installed order, not a guessed SDK/native cycle.
     // Each step is ordinary physical input; no key bridge, dummy stop or focus request.
     for (direction, mods) in [("forward", Modifiers::NONE), ("reverse", Modifiers::SHIFT)] {
-        for step in 0..36 {
+        for step in 0..46 {
             r.key(Key::Tab, mods);
             r.observe(&format!("picker-{direction}-{step:02}"));
             assert!(save_popup_open(&r.ctx));
@@ -944,7 +974,7 @@ fn save_effect_group_popup_close_frame_provenance_diagnostic() {
     assert_eq!(r.draft(), unchanged);
     let start = r.focus_name();
     for (direction, mods) in [("forward", Modifiers::NONE), ("reverse", Modifiers::SHIFT)] {
-        for step in 0..36 {
+        for step in 0..46 {
             r.key(Key::Tab, mods);
             r.observe(&format!("picker-{direction}-{step:02}"));
             assert!(save_popup_open(&r.ctx));

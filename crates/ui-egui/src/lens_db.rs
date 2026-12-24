@@ -6,8 +6,8 @@
 //! library's raws that have none are looked up again on a worker thread (`lightcraft_engine::cmd::lens_refresh`);
 //! when its files were replaced, so are those whose profile came from the database and those that named no lens.
 
-use lightcraft_engine::cmd::{lens_refresh, recheck};
-use lightcraft_engine::{lens_profiles, lensfun_download};
+use lightcraft_engine::cmd::lens_refresh;
+use lightcraft_engine::lensfun_download;
 
 use crate::LightcraftApp;
 
@@ -27,7 +27,7 @@ fn start_download(app: &mut LightcraftApp) {
     if app.ui.lens_download_checked {
         return;
     }
-    if !app.session.lens_auto_download {
+    if !app.runtime().session().lens_auto_download {
         app.ui.lens_download_checked = true;
         return;
     }
@@ -35,7 +35,7 @@ fn start_download(app: &mut LightcraftApp) {
         return;
     }
     app.ui.lens_download_checked = true;
-    let start = lensfun_download::fetch_on_start(app.session.lens_auto_download, app.ui.settings.lens_database);
+    let start = lensfun_download::fetch_on_start(app.runtime().session().lens_auto_download, app.ui.settings.lens_database);
     begin(app, start, lensfun_download::mirrors());
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn begin(app: &mut LightcraftApp, start: lensfun_download::Start, mir
 /// Download the database into `dir` from `mirrors` (the offer's Download, Settings' button): remembered as the
 /// user's yes, shown in the activity stack, and read once it is in place.
 pub(crate) fn download(app: &mut LightcraftApp, dir: &std::path::Path, mirrors: Vec<String>) -> Result<(), String> {
-    lens_refresh::start_download(&mut app.session, dir, mirrors, lensfun_download::FILES)?;
+    lens_refresh::start_download(app.runtime_mut().session_mut(), dir, mirrors, lensfun_download::FILES)?;
     // a yes only once it started: a download that couldn't start isn't fetched again at the next start
     app.ui.settings.lens_database = lensfun_download::Offer::Accepted;
     Ok(())
@@ -67,7 +67,7 @@ pub(crate) fn download(app: &mut LightcraftApp, dir: &std::path::Path, mirrors: 
 
 /// Settings' Download Lens Database: into the app's own folder, from the usual mirrors.
 pub fn download_default(app: &mut LightcraftApp) -> Result<(), String> {
-    let dir = lensfun_download::default_dir().ok_or("this computer has no folder for LightCraft's data")?;
+    let dir = lensfun_download::default_dir().ok_or("this computer has no folder for Craftone's data")?;
     download(app, &dir, lensfun_download::mirrors())
 }
 
@@ -78,7 +78,7 @@ pub fn offer(ui: &mut egui::Ui) {
     ui.add_space(4.0);
     ui.add(
         egui::Label::new(crate::i18n::tr_format!(
-            "LightCraft can correct distortion and vignetting for many lenses using the open lens database (lensfun, about {size} MB).",
+            "Craftone can correct distortion and vignetting for many lenses using the open lens database (lensfun, about {size} MB).",
             size = lensfun_download::download_megabytes()
         ))
         .wrap(),
@@ -97,20 +97,13 @@ pub fn offer(ui: &mut egui::Ui) {
 /// selection that now have corrections on and no profile. With Auto Sync off only `id` was changed, so the other
 /// selected photos are left alone unless their corrections were already on.
 pub fn to_look_up(session: &lightcraft_engine::Session, id: lightcraft_catalog::PhotoId) -> Vec<lightcraft_catalog::PhotoId> {
-    let mut out: Vec<lightcraft_catalog::PhotoId> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for t in std::iter::once(id).chain(session.selection.ids.iter().copied()) {
-        if seen.insert(t) && session.catalog.photo(t).is_some_and(|p| p.embedded_lens.is_none() && p.develop.optics.lens_profile) {
-            out.push(t);
-        }
-    }
-    out
+    lightcraft_workspace_runtime::optics::look_up_ids(session, id)
 }
 
 /// What a lookup's results belong to: the library, the lens database in use and how often its files were replaced.
 /// Results for another key are stale.
 pub(crate) fn lookup_key(app: &LightcraftApp) -> (u64, u64, u64) {
-    (app.session.library_generation(), lens_profiles::generation(), lens_profiles::replacements())
+    lightcraft_workspace_runtime::maintenance::lens_key(app.runtime().session())
 }
 
 /// Whether this lookup also reads the photos that have a database profile or no lens name
@@ -135,85 +128,27 @@ fn refresh(app: &mut LightcraftApp) {
     let ids = (app.ui.lens_refreshed == Some(key)).then_some(asked);
     let again = ids.is_none() && look_up_again(app.ui.lens_refreshed, key);
     app.ui.lens_refreshed = Some(key);
-    let Some(probe) = recheck::file_probe(&app.session) else { return };
-    let Some(db) = lens_profiles::database() else { return };
-    let listed = lens_refresh::missing(&app.session.catalog, &db, ids.as_deref(), again);
-    if listed.is_empty() {
-        return;
-    }
-    let work = move || lens_refresh::probe(&probe, listed);
-    let done = move |app: &mut LightcraftApp, ctx: &egui::Context, results| {
-        // another library, or a database reloaded while the files were read (the probe may have used either): the
-        // next frame looks them up again with the database in use now (asked for here: an idle window draws none)
-        if lookup_key(app) != key {
-            ctx.request_repaint();
-            return;
-        }
-        match lens_refresh::apply(&mut app.session, results) {
-            Ok(found) if found.len() == 1 => app.toast(ctx, crate::i18n::tr("1 photo got its lens profile")),
-            Ok(found) if found.len() > 1 => app.toast(ctx, crate::i18n::tr_format!("{n} photos got their lens profile", n = found.len())),
-            Ok(_) => {}
-            Err(e) => log::warn!("lens profile lookup: {e}"),
-        }
-    };
-    if let Err(e) = crate::tasks::spawn(app, LABEL, Some("lensLookup"), work, done) {
+    let Some(work) = lightcraft_workspace_runtime::maintenance::Check::lenses(app.runtime().session(), key, ids.as_deref(), again) else { return };
+    if let Err(e) = crate::tasks::submit(app, LABEL, work, Default::default()) {
         log::warn!("{e}");
     }
 }
-
-/// The database's name for a lens, remembered per lens and database (the panel asks every frame; a search scores
-/// every lens in the database).
-fn database_name(camera: &str, lens: &str) -> Option<String> {
-    type Key = (String, String, u64);
-    thread_local! {
-        static LAST: std::cell::RefCell<Option<(Key, Option<String>)>> = const { std::cell::RefCell::new(None) };
+pub(crate) fn finish(app: &mut LightcraftApp, ctx: &egui::Context, result: Option<Result<usize, String>>) {
+    match result {
+        None => ctx.request_repaint(),
+        Some(Ok(1)) => app.toast(ctx, crate::i18n::tr("1 photo got its lens profile")),
+        Some(Ok(n)) if n > 1 => app.toast(ctx, crate::i18n::tr_format!("{n} photos got their lens profile", n = n)),
+        Some(Ok(_)) => {}
+        Some(Err(e)) => log::warn!("lens profile lookup: {e}"),
     }
-    let key = (camera.to_string(), lens.to_string(), lens_profiles::generation());
-    LAST.with(|last| {
-        if let Some((k, name)) = last.borrow().as_ref()
-            && *k == key
-        {
-            return name.clone();
-        }
-        let name = lens_profiles::database().and_then(|db| lens_profiles::profile_name(&db, camera, lens));
-        *last.borrow_mut() = Some((key, name.clone()));
-        name
-    })
 }
 
 /// What the Optics panel says about photo `p`'s lens profile: which one is loaded and from where, or why there is
 /// none.
 pub fn readout(app: &LightcraftApp, p: &lightcraft_catalog::Photo) -> String {
-    use lightcraft_develop::LensSource;
-    match p.embedded_lens.as_deref().map(|l| l.source) {
-        Some(LensSource::File) => crate::i18n::tr("Profile: from the file (the camera's own correction)").to_string(),
-        Some(LensSource::Chosen) => crate::i18n::tr_format!("Profile: {} (chosen)", p.meta.lens.trim()),
-        Some(LensSource::Database) => {
-            let name = database_name(&p.meta.camera, &p.meta.lens).unwrap_or_else(|| p.meta.lens.trim().to_string());
-            crate::i18n::tr_format!("Profile: {} (lens database)", name)
-        }
-        None => {
-            use lens_refresh::NoProfile;
-            let reason = lens_refresh::no_profile_reason(p);
-            match reason {
-                // (no download changes these: they come first, so the panel says the same in every state)
-                Some(NoProfile::RenderedImage) => {
-                    crate::i18n::tr("Lens profiles apply to raw files only. Any correction the camera made is already in this image.").to_string()
-                }
-                Some(NoProfile::PreviewOnly) => {
-                    crate::i18n::tr("Lens profiles apply to raws LightCraft develops. This one is shown from its embedded preview.").to_string()
-                }
-                Some(NoProfile::Video) => crate::i18n::tr("Lens profiles apply to photos only.").to_string(),
-                _ if app.session.lensfun.running() => crate::i18n::tr("Downloading the lens database…").to_string(),
-                _ if matches!(app.session.lensfun.state(), lensfun_download::State::Failed(_)) && lens_profiles::database().is_none() => {
-                    crate::i18n::tr("The lens database could not be downloaded. LightCraft tries again the next time it starts.").to_string()
-                }
-                Some(NoProfile::NoLens) => crate::i18n::tr("This file names no lens.").to_string(),
-                Some(NoProfile::NotFound(lens)) => crate::i18n::tr_format!("No lens profile found for {}.", lens),
-                None => String::new(),
-            }
-        }
-    }
+    let readout = lightcraft_workspace_runtime::optics::readout(app.runtime().session(), p);
+    let text = crate::panels::optics::labels();
+    lightcraft_workspace_ui::optics::readout_text(&readout, &text)
 }
 
 #[cfg(test)]
@@ -283,7 +218,7 @@ mod tests {
         }
         assert!(matches!(app.session.lensfun.state(), lightcraft_engine::lensfun_download::State::Failed(_)), "{:?}", app.session.lensfun.state());
         if lightcraft_engine::lens_profiles::database().is_none() {
-            assert_eq!(super::readout(&app, &p), "The lens database could not be downloaded. LightCraft tries again the next time it starts.");
+            assert_eq!(super::readout(&app, &p), "The lens database could not be downloaded. Craftone tries again the next time it starts.");
         }
         let _ = std::fs::remove_dir_all(&root);
     }

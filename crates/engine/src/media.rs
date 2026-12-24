@@ -21,14 +21,18 @@ use std::sync::{Arc, Weak};
 
 use lightcraft_catalog::{MediaKind, Op, Photo, PhotoId, Source};
 use lightcraft_develop::DevelopSettings;
+pub use lightcraft_geom::Rect as FaceRect;
 use lightcraft_pipeline::{Quality, RenderRequest, Rendered, SourceInfo, StageCache};
-use lightcraft_preview::{Hash128, Hasher128, Lru, PreviewCache};
+pub use lightcraft_preview::PreviewCache;
+use lightcraft_preview::{Hash128, Hasher128, Lru};
+pub use lightcraft_preview::{JobPool, next_tick};
 use lightcraft_raster::{Histogram, Rgb32f, Rgba8};
 pub use lightcraft_raw::dcp::DcpProfile;
 use serde::{Deserialize, Serialize};
 
 mod cache;
 mod quick;
+pub(crate) use quick::source_identity;
 mod render;
 mod session;
 mod settings_hash;

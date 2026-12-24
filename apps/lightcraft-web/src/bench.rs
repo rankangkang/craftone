@@ -77,9 +77,9 @@ impl Bench {
                 let thumbs = app.renderer.textures.keys().filter(|s| matches!(s, Slot::Thumb(_) | Slot::ThumbQuick(_))).count();
                 if idle && thumbs > 0 && self.frames > 3 {
                     self.thumbs_done_ms = Some(now - self.start_ms);
-                    let first = app.session.visible().first().copied();
+                    let first = app.first_visible();
                     if let Some(id) = first {
-                        let _ = app.run("library.select", json!({"ids": [id.0]}));
+                        let _ = app.run("library.select", json!({"ids": [id.id]}));
                     }
                     let _ = app.run("view.detail", json!({}));
                     self.phase = Phase::Opening { t0: now };

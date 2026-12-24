@@ -28,6 +28,7 @@ pub mod lock;
 mod log_writer;
 pub mod model;
 pub mod opened_folder;
+pub mod pairs;
 pub mod query;
 pub mod rules;
 pub mod safe_file;
@@ -74,7 +75,7 @@ pub enum CatalogError {
     Io(String),
     /// The library was written by a newer LightCraft (a newer catalog format, or a change this
     /// version doesn't know). Nothing was read into the session and nothing was modified.
-    #[error("this library was written by a newer version of LightCraft ({0}); update LightCraft to open it. The library was left unchanged.")]
+    #[error("this library was written by a newer version of Craftone ({0}); update Craftone to open it. The library was left unchanged.")]
     Newer(String),
     /// A batch failed, and rolling back what it had applied failed too: the catalog is not as it was, and part of
     /// the batch stays. `remaining` is what is left of the rollback (applied in order, it takes the catalog back to
@@ -134,6 +135,10 @@ pub enum Op {
         id: PhotoId,
         versions: Vec<Version>,
     },
+    SetEarlierEdits {
+        id: PhotoId,
+        steps: Vec<HistoryStep>,
+    },
     SetHistory {
         id: PhotoId,
         history: Vec<HistoryStep>,
@@ -182,6 +187,12 @@ pub enum Op {
         id: AlbumId,
         rules: Box<Filter>,
     },
+    /// An independent, symmetric relationship between two original photos.
+    PairOriginals {
+        raw: PhotoId,
+        jpeg: PhotoId,
+        linked: bool,
+    },
     AddStack {
         stack: Stack,
     },
@@ -223,6 +234,16 @@ pub enum Op {
         /// A fresh probe's media kind; omitted by older journals and path-only moves.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<MediaKind>,
+    },
+    /// An independent display name for a virtual copy. The shared file never moves.
+    SetCopyName {
+        id: PhotoId,
+        name: Option<String>,
+    },
+    /// Modification time reported by the host's file probe.
+    SetFileModified {
+        id: PhotoId,
+        modified: Option<String>,
     },
     /// What a photo's file is now (after it changed on disk: Reload).
     SetContent {
@@ -298,6 +319,8 @@ pub enum Op {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
     photos: BTreeMap<PhotoId, Arc<Photo>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    original_pairs: BTreeMap<PhotoId, PhotoId>,
     albums: BTreeMap<AlbumId, Album>,
     next_photo: u64,
     next_album: u64,
@@ -998,18 +1021,22 @@ impl Catalog {
             Op::SetRating { .. } => self.changes.now = Aspects::RATING,
             Op::SetFlag { .. } => self.changes.now = Aspects::FLAG,
             Op::SetLabel { .. } => self.changes.now = Aspects::LABEL,
+            Op::SetCopyName { .. } => self.changes.now = Aspects::META,
             Op::SetMeta { id, meta } => {
                 let same = self.photos.get(id).is_some_and(|p| p.meta.keywords == meta.keywords);
                 self.changes.now = if same { Aspects::META } else { Aspects::META.with(Aspects::KEYWORDS) }
             }
             Op::SetCaptured { .. } => self.changes.now = Aspects::CAPTURED,
             Op::Relink { kind: Some(_), .. } => self.changes.now = Aspects::ALL,
-            Op::SetFile { .. } | Op::Relink { .. } => self.changes.now = Aspects::FILE,
+            Op::SetFileModified { .. } | Op::SetFile { .. } | Op::Relink { .. } => self.changes.now = Aspects::FILE,
             Op::SetAnalysis { .. } => self.changes.now = Aspects::ANALYSIS,
             Op::SetLensChecked { .. } => self.changes.now = Aspects::NONE,
-            Op::SetDevelop { .. } | Op::SetVersions { .. } | Op::SetHistory { .. } | Op::PushHistory { .. } | Op::SetHistoryCursor { .. } => {
-                self.changes.now = Aspects::DEVELOP
-            }
+            Op::SetDevelop { .. }
+            | Op::SetVersions { .. }
+            | Op::SetEarlierEdits { .. }
+            | Op::SetHistory { .. }
+            | Op::PushHistory { .. }
+            | Op::SetHistoryCursor { .. } => self.changes.now = Aspects::DEVELOP,
             // (its ops say for themselves, one by one)
             Op::Batch { .. } => {}
             Op::AddAlbum { .. }
@@ -1023,6 +1050,7 @@ impl Catalog {
             | Op::AddStack { .. }
             | Op::RemoveStack { .. }
             | Op::SetStack { .. }
+            | Op::PairOriginals { .. }
             | Op::SetLabelName { .. }
             | Op::SetBrowsed { .. }
             | Op::SetFolderRecord { .. } => self.changes.broad = self.revision.saturating_add(1),
@@ -1047,8 +1075,15 @@ impl Catalog {
                 let p = self.photos.remove(&id).ok_or(CatalogError::NoPhoto(id))?;
                 self.index.file_changed(id, file_path(&p.source), None);
                 self.index.text_changed(id, None);
-                // album membership is restored by the batch the engine builds (see `delete_permanently`)
-                Op::AddPhoto { photo: Box::new((*p).clone()) }
+                // Restore the association only after both originals exist again.
+                let add = Op::AddPhoto { photo: Box::new((*p).clone()) };
+                if let Some(other) = self.original_pairs.remove(&id) {
+                    self.original_pairs.remove(&other);
+                    let (raw, jpeg) = if p.kind == MediaKind::Raw { (id, other) } else { (other, id) };
+                    Op::Batch { ops: vec![add, Op::PairOriginals { raw, jpeg, linked: true }] }
+                } else {
+                    add
+                }
             }
             Op::SetRating { id, rating } => {
                 if rating > 5 {
@@ -1072,6 +1107,15 @@ impl Catalog {
                 let old_edit = std::mem::replace(&mut p.edited, edited);
                 Op::SetDevelop { id, settings: old, label, edited: old_edit }
             }
+            Op::SetCopyName { id, name } => {
+                let p = self.photo_mut(id)?;
+                if p.copy_of.is_none() {
+                    return Err(CatalogError::Invalid("Choose a virtual copy".into()));
+                }
+                let old = std::mem::replace(&mut p.copy_name, name);
+                self.index.text_changed(id, self.photos.get(&id).map(|p| &**p));
+                Op::SetCopyName { id, name: old }
+            }
             Op::SetMeta { id, meta } => {
                 let p = self.photo_mut(id)?;
                 let old = std::mem::replace(&mut p.meta, *meta);
@@ -1091,6 +1135,13 @@ impl Catalog {
                 shared::Anchor::new(p.develop.clone()).versions(&mut versions);
                 Op::SetVersions { id, versions: std::mem::replace(&mut p.versions, versions) }
             }
+            Op::SetEarlierEdits { id, mut steps } => {
+                let p = self.photo_mut(id)?;
+                let own = shared::Anchor::new(p.develop.clone());
+                steps.drain(..steps.len().saturating_sub(HISTORY_LIMIT));
+                steps.iter_mut().for_each(|s| own.step(s));
+                Op::SetEarlierEdits { id, steps: std::mem::replace(&mut p.earlier_edits, steps) }
+            }
             Op::SetHistory { id, mut history } => {
                 let p = self.photo_mut(id)?;
                 let own = shared::Anchor::new(p.develop.clone());
@@ -1109,7 +1160,7 @@ impl Catalog {
                 shared::Anchor::new(p.develop.clone()).step(&mut step);
                 let old = p.history.clone();
                 let old_cursor = p.history_cursor.take();
-                // a new edit made from an earlier step drops the steps after it
+                // The engine saves the displaced steps separately before starting a new line of edits.
                 if let Some(c) = old_cursor {
                     p.history.truncate(c.saturating_add(1));
                 }
@@ -1223,6 +1274,7 @@ impl Catalog {
                 };
                 Op::SetAlbumRules { id, rules: std::mem::replace(old, rules) }
             }
+            Op::PairOriginals { raw, jpeg, linked } => self.apply_pair(raw, jpeg, linked)?,
             Op::AddStack { stack } => {
                 if self.stacks.contains_key(&stack.id) {
                     return Err(CatalogError::Invalid(format!("stack {:?} exists", stack.id)));
@@ -1254,6 +1306,10 @@ impl Catalog {
             Op::SetAnalysis { id, analysis } => {
                 let p = self.photo_mut(id)?;
                 Op::SetAnalysis { id, analysis: std::mem::replace(&mut p.analysis, analysis) }
+            }
+            Op::SetFileModified { id, modified } => {
+                let p = self.photo_mut(id)?;
+                Op::SetFileModified { id, modified: std::mem::replace(&mut p.file_modified, modified) }
             }
             Op::SetCaptured { id, captured } => {
                 if let Some(c) = &captured
@@ -1454,6 +1510,9 @@ impl Catalog {
     /// wrote).
     pub fn repair(&mut self) -> Vec<String> {
         let mut changed = Vec::new();
+        if self.repair_pairs() {
+            changed.push("Cleared invalid original photo pairs".into());
+        }
         // Photos others hold are copied below (`Arc::make_mut`), which moves them in memory and strands the text kept
         // for their address ([`index::Indexes`]), and stacks and albums change outside `apply`: nothing derived is
         // kept across a repair, and the lookups are built again when asked.
@@ -1633,13 +1692,16 @@ fn changes_what_albums_test(op: &Op) -> bool {
         | Op::SetRating { .. }
         | Op::SetFlag { .. }
         | Op::SetLabel { .. }
+        | Op::SetCopyName { .. }
         | Op::SetMeta { .. }
         | Op::SetCaptured { .. }
+        | Op::SetFileModified { .. }
         | Op::SetFile { .. }
         | Op::Relink { .. }
         | Op::SetAnalysis { .. }
         | Op::SetDevelop { .. }
         | Op::SetVersions { .. }
+        | Op::SetEarlierEdits { .. }
         | Op::SetHistory { .. }
         | Op::PushHistory { .. }
         | Op::SetHistoryCursor { .. }
@@ -1651,6 +1713,7 @@ fn changes_what_albums_test(op: &Op) -> bool {
         | Op::AddStack { .. }
         | Op::RemoveStack { .. }
         | Op::SetStack { .. }
+        | Op::PairOriginals { .. }
         | Op::SetLabelName { .. }
         | Op::SetBrowsed { .. }
         | Op::SetKeyword { .. }
@@ -1789,6 +1852,8 @@ mod tests_format_version;
 mod tests_grids;
 #[cfg(test)]
 mod tests_index;
+#[cfg(test)]
+mod tests_index_craftone;
 #[cfg(test)]
 mod tests_journal;
 #[cfg(test)]

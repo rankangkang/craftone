@@ -340,3 +340,32 @@ fn import_thumbnail_labels_are_localized_in_every_shipped_language() {
         }
     }
 }
+
+#[test]
+fn keyboard_navigation_reaches_virtual_rows_without_selecting_duplicates() {
+    let mut review = Review::with_dimensions(1., 80, 60);
+    review.request("ui.clickWidget", json!({"id":"import:0"}));
+    let baseline = review.checks();
+    let focus = |r: &Review, i: usize| r.h.view.ctx.memory(|m| m.has_focus(egui::Id::unique(("import-cell", i))));
+    assert!(focus(&review, 0));
+    review.request("ui.key", json!({"key":"ArrowRight"}));
+    assert!(focus(&review, 1));
+    review.request("ui.key", json!({"key":"Space"}));
+    assert_eq!(review.checks(), baseline);
+    review.request("ui.key", json!({"key":"End"}));
+    review.h.step();
+    let last = baseline.len() - 1;
+    assert!(focus(&review, last));
+    assert!(review.rect(&format!("import:{last}")).bottom() < review.rect("button:dialogOk").top());
+    review.request("ui.key", json!({"key":"Space"}));
+    assert_ne!(review.checks()[last], baseline[last]);
+    review.request("ui.key", json!({"key":"Home"}));
+    review.h.step();
+    assert!(focus(&review, 0));
+    review.request("ui.key", json!({"key":"A","cmd":true}));
+    let checks = review.checks();
+    assert!(checks[0] && checks[last]);
+    assert!(!checks[1] && !checks[2]);
+    review.request("ui.key", json!({"key":"Tab"}));
+    assert!(!focus(&review, 0));
+}

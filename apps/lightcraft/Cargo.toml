@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-default-run = "lightcraft"
+default-run = "craftone"
+
+[[bin]]
+name = "craftone"
+path = "src/main.rs"
 
 [lints]
 workspace = true
@@ -24,6 +28,8 @@ craft = { workspace = true, features = ["automation-agents"] }
 lightcraft-engine = { workspace = true, features = ["sam"] }
 lightcraft-sysmem = { workspace = true }
 lightcraft-ui-egui = { workspace = true }
+lightcraft-workspace-api = { workspace = true }
+lightcraft-workspace-runtime = { workspace = true }
 lightcraft-codecs = { workspace = true }
 lightcraft-raster = { workspace = true }
 # `clipboard` is a separate eframe feature in 0.37: without it egui-winit simulates an in-process
@@ -52,11 +58,15 @@ zbus = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { workspace = true }
+lightcraft-wincolor = { workspace = true }
+raw-window-handle = "0.6"
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true }
 objc2-foundation = { workspace = true }
 
 [dev-dependencies]
+# Keep existing desktop unit tests' direct session compatibility without enabling it in builds.
+lightcraft-ui-egui = { workspace = true, features = ["test-compat"] }
 # tests record why they skip (`cargo xtask ci` lists the skips)
 lightcraft-testkit = { workspace = true }
 

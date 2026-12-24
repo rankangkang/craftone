@@ -236,6 +236,11 @@ controls! {
     "light.highlights" => light.highlights, "Highlights", Light, -100, 100, 0, 1, 0, Centered;
     "light.shadows" => light.shadows, "Shadows", Light, -100, 100, 0, 1, 0, Centered;
     "light.whites" => light.whites, "Whites", Light, -100, 100, 0, 1, 0, Centered;
+    "light.zoneBlacks" => light.zone_blacks, "Blacks EV", Light, -2, 2, 0, 0.01, 2, Centered;
+    "light.zoneShadows" => light.zone_shadows, "Shadows EV", Light, -2, 2, 0, 0.01, 2, Centered;
+    "light.zoneMidtones" => light.zone_midtones, "Midtones EV", Light, -2, 2, 0, 0.01, 2, Centered;
+    "light.zoneHighlights" => light.zone_highlights, "Highlights EV", Light, -2, 2, 0, 0.01, 2, Centered;
+    "light.zoneWhites" => light.zone_whites, "Whites EV", Light, -2, 2, 0, 0.01, 2, Centered;
     "light.blacks" => light.blacks, "Blacks", Light, -100, 100, 0, 1, 0, Centered;
     "hdr.maxEv" => hdr.max_ev, "HDR Headroom", Light, 0, 5, 3, 0.1, 1, Plain;
     "hdr.sdrBrightness" => hdr.sdr_brightness, "SDR Brightness", Light, -100, 100, 0, 1, 0, Centered;

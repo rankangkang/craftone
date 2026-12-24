@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 for want in '<UIRef Id="LightcraftUI" />' 'Value="InstallDirDlg"' '<Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />' \
-    'Key="Software\LightCraft" Name="InstallFolder"' 'Value="LaunchLightcraft"'; do
+    'Key="Software\Craftone" Name="InstallFolder"' 'Value="LaunchLightcraft"'; do
   grep -qF "$want" packaging/windows/lightcraft.wxs || { echo "::error::lightcraft.wxs lost: $want" >&2; exit 1; }
 done
 grep -qF '<DialogRef Id="ExitDialog" />' packaging/windows/lightcraft.wxs \
@@ -13,10 +13,10 @@ grep -qF '<DialogRef Id="ExitDialog" />' packaging/windows/lightcraft.wxs \
 python3 - <<'PYEOF'
 import yaml
 manifests = []
-for name in ("ai.storyteller.lightcraft.yml", "ai.storyteller.lightcraft.bundle.yml"):
+for name in ("io.github.rankangkang.craftone.yml", "io.github.rankangkang.craftone.bundle.yml"):
     with open("packaging/linux/flatpak/" + name) as source:
         manifest = yaml.safe_load(source)
-    assert manifest["id"] == "ai.storyteller.lightcraft" and manifest["command"] == "lightcraft", name
+    assert manifest["id"] == "io.github.rankangkang.craftone" and manifest["command"] == "craftone", name
     # Without this talk-name the sandbox hides the accessibility bus and Orca cannot see the app.
     assert "--talk-name=org.a11y.Bus" in manifest["finish-args"], f"{name} lost --talk-name=org.a11y.Bus"
     # Without the host's cursor themes the pointer vanishes on Wayland once a tool hides it (#1657).
@@ -25,12 +25,12 @@ for name in ("ai.storyteller.lightcraft.yml", "ai.storyteller.lightcraft.bundle.
     manifests.append(manifest)
 for key in ("runtime", "runtime-version", "sdk", "finish-args"):
     assert manifests[0][key] == manifests[1][key], f"Flatpak manifests disagree on {key}"
-print("LightCraft package identity ok")
+print("Craftone package identity ok")
 PYEOF
 
-# The macOS bundle must declare only file types LightCraft can open. It used to carry PhotoCraft's
+# The macOS bundle must declare only file types Craftone can open. It used to carry PhotoCraft's
 # `.pcraft` document type and imported PSB/QOI declarations, so Launch Services typed PhotoCraft
-# documents as LightCraft's and `.pcraft` had three claimant apps (issue #1951). plistlib parses the
+# documents as Craftone's and `.pcraft` had three claimant apps (issue #1951). plistlib parses the
 # template as a property list too, which is the syntax check package.sh's `plutil -lint` repeats on
 # the substituted file.
 python3 - <<'PYEOF'
@@ -38,13 +38,13 @@ import plistlib
 with open("packaging/macos/Info.plist.in", "rb") as source:
     plist = plistlib.load(source)
 for key, value in {
-    "CFBundleIdentifier": "ai.storyteller.lightcraft",
-    "CFBundleExecutable": "LightCraft",
-    "CFBundleIconFile": "LightCraft",
+    "CFBundleIdentifier": "io.github.rankangkang.craftone",
+    "CFBundleExecutable": "Craftone",
+    "CFBundleIconFile": "Craftone",
     "LSMinimumSystemVersion": "11.0",
 }.items():
     assert plist.get(key) == value, f"Info.plist {key}: {plist.get(key)!r}, expected {value!r}"
-for key in ("CFBundleShortVersionString", "CFBundleVersion", "LightCraftVersion", "LightCraftBuildCommit"):
+for key in ("CFBundleShortVersionString", "CFBundleVersion", "CraftoneVersion", "CraftoneBuildCommit"):
     assert plist.get(key), f"Info.plist lost {key}"
 declared = set()
 for section in ("UTExportedTypeDeclarations", "UTImportedTypeDeclarations"):
@@ -57,11 +57,11 @@ unsupported = {name.lower() for name in declared} & {
     "pcraft",
     "psb",
     "qoi",
-    "application/x-lightcraft",
-    "ai.storyteller.lightcraft.document",
-    "ai.storyteller.lightcraft.qoi",
+    "application/x-craftone",
+    "io.github.rankangkang.craftone.document",
+    "io.github.rankangkang.craftone.qoi",
     "com.adobe.photoshop-large-image",
 }
-assert not unsupported, f"Info.plist declares types LightCraft cannot open: {sorted(unsupported)}"
-print("LightCraft macOS bundle types ok")
+assert not unsupported, f"Info.plist declares types Craftone cannot open: {sorted(unsupported)}"
+print("Craftone macOS bundle types ok")
 PYEOF

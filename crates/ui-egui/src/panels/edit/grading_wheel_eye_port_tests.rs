@@ -70,9 +70,8 @@ impl Frames {
         let mut output = ctx.run_ui(raw, |ui| {
             crate::widgets::take_registries(&ctx);
             ui.add_enabled_ui(self.enabled, |ui| {
-                let d = self.app.session.catalog.photo(self.photo).unwrap().develop.clone();
                 let (_, record) = craft::ui::runtime::inspect::record(ui, egui::Id::unique("grading-eye-port"), |ui| {
-                    grading(&mut self.app, ui, &d, self.photo);
+                    grading(&mut self.app, ui, self.photo);
                 });
                 (self.rects, self.hits) = crate::widgets::take_registries(&ctx);
                 self.nodes.clear();
@@ -103,6 +102,11 @@ impl Frames {
         for _ in 0..4 {
             self.frame(Vec::new());
         }
+    }
+
+    fn show_photo(&mut self, photo: PhotoId) {
+        self.app.session.selection = lightcraft_engine::Selection::single(photo);
+        self.photo = photo;
     }
 
     fn rect(&self, key: &str) -> Rect {
@@ -261,7 +265,7 @@ fn grading_eye_wheels_and_photos_have_separate_temporary_preview_flags() {
     h.click("highlights");
     assert_eq!(h.app.ui.grading_hidden_for(h.photos[0]), [true, false, true]);
     assert_eq!(h.app.ui.grading_hidden_for(h.photos[1]), [false; 3]);
-    h.photo = h.photos[1];
+    h.show_photo(h.photos[1]);
     h.settle();
     assert_eq!(h.preview().settings.grading.shadows.sat, 60.0);
     h.click("midtones");
@@ -298,7 +302,7 @@ fn grading_eye_cancelled_pointer_and_keyboard_gestures_never_edit_or_retarget() 
                     h.pointer(pos, PointerButton::Primary, false);
                 }
                 "photo" => {
-                    h.photo = h.photos[1];
+                    h.show_photo(h.photos[1]);
                     h.settle();
                     h.pointer(pos, PointerButton::Primary, false);
                 }
@@ -338,8 +342,7 @@ fn grading_eye_native_sizing_and_sdk_measurement_publish_no_eye_or_preview_edits
                 assert_eq!(ui.is_sizing_pass(), native);
                 assert_eq!(craft::ui::runtime::measure::active(ui.ctx()), !native);
                 crate::widgets::take_registries(&ctx);
-                let d = h.app.session.catalog.photo(h.photo).unwrap().develop.clone();
-                grading(&mut h.app, ui, &d, h.photo);
+                grading(&mut h.app, ui, h.photo);
                 let (rects, hits) = crate::widgets::take_registries(&ctx);
                 assert!(!rects.iter().any(|(n, _)| n.starts_with("wheelEye:")) && !hits.iter().any(|(n, _)| n.starts_with("wheelEye:")));
                 assert_eq!(h.durable(), before);

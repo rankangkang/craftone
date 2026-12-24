@@ -21,7 +21,7 @@ fn tile_source_get_and_set() {
     assert_eq!(r["urlTemplate"], "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
     assert_eq!(r["attribution"], "© OpenStreetMap contributors");
     assert_eq!(r["maxZoom"], 19);
-    assert!(r["userAgent"].as_str().unwrap().starts_with("LightCraft/"));
+    assert!(r["userAgent"].as_str().unwrap().starts_with("Craftone/"));
     assert_eq!((r["offline"].as_bool(), r["esriKeySet"].as_bool()), (Some(false), Some(false)));
 
     let r = s.execute("map.tileSource", &json!({"offline": true})).unwrap();
@@ -402,5 +402,5 @@ fn remove_gps_clears_in_one_undo_step_and_refuses_unknown_ids() {
     assert_eq!(gps(&s, ids[0]), Some((51.5, -0.12)), "a refusal changes nothing");
     let r = s.execute("photo.clearGps", &json!({"ids": [ids[2]]})).unwrap();
     assert_eq!((r["changed"].as_u64(), gps(&s, ids[2])), (Some(1), None));
-    assert!(s.gps_edited.contains(&lightcraft_catalog::PhotoId(ids[2])), "its sidecar GPS is LightCraft's now");
+    assert!(s.gps_edited.contains(&lightcraft_catalog::PhotoId(ids[2])), "its sidecar GPS is Craftone's now");
 }

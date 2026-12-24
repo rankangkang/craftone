@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # App-owned GUI-only Nightly for Apple silicon, compile step only (no signing material):
 #
-#   $DIST/lightcraft-<version>-macos-aarch64-nightly.zip   LightCraft Nightly.app, unsigned
+#   $DIST/craftone-<version>-macos-aarch64-nightly.zip   Craftone Nightly.app, unsigned
 #
 # Usage: packaging/macos/nightly.sh --arch aarch64
 #
@@ -28,15 +28,15 @@ nightly_refuse_signing_env
 nightly_init macos "$ARCH" aarch64-apple-darwin
 # Keep in sync with LSMinimumSystemVersion in Info.plist.in (as package.sh).
 export MACOSX_DEPLOYMENT_TARGET=11.0
-OUTPUT="$DIST/lightcraft-$VERSION-macos-aarch64-nightly.zip"
+OUTPUT="$DIST/craftone-$VERSION-macos-aarch64-nightly.zip"
 [[ ! -e "$OUTPUT" && ! -L "$OUTPUT" ]] || nightly_die 'refusing to replace an existing nightly archive'
 nightly_compile_gui
 
 APP="$NIGHTLY_WORK/stage/$MAC_NIGHTLY_APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/docs"
-cp "$NIGHTLY_GUI" "$APP/Contents/MacOS/LightCraft"
-chmod 755 "$APP/Contents/MacOS/LightCraft"
-cp "$ROOT/assets/app-icon/lightcraft-nightly.icns" "$APP/Contents/Resources/lightcraft-nightly.icns"
+cp "$NIGHTLY_GUI" "$APP/Contents/MacOS/Craftone"
+chmod 755 "$APP/Contents/MacOS/Craftone"
+cp "$ROOT/assets/app-icon/lightcraft-nightly.icns" "$APP/Contents/Resources/craftone-nightly.icns"
 # Launcher admits notices under Resources/docs, not beside the icon.
 nightly_copy_notices "$APP/Contents/Resources/docs"
 # The private mktemp cwd is the helper authority root: stage the template inside it.

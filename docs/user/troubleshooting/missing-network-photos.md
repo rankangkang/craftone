@@ -23,8 +23,8 @@ When you know the files in the folder uniquely identify their missing originals 
 
 ## Why this happens
 
-KDE can give LightCraft a temporary path when you select a network share in the file picker. That path can change between sessions while the originals stay on the server. LightCraft keeps the path it received at import.
+KDE can give Craftone a temporary path when you select a network share in the file picker. That path can change between sessions while the originals stay on the server. Craftone keeps the path it received at import.
 
 ## Still stuck?
 
-[Report the problem on the LightCraft issue tracker](https://github.com/storytold/lightcraft/issues). Include the number of photos still missing and whether you can open an original from the stable mount.
+[Report the problem on the Craftone issue tracker](https://github.com/rankangkang/lightcraft/issues). Include the number of photos still missing and whether you can open an original from the stable mount.

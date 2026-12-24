@@ -68,7 +68,7 @@ pub(crate) const TIDY_GATE_EVERY: usize = 256;
 /// Directory Tagging Specification: the first line is the signature).
 pub const TAG: &str = "CACHEDIR.TAG";
 const TAG_TEXT: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
-# This folder holds LightCraft's thumbnail cache. It is safe to delete: LightCraft renders what it needs again.\n\
+# This folder holds Craftone's thumbnail cache. It is safe to delete: Craftone renders what it needs again.\n\
 # See https://bford.info/cachedir/\n";
 
 /// Whether the cache may change its folder now (see [`DiskCache::set_gate`]).

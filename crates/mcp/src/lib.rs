@@ -5,13 +5,13 @@
 //! resources and forwards everything to a [`Backend`]:
 //!
 //! - [`Remote`] talks to a running desktop app through its loopback JSON-lines control channel
-//!   (`lightcraft --control 7980`): one `{"id","method","params"}` line in, one
+//!   (`craftone --control 7980`): one `{"id","method","params"}` line in, one
 //!   `{"id","ok","result"|"error"}` line out (see `docs/control-protocol.md`).
 //! - [`Headless`] hosts an in-process [`lightcraft_engine::Session`] and answers the same
 //!   control-channel method names itself (rendering with the engine's pipeline and encoding with
 //!   `lightcraft-codecs`), so agents can develop photos and look at the result without a window.
 //!
-//! - [`live::Live`] (plain `lightcraft-cli mcp` with the suite's `AI-MCP` flag) sends each call to
+//! - [`live::Live`] (plain `craftone-cli mcp` with the suite's `AI-MCP` flag) sends each call to
 //!   the open window while the ArtCraft Launcher's switch lets agents use LightCraft, found through
 //!   the connection file the app publishes, and otherwise to a [`Headless`] session.
 //!
@@ -21,6 +21,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod backend;
+mod roots;
+pub use roots::Roots;
 mod base64;
 mod headless;
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,7 +38,7 @@ pub use headless::{Headless, encode_image, expand_paths, write_image};
 pub use server::{PROTOCOL_VERSION, Server};
 pub use tools::{COMMAND_TOOL_PREFIX, ToolResult, call_tool, command_tool_name, helper_tools, tool_definitions};
 
-/// Default control-channel address of the desktop app (`lightcraft --control 7980`).
+/// Default control-channel address of the desktop app (`craftone --control 7980`).
 pub const DEFAULT_ADDR: &str = "127.0.0.1:7980";
 
 #[cfg(test)]

@@ -31,6 +31,9 @@
 //! grows (see [`lightcraft_catalog::SnapshotPolicy`]; written by a worker thread on native, see
 //! [`lightcraft_catalog::journal`]) and on [`Session::close_library`].
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod archive;
+
 use std::path::{Path, PathBuf};
 
 use lightcraft_catalog::{Catalog, FsStore, Journal, LibraryLock, LoadReport, Op, OpenedFolder, Store};
@@ -220,7 +223,7 @@ pub struct Library {
     /// The folder the library was opened from (`None`: its stores were given, not opened here). The
     /// stores hold their own copy; this one is for what is not a store, so far the thumbnail cache
     /// (issue #3240).
-    folder: Option<OpenedFolder>,
+    pub(crate) folder: Option<OpenedFolder>,
     /// Keeps other processes out of this library while it's open (last: released after the
     /// journal's background snapshot has landed).
     lock: Option<LibraryLock>,
@@ -325,6 +328,16 @@ struct ViewFile {
 }
 
 impl Library {
+    /// Retained catalog files belonging to this specific warning. Keep the CLI
+    /// text opaque to callers so the UI can translate the notice without parsing it.
+    pub fn upgrade_files_for(&self, warning: &str) -> Option<Vec<&str>> {
+        if !self.settings_warnings.iter().any(|w| w.kind == LibraryWarningKind::Upgraded && w.text == warning) {
+            return None;
+        }
+        let damaged = self.report.damaged.as_ref().filter(|_| self.report.upgraded_from.is_some() && self.report.kept_files);
+        Some(self.report.kept.iter().chain(damaged).map(String::as_str).collect())
+    }
+
     pub fn journal(&self) -> &Journal {
         &self.journal
     }
@@ -381,6 +394,8 @@ struct PrefsFile {
     last_merge: std::collections::BTreeMap<String, serde_json::Value>,
     /// The user's export presets.
     export_presets: Vec<crate::export::ExportPreset>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    export_sets: Vec<crate::export::variants::VariantSet>,
     /// Print templates.
     print_templates: Vec<crate::print::template::PrintTemplate>,
     /// Print Template Browser folders, empty ones included.
@@ -555,11 +570,11 @@ pub(crate) fn lock_in(dir: &Path, folder: &OpenedFolder) -> Result<LibraryLock> 
     Ok(lock)
 }
 
-/// This program, for the lock owner note ("LightCraft", "lightcraft-cli").
+/// This program, for the lock owner note ("LightCraft", "craftone-cli").
 fn program_name() -> String {
     let exe = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()));
     match exe.as_deref() {
-        Some("lightcraft") | None => "LightCraft".into(),
+        Some("craftone") | None => "Craftone".into(),
         Some(other) => other.to_string(),
     }
 }
@@ -607,7 +622,7 @@ fn kept_note(kept: &[String], damaged: Option<&String>) -> Option<String> {
     // (a library whose log was damaged: that log is the other half of what it was)
     let kept: Vec<&str> = kept.iter().chain(damaged).map(String::as_str).collect();
     Some(format!(
-        "This library was upgraded for this version of LightCraft, and earlier versions can't open it now. The library as it was is kept beside it as {}: delete it once the earlier version is no longer wanted (docs/catalog-persistence.md, \"Going back to an older version\").",
+        "This library was upgraded for this version of Craftone, and earlier versions can't open it now. The library as it was is kept beside it as {}: delete it once the earlier version is no longer wanted (docs/catalog-persistence.md, \"Going back to an older version\").",
         kept.join(" and ")
     ))
 }
@@ -625,7 +640,7 @@ impl SettingsLoad {
             Err(e) => {
                 log::error!("library: {name}: {why}, and it couldn't be read again: {e}");
                 self.blocked.push(name);
-                self.warnings.push(format!("{name}: {why}, and it couldn't be set aside ({e}). LightCraft won't overwrite the file."));
+                self.warnings.push(format!("{name}: {why}, and it couldn't be set aside ({e}). Craftone won't overwrite the file."));
                 return;
             }
         };
@@ -636,7 +651,7 @@ impl SettingsLoad {
             Ok(()) => self.warnings.push(format!("{name}: {why}. The file was kept as {keep}.")),
             Err(w) => {
                 self.blocked.push(name);
-                self.warnings.push(format!("{name}: {why}, and it couldn't be set aside ({w}). LightCraft won't overwrite the file."));
+                self.warnings.push(format!("{name}: {why}, and it couldn't be set aside ({w}). Craftone won't overwrite the file."));
             }
         }
     }
@@ -648,7 +663,7 @@ impl SettingsLoad {
                 log::error!("library: {name}: {e}");
                 self.blocked.push(name);
                 self.warnings.push(format!(
-                    "{name} couldn't be read ({e}). LightCraft uses the defaults for now and won't overwrite the file; reopen the library to try again."
+                    "{name} couldn't be read ({e}). Craftone uses the defaults for now and won't overwrite the file; reopen the library to try again."
                 ));
                 return None;
             }
@@ -665,7 +680,7 @@ impl SettingsLoad {
             Err(w) => {
                 self.blocked.push(name);
                 self.warnings.push(format!(
-                    "{name} is damaged ({err}) and couldn't be set aside ({w}). LightCraft uses the defaults and won't overwrite the file."
+                    "{name} is damaged ({err}) and couldn't be set aside ({w}). Craftone uses the defaults and won't overwrite the file."
                 ));
             }
         }
@@ -868,10 +883,10 @@ impl Session {
             return Err(EngineError::LightroomCatalog { path: dir.clone(), catalog: place.catalog });
         }
         if is_settings_file(&input) && !is_library(&dir) {
-            return Err(EngineError::Other(format!("{} is not a LightCraft library", dir.display())));
+            return Err(EngineError::Other(format!("{} is not a Craftone library", dir.display())));
         }
         if is_catalog_file(&input) && !is_library(&dir) {
-            return Err(EngineError::Other(format!("{} is not a LightCraft library", dir.display())));
+            return Err(EngineError::Other(format!("{} is not a Craftone library", dir.display())));
         }
         if !dir.exists() {
             return Ok(dir);
@@ -915,10 +930,10 @@ impl Session {
             return Err(EngineError::LightroomCatalog { path: dir.clone(), catalog: place.catalog });
         }
         if is_settings_file(&input) && !is_library(&dir) {
-            return Err(EngineError::Other(format!("{} is not a LightCraft library", dir.display())));
+            return Err(EngineError::Other(format!("{} is not a Craftone library", dir.display())));
         }
         if is_catalog_file(&input) && !is_library(&dir) {
-            return Err(EngineError::Other(format!("{} is not a LightCraft library", dir.display())));
+            return Err(EngineError::Other(format!("{} is not a Craftone library", dir.display())));
         }
         let dir = resolve_dir(&dir)?;
         let catalog = FsStore::open(&dir).map_err(|e| EngineError::Other(format!("can't open library {}: {e}", dir.display())))?;
@@ -965,6 +980,12 @@ impl Session {
         match &self.library {
             Some(lib) => Ok(&lib.report),
             None => Err(EngineError::Other("library closed while opening".into())),
+        }
+    }
+
+    fn forget_print_photos(&mut self) {
+        for cell in &mut self.print.layout.cells {
+            cell.photo = None;
         }
     }
 
@@ -1063,6 +1084,9 @@ impl Session {
         self.interaction = None;
         self.pending_log.clear();
         self.selection = Selection::default();
+        // Cell assignments are catalog-local too. Keep the layout and print preferences,
+        // but never reinterpret an old photo number against the newly opened catalog.
+        self.forget_print_photos();
         self.source = LibrarySource::All;
         self.library_folder = None;
         if report.created && seed_demo {
@@ -1076,6 +1100,7 @@ impl Session {
         self.last_export = prefs.last_export;
         self.last_merge = prefs.last_merge;
         self.export_presets = prefs.export_presets;
+        self.export_sets = prefs.export_sets;
         // a user preset whose name shadows a built-in one could never be selected or exported
         // (the built-ins are looked up first); it gets a name of its own instead
         self.rename_shadowing_export_presets();
@@ -1673,12 +1698,13 @@ impl Session {
     }
 
     /// Save the library preferences (no-op for in-memory sessions).
-    pub fn save_prefs(&mut self) -> Result<()> {
-        let v = serde_json::to_vec_pretty(&PrefsFile {
+    fn prefs_file(&self) -> PrefsFile {
+        PrefsFile {
             xmp: self.xmp,
             last_export: self.last_export.clone(),
             last_merge: self.last_merge.clone(),
             export_presets: self.export_presets.clone(),
+            export_sets: self.export_sets.clone(),
             print_templates: self.print_templates.clone(),
             print_template_folders: self.print_template_folders.clone(),
             metadata_presets: self.metadata_presets.clone(),
@@ -1727,8 +1753,12 @@ impl Session {
                 ids.sort_unstable();
                 ids.into_iter().map(serde_json::Value::from).collect()
             },
-        })
-        .unwrap_or_default();
+        }
+    }
+
+    /// Save the library preferences (no-op for in-memory sessions).
+    pub fn save_prefs(&mut self) -> Result<()> {
+        let v = serde_json::to_vec_pretty(&self.prefs_file()).map_err(|e| EngineError::Other(e.to_string()))?;
         let Some(lib) = self.library.as_mut() else { return Ok(()) };
         if lib.blocked.contains(&"prefs.json") {
             // never overwritten, but recorded: what was changed is reported as unsaved rather than lost
@@ -1830,7 +1860,7 @@ impl Session {
 fn unlocked_warning(lock: Option<&LibraryLock>) -> Option<String> {
     lock.filter(|l| !l.held()).map(|_| {
         "This library could not be locked (its catalog.lock file can't be locked where it is stored, e.g. on some network \
-         shares), so it is open without protection against a second program: use it in one LightCraft app or command at \
+         shares), so it is open without protection against a second program: use it in one Craftone app or command at \
          a time, or changes made in one of them can be lost."
             .to_string()
     })

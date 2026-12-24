@@ -752,3 +752,29 @@ fn up_and_down_over_a_slider_stay_on_the_photo_in_survey() {
         assert_eq!(active(&h), Some(b), "{key} over {id} stays on the photo");
     }
 }
+
+#[test]
+fn stack_comparison_stays_inside_the_stack_steps_to_its_neighbor_and_exits_at_the_visible_member() {
+    let mut h = demo();
+    let app = &mut h.app;
+    let ids = app.session.visible_cloned();
+    let (first, second) = (&ids[..3], &ids[4..7]);
+    for group in [first, second] {
+        app.run("stack.group", json!({"ids":group,"top":group[0],"collapsed":true})).unwrap();
+    }
+    app.run("library.select", json!({"ids":[first[0]]})).unwrap();
+    let original = app.session.visible_cloned();
+    app.run("view.compareStack", json!({})).unwrap();
+    crate::panels::compare::compare_step(app, 1).unwrap();
+    assert_eq!(app.session.active(), Some(first[2]));
+    assert!(app.run("compare.set", json!({"id":ids[3]})).is_err());
+    app.run("compare.nextStack", json!({})).unwrap();
+    assert_eq!(app.session.active(), Some(second[1]));
+    assert!(app.run("compare.nextStack", json!({})).is_err());
+    app.run("compare.previousStack", json!({})).unwrap();
+    assert_eq!(app.session.active(), Some(first[1]));
+    app.run("compare.finishStack", json!({})).unwrap();
+    assert_eq!(app.session.selected(), [first[0]]);
+    assert_eq!(app.session.visible_cloned(), original);
+    assert!(crate::panels::compare::tour(app).is_none());
+}

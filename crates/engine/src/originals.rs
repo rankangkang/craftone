@@ -39,7 +39,7 @@ enum WriteTargetState {
 /// hard link is a different entry). Unix uses device + inode; Windows uses the canonical path,
 /// length and creation time; other platforms use a canonical/len/mtime fallback.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct FileIdentity {
+pub(crate) struct FileIdentity {
     #[cfg(unix)]
     dev: u64,
     #[cfg(unix)]
@@ -59,7 +59,7 @@ struct FileIdentity {
 }
 
 impl FileIdentity {
-    fn of(path: &Path, meta: &std::fs::Metadata) -> Self {
+    pub(crate) fn of(path: &Path, meta: &std::fs::Metadata) -> Self {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -165,7 +165,7 @@ impl OriginalGuard {
             let same = if hard_links {
                 same_file_strict(p, target).map_err(|e| {
                     format!(
-                        "{}: LightCraft cannot tell whether this is {what} in the library ({e}) and never writes over an original (choose another folder or file name)",
+                        "{}: Craftone cannot tell whether this is {what} in the library ({e}) and never writes over an original (choose another folder or file name)",
                         target.display()
                     )
                 })?
@@ -174,7 +174,7 @@ impl OriginalGuard {
             };
             if same {
                 return Err(format!(
-                    "{} is {what} in the library: LightCraft never writes over an original (choose another folder or file name)",
+                    "{} is {what} in the library: Craftone never writes over an original (choose another folder or file name)",
                     target.display()
                 ));
             }

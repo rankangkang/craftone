@@ -1,6 +1,8 @@
 #[cfg(test)]
 use super::info::label_badge_rect;
 use super::{Affine, Frame, LightcraftApp, PhotoId, Point, Pos2, Rect, Zoom, json, pos2, vec2};
+use lightcraft_workspace_api::{crop::CropGeometry as ApiGeometry, detail::Point as ApiPoint};
+use lightcraft_workspace_ui::detail::{CropProjection, Projection};
 
 /// Screen ↔ normalized-image mapping for the displayed frame.
 #[derive(Clone)]
@@ -35,6 +37,7 @@ impl CanvasMap {
         self.on_photo && self.warp.is_some()
     }
     /// [`Self::for_mask`] for the mask `id` of `d` (none, or a new mask: on the photo).
+    #[cfg(test)]
     pub(crate) fn for_mask_id(&self, d: &lightcraft_develop::DevelopSettings, id: Option<u32>) -> CanvasMap {
         self.for_mask(id.and_then(|id| d.masks.iter().find(|m| m.id == id)).is_none_or(|m| m.on_photo))
     }
@@ -71,6 +74,142 @@ impl CanvasMap {
     fn place(&self, n: Point) -> Pos2 {
         let q = self.from_norm.apply(n);
         pos2(self.rect.left() + q.x as f32 / self.k, self.rect.top() + q.y as f32 / self.k)
+    }
+}
+
+pub(super) fn api_point(p: Point) -> ApiPoint {
+    ApiPoint::new(p.x, p.y)
+}
+
+pub(super) fn engine_point(p: ApiPoint) -> Point {
+    Point::new(p.x, p.y)
+}
+
+pub(super) fn api_geometry(g: lightcraft_geom::CropGeometry) -> ApiGeometry {
+    ApiGeometry { rect: [g.rect.x0, g.rect.y0, g.rect.x1, g.rect.y1], angle: g.angle }
+}
+
+pub(super) fn engine_geometry(g: ApiGeometry) -> lightcraft_geom::CropGeometry {
+    lightcraft_geom::CropGeometry { rect: lightcraft_geom::Rect::new(g.rect[0], g.rect[1], g.rect[2], g.rect[3]), angle: g.angle }
+}
+
+/// Screen and normalized display coordinates for one `CanvasMap`, including warp.
+pub(super) struct MapProjection<'a> {
+    pub(super) map: &'a CanvasMap,
+}
+
+impl Projection for MapProjection<'_> {
+    fn rect(&self) -> Rect {
+        self.map.rect
+    }
+
+    fn norm(&self, at: Pos2) -> ApiPoint {
+        api_point(self.map.norm(at))
+    }
+
+    fn screen(&self, point: ApiPoint) -> Pos2 {
+        self.map.screen(engine_point(point))
+    }
+
+    fn photo_point(&self, at: Pos2) -> ApiPoint {
+        api_point(self.map.photo_point(at))
+    }
+
+    fn mask_point(&self, at: Pos2) -> ApiPoint {
+        api_point(self.map.for_mask(true).norm(at))
+    }
+
+    fn try_screen(&self, point: ApiPoint) -> Option<Pos2> {
+        self.map.try_screen(engine_point(point))
+    }
+
+    fn warped(&self) -> bool {
+        self.map.warped()
+    }
+
+    fn mask_screen(&self, point: ApiPoint) -> Pos2 {
+        self.map.for_mask(true).screen(engine_point(point))
+    }
+
+    fn try_mask_screen(&self, point: ApiPoint) -> Option<Pos2> {
+        self.map.for_mask(true).try_screen(engine_point(point))
+    }
+
+    fn mask_warped(&self) -> bool {
+        self.map.for_mask(true).warped()
+    }
+}
+
+/// Crop and Guided Upright coordinates over a [`CanvasMap`] and its render [`Frame`].
+pub(super) struct CropMapProjection<'a> {
+    base: MapProjection<'a>,
+    frame: &'a Frame,
+}
+
+impl<'a> CropMapProjection<'a> {
+    pub(super) fn new(map: &'a CanvasMap, frame: &'a Frame) -> Self {
+        Self { base: MapProjection { map }, frame }
+    }
+}
+
+impl Projection for CropMapProjection<'_> {
+    fn rect(&self) -> Rect {
+        self.base.rect()
+    }
+
+    fn norm(&self, at: Pos2) -> ApiPoint {
+        self.base.norm(at)
+    }
+
+    fn screen(&self, point: ApiPoint) -> Pos2 {
+        self.base.screen(point)
+    }
+
+    fn photo_point(&self, at: Pos2) -> ApiPoint {
+        self.base.photo_point(at)
+    }
+
+    fn mask_point(&self, at: Pos2) -> ApiPoint {
+        self.base.mask_point(at)
+    }
+
+    fn try_screen(&self, point: ApiPoint) -> Option<Pos2> {
+        self.base.try_screen(point)
+    }
+
+    fn warped(&self) -> bool {
+        self.base.warped()
+    }
+
+    fn mask_screen(&self, point: ApiPoint) -> Pos2 {
+        self.base.mask_screen(point)
+    }
+
+    fn try_mask_screen(&self, point: ApiPoint) -> Option<Pos2> {
+        self.base.try_mask_screen(point)
+    }
+
+    fn mask_warped(&self) -> bool {
+        self.base.mask_warped()
+    }
+}
+
+impl CropProjection for CropMapProjection<'_> {
+    fn to_straight(&self, point: ApiPoint, angle: f64) -> ApiPoint {
+        lightcraft_workspace_api::detail::crop::to_straight(point, angle, self.frame.ow, self.frame.oh)
+    }
+
+    fn crop_quad(&self, geometry: ApiGeometry) -> [Pos2; 4] {
+        let frame = Frame { crop: engine_geometry(geometry), ..self.frame.clone() };
+        frame.crop_quad_norm().map(|p| self.base.screen(api_point(p)))
+    }
+
+    fn corrected_to_transformed(&self, point: ApiPoint) -> ApiPoint {
+        api_point(self.frame.corrected_to_transformed(engine_point(point)))
+    }
+
+    fn transformed_to_corrected(&self, point: ApiPoint) -> ApiPoint {
+        api_point(self.frame.transformed_to_corrected(engine_point(point)))
     }
 }
 
@@ -247,19 +386,7 @@ pub(crate) fn texture_side(ctx: &egui::Context) -> usize {
     ctx.input(|i| i.max_texture_side)
 }
 
-/// The photo's own pixels as it is shown: its size after the crop and the user's rotation (what
-/// 100 % zoom and the render size limit are measured against), at least 1 × 1.
-pub(crate) fn output_px(frame: &Frame) -> [usize; 2] {
-    let (w, h) = frame.native_size();
-    let px = |v: f64| if v.is_finite() { v.round().clamp(1.0, 1e9) as usize } else { 1 };
-    [px(w), px(h)]
-}
-
-/// Render dimensions at a rounded long edge, preserving the frame's aspect to rounding.
-pub(crate) fn render_size(edge: usize, aspect: f32) -> (usize, usize) {
-    let short = |a: f32| ((edge as f32 / a).round() as usize).max(1);
-    if aspect >= 1.0 { (edge, short(aspect)) } else { (short(1.0 / aspect), edge) }
-}
+pub(crate) use lightcraft_workspace_runtime::render::{output_px, render_size};
 
 /// The camera's focus point of `photo` in the displayed frame (its crop, rotation and flips), as the
 /// normalized box over the drawn image: `None` when the photo has none or it is cropped away.
@@ -293,7 +420,7 @@ pub(crate) fn focus_box(photo: &lightcraft_catalog::Photo) -> Option<lightcraft_
 
 /// Where Toggle Zoom centres the view on the photo's focus point (`app.ui.pan`), if it has one in frame.
 pub(crate) fn focus_pan(app: &LightcraftApp, id: PhotoId) -> Option<(f32, f32)> {
-    let r = focus_box(app.session.catalog.photo(id)?)?;
+    let r = focus_box(app.runtime().session().catalog.photo(id)?)?;
     Some((((r.x0 + r.x1) / 2.0) as f32, ((r.y0 + r.y1) / 2.0) as f32))
 }
 

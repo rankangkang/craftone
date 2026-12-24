@@ -1,4 +1,5 @@
-//! The colour profile Windows assigns to the monitor showing a window.
+//! Window display integration. The macOS Metal canvas is in `apple`.
+//! The Windows module reports the monitor color profile.
 //!
 //! On an SDR desktop Windows doesn't colour-manage ordinary windows: the values an app draws go to
 //! the monitor as they are, so on a wide-gamut monitor sRGB previews look oversaturated, and on a
@@ -17,9 +18,13 @@
 //!
 //! The Win32 calls (`MonitorFromWindow`, `GetMonitorInfoW`, `EnumDisplayDevicesW`, the `Wcs…`
 //! profile functions, `QueryDisplayConfig` + `DisplayConfigGetDeviceInfo`) are in the `win32` module,
-//! the only place besides `crates/sysmem` where LightCraft allows `unsafe`. The API is safe, and any
+//! isolated from the rest of the app. The public API is safe, and any
 //! failure answers [`MonitorColor::Unknown`].
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod apple;
 
 use std::path::PathBuf;
 

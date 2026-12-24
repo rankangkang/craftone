@@ -1,9 +1,9 @@
 {
-  description = "LightCraft — photo library and non-destructive raw developer, in pure Rust";
+  description = "Craftone — photo library and non-destructive raw developer, in pure Rust";
 
   inputs = {
-    # LightCraft needs edition 2024 and rustc ≥ 1.95, so the flake tracks unstable. Consumers on a
-    # release channel can retarget it: `inputs.lightcraft.inputs.nixpkgs.follows = "nixpkgs";`
+    # Craftone needs edition 2024 and rustc ≥ 1.95, so the flake tracks unstable. Consumers on a
+    # release channel can retarget it: `inputs.craftone.inputs.nixpkgs.follows = "nixpkgs";`
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
     # Optional build input of the repository: the default fonts (BIZ UDPGothic Regular/Bold, BIZ UDMincho,
@@ -60,29 +60,29 @@
       packages = forAllSystems (
         pkgs: _:
         let
-          lightcraft = pkgs.callPackage ./nix/package.nix packageArgs;
+          craftone = pkgs.callPackage ./nix/package.nix packageArgs;
         in
         {
-          inherit lightcraft;
-          default = lightcraft;
+          inherit craftone;
+          default = craftone;
         }
       );
 
-      # `nixpkgs.overlays = [ inputs.lightcraft.overlays.default ]` → `pkgs.lightcraft` everywhere.
+      # `nixpkgs.overlays = [ inputs.craftone.overlays.default ]` → `pkgs.craftone` everywhere.
       overlays.default = final: _prev: {
-        lightcraft = final.callPackage ./nix/package.nix packageArgs;
+        craftone = final.callPackage ./nix/package.nix packageArgs;
       };
 
       devShells = forAllSystems (
         pkgs: system:
         let
-          lightcraft = self.packages.${system}.lightcraft;
+          craftone = self.packages.${system}.craftone;
         in
         {
           default = pkgs.mkShell (
             {
               # The package's own native inputs, so `cargo build` in the shell needs no extra setup.
-              inputsFrom = [ lightcraft ];
+              inputsFrom = [ craftone ];
               packages = with pkgs; [
                 cargo
                 rustc
@@ -91,7 +91,7 @@
                 rust-analyzer
               ];
               # `cargo run` dlopens the Vulkan loader and libxkbcommon like the packaged binary.
-              LD_LIBRARY_PATH = lib.makeLibraryPath lightcraft.passthru.runtimeLibs;
+              LD_LIBRARY_PATH = lib.makeLibraryPath craftone.passthru.runtimeLibs;
               RUST_BACKTRACE = "1";
             }
             // lib.optionalAttrs (craft-fonts != null) {
@@ -104,10 +104,10 @@
 
       checks = forAllSystems (
         pkgs: system: {
-          lightcraft = self.packages.${system}.lightcraft;
+          craftone = self.packages.${system}.craftone;
 
           # `nix fmt` formats the flake; this keeps it formatted.
-          formatting = pkgs.runCommand "lightcraft-nix-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
+          formatting = pkgs.runCommand "craftone-nix-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
             nixfmt --check ${./flake.nix} ${./nix}
             touch $out
           '';

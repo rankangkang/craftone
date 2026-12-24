@@ -2,7 +2,7 @@
 //! the CPU ([`crate::softpaint`]) — no window, no GPU, no compositor.
 //!
 //! Two users:
-//! - [`Headless`]: a complete windowless app session (`lightcraft-cli snapshot`, tests). It plays
+//! - [`Headless`]: a complete windowless app session (`craftone-cli snapshot`, tests). It plays
 //!   the role eframe plays for the desktop app: builds [`egui::RawInput`], runs `logic` + `ui`,
 //!   keeps a CPU mirror of the textures, executes viewport commands (`Screenshot` is answered with
 //!   a CPU-rendered frame, `InnerSize` resizes, `Close` quits). Control-protocol requests go
@@ -85,6 +85,8 @@ fn bounded_viewport(size: egui::Vec2, scale: f32) -> (egui::Vec2, f32) {
 pub struct HeadlessView {
     pub ctx: egui::Context,
     pub textures: TextureStore,
+    /// The most recent platform tree when the host requested accessibility.
+    pub accesskit: Option<egui::accesskit::TreeUpdate>,
     pub(crate) shapes: Vec<egui::epaint::ClippedShape>,
     pixels_per_point: f32,
     size: [usize; 2],
@@ -95,9 +97,6 @@ pub struct HeadlessView {
     pub(crate) owed: Vec<egui::Event>,
     #[cfg(test)]
     pub(crate) cursor_image: Option<egui::CustomCursorImage>,
-    /// The last frame's AccessKit tree, once a test has turned AccessKit on (`ctx.enable_accesskit()`).
-    #[cfg(test)]
-    pub(crate) accesskit: Option<egui::accesskit::TreeUpdate>,
 }
 
 impl Default for HeadlessView {
@@ -118,14 +117,13 @@ impl HeadlessView {
         HeadlessView {
             ctx,
             textures: TextureStore::default(),
+            accesskit: None,
             shapes: vec![],
             pixels_per_point: 1.0,
             size: [1600, 1000],
             frames: 0,
             clipboard: String::new(),
             owed: vec![],
-            #[cfg(test)]
-            accesskit: None,
             #[cfg(test)]
             cursor_image: None,
         }
@@ -171,12 +169,12 @@ impl HeadlessView {
         raw.events.splice(0..0, std::mem::take(&mut self.owed));
         let mut out = self.ctx.run_ui(raw, run_ui);
         self.frames += 1;
+        self.accesskit = out.platform_output.accesskit_update.take();
         self.textures.apply(std::mem::take(&mut out.textures_delta));
         self.shapes = std::mem::take(&mut out.shapes);
         self.pixels_per_point = out.pixels_per_point;
         #[cfg(test)]
         {
-            self.accesskit = out.platform_output.accesskit_update.take();
             self.cursor_image = out.platform_output.cursor_image.take();
         }
         for c in &out.platform_output.commands {
@@ -301,7 +299,7 @@ pub struct Headless {
 /// procedural pixels and the render pipeline several times slower, and CI runs four such tests
 /// per 4-CPU runner: settles that take seconds natively come near two minutes there. Native runs
 /// keep their timeouts exactly. Test builds only, so the timeout a caller passes to a real host
-/// (`ui.settle {timeoutMs}` in `lightcraft-cli snapshot`) is never stretched.
+/// (`ui.settle {timeoutMs}` in `craftone-cli snapshot`) is never stretched.
 #[cfg(test)]
 pub(crate) const COVERAGE_SLOWDOWN: u32 = 5;
 
@@ -325,13 +323,13 @@ pub(crate) fn coverage_run() -> bool {
     std::env::var_os("LLVM_PROFILE_FILE").is_some()
 }
 
-/// A headless run (`lightcraft-cli snapshot`, tests) is a one-shot process: however it ends, it
+/// A headless run (`craftone-cli snapshot`, tests) is a one-shot process: however it ends, it
 /// first waits for an Apple Photos import its script left running (`export.addToPhotos {wait:
 /// false}`), bounded, so it never abandons osascript or the import's result.
 impl Drop for Headless {
     fn drop(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.app.session.wait_for_photos_imports();
+        self.app.runtime().session().wait_for_photos_imports();
     }
 }
 
@@ -459,7 +457,7 @@ impl Headless {
             || self.app.sync_run.is_some()
             || self.app.import.is_some()
             || self.app.export.is_some()
-            || self.app.session.denoise_busy()
+            || self.app.runtime().session().denoise_busy()
             // a watermark preview's render, on its own thread: not a render the renderer counts
             || crate::dialogs::export::previews_rendering(&self.view.ctx)
             || self.app.survey_motion.moving(self.time)
@@ -563,6 +561,27 @@ impl Headless {
     /// Send a control-protocol request (see [`crate::control`]) and run frames until it is
     /// answered, then until its input has been consumed. Returns `{"ok": …, "result"|"error": …}`.
     pub fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Value {
+        if method == "ui.accessibility" {
+            self.view.ctx.enable_accesskit();
+            self.step();
+            let Some(tree) = &self.view.accesskit else {
+                return json!({"ok":false, "error":"No accessibility update"});
+            };
+            let nodes: Vec<_> = tree
+                .nodes
+                .iter()
+                .map(|(id, n)| {
+                    json!({
+                        "id":id.0.to_string(), "role":format!("{:?}", n.role()), "label":n.label(), "value":n.value(),
+                        "numericValue":n.numeric_value(), "disabled":n.is_disabled(), "selected":n.is_selected(),
+                        "toggled":n.toggled().map(|v|format!("{v:?}")), "expanded":n.is_expanded(),
+                        "children":n.children().iter().map(|c| c.0.to_string()).collect::<Vec<_>>(),
+                        "bounds":n.bounds().map(|b| [b.x0,b.y0,b.x1,b.y1])
+                    })
+                })
+                .collect();
+            return json!({"ok":true,"result":{"nodes":nodes,"focus":tree.focus.0.to_string()}});
+        }
         let rx = match self.send(method, params) {
             Ok(rx) => rx,
             Err(e) => return e,

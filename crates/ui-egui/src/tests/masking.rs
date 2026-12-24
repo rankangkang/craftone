@@ -714,7 +714,8 @@ fn object_and_describe_masks_show_pins_that_select_but_do_not_move() {
     // a 16 × 16 segmentation found in columns 2..=5, rows 10..=13: centred on (0.25, 0.75)
     let blob: Vec<f32> = (0..16 * 16).map(|i| if (2..=5).contains(&(i % 16)) && (10..=13).contains(&(i / 16)) { 8.0 } else { -8.0 }).collect();
     let seg = SegMask::from_logits(16, &blob);
-    let object = MaskShape::Object { hint: vec![Point::new(0.6, 0.5)], exclude: vec![], seg: Some(seg.clone()), detail: vec![], edge: 0.0 };
+    let object =
+        MaskShape::Object { bounds: None, hint: vec![Point::new(0.6, 0.5)], exclude: vec![], seg: Some(seg.clone()), detail: vec![], edge: 0.0 };
     let prompt = MaskShape::Prompt { text: "the boat".into(), seg: Some(seg), detail: vec![], edge: 0.0 };
     exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.5, 0.5], "rx": 0.1, "ry": 0.1}));
     exec(&mut h, "mask.update", json!({"id": 1, "shape": object}));
@@ -759,7 +760,7 @@ fn the_object_tool_selects_the_mask_whose_pin_is_clicked() {
     let dir = std::env::temp_dir().join(format!("lc-ui-pin-object-{}", std::process::id()));
     h.app.session.segmenter.dir = Some(dir.clone());
     h.app.session.segmenter.mirrors_file = Some(dir.join("none.txt"));
-    let object = |at: Point| MaskShape::Object { hint: vec![at], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
+    let object = |at: Point| MaskShape::Object { bounds: None, hint: vec![at], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
     let radial = json!({"kind": "radial", "center": [0.5, 0.5], "rx": 0.1, "ry": 0.1});
     exec(&mut h, "mask.add", radial.clone());
     exec(&mut h, "mask.update", json!({"id": 1, "shape": object(Point::new(0.6, 0.5))}));
@@ -801,7 +802,7 @@ fn the_object_tool_adds_no_click_on_the_selected_masks_own_pin() {
     h.app.session.segmenter.dir = Some(dir.clone());
     h.app.session.segmenter.mirrors_file = Some(dir.join("none.txt"));
     exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.5, 0.5], "rx": 0.1, "ry": 0.1}));
-    let object = MaskShape::Object { hint: vec![Point::new(0.6, 0.5)], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
+    let object = MaskShape::Object { bounds: None, hint: vec![Point::new(0.6, 0.5)], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
     exec(&mut h, "mask.update", json!({"id": 1, "shape": object}));
     assert_eq!(h.app.session.active_mask, Some(1));
     exec(&mut h, "view.toolOverlay", json!({"mode": "always"}));
@@ -1860,7 +1861,7 @@ fn open_original_refuses_anything_that_is_not_a_photo_file() {
     for (id, name) in bad.iter().zip(programs) {
         let r = h.request("engine.execute", json!({"command": "photo.openOriginalInExternal", "params": {"ids": [id.0]}}), T);
         assert_eq!(r["ok"], false, "{name} was opened: {r}");
-        assert!(r.to_string().contains("file types LightCraft reads"), "{name}: {r}");
+        assert!(r.to_string().contains("file types Craftone reads"), "{name}: {r}");
         // the menu item is greyed out for such a record, so it is never offered either
         exec(&mut h, "library.select", json!({"ids": [id.0]}));
         assert!(!crate::menus::ui_enabled(&h.app, "photo.openOriginalInExternal"), "{name} is offered in the menu");
@@ -2731,7 +2732,7 @@ fn effect_dropdown_applies_saves_and_shows_the_matching_effect() {
     h.step();
     click(&mut h, "dropdown:maskEffect");
     click(&mut h, "maskEffect:Lift");
-    let a = develop(&h).masks.last().expect("a mask").adjust;
+    let a = develop(&h).masks.last().expect("a mask").adjust.clone();
     assert_eq!((a.exposure, a.shadows, a.clarity, a.amount), (0.7, 25.0, 0.0, 50.0));
     assert_eq!(exec(&mut h, "mask.effects", json!({}))["current"], "Lift");
 }
@@ -2968,7 +2969,14 @@ fn the_all_masks_overlay_waits_for_an_ai_selection() {
     let mut d = lightcraft_develop::DevelopSettings::default();
     d.masks.push(Mask { id: 1, components: vec![linear], visible: true, ..Default::default() });
     assert!(crate::panels::detail::all_masks_showable(&d, true));
-    let object = component(MaskShape::Object { hint: vec![Point::new(0.5, 0.5)], exclude: Vec::new(), seg: None, detail: Vec::new(), edge: 0.0 });
+    let object = component(MaskShape::Object {
+        bounds: None,
+        hint: vec![Point::new(0.5, 0.5)],
+        exclude: Vec::new(),
+        seg: None,
+        detail: Vec::new(),
+        edge: 0.0,
+    });
     d.masks.push(Mask { id: 2, components: vec![object], visible: true, ..Default::default() });
     assert!(!crate::panels::detail::all_masks_showable(&d, true), "an Object selection is being computed");
     assert!(crate::panels::detail::all_masks_showable(&d, false), "nothing is computing");
@@ -3396,7 +3404,7 @@ fn a_masks_lens_blur_block_picks_the_side_and_switches_off() {
     assert_eq!(h.request("ui.resize", json!({"width": 1200, "height": 3200}), T)["ok"], true);
     exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.7]}));
     h.settle(SETTLE);
-    let adjust = |h: &Headless| develop(h).masks[0].adjust;
+    let adjust = |h: &Headless| develop(h).masks[0].adjust.clone();
     // the block's own sliders, not one more in the list
     assert!(h.app.widgets.iter().any(|(id, _)| id == "section:maskLensBlur"));
     assert!(h.app.widgets.iter().any(|(id, _)| id == "slider:lens_blur_transition"));
@@ -3425,6 +3433,138 @@ fn a_masks_lens_blur_block_picks_the_side_and_switches_off() {
     click(&mut h, "section:maskLensBlur");
     assert!(!h.app.ui.section_folded("maskLensBlur"));
     h.settle(SETTLE);
+}
+
+#[test]
+fn workspace_returns_to_an_earlier_brush_without_painting_the_subtraction() {
+    let app = LightcraftApp::new_workspace(lightcraft_engine::Session::with_demo(), Services::default());
+    let mut h = Headless::new(app, [1440., 900.], 1.);
+    exec(&mut h, "panel.masking", json!({}));
+    h.settle(SETTLE);
+    click(&mut h, "maskNew:brush");
+    brush_at(&mut h, 0.3, 0.35);
+    exec(&mut h, "tool.brush", json!({"op":"subtract"}));
+    brush_at(&mut h, 0.4, 0.45);
+    h.settle(SETTLE);
+    click(&mut h, "component:0");
+    brush_at(&mut h, 0.5, 0.55);
+    click(&mut h, "button:brushErase");
+    brush_at(&mut h, 0.5, 0.55);
+    let d = develop(&h);
+    let m = &d.masks[0];
+    let MaskShape::Brush { strokes: added } = &m.components[0].shape else { panic!("add") };
+    let MaskShape::Brush { strokes: removed } = &m.components[1].shape else { panic!("subtract") };
+    assert_eq!(added.len(), 3);
+    assert!(added[2].erase);
+    assert_eq!(removed.len(), 1);
+    assert!(!removed[0].erase);
+    exec(&mut h, "mask.add", json!({"kind":"radial"}));
+    assert_ne!(h.app.ui.tool, "brush");
+    assert!(h.app.run("mask.brushStroke", json!({"points":[[0.5,0.5]],"component":0})).is_err());
+    assert_eq!(develop(&h).masks[1].components.len(), 1);
+    h.settle(SETTLE);
+}
+
+#[test]
+fn workspace_isolates_one_gradients_handles_and_restores_the_stack() {
+    let app = LightcraftApp::new_workspace(lightcraft_engine::Session::with_demo(), Services::default());
+    let mut h = Headless::new(app, [1280., 800.], 1.);
+    exec(&mut h, "panel.masking", json!({}));
+    exec(&mut h, "mask.add", json!({"kind":"radial"}));
+    exec(&mut h, "mask.addComponent", json!({"kind":"linear","op":"subtract"}));
+    h.settle(SETTLE);
+    let handles = |h: &Headless, i| h.app.widgets.iter().any(|(name, _)| name.starts_with(&format!("maskHandle:1:{i}:")));
+    assert!(handles(&h, 0) && handles(&h, 1));
+    click(&mut h, "component:1");
+    h.settle(SETTLE);
+    assert!(!handles(&h, 0) && handles(&h, 1));
+    click(&mut h, "mask:1");
+    h.settle(SETTLE);
+    assert!(handles(&h, 0) && handles(&h, 1));
+}
+
+#[test]
+fn workspace_can_place_then_move_a_new_gradient_and_undo_each_drag() {
+    let app = LightcraftApp::new_workspace(lightcraft_engine::Session::with_demo(), Services::default());
+    let mut h = Headless::new(app, [1440., 900.], 1.);
+    // Equal normalized distances cover more pixels horizontally on a landscape
+    // photo. The library's current sort can otherwise open on a portrait.
+    let landscape =
+        h.app.session.visible_cloned().into_iter().find(|id| h.app.session.catalog.photo(*id).is_some_and(|p| p.width > p.height)).unwrap();
+    exec(&mut h, "library.select", json!({"ids":[landscape]}));
+    exec(&mut h, "panel.masking", json!({}));
+    h.settle(SETTLE);
+    click(&mut h, "maskNew:radial");
+    let before = develop(&h);
+    pointer(
+        &mut h,
+        json!([{"kind":"down","x":0.22,"y":0.24},{"kind":"drag","x":0.32,"y":0.34},{"kind":"drag","x":0.35,"y":0.37},{"kind":"up","x":0.35,"y":0.37}]),
+    );
+    let placed = develop(&h);
+    let MaskShape::Radial { center, rx, ry, .. } = &placed.masks[0].components[0].shape else { panic!("radial") };
+    assert!((center.x - 0.22).abs() < 0.005 && (center.y - 0.24).abs() < 0.005, "{center:?}");
+    assert!(rx > ry);
+    pointer(&mut h, json!([{"kind":"down","x":0.25,"y":0.26},{"kind":"drag","x":0.35,"y":0.36},{"kind":"up","x":0.35,"y":0.36}]));
+    let moved = develop(&h);
+    let MaskShape::Radial { center: next, rx: w, ry: hgt, .. } = &moved.masks[0].components[0].shape else { panic!("radial") };
+    assert!(next.x > center.x && next.y > center.y);
+    assert_eq!((rx, ry), (w, hgt));
+    exec(&mut h, "edit.undo", json!({}));
+    assert_eq!(develop(&h), placed);
+    exec(&mut h, "edit.undo", json!({}));
+    assert_eq!(develop(&h), before);
+    h.settle(SETTLE);
+}
+
+#[test]
+fn mask_curves_edit_one_channel_and_exposure_zones_have_independent_resets() {
+    let mut h = detail("panel.masking");
+    assert_eq!(h.request("ui.resize", json!({"width":1200,"height":3200}), T)["ok"], true);
+    exec(&mut h, "mask.add", json!({"kind":"linear"}));
+    h.step();
+    click(&mut h, "flyout:maskCurve");
+    h.step();
+    click(&mut h, "button:maskCurveChannel-red");
+    h.step();
+    let undo = h.app.session.undo.len();
+    let r = h.request("ui.dragWidget", json!({"id":"maskCurve","fx":0.5,"fy":0.5,"dx":10.,"dy":-25.,"steps":8}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    let after = develop(&h);
+    let c = after.masks[0].adjust.curves.as_ref().unwrap();
+    assert!(c.red[1][1] > c.red[1][0] && c.luma.is_empty() && after.curve.red.is_empty());
+    assert_eq!(h.app.session.undo.len(), undo + 1);
+    click(&mut h, "flyout:maskZones");
+    h.step();
+    let r = h.request("ui.clickWidget", json!({"id":"slider:zone_midtones","fx":0.75}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    let changed = develop(&h);
+    assert!(changed.masks[0].adjust.zone_midtones > 0.);
+    assert_eq!(changed.light, after.light);
+    click(&mut h, "button:resetMaskZones");
+    assert_eq!(develop(&h).masks[0].adjust, after.masks[0].adjust);
+    click(&mut h, "button:resetMaskChannel");
+    assert!(develop(&h).masks[0].adjust.curves.is_none());
+}
+
+#[test]
+fn highlight_selection_needs_confirmation_and_cancel_keeps_history() {
+    use lightcraft_engine::media::SourceLevel;
+    let mut h = detail("panel.masking");
+    let photo = h.app.session.active().unwrap();
+    let img = lightcraft_raster::Rgb32f::from_fn(128, 72, |x, _| [if x < 96 { 0.08 } else { 1. }; 3]);
+    h.app.session.media.insert(photo, SourceLevel::Thumb, std::sync::Arc::new(img));
+    let before = h.app.session.commits();
+    for action in ["button:cancelHighlights", "button:applyHighlights"] {
+        click(&mut h, "maskNew:highlights");
+        assert!(crate::tasks::wait_for(&mut h.app, &h.view.ctx, "Preview Highlights", T));
+        h.step();
+        assert_eq!(h.app.session.commits(), before);
+        assert!(develop(&h).masks.is_empty());
+        click(&mut h, action);
+    }
+    assert!(matches!(develop(&h).masks[0].components[0].shape, MaskShape::LuminanceRange { .. }));
+    exec(&mut h, "edit.undo", json!({}));
+    assert!(develop(&h).masks.is_empty());
 }
 
 /// Review of #3988: a drag whose press, move and release arrive in one host frame still draws the gradient, from the
