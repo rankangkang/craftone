@@ -1105,9 +1105,38 @@ fn strip_xmp_sentinels(value: &mut Value) {
 /// Import into the current library. Existing edited records are preserved unless explicitly
 /// requested; missing originals remain catalogued for later relinking. The source catalog is read-only.
 pub fn import(s: &mut crate::Session, path: &Path, update_existing: bool) -> crate::Result<Value> {
-    let mut job = crate::lightroom_job::LightroomJob::new(s, path.to_path_buf(), update_existing)?;
+    import_with_options(s, path, LightroomImportOptions { update_existing, ..Default::default() })
+}
+
+/// Options for [`import_with_options`]. In-place references remain the default; copying originals is
+/// opt-in, and native develop history is imported unless explicitly disabled.
+#[derive(Clone, Debug)]
+pub struct LightroomImportOptions {
+    pub update_existing: bool,
+    pub import_history: bool,
+    pub copy_originals: bool,
+    pub destination: Option<String>,
+}
+
+impl Default for LightroomImportOptions {
+    fn default() -> Self {
+        Self { update_existing: false, import_history: true, copy_originals: false, destination: None }
+    }
+}
+
+/// Import a Lightroom catalog with explicit history and original-copy options.
+pub fn import_with_options(s: &mut crate::Session, path: &Path, options: LightroomImportOptions) -> crate::Result<Value> {
+    if options.copy_originals {
+        return originals::import_copying(s, path, &options);
+    }
+    let mut job = crate::lightroom_job::LightroomJob::new(s, path.to_path_buf(), options.update_existing)?;
     let cancel = AtomicBool::new(false);
-    let prepared = job.prepare(&cancel)?;
+    let mut prepared = job.prepare(&cancel)?;
+    if !options.import_history {
+        for photo in &mut prepared.data.photos {
+            photo.history.clear();
+        }
+    }
     let completion = crate::lightroom_job::commit_prepared(s, prepared)?;
     if s.library.as_ref().is_some_and(|library| library.on_disk) {
         s.persist()?;
@@ -1420,6 +1449,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
     // Normal import counts probed originals; catalog import also adds offline records,
     // distinct originals with identical bytes, and virtual copies.
     let mut imported = files.imported.len();
+    let mut history_imported = 0usize;
     // The originals this run just added, with their file's settings and XMP sidecar: `updateExisting` doesn't reset them.
     let just_imported: HashSet<PhotoId> = files.imported.iter().copied().map(PhotoId).collect();
     let mut promoted = HashSet::new();
@@ -1472,6 +1502,9 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
             p.copy_name = Some(text(&src.image, "copyName").to_string());
             // a new copy of a master in Recently Deleted is imported, not trashed with it
             p.deleted = false;
+            p.history.clear();
+            p.earlier_edits.clear();
+            p.history_cursor = None;
             if src.untouched {
                 // an untouched copy has its master's import look, not the edits the master was given
                 p.develop = file_import_look(&p);
@@ -1596,10 +1629,12 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
         if !src.keywords.is_empty() {
             p.meta.keywords = src.keywords.clone();
         }
+        let history_base = p.develop.clone();
+        let target = crate::crs::Target::for_photo(&p);
         if !src.settings.is_empty() && !keep_develop {
             match mapped_settings(
                 &src.settings,
-                crate::crs::Target::for_photo(&p),
+                target,
                 p.width.max(1) as f64 / p.height.max(1) as f64,
                 orientation,
                 stored_aspect,
@@ -1619,6 +1654,14 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
         if keep_develop {
             (p.develop, p.edited) = previous_develop;
         }
+        let mapping = history::Mapping {
+            target,
+            aspect: p.width.max(1) as f64 / p.height.max(1) as f64,
+            orientation,
+            stored_aspect,
+            user: p.develop.orientation,
+        };
+        history_imported += history::install(&mut p, &src.history, &history_base, keep_develop, &mapping);
         s.pin_import_denoisers(&mut p, &mut default_denoiser);
         // Missing files bypass normal-file preparation, including its Local promotion.
         // Import still joins the library, and a virtual copy must inherit that membership.
@@ -1659,6 +1702,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
                 Op::SetCaptured { id: p.id, captured: p.captured.clone() },
             ]);
             ops.push(Op::SetDevelop { id: p.id, settings: p.develop.clone(), label: "Lightroom catalog".into(), edited: p.edited.clone() });
+            history::append_reset_ops(old, &p, &mut ops);
         } else {
             imported += 1;
             ops.push(Op::AddPhoto { photo: Box::new(p) });
@@ -1671,7 +1715,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
     }
     s.merge_undo(s.undo.len().saturating_sub(undo0), "Import Lightroom Catalog");
     Ok(AppliedImport {
-        report: json!({"source":data.source,"photos":ids.len(),"imported":imported,"library":s.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.to_string_lossy()),"collections":album_count,"preservedExistingEdits":preserved,"inRecentlyDeleted":in_trash.len(),"missing":missing,"failed":files.failed,"warnings":warnings,"skipped":data.skipped,"unmapped":unmapped,"archive":archive_path,"mapping":ids}),
+        report: json!({"source":data.source,"photos":ids.len(),"imported":imported,"library":s.library.as_ref().filter(|l| l.on_disk).map(|l| l.dir.to_string_lossy()),"collections":album_count,"preservedExistingEdits":preserved,"inRecentlyDeleted":in_trash.len(),"missing":missing,"failed":files.failed,"warnings":warnings,"skipped":data.skipped,"unmapped":unmapped,"archive":archive_path,"mapping":ids,"historyStepsImported":history_imported,"copiedOriginals":0,"copyFailed":Vec::<Value>::new()}),
         index: index.clone(),
     })
 }
@@ -1692,6 +1736,9 @@ fn collection_parent(collection: &Row, collections: &HashMap<i64, &Row>, sets: &
     }
     ((at != 0).then_some(at), at != number(collection, "parent"))
 }
+
+mod history;
+mod originals;
 
 #[cfg(test)]
 pub(crate) mod tests;

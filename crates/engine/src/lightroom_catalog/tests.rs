@@ -3150,3 +3150,356 @@ fn a_new_virtual_copy_does_not_inherit_its_masters_zeroed_capture_date() {
     assert_eq!(copy.captured, None, "the copy inherited the zeroed date: {r}");
     assert!(s.catalog.photos().all(|p| p.captured.as_deref() != Some(ZERO)), "{r}");
 }
+
+const HISTORY_IMPORT: &str = "s = { Exposure2012 = 0, Contrast2012 = 0 }";
+const HISTORY_EXPOSURE: &str = "s = { Exposure2012 = 1.0, Contrast2012 = 0 }";
+const HISTORY_FINAL: &str = "s = { Exposure2012 = 1.0, Contrast2012 = 30 }";
+
+fn history_catalog(dir: &Path) -> PathBuf {
+    use crate::lightroom_fixture::{self as fixture, Table};
+    let catalog = dir.join("history.lrcat");
+    let mut tables = fixture::one_photo(&dir.join("originals"), HISTORY_FINAL);
+    tables.push(Table {
+        name: "Adobe_libraryImageDevelopHistoryStep",
+        columns: fixture::HISTORY_COLUMNS,
+        rows: vec![
+            fixture::history_step(1, 1, 30.0, "Contrast", fixture::text(HISTORY_FINAL)),
+            fixture::history_step(2, 1, 20.0, "Exposure", fixture::text(HISTORY_EXPOSURE)),
+            fixture::history_step(3, 1, 10.0, "Import", fixture::text(HISTORY_IMPORT)),
+        ],
+    });
+    fixture::write(&catalog, &tables);
+    catalog
+}
+
+fn history_values(photo: &Photo) -> Vec<(String, f64, f64)> {
+    photo.history.iter().map(|step| (step.label.clone(), step.settings.light.exposure, step.settings.light.contrast)).collect()
+}
+
+fn stored_source_is_file(photo: &Photo) -> bool {
+    source_path(photo).is_some_and(|path| Path::new(path).is_file())
+}
+
+/// Lightroom's develop history becomes native steps ordered by date, and each step can be restored
+/// exactly or used to branch a virtual copy. Callers can still opt out of history conversion.
+#[test]
+fn lightroom_history_imports_chronologically_and_branches_virtual_copies() {
+    let dir = crate::lightroom_fixture::dir("native-develop-history");
+    let catalog = history_catalog(&dir);
+    let mut s = crate::Session::new();
+    let report = s.execute("library.importLightroom", &json!({"path": catalog.to_string_lossy()})).unwrap();
+    assert_eq!(report["historyStepsImported"], 3, "{report}");
+    let id = PhotoId(report["mapping"]["1"].as_u64().unwrap());
+    let photo = s.catalog.photo(id).unwrap();
+    assert_eq!(
+        history_values(photo),
+        [("Import".to_string(), 0.0, 0.0), ("Exposure".to_string(), 1.0, 0.0), ("Contrast".to_string(), 1.0, 30.0),],
+        "history should be sorted by date and end at the catalog's final edit"
+    );
+    assert_eq!(photo.history_index(), Some(2));
+
+    s.selection = crate::Selection::single(id);
+    s.execute("history.restore", &json!({"index": 1})).unwrap();
+    let exposure = s.catalog.photo(id).unwrap();
+    assert_eq!(*exposure.develop, *exposure.history[1].settings, "history.restore must apply the step's exact mapped settings");
+    assert_eq!((exposure.develop.light.exposure, exposure.develop.light.contrast), (1.0, 0.0));
+    assert_eq!(exposure.history_index(), Some(1));
+    s.execute("history.restore", &json!({"index": 0})).unwrap();
+    let imported = s.catalog.photo(id).unwrap();
+    assert_eq!(*imported.develop, *imported.history[0].settings);
+    assert_eq!((imported.develop.light.exposure, imported.develop.light.contrast), (0.0, 0.0));
+
+    let made = s.execute("photo.virtualCopy", &json!({"ids": [id.0], "historyIndex": 1, "name": "Exposure branch"})).unwrap();
+    let copy_id = PhotoId(made["ids"][0].as_u64().unwrap());
+    let copy = s.catalog.photo(copy_id).unwrap();
+    let master = s.catalog.photo(id).unwrap();
+    assert_eq!(copy.copy_of, Some(id));
+    assert_eq!(*copy.develop, *master.history[1].settings, "a virtual copy can branch from the imported step");
+    assert_eq!((copy.develop.light.exposure, copy.develop.light.contrast), (1.0, 0.0));
+    assert_eq!(copy.history.iter().map(|step| step.label.as_str()).collect::<Vec<_>>(), ["Virtual Copy"]);
+
+    let mut opted_out = crate::Session::new();
+    let report = opted_out.execute("library.importLightroom", &json!({"path": catalog.to_string_lossy(), "importHistory": false})).unwrap();
+    assert_eq!(report["historyStepsImported"], 0, "{report}");
+    let id = PhotoId(report["mapping"]["1"].as_u64().unwrap());
+    assert!(opted_out.catalog.photo(id).unwrap().history.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Long histories are deduplicated, capped at the native limit and always end at the current state.
+#[test]
+fn imported_history_is_deduplicated_capped_and_ends_at_current_settings() {
+    let mapping = super::history::Mapping {
+        target: crate::crs::Target::Rendered,
+        aspect: 1.5,
+        orientation: lightcraft_geom::Orientation::Normal,
+        stored_aspect: 1.5,
+        user: lightcraft_geom::Orientation::Normal,
+    };
+    let base = Arc::new(lightcraft_develop::DevelopSettings::default());
+    let mut rows = Vec::new();
+    for i in 0..204 {
+        let exposure = i as f64 / 100.0 - 1.0;
+        rows.push(row(json!({
+            "id_local": i + 1,
+            "dateCreated": i as f64,
+            "name": format!("step-{i}"),
+            "text": format!("s = {{ Exposure2012 = {exposure} }}"),
+        })));
+    }
+    rows.push(row(json!({
+        "id_local": 205,
+        "dateCreated": 204.0,
+        "name": "duplicate",
+        "text": format!("s = {{ Exposure2012 = {} }}", 203.0 / 100.0 - 1.0),
+    })));
+    rows.push(row(json!({
+        "id_local": 206,
+        "dateCreated": 205.0,
+        "name": "   ",
+        "text": "s = { Exposure2012 = 1.04 }",
+    })));
+    let (partial, _) =
+        mapped_settings("s = { Exposure2012 = 2.0 }", crate::crs::Target::Rendered, 1.5, Default::default(), 1.5, Default::default()).unwrap();
+    let current = Arc::new(lightcraft_develop::apply_partial(&base, &partial, 1.0));
+    let id = PhotoId(1);
+    let mut photo = Photo::new(id, Source::File { path: "/missing/history.png".into() }, "history.png", "PNG", 30, 20, "now");
+    photo.develop = current.clone();
+    let count = super::history::install(&mut photo, &rows, &base, false, &mapping);
+    assert_eq!(count, lightcraft_catalog::HISTORY_LIMIT);
+    assert_eq!(photo.history.len(), lightcraft_catalog::HISTORY_LIMIT);
+    assert_eq!(photo.history[0].label, "step-6", "the oldest steps are dropped");
+    assert_eq!(photo.history[photo.history.len() - 2].label, "Lightroom step", "blank labels use the fallback");
+    assert_eq!(photo.history.last().unwrap().label, "Lightroom current");
+    assert_eq!(photo.history.last().unwrap().settings.as_ref(), current.as_ref());
+}
+
+fn write_test_png(path: &Path, seed: u8) {
+    let (width, height) = (24, 16);
+    let data: Vec<[u8; 4]> = (0..width * height).map(|i| [(i % width * 5) as u8, (i / width * 7) as u8, seed, 255]).collect();
+    let image = lightcraft_raster::Rgba8 { width, height, data };
+    let bytes = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&image), &lightcraft_codecs::EncodeMeta::default()).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn decodes_png(path: &Path) -> bool {
+    std::fs::read(path).ok().and_then(|bytes| lightcraft_codecs::decode(&bytes, lightcraft_codecs::DecodeOptions::default()).ok()).is_some()
+}
+
+fn migration_catalog(dir: &Path, originals: &Path) -> PathBuf {
+    use crate::lightroom_fixture::{self as fixture, Field, Table};
+    let catalog = dir.join("migration.lrcat");
+    let mut root = originals.to_string_lossy().into_owned();
+    if !root.ends_with('/') {
+        root.push('/');
+    }
+    let tables = vec![
+        Table {
+            name: "AgLibraryRootFolder",
+            columns: "id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, absolutePath UNIQUE NOT NULL DEFAULT '', name NOT NULL DEFAULT '', relativePathFromCatalog",
+            rows: vec![vec![Field::Integer(1), fixture::text("root-1"), Field::Text(root), fixture::text("originals"), Field::Null]],
+        },
+        Table {
+            name: "AgLibraryFolder",
+            columns: "id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, pathFromRoot NOT NULL DEFAULT '', rootFolder INTEGER NOT NULL DEFAULT 0",
+            rows: vec![vec![Field::Integer(1), fixture::text("folder-1"), fixture::text("Photos/"), Field::Integer(1)]],
+        },
+        Table {
+            name: "AgLibraryFile",
+            columns: "id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, baseName NOT NULL DEFAULT '', extension NOT NULL DEFAULT '', folder INTEGER NOT NULL DEFAULT 0, idx_filename NOT NULL DEFAULT ''",
+            rows: vec![
+                vec![
+                    Field::Integer(1),
+                    fixture::text("file-1"),
+                    fixture::text("keep"),
+                    fixture::text("png"),
+                    Field::Integer(1),
+                    fixture::text("keep.png"),
+                ],
+                vec![
+                    Field::Integer(2),
+                    fixture::text("file-2"),
+                    fixture::text("missing"),
+                    fixture::text("png"),
+                    Field::Integer(1),
+                    fixture::text("missing.png"),
+                ],
+            ],
+        },
+        Table {
+            name: "Adobe_images",
+            columns: "id_local INTEGER PRIMARY KEY, id_global UNIQUE NOT NULL, rootFile INTEGER NOT NULL DEFAULT 0, masterImage INTEGER, fileFormat NOT NULL DEFAULT 'unset', fileHeight, fileWidth, pick NOT NULL DEFAULT 0, rating, copyName",
+            rows: vec![
+                vec![
+                    Field::Integer(1),
+                    fixture::text("image-1"),
+                    Field::Integer(1),
+                    Field::Null,
+                    fixture::text("PNG"),
+                    Field::Integer(16),
+                    Field::Integer(24),
+                    Field::Integer(0),
+                    Field::Integer(5),
+                    Field::Null,
+                ],
+                vec![
+                    Field::Integer(2),
+                    fixture::text("image-2"),
+                    Field::Integer(1),
+                    Field::Integer(1),
+                    fixture::text("PNG"),
+                    Field::Integer(16),
+                    Field::Integer(24),
+                    Field::Integer(0),
+                    Field::Integer(3),
+                    fixture::text("Branch"),
+                ],
+                vec![
+                    Field::Integer(3),
+                    fixture::text("image-3"),
+                    Field::Integer(2),
+                    Field::Null,
+                    fixture::text("PNG"),
+                    Field::Integer(16),
+                    Field::Integer(24),
+                    Field::Integer(0),
+                    Field::Integer(4),
+                    Field::Null,
+                ],
+            ],
+        },
+    ];
+    fixture::write(&catalog, &tables);
+    catalog
+}
+
+fn migration_fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+    let dir = crate::lightroom_fixture::dir(tag);
+    let originals = dir.join("originals");
+    let source = originals.join("Photos/keep.png");
+    write_test_png(&source, 9);
+    std::fs::write(originals.join("Photos/keep.png.xmp"), b"<x:xmpmeta>source metadata</x:xmpmeta>").unwrap();
+    let catalog = migration_catalog(&dir, &originals);
+    let destination = dir.join("migrated");
+    std::fs::create_dir_all(&destination).unwrap();
+    (dir, originals, source, catalog, destination)
+}
+
+/// Copying originals deduplicates masters and virtual copies, preserves collisions without overwrite,
+/// copies XMP sidecars, reports offline files and leaves both records decodable after the source leaves.
+#[test]
+fn copy_originals_deduplicates_verifies_collisions_and_copies_sidecars() {
+    let (dir, originals, source, catalog, destination) = migration_fixture("copy-originals");
+    let original_bytes = std::fs::read(&source).unwrap();
+    std::fs::write(destination.join("keep.png"), b"existing file must stay").unwrap();
+    let mut s = crate::Session::new();
+    let report = s
+        .execute(
+            "library.importLightroom",
+            &json!({"path": catalog.to_string_lossy(), "copyOriginals": true, "destination": destination.to_string_lossy()}),
+        )
+        .unwrap();
+    assert_eq!(report["copiedOriginals"], 1, "the physical original is copied once for the master and copy: {report}");
+    assert_eq!(report["copyFailed"], json!([]), "{report}");
+    assert_eq!(s.undo.len(), 1, "copy migration is one undo step");
+    let missing = originals.join("Photos/missing.png").to_string_lossy().into_owned();
+    assert!(report["missing"].as_array().is_some_and(|items| items.iter().any(|item| item == &json!(missing))), "{report}");
+    let master_id = PhotoId(report["mapping"]["1"].as_u64().unwrap());
+    let copy_id = PhotoId(report["mapping"]["2"].as_u64().unwrap());
+    let offline_id = PhotoId(report["mapping"]["3"].as_u64().unwrap());
+    let copied = destination.join("keep-1.png");
+    assert_eq!(source_path(s.catalog.photo(master_id).unwrap()), Some(copied.to_string_lossy().as_ref()));
+    assert_eq!(source_path(s.catalog.photo(copy_id).unwrap()), Some(copied.to_string_lossy().as_ref()));
+    assert_eq!(s.catalog.photo(copy_id).unwrap().copy_of, Some(master_id));
+    assert!(!stored_source_is_file(s.catalog.photo(offline_id).unwrap()));
+    assert_eq!(std::fs::read(destination.join("keep.png")).unwrap(), b"existing file must stay", "no existing file is overwritten");
+    assert_eq!(std::fs::read(&copied).unwrap(), original_bytes, "the copy is verified byte-for-byte");
+    assert_eq!(std::fs::read(destination.join("keep-1.png.xmp")).unwrap(), b"<x:xmpmeta>source metadata</x:xmpmeta>");
+
+    std::fs::remove_dir_all(&originals).unwrap();
+    let copied = PathBuf::from(source_path(s.catalog.photo(master_id).unwrap()).unwrap());
+    assert!(decodes_png(&copied), "the master still decodes after the source folder is removed");
+    assert!(decodes_png(&copied), "the virtual copy shares the same verified copied original");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// With an open library, copied originals default to its Originals folder; an in-memory library
+/// must name a destination before copying.
+#[test]
+fn copy_originals_defaults_to_the_library_and_refuses_in_memory_without_destination() {
+    let (dir, _originals, _source, catalog, _destination) = migration_fixture("copy-default");
+    let library = dir.join("library");
+    let mut s = crate::Session::new();
+    s.open_library(&library, false).unwrap();
+    let report = s.execute("library.importLightroom", &json!({"path": catalog.to_string_lossy(), "copyOriginals": true})).unwrap();
+    assert_eq!(report["copiedOriginals"], 1, "{report}");
+    let mapping = report["mapping"].clone();
+    let master_id = PhotoId(report["mapping"]["1"].as_u64().unwrap());
+    let copy_id = PhotoId(report["mapping"]["2"].as_u64().unwrap());
+    let expected = library.join("Originals").join("keep.png");
+    assert_eq!(source_path(s.catalog.photo(master_id).unwrap()), Some(expected.to_string_lossy().as_ref()));
+    assert_eq!(source_path(s.catalog.photo(copy_id).unwrap()), Some(expected.to_string_lossy().as_ref()));
+    assert!(library.join("Originals").join("keep.png.xmp").is_file());
+    let retry = s.execute("library.importLightroom", &json!({"path": catalog.to_string_lossy(), "copyOriginals": true})).unwrap();
+    assert_eq!(retry["copiedOriginals"], 0, "an existing verified copy is reused on reimport: {retry}");
+    assert_eq!(retry["imported"], 0, "{retry}");
+    assert_eq!(retry["mapping"], mapping, "{retry}");
+    assert_eq!(s.catalog.len(), 3);
+    s.close_library().unwrap();
+
+    let mut memory = crate::Session::new();
+    let error = memory.execute("library.importLightroom", &json!({"path": catalog.to_string_lossy(), "copyOriginals": true})).unwrap_err();
+    assert!(error.to_string().contains("destination"), "{error}");
+    assert!(memory.catalog.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A copy failure leaves the original reference usable, reports the failed file, and leaves no
+/// partial destination file or unexpected copy for its virtual copy.
+#[test]
+fn copy_failure_keeps_the_original_reference_and_reports_copy_failed() {
+    let (dir, _originals, source, catalog, _destination) = migration_fixture("copy-failure");
+    let not_a_folder = dir.join("not-a-folder");
+    std::fs::write(&not_a_folder, b"file").unwrap();
+    let mut s = crate::Session::new();
+    let report = s
+        .execute(
+            "library.importLightroom",
+            &json!({"path": catalog.to_string_lossy(), "copyOriginals": true, "destination": not_a_folder.to_string_lossy()}),
+        )
+        .unwrap();
+    assert_eq!(report["copiedOriginals"], 0, "{report}");
+    let failed = report["copyFailed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "one failure for the shared physical original: {report}");
+    assert_eq!(failed[0]["path"], source.to_string_lossy().as_ref());
+    let master_id = PhotoId(report["mapping"]["1"].as_u64().unwrap());
+    let copy_id = PhotoId(report["mapping"]["2"].as_u64().unwrap());
+    assert_eq!(source_path(s.catalog.photo(master_id).unwrap()), Some(source.to_string_lossy().as_ref()));
+    assert_eq!(source_path(s.catalog.photo(copy_id).unwrap()), Some(source.to_string_lossy().as_ref()));
+    assert!(stored_source_is_file(s.catalog.photo(master_id).unwrap()));
+    assert_eq!(std::fs::read(&not_a_folder).unwrap(), b"file");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A sidecar collision rolls back the main copy instead of leaving an unpaired file behind.
+#[test]
+fn copy_failure_on_sidecar_collision_rolls_back_the_original_copy() {
+    let (dir, _originals, source, catalog, destination) = migration_fixture("copy-sidecar-collision");
+    let existing_sidecar = destination.join("keep.png.xmp");
+    std::fs::write(&existing_sidecar, b"a different sidecar").unwrap();
+    let mut s = crate::Session::new();
+    let report = s
+        .execute(
+            "library.importLightroom",
+            &json!({"path": catalog.to_string_lossy(), "copyOriginals": true, "destination": destination.to_string_lossy()}),
+        )
+        .unwrap();
+    assert_eq!(report["copiedOriginals"], 0, "{report}");
+    assert_eq!(report["copyFailed"].as_array().map(Vec::len), Some(1), "{report}");
+    assert!(!destination.join("keep.png").exists(), "the main copy was rolled back with its failed sidecar");
+    assert_eq!(std::fs::read(&existing_sidecar).unwrap(), b"a different sidecar", "the existing sidecar is untouched");
+    let master_id = PhotoId(report["mapping"]["1"].as_u64().unwrap());
+    assert_eq!(source_path(s.catalog.photo(master_id).unwrap()), Some(source.to_string_lossy().as_ref()));
+    std::fs::remove_dir_all(dir).unwrap();
+}

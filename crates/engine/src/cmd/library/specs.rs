@@ -1641,11 +1641,17 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import Lightroom Catalog",
             [],
             None,
-            "{path: .lrcat, or a Lightroom catalog backup .zip (unpacked to a temporary folder in the library, removed after reading; the zip is not changed), updateExisting?: false}; direct import of paths, ratings, flags, metadata, keywords, collections, virtual copies & mapped edits. Archives source settings/history first. Existing edited photos are preserved unless updateExisting=true; source catalog is read-only.",
+            "{path: .lrcat, or a Lightroom catalog backup .zip (unpacked to a temporary folder in the library, removed after reading; the zip is not changed), updateExisting?: false, importHistory?: true (convert Lightroom develop history into native clickable History steps), copyOriginals?: false (copy present originals instead of referencing them in place), destination?: folder for copied originals (defaults to the open library's Originals/; required with copyOriginals=true for an in-memory library)}; direct import of paths, ratings, flags, metadata, keywords, collections, virtual copies & mapped edits. Archives source settings/history first. Existing edited photos are preserved unless updateExisting=true; source catalog is read-only. Reports historyStepsImported, copiedOriginals and copyFailed.",
             always,
             |s, p| {
                 let path = str_param(p, "path").ok_or_else(|| bad("library.importLightroom", "missing path"))?;
-                crate::lightroom_catalog::import(s, std::path::Path::new(path), bool_or(p, "updateExisting", false))
+                let options = crate::lightroom_catalog::LightroomImportOptions {
+                    update_existing: bool_or(p, "updateExisting", false),
+                    import_history: bool_or(p, "importHistory", true),
+                    copy_originals: bool_or(p, "copyOriginals", false),
+                    destination: str_param(p, "destination").map(str::to_string),
+                };
+                crate::lightroom_catalog::import_with_options(s, std::path::Path::new(path), options)
             }
         ),
         cmd!(
