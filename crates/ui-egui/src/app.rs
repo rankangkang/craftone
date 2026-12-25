@@ -635,41 +635,10 @@ impl LightcraftApp {
         if r.is_ok() {
             self.toast_completed_command(id);
         }
-        // photos whose Auto white balance stayed as it was, their pixels not loading: said, not only logged
-        let kept = r.as_ref().ok().and_then(|v| v.get("autoWbKept")).and_then(Value::as_array).map_or(0, Vec::len);
-        if kept > 0 {
-            let message =
-                i18n::tr_format!("Auto white balance kept on {count} photo{}: the pixels could not be read.", i18n::plural_s(kept), count = kept);
-            let until = self.tick_now() + TOAST_SECONDS;
-            self.ui.kept_wb_toast = Some((message, until));
-        }
-        // a conversion that went on without a measurement: the scan could not be measured (rule: no partial result as success)
-        if matches!(id, "develop.negative" | "develop.negativePick")
-            && let Some(why) = r.as_ref().ok().and_then(|v| v.get("notMeasured")).and_then(Value::as_str)
-        {
-            let message = i18n::tr_format!("The scan could not be measured, so the film preset's levels are used: {why}", why = why);
-            let until = self.tick_now() + 6.0;
-            self.ui.toast = Some((message, until, None));
-        }
+        self.toast_command_warnings(id, r);
         self.toast_measurements(id, r);
         if r.is_ok() && matches!(id, "photo.label" | "photo.clearLabel") {
-            // Clear Color Label takes no colour: whatever `label` it is given, the photo's label is cleared
-            let label = params.get("label").and_then(Value::as_str).and_then(lightcraft_catalog::ColorLabel::parse).filter(|_| id == "photo.label");
-            let text = match label {
-                Some(label) => {
-                    let name = self
-                        .runtime()
-                        .session()
-                        .catalog
-                        .custom_label_name(label)
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| i18n::tr(&format!("{label:?}")).into());
-                    i18n::tr_format!("{name} Label", name = name)
-                }
-                None => i18n::tr("Color label cleared").into(),
-            };
-            let now = self.tick_now();
-            self.ui.toast = Some((text, now + TOAST_SECONDS, label));
+            self.toast_label_change(id, params);
         }
         match r {
             Err(e) => {
@@ -732,6 +701,45 @@ impl LightcraftApp {
             let until = self.tick_now() + TOAST_SECONDS;
             self.ui.toast = Some((message, until, None));
         }
+    }
+
+    fn toast_command_warnings(&mut self, id: &str, r: &Result<Value, CommandError>) {
+        // photos whose Auto white balance stayed as it was, their pixels not loading: said, not only logged
+        let kept = r.as_ref().ok().and_then(|v| v.get("autoWbKept")).and_then(Value::as_array).map_or(0, Vec::len);
+        if kept > 0 {
+            let message =
+                i18n::tr_format!("Auto white balance kept on {count} photo{}: the pixels could not be read.", i18n::plural_s(kept), count = kept);
+            let until = self.tick_now() + TOAST_SECONDS;
+            self.ui.kept_wb_toast = Some((message, until));
+        }
+        // a conversion that went on without a measurement: the scan could not be measured (rule: no partial result as success)
+        if matches!(id, "develop.negative" | "develop.negativePick")
+            && let Some(why) = r.as_ref().ok().and_then(|v| v.get("notMeasured")).and_then(Value::as_str)
+        {
+            let message = i18n::tr_format!("The scan could not be measured, so the film preset's levels are used: {why}", why = why);
+            let until = self.tick_now() + 6.0;
+            self.ui.toast = Some((message, until, None));
+        }
+    }
+
+    fn toast_label_change(&mut self, id: &str, params: &Value) {
+        // Clear Color Label takes no colour: whatever `label` it is given, the photo's label is cleared
+        let label = params.get("label").and_then(Value::as_str).and_then(lightcraft_catalog::ColorLabel::parse).filter(|_| id == "photo.label");
+        let text = match label {
+            Some(label) => {
+                let name = self
+                    .runtime()
+                    .session()
+                    .catalog
+                    .custom_label_name(label)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| i18n::tr(&format!("{label:?}")).into());
+                i18n::tr_format!("{name} Label", name = name)
+            }
+            None => i18n::tr("Color label cleared").into(),
+        };
+        let now = self.tick_now();
+        self.ui.toast = Some((text, now + TOAST_SECONDS, label));
     }
 
     /// The remembered ratio belongs to the tool until the user starts editing the crop.
