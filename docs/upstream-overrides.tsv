@@ -210,11 +210,15 @@ M	test	crates/mcp/src/tests.rs
 M	automation	crates/mcp/src/tools.rs
 M	product	crates/mcp/src/window.rs
 M	test	crates/mcp/tests/it/e2e.rs
+M	pixels	crates/merge/src/align.rs
+M	pixels	crates/merge/src/hdr.rs
 M	pixels	crates/merge/src/lib.rs
 M	pixels	crates/merge/src/output.rs
 M	pixels	crates/merge/src/pano.rs
 M	pixels	crates/merge/src/pano/finish.rs
+M	pixels	crates/merge/src/response.rs
 M	product	crates/merge/src/synth.rs
+M	test	crates/merge/tests/it/hdr.rs
 M	pixels	crates/meta/src/lib.rs
 M	test	crates/meta/src/xmp.rs
 M	test	crates/meta/src/xmp/tests.rs

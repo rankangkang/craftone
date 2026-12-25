@@ -3,7 +3,7 @@
 //! quantisation and small handheld shifts; the merge must recover the radiance.
 
 use lightcraft_merge::frame::Frame;
-use lightcraft_merge::hdr::{Deghost, HdrOptions, merge_hdr};
+use lightcraft_merge::hdr::{Deghost, HdrOptions, merge_hdr, merge_hdr_brackets};
 use lightcraft_merge::no_progress;
 use lightcraft_raster::Rgb32f;
 
@@ -519,4 +519,77 @@ fn a_frame_linearised_through_the_table_gets_the_curves_values() {
             assert!((got - want).abs() <= 2e-3 * want + 2e-5, "channel {c} at {v}: {got} through the table, {want} exact");
         }
     }
+}
+
+/// Half-float storage must still recover a multi-stop bracket: no NaNs, exposures near the truth,
+/// and highlight radiance in range of the scene.
+#[test]
+fn a_half_float_bracket_recovers_radiance_without_nans() {
+    let t = truth();
+    let ks = [0.125f32, 0.5, 1.0, 2.0, 8.0];
+    let frames: Vec<Frame> = ks.iter().enumerate().map(|(i, k)| shoot(&t, *k, 0.0, 0.0, 40 + i as u64)).collect();
+    let r = merge_hdr(frames, &NO_ALIGN, &no_progress).unwrap();
+    assert!(r.radiance.data.iter().all(|p| p.iter().all(|v| v.is_finite())), "merged radiance has a non-finite value");
+    for (i, k) in ks.iter().enumerate() {
+        assert!((r.ev[i] - (*k as f64).log2()).abs() < 0.05, "ev {:?}", r.ev);
+    }
+    let mut errs = Vec::new();
+    for y in 12..H - 12 {
+        for x in 12..W - 12 {
+            let want = t.get(x + M, y + M);
+            let m = want[0].max(want[1]).max(want[2]);
+            if (0.01..6.0).contains(&m) {
+                errs.push(log_err(r.radiance.get(x, y), want));
+            }
+        }
+    }
+    let med = pct(errs, 0.5);
+    assert!(med < 0.04, "median log error {med}");
+}
+
+/// Deghosting still works when the aligned frames are held as half floats.
+#[test]
+fn half_float_deghost_still_removes_a_moving_object() {
+    let t = truth();
+    let ks = [0.25f32, 1.0, 4.0];
+    let pos = [(200.0f32, 260.0f32), (330.0, 260.0), (460.0, 260.0)];
+    let frames: Vec<Frame> =
+        (0..3).map(|i| shoot(&with_object(&t, pos[i].0, pos[i].1, 28.0, [0.01, 0.012, 0.02]), ks[i], 0.0, 0.0, 50 + i as u64)).collect();
+    let r = merge_hdr(frames, &HdrOptions { align: false, deghost: Deghost::High }, &no_progress).unwrap();
+    assert!(r.radiance.data.iter().all(|p| p.iter().all(|v| v.is_finite())));
+    assert!(r.ghost.get((pos[0].0 - M as f32) as usize, (pos[0].1 - M as f32) as usize) > 0.5);
+}
+
+/// [`merge_hdr_brackets`] holds every aligned bracket at once: each result must still match a
+/// single-bracket merge of the same frames, with finite radiance and recovered exposures.
+#[test]
+fn merge_hdr_brackets_agrees_with_each_bracket_and_stays_finite() {
+    let t = truth();
+    let a: Vec<Frame> = [0.25f32, 1.0, 4.0].iter().enumerate().map(|(i, k)| shoot(&t, *k, 0.0, 0.0, 60 + i as u64)).collect();
+    let b: Vec<Frame> = [0.5f32, 1.0, 2.0].iter().enumerate().map(|(i, k)| shoot(&t, *k, 0.0, 0.0, 70 + i as u64)).collect();
+    let single_a = merge_hdr(a.clone(), &NO_ALIGN, &no_progress).unwrap();
+    let single_b = merge_hdr(b.clone(), &NO_ALIGN, &no_progress).unwrap();
+    let both = merge_hdr_brackets(vec![a, b], &NO_ALIGN, &no_progress).unwrap();
+    assert_eq!(both.len(), 2);
+    for (got, want) in both.iter().zip([&single_a, &single_b]) {
+        assert!(got.radiance.data.iter().all(|p| p.iter().all(|v| v.is_finite())));
+        assert_eq!(got.ev, want.ev);
+        let mut worst = 0f32;
+        for (p, q) in got.radiance.data.iter().zip(&want.radiance.data) {
+            worst = worst.max(log_err(*p, *q));
+        }
+        assert!(worst < 1e-5, "bracket merge drifted from the single merge by {worst}");
+    }
+}
+
+/// A display-referred bracket still recovers its curve and linear radiance when frames are half floats.
+#[test]
+fn a_display_referred_half_float_bracket_recovers_linear_radiance() {
+    let t = truth();
+    let frames: Vec<Frame> = [0.25f32, 1.0, 4.0].iter().map(|k| shoot_display(&t, *k, camera_curve)).collect();
+    let r = merge_hdr(frames, &NO_ALIGN, &no_progress).unwrap();
+    assert!(r.response.is_some(), "a curve is recovered");
+    assert!(r.radiance.data.iter().all(|p| p.iter().all(|v| v.is_finite())));
+    let err = scaled_log_error(&r.radiance, &t);
+    assert!(err < 0.08, "median scaled log error {err}");
 }

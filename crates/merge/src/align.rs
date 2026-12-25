@@ -52,7 +52,17 @@ pub(crate) fn choose_model(
 /// the scale from full-resolution pixels to work pixels.
 pub fn work_image(img: &Rgb32f, gain: f32, max_edge: usize) -> (Plane, f64) {
     let small = if img.width.max(img.height) > max_edge { fit(img, max_edge, max_edge, Filter::Box) } else { img.clone() };
-    let scale = small.width as f64 / img.width as f64;
+    work_from_small(&small, img.width, gain)
+}
+
+/// [`work_image`] from a half-float frame: the box fit converts on the way, so alignment never
+/// rebuilds a full-resolution 32-bit copy of every frame at once.
+pub(crate) fn work_image_half(img: &crate::half::Rgb16f, gain: f32, max_edge: usize) -> (Plane, f64) {
+    work_from_small(&img.fit_rgb32f(max_edge), img.width, gain)
+}
+
+fn work_from_small(small: &Rgb32f, full_width: usize, gain: f32) -> (Plane, f64) {
+    let scale = if full_width == 0 { 0.0 } else { small.width as f64 / full_width as f64 };
     let p = small.map(|c| {
         let y = luma(c) * gain;
         y.clamp(0.0, 1.0).powf(1.0 / 2.2)
