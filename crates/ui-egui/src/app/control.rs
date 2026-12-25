@@ -2,6 +2,47 @@ use super::completion::GestureFacts;
 use super::{ControlResponse, GESTURE_TIMEOUT_MS, GestureFrame, LightcraftApp, MAX_PENDING_GESTURES, PendingGesture, Sender, Value};
 use crate::control;
 
+/// The error when preview sharing is off and a caller asks for pixels.
+const PREVIEW_SHARING_DISABLED: &str = "Photo preview sharing is disabled in Settings › AI Agents";
+
+/// Settings › AI Agents is human-only: remote control cannot change it.
+const AGENT_SETTINGS_REFUSAL: &str = "Only you can change Settings › AI Agents: a change made by an agent or a script was not saved.";
+
+/// Whether `method`/`params` would return rendered photo or window pixels.
+pub(crate) fn preview_sharing_blocked(method: &str, params: &Value) -> bool {
+    match method {
+        "ui.render" | "ui.screenshot" => true,
+        "engine.execute" | "ui.menu.invoke" | "command" => {
+            let command = params.get("command").and_then(Value::as_str).or_else(|| params.get("id").and_then(Value::as_str));
+            matches!(command, Some("agent.contactSheet" | "agent.tilePreview" | "agent.draftRender" | "slideshow.preview" | "mask.previewHighlights"))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `ui.set` would try to change the human-only preview-sharing preference.
+fn ui_set_changes_preview_sharing(method: &str, params: &Value) -> bool {
+    if method != "ui.set" {
+        return false;
+    }
+    let touches = |value: &Value| {
+        value.as_object().is_some_and(|object| object.contains_key("agentPreviewSharing") || object.contains_key("agent_preview_sharing"))
+    };
+    touches(params) || params.get("settings").is_some_and(touches)
+}
+
+/// The refusal for a control request, if it asks for previews with preview sharing off or tries
+/// to change the human-only AI Agents setting.
+fn control_refusal(agent_preview_sharing: bool, method: &str, params: &Value) -> Option<&'static str> {
+    if !agent_preview_sharing && preview_sharing_blocked(method, params) {
+        Some(PREVIEW_SHARING_DISABLED)
+    } else if ui_set_changes_preview_sharing(method, params) {
+        Some(AGENT_SETTINGS_REFUSAL)
+    } else {
+        None
+    }
+}
+
 impl LightcraftApp {
     /// Take the control receiver for this frame, run every queued request whose sender still
     /// wants it, and reply directly or admit its screenshot/gesture to a later completed pass.
@@ -23,6 +64,10 @@ impl LightcraftApp {
                 continue;
             }
             let reply = req.reply.clone();
+            if let Some(error) = control_refusal(self.ui.agent_preview_sharing, &req.method, &req.params) {
+                let _ = reply.send(serde_json::json!({"ok": false, "error": error}));
+                continue;
+            }
             match control::handle(self, ctx, &req) {
                 control::Outcome::Done(v) => {
                     let _ = reply.send(v);
@@ -472,5 +517,102 @@ impl LightcraftApp {
             self.cancel_gesture_events(&gesture, at_head);
             let _ = gesture.reply.send(serde_json::json!({"ok": false, "error": format!("{} timed out before the UI consumed it", gesture.method)}));
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn demo() -> crate::headless::Headless {
+        let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), crate::Services::default());
+        app.ui.view = crate::state::ViewMode::PhotoGrid;
+        app.ui.right = crate::state::RightPanel::None;
+        crate::headless::Headless::new(app, [640.0, 480.0], 1.0)
+    }
+
+    #[test]
+    fn preview_sharing_blocks_pixel_requests_only() {
+        assert!(preview_sharing_blocked("ui.render", &json!({})));
+        assert!(preview_sharing_blocked("ui.screenshot", &json!({"headless": true})));
+        for command in ["agent.contactSheet", "agent.tilePreview", "agent.draftRender", "slideshow.preview", "mask.previewHighlights"] {
+            assert!(preview_sharing_blocked("engine.execute", &json!({"command": command})), "{command}");
+        }
+        assert!(preview_sharing_blocked("engine.execute", &json!({"id": "agent.draftRender"})));
+        assert!(
+            preview_sharing_blocked("engine.execute", &json!({"command": false, "id": "agent.draftRender"})),
+            "the dispatcher falls back to `id` when `command` is not a string"
+        );
+        assert!(preview_sharing_blocked("ui.menu.invoke", &json!({"id": "agent.tilePreview"})));
+        assert!(preview_sharing_blocked("command", &json!({"command": "agent.contactSheet"})));
+        for (method, params) in [
+            ("ui.inspect", json!({})),
+            ("engine.commands", json!({})),
+            ("engine.execute", json!({"command": "catalog.query"})),
+            ("engine.execute", json!({"command": "photo.inspect"})),
+            ("engine.execute", json!({"command": "photo.rate"})),
+            ("engine.execute", json!({"command": "develop.set"})),
+        ] {
+            assert!(!preview_sharing_blocked(method, &params), "{method} {params}");
+        }
+        assert_eq!(control_refusal(false, "ui.render", &json!({})), Some(PREVIEW_SHARING_DISABLED));
+        assert_eq!(control_refusal(true, "ui.render", &json!({})), None);
+        assert_eq!(control_refusal(false, "ui.inspect", &json!({})), None);
+        assert_eq!(control_refusal(false, "ui.set", &json!({"agentPreviewSharing": true})), Some(AGENT_SETTINGS_REFUSAL));
+        assert_eq!(control_refusal(true, "ui.set", &json!({"settings": {"agentPreviewSharing": false}})), Some(AGENT_SETTINGS_REFUSAL));
+        assert_eq!(control_refusal(false, "ui.set", &json!({"histogram": true})), None);
+    }
+
+    #[test]
+    fn control_channel_refuses_previews_until_sharing_is_enabled() {
+        let mut h = demo();
+        let t = Duration::from_secs(20);
+        h.app.ui.agent_preview_sharing = false;
+
+        let inspect = h.request("ui.inspect", json!({}), t);
+        assert_eq!(inspect["ok"], true, "{inspect}");
+        assert_eq!(inspect["result"]["ui"]["agentPreviewSharing"], json!(false));
+
+        for (command, params, label) in [
+            ("catalog.query", json!({}), "library query"),
+            ("photo.inspect", json!({}), "metadata"),
+            ("photo.rate", json!({"rating": 3}), "rating"),
+            ("develop.get", json!({}), "develop"),
+        ] {
+            let r = h.request("engine.execute", json!({"command": command, "params": params}), t);
+            assert_eq!(r["ok"], true, "{label} ({command}): {r}");
+        }
+
+        let r = h.request("ui.set", json!({"histogram": true}), t);
+        assert_eq!(r["ok"], true, "other UI settings still work: {r}");
+        assert!(h.app.ui.histogram);
+
+        for (method, params) in [
+            ("ui.render", json!({"size": 64})),
+            ("ui.screenshot", json!({})),
+            ("engine.execute", json!({"command": "agent.contactSheet"})),
+            ("engine.execute", json!({"command": "agent.tilePreview"})),
+            ("engine.execute", json!({"command": "agent.draftRender"})),
+        ] {
+            let r = h.request(method, params, t);
+            assert_eq!(r["ok"], false, "{method}: {r}");
+            assert_eq!(r["error"], PREVIEW_SHARING_DISABLED, "{method}: {r}");
+        }
+
+        let r = h.request("ui.set", json!({"agentPreviewSharing": true}), t);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(!h.app.ui.agent_preview_sharing, "control cannot turn preview sharing back on");
+        let r = h.request("ui.set", json!({"settings": {"agentPreviewSharing": true}}), t);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(!h.app.ui.agent_preview_sharing);
+
+        h.app.ui.agent_preview_sharing = true;
+        let r = h.request("ui.render", json!({"size": 64}), t);
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(r["result"]["width"].as_u64().is_some(), "{r}");
     }
 }

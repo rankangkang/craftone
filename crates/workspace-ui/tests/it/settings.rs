@@ -5,16 +5,16 @@ use std::sync::Arc;
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, Rect, TextureId, Ui, Vec2, accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use lightcraft_workspace_api::settings::{
-    AgentAction, AgentSettings, AgentStatus, AgentsSettings, AiMaskRunOn, AiMasksSettings, Anchor, AppearanceAction, AppearanceSettings,
-    AutoImportError, CameraDefault, DisplayAction, DisplayKind, DisplayProfileInfo, DisplaySettings, EditFile, EditFormat, GeneralAction,
-    GeneralSettings, GridBadges, HOT_PIXEL_LIMIT_DEFAULT, ImportAction, ImportSettings, InfoOverlay, InterfaceAction, InterfaceSettings,
-    KeywordChips, LanguageOption, LaunchLibrary, LayoutAction, LayoutSliderKey, LensDatabase, LibraryAction, LibraryLaunch, LightroomImport,
-    LoupeAction, LoupeInfo, LoupeSettings, MAX_TEXTS, MAX_ZOOM_ERROR, MapAction, MapCacheInfo, MapCustomSource, MapDraft, MapSettings,
-    MapSourceOption, OverlayAction, OverlayEdit, OverlayHost, OverlaySettings, PREVIOUS_TEMPLATE, PerformanceAction, PerformanceSettings, PlateField,
-    PlaybackAction, PlaybackKey, PlaybackSettings, PrepChange, PrepMode, PrepScope, PrepSettings, PresetEntry, PreviewCacheSettings, RecentLibrary,
-    RegionFrame, RelativeTo, Section, SlideAspect, SlideSettings, SlideTitle, SlideshowExportFormat, SlideshowLook, SmartPreviewExisting,
-    SmartPreviewLocation, StarsField, StartupView, TempScale, TemplateAction, TemplateEntry, TemplateListing, TextChange, TextOverlay, TitleAction,
-    TitleContent, TitleSettings, ValueStep, WatermarkField, WhenAppClosed, XmpNaming, XmpSettings,
+    AgentAction, AgentSettings, AgentStatus, AgentsAction, AgentsSettings, AiMaskRunOn, AiMasksSettings, Anchor, AppearanceAction,
+    AppearanceSettings, AutoImportError, CameraDefault, DisplayAction, DisplayKind, DisplayProfileInfo, DisplaySettings, EditFile, EditFormat,
+    GeneralAction, GeneralSettings, GridBadges, HOT_PIXEL_LIMIT_DEFAULT, ImportAction, ImportSettings, InfoOverlay, InterfaceAction,
+    InterfaceSettings, KeywordChips, LanguageOption, LaunchLibrary, LayoutAction, LayoutSliderKey, LensDatabase, LibraryAction, LibraryLaunch,
+    LightroomImport, LoupeAction, LoupeInfo, LoupeSettings, MAX_TEXTS, MAX_ZOOM_ERROR, MapAction, MapCacheInfo, MapCustomSource, MapDraft,
+    MapSettings, MapSourceOption, OverlayAction, OverlayEdit, OverlayHost, OverlaySettings, PREVIOUS_TEMPLATE, PerformanceAction,
+    PerformanceSettings, PlateField, PlaybackAction, PlaybackKey, PlaybackSettings, PrepChange, PrepMode, PrepScope, PrepSettings, PresetEntry,
+    PreviewCacheSettings, RecentLibrary, RegionFrame, RelativeTo, Section, SlideAspect, SlideSettings, SlideTitle, SlideshowExportFormat,
+    SlideshowLook, SmartPreviewExisting, SmartPreviewLocation, StarsField, StartupView, TempScale, TemplateAction, TemplateEntry, TemplateListing,
+    TextChange, TextOverlay, TitleAction, TitleContent, TitleSettings, ValueStep, WatermarkField, WhenAppClosed, XmpNaming, XmpSettings,
 };
 use lightcraft_workspace_ui::labels::Labels;
 use lightcraft_workspace_ui::registry;
@@ -653,6 +653,8 @@ fn agent_view_state() -> AgentsSettings {
         supported: true,
         status: AgentStatus { mcp_flag: true, allowed: true, launch_flags: false, port: Some(41_234), problem: None },
         settings: AgentSettings::default(),
+        preview_sharing: true,
+        mcp_snippet: "craftone-cli mcp --automation-read-root /photos/allowed --automation-write-root /photos/allowed".into(),
     }
 }
 
@@ -685,7 +687,7 @@ fn agents_view_shows_status_and_emits_root_and_closed_app_actions() {
 
 #[test]
 fn agents_view_explains_when_the_launcher_switch_or_desktop_is_unavailable() {
-    let mut h = agents_harness(AgentsSettings { supported: true, status: Default::default(), settings: Default::default() });
+    let mut h = agents_harness(AgentsSettings { supported: true, status: Default::default(), settings: Default::default(), ..Default::default() });
     h.run_steps(2);
     assert!(h.query_by_label("AI apps reach the open Craftone window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with Craftone without a window.").is_some());
     assert!(!has_rect(&h.state().rects, "field:agentsReadRoot"));
@@ -694,6 +696,95 @@ fn agents_view_explains_when_the_launcher_switch_or_desktop_is_unavailable() {
     h.run_steps(2);
     assert!(h.query_by_label("AI apps work with the desktop app; the web version has no connection for them.").is_some());
     assert!(!has_rect(&h.state().rects, "field:agentsReadRoot"));
+}
+
+struct PreviewAgentsUi {
+    state: AgentsSettings,
+    settings_actions: Vec<AgentAction>,
+    ui_actions: Vec<AgentsAction>,
+    pass: Pass,
+    rects: Vec<(String, Rect)>,
+}
+
+fn preview_agents_harness(state: AgentsSettings) -> Harness<'static, PreviewAgentsUi> {
+    let state = PreviewAgentsUi { state, settings_actions: Vec::new(), ui_actions: Vec::new(), pass: Pass::Real, rects: Vec::new() };
+    Harness::builder().with_context_setup(setup).allow_missing_glyphs().with_size(vec2(1000.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, state: &mut PreviewAgentsUi| {
+            let _ = registry::take_registries(ui.ctx());
+            let labels = Labels::default();
+            let t = Tokens::get(ui.ctx());
+            let (settings_actions, ui_actions) = match state.pass {
+                Pass::Real => settings::agents::show_actions(ui, &t, &labels, &mut state.state),
+                Pass::Sizing => {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).sizing_pass().invisible());
+                    settings::agents::show_actions(&mut child, &t, &labels, &mut state.state)
+                }
+                Pass::Measure => {
+                    let ctx = ui.ctx().clone();
+                    let mut out: (Vec<AgentAction>, Vec<AgentsAction>) = (Vec::new(), Vec::new());
+                    craft::ui::runtime::measure::run(&ctx, || {
+                        out = settings::agents::show_actions(ui, &t, &labels, &mut state.state);
+                    });
+                    out
+                }
+            };
+            state.settings_actions.extend(settings_actions);
+            state.ui_actions.extend(ui_actions);
+            if state.pass == Pass::Real {
+                state.rects = registry::take_registries(ui.ctx()).0;
+            }
+        },
+        state,
+    )
+}
+
+#[test]
+fn agents_preview_sharing_toggle_emits_an_action_and_stays_measurement_pure() {
+    let mut h = preview_agents_harness(agent_view_state());
+    h.run_steps(3);
+    assert!(h.query_by_label("Allow agents to view photo previews").is_some());
+    assert!(
+        h.query_by_label("When off, agents can inspect metadata and organize photos, but cannot receive rendered images or screenshots.").is_some()
+    );
+    assert!(h.query_by_label("MCP connection").is_some());
+    assert!(h.query_by_label("craftone-cli mcp --automation-read-root /photos/allowed --automation-write-root /photos/allowed").is_some());
+    assert!(has_rect(&h.state().rects, "button:agentsCopyMcpSnippet"), "the non-empty snippet has a Copy button");
+
+    let toggle = rect_at(&h.state().rects, "check:agentsPreviewSharing").center();
+    click_at(&mut h, toggle);
+    h.run_steps(2);
+    assert_eq!(h.state().ui_actions, [AgentsAction::SetPreviewSharing(false)]);
+    assert!(!h.state().state.preview_sharing);
+    assert!(h.state().settings_actions.is_empty(), "preview sharing is not an agent-settings.json change");
+
+    for pass in [Pass::Sizing, Pass::Measure] {
+        h.state_mut().ui_actions.clear();
+        h.state_mut().settings_actions.clear();
+        h.state_mut().pass = pass;
+        h.run_steps(2);
+        assert!(h.state().ui_actions.is_empty(), "{pass:?} emitted a preview-sharing action");
+        assert!(h.state().settings_actions.is_empty(), "{pass:?} emitted an agent-settings action");
+        assert!(!h.state().state.preview_sharing, "{pass:?} changed preview sharing");
+    }
+
+    h.state_mut().pass = Pass::Real;
+    h.run_steps(2);
+    let toggle = rect_at(&h.state().rects, "check:agentsPreviewSharing").center();
+    click_at(&mut h, toggle);
+    h.run_steps(2);
+    assert_eq!(h.state().ui_actions, [AgentsAction::SetPreviewSharing(true)]);
+    assert!(h.state().state.preview_sharing);
+}
+
+#[test]
+fn agents_mcp_section_is_hidden_without_a_snippet() {
+    let mut state = agent_view_state();
+    state.mcp_snippet.clear();
+    let mut h = preview_agents_harness(state);
+    h.run_steps(3);
+    assert!(h.query_by_label("MCP connection").is_none());
+    assert!(!has_rect(&h.state().rects, "button:agentsCopyMcpSnippet"));
+    assert!(h.query_by_label("Allow agents to view photo previews").is_some());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

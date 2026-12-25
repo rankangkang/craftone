@@ -3,7 +3,7 @@
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::text::NumberField;
 use egui::{RichText, Ui};
-use lightcraft_workspace_api::settings::{AgentAction, AgentsSettings, WhenAppClosed};
+use lightcraft_workspace_api::settings::{AgentAction, AgentsAction, AgentsSettings, WhenAppClosed};
 
 use crate::labels::Labels;
 use crate::theme::Tokens;
@@ -26,15 +26,24 @@ pub const KEYS: &[&str] = &[
     "Open {app}",
     "Work without a window",
     "Ask to open {app}",
+    "MCP connection",
+    "Allow agents to view photo previews",
+    "When off, agents can inspect metadata and organize photos, but cannot receive rendered images or screenshots.",
 ];
 
 const APP: &str = "Craftone";
 
 pub fn show(ui: &mut Ui, t: &Tokens, labels: &Labels, state: &mut AgentsSettings) -> Vec<AgentAction> {
+    show_actions(ui, t, labels, state).0
+}
+
+/// The AI Agents page: its `agent-settings.json` actions and its UI-only preview-sharing action.
+pub fn show_actions(ui: &mut Ui, t: &Tokens, labels: &Labels, state: &mut AgentsSettings) -> (Vec<AgentAction>, Vec<AgentsAction>) {
     let mut actions = Vec::new();
+    let mut ui_actions = Vec::new();
     if !state.supported {
         hint(ui, t, labels.text("AI apps work with the desktop app; the web version has no connection for them."));
-        return actions;
+        return (actions, ui_actions);
     }
     if !state.status.mcp_flag {
         hint(
@@ -44,7 +53,7 @@ pub fn show(ui: &mut Ui, t: &Tokens, labels: &Labels, state: &mut AgentsSettings
                 "AI apps reach the open Craftone window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with Craftone without a window.",
             ),
         );
-        return actions;
+        return (actions, ui_actions);
     }
     ui.label(
         RichText::new(labels.text(
@@ -62,6 +71,14 @@ pub fn show(ui: &mut Ui, t: &Tokens, labels: &Labels, state: &mut AgentsSettings
         ui.label(RichText::new(line).color(t.text));
     } else {
         ui.label(RichText::new(labels.text("Off: turn on AI agents in ArtCraft Launcher › Settings › AI agents.")).color(t.text_dim));
+    }
+
+    if !state.mcp_snippet.is_empty() {
+        controls::heading(ui, t, "MCP connection", labels.text("MCP connection"));
+        ui.add(egui::Label::new(RichText::new(&state.mcp_snippet).monospace().size(11.5).color(t.text)).wrap().selectable(true));
+        if controls::button(ui, "agentsCopyMcpSnippet", labels.text("Copy"), true) {
+            ui.ctx().copy_text(state.mcp_snippet.clone());
+        }
     }
 
     row(ui, t, labels.text("Control Port"), |ui| {
@@ -124,7 +141,12 @@ pub fn show(ui: &mut Ui, t: &Tokens, labels: &Labels, state: &mut AgentsSettings
             actions.push(AgentAction::SetWhenAppClosed(next));
         }
     });
-    actions
+    ui.add_space(8.0);
+    if controls::check(ui, "agentsPreviewSharing", &mut state.preview_sharing, labels.text("Allow agents to view photo previews")) {
+        ui_actions.push(AgentsAction::SetPreviewSharing(state.preview_sharing));
+    }
+    hint(ui, t, labels.text("When off, agents can inspect metadata and organize photos, but cannot receive rendered images or screenshots."));
+    (actions, ui_actions)
 }
 
 fn root_field(ui: &mut Ui, labels: &Labels, id: &str, label: &str, hint: &str, value: &str) -> Option<String> {
