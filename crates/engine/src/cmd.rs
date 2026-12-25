@@ -6,6 +6,9 @@
 
 mod activity;
 mod agent_batch;
+mod agent_browse;
+mod agent_draft;
+mod agent_tile;
 mod aidefringe;
 pub mod auto;
 mod before;
@@ -226,6 +229,9 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(focus::specs());
         v.extend(activity::specs());
         v.extend(agent_batch::specs());
+        v.extend(agent_browse::specs());
+        v.extend(agent_draft::specs());
+        v.extend(agent_tile::specs());
         v
     })
 }
