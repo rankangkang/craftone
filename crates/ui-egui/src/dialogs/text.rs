@@ -60,115 +60,7 @@ impl Text for HostText {
                 let stage = named(args, "stage").and_then(text).unwrap_or("");
                 crate::i18n::tr_format!("{stage}… {:.0}%", percent, stage = stage)
             }
-            "{} frames kept at their original position because alignment failed" => {
-                crate::i18n::tr_format!(
-                    "{} frames kept at their original position because alignment failed",
-                    positional(args, 0).and_then(count).unwrap_or(0)
-                )
-            }
-            "{} frames" => {
-                crate::i18n::tr_format!("{} frames", positional(args, 0).and_then(count).unwrap_or(0))
-            }
-            "{} photos · {} · {:.0}° × {:.0}°" => {
-                let photos = positional(args, 0).and_then(count).unwrap_or(0);
-                let projection = positional(args, 1).and_then(text).unwrap_or("");
-                let width = positional(args, 2).and_then(number).unwrap_or(0.0);
-                let height = positional(args, 3).and_then(number).unwrap_or(0.0);
-                crate::i18n::tr_format!("{} photos · {} · {:.0}° × {:.0}°", photos, projection, width, height)
-            }
-            "{} photos · exposures {} EV" => {
-                let photos = positional(args, 0).and_then(count).unwrap_or(0);
-                let exposures = positional(args, 1).and_then(text).unwrap_or("");
-                crate::i18n::tr_format!("{} photos · exposures {} EV", photos, exposures)
-            }
-            "{} frames disabled" => {
-                crate::i18n::tr_format!("{} frames disabled", positional(args, 0).and_then(count).unwrap_or(0))
-            }
-            "{} brush strokes" => {
-                crate::i18n::tr_format!("{} brush strokes", positional(args, 0).and_then(count).unwrap_or(0))
-            }
-            "{} photos" => {
-                crate::i18n::tr_format!("{} photos", positional(args, 0).and_then(count).unwrap_or(0))
-            }
-            "{used} of {total} photos included" => {
-                let used = named(args, "used").and_then(count).unwrap_or(0);
-                let total = named(args, "total").and_then(count).unwrap_or(0);
-                crate::i18n::tr_format!("{used} of {total} photos included", used = used, total = total)
-            }
-            "Source · Result at 100% · position {:.1}%, {:.1}%" => {
-                let x = positional(args, 0).and_then(number).unwrap_or(0.0);
-                let y = positional(args, 1).and_then(number).unwrap_or(0.0);
-                crate::i18n::tr_format!("Source · Result at 100% · position {:.1}%, {:.1}%", x, y)
-            }
-            "Group {n} of {m}: match {mode}, {count} inside. Move with the arrow keys" => {
-                let n = named(args, "n").and_then(count).unwrap_or(1);
-                let m = named(args, "m").and_then(count).unwrap_or(1);
-                let mode = named(args, "mode").and_then(text).unwrap_or("");
-                let inside = named(args, "count").and_then(count).unwrap_or(0);
-                crate::i18n::tr_format!(
-                    "Group {n} of {m}: match {mode}, {count} inside. Move with the arrow keys",
-                    n = n,
-                    m = m,
-                    mode = mode,
-                    count = inside
-                )
-            }
-            "Rule {n} of {m}: {what}. Move with the arrow keys" => {
-                let n = named(args, "n").and_then(count).unwrap_or(1);
-                let m = named(args, "m").and_then(count).unwrap_or(1);
-                let what = named(args, "what").and_then(text).unwrap_or("");
-                crate::i18n::tr_format!("Rule {n} of {m}: {what}. Move with the arrow keys", n = n, m = m, what = what)
-            }
-            "{n} found · {sel} selected" => {
-                let n = named(args, "n").and_then(count).unwrap_or(0);
-                let sel = named(args, "sel").and_then(count).unwrap_or(0);
-                crate::i18n::tr_format!("{n} found · {sel} selected", n = n, sel = sel)
-            }
-            "· {dups} already in the library" => {
-                let dups = named(args, "dups").and_then(count).unwrap_or(0);
-                crate::i18n::tr_format!("· {dups} already in the library", dups = dups)
-            }
-            "· {in_source} identical copies" => {
-                let in_source = named(args, "in_source").and_then(count).unwrap_or(0);
-                crate::i18n::tr_format!("· {in_source} identical copies", in_source = in_source)
-            }
-            "· {trashed} in Recently Deleted" => {
-                let trashed = named(args, "trashed").and_then(count).unwrap_or(0);
-                crate::i18n::tr_format!("· {trashed} in Recently Deleted", trashed = trashed)
-            }
-            "{n} folder{} could not be read" => {
-                let plural = positional(args, 0).and_then(text).unwrap_or("");
-                let n = named(args, "n").and_then(count).unwrap_or(0);
-                crate::i18n::tr_format!("{n} folder{} could not be read", plural, n = n)
-            }
-            "{n} file{} skipped (not a supported photo type)" => {
-                let plural = positional(args, 0).and_then(text).unwrap_or("");
-                let n = named(args, "n").and_then(count).unwrap_or(0);
-                crate::i18n::tr_format!("{n} file{} skipped (not a supported photo type)", plural, n = n)
-            }
-            "Folder “{}” (and its subfolders)" => {
-                let name = positional(args, 0).and_then(text).unwrap_or("");
-                crate::i18n::tr_format!("Folder “{}” (and its subfolders)", name)
-            }
-            "{} files" => {
-                crate::i18n::tr_format!("{} files", positional(args, 0).and_then(count).unwrap_or(0))
-            }
-            "{f} folders (and their subfolders)" => {
-                let f = named(args, "f").and_then(count).unwrap_or(0);
-                crate::i18n::tr_format!("{f} folders (and their subfolders)", f = f)
-            }
-            "{} files and {f} folder{}" => {
-                let files = positional(args, 0).and_then(count).unwrap_or(0);
-                let plural = positional(args, 1).and_then(text).unwrap_or("");
-                let f = named(args, "f").and_then(count).unwrap_or(0);
-                crate::i18n::tr_format!("{} files and {f} folder{}", files, plural, f = f)
-            }
-            "{} item{}" => {
-                let n = positional(args, 0).and_then(count).unwrap_or(0);
-                let plural = positional(args, 1).and_then(text).unwrap_or("");
-                crate::i18n::tr_format!("{} item{}", n, plural)
-            }
-            _ => lightcraft_workspace_ui::text::format_template(crate::i18n::tr(key), args),
+            _ => format_merge_or_import(key, args).unwrap_or_else(|| lightcraft_workspace_ui::text::format_template(crate::i18n::tr(key), args)),
         }
     }
 
@@ -184,6 +76,128 @@ impl Text for HostText {
         let problem = lightcraft_workspace_runtime::dialogs::rules_editor::problem_to_catalog(problem);
         crate::i18n::problem_text(&problem)
     }
+}
+
+fn format_merge_or_import(key: &str, args: &[(&str, FormatArg<'_>)]) -> Option<String> {
+    let formatted = match key {
+        "{} frames kept at their original position because alignment failed" => {
+            crate::i18n::tr_format!(
+                "{} frames kept at their original position because alignment failed",
+                positional(args, 0).and_then(count).unwrap_or(0)
+            )
+        }
+        "{} frames" => {
+            crate::i18n::tr_format!("{} frames", positional(args, 0).and_then(count).unwrap_or(0))
+        }
+        "{} photos · {} · {:.0}° × {:.0}°" => {
+            let photos = positional(args, 0).and_then(count).unwrap_or(0);
+            let projection = positional(args, 1).and_then(text).unwrap_or("");
+            let width = positional(args, 2).and_then(number).unwrap_or(0.0);
+            let height = positional(args, 3).and_then(number).unwrap_or(0.0);
+            crate::i18n::tr_format!("{} photos · {} · {:.0}° × {:.0}°", photos, projection, width, height)
+        }
+        "{} photos · exposures {} EV" => {
+            let photos = positional(args, 0).and_then(count).unwrap_or(0);
+            let exposures = positional(args, 1).and_then(text).unwrap_or("");
+            crate::i18n::tr_format!("{} photos · exposures {} EV", photos, exposures)
+        }
+        "{} frames disabled" => {
+            crate::i18n::tr_format!("{} frames disabled", positional(args, 0).and_then(count).unwrap_or(0))
+        }
+        "{} brush strokes" => {
+            crate::i18n::tr_format!("{} brush strokes", positional(args, 0).and_then(count).unwrap_or(0))
+        }
+        "{} photos" => {
+            crate::i18n::tr_format!("{} photos", positional(args, 0).and_then(count).unwrap_or(0))
+        }
+        "{used} of {total} photos included" => {
+            let used = named(args, "used").and_then(count).unwrap_or(0);
+            let total = named(args, "total").and_then(count).unwrap_or(0);
+            crate::i18n::tr_format!("{used} of {total} photos included", used = used, total = total)
+        }
+        "Source · Result at 100% · position {:.1}%, {:.1}%" => {
+            let x = positional(args, 0).and_then(number).unwrap_or(0.0);
+            let y = positional(args, 1).and_then(number).unwrap_or(0.0);
+            crate::i18n::tr_format!("Source · Result at 100% · position {:.1}%, {:.1}%", x, y)
+        }
+        "Group {n} of {m}: match {mode}, {count} inside. Move with the arrow keys" => {
+            let n = named(args, "n").and_then(count).unwrap_or(1);
+            let m = named(args, "m").and_then(count).unwrap_or(1);
+            let mode = named(args, "mode").and_then(text).unwrap_or("");
+            let inside = named(args, "count").and_then(count).unwrap_or(0);
+            crate::i18n::tr_format!(
+                "Group {n} of {m}: match {mode}, {count} inside. Move with the arrow keys",
+                n = n,
+                m = m,
+                mode = mode,
+                count = inside
+            )
+        }
+        "Rule {n} of {m}: {what}. Move with the arrow keys" => {
+            let n = named(args, "n").and_then(count).unwrap_or(1);
+            let m = named(args, "m").and_then(count).unwrap_or(1);
+            let what = named(args, "what").and_then(text).unwrap_or("");
+            crate::i18n::tr_format!("Rule {n} of {m}: {what}. Move with the arrow keys", n = n, m = m, what = what)
+        }
+        _ => return format_import_summary(key, args),
+    };
+    Some(formatted)
+}
+
+fn format_import_summary(key: &str, args: &[(&str, FormatArg<'_>)]) -> Option<String> {
+    let formatted = match key {
+        "{n} found · {sel} selected" => {
+            let n = named(args, "n").and_then(count).unwrap_or(0);
+            let sel = named(args, "sel").and_then(count).unwrap_or(0);
+            crate::i18n::tr_format!("{n} found · {sel} selected", n = n, sel = sel)
+        }
+        "· {dups} already in the library" => {
+            let dups = named(args, "dups").and_then(count).unwrap_or(0);
+            crate::i18n::tr_format!("· {dups} already in the library", dups = dups)
+        }
+        "· {in_source} identical copies" => {
+            let in_source = named(args, "in_source").and_then(count).unwrap_or(0);
+            crate::i18n::tr_format!("· {in_source} identical copies", in_source = in_source)
+        }
+        "· {trashed} in Recently Deleted" => {
+            let trashed = named(args, "trashed").and_then(count).unwrap_or(0);
+            crate::i18n::tr_format!("· {trashed} in Recently Deleted", trashed = trashed)
+        }
+        "{n} folder{} could not be read" => {
+            let plural = positional(args, 0).and_then(text).unwrap_or("");
+            let n = named(args, "n").and_then(count).unwrap_or(0);
+            crate::i18n::tr_format!("{n} folder{} could not be read", plural, n = n)
+        }
+        "{n} file{} skipped (not a supported photo type)" => {
+            let plural = positional(args, 0).and_then(text).unwrap_or("");
+            let n = named(args, "n").and_then(count).unwrap_or(0);
+            crate::i18n::tr_format!("{n} file{} skipped (not a supported photo type)", plural, n = n)
+        }
+        "Folder “{}” (and its subfolders)" => {
+            let name = positional(args, 0).and_then(text).unwrap_or("");
+            crate::i18n::tr_format!("Folder “{}” (and its subfolders)", name)
+        }
+        "{} files" => {
+            crate::i18n::tr_format!("{} files", positional(args, 0).and_then(count).unwrap_or(0))
+        }
+        "{f} folders (and their subfolders)" => {
+            let f = named(args, "f").and_then(count).unwrap_or(0);
+            crate::i18n::tr_format!("{f} folders (and their subfolders)", f = f)
+        }
+        "{} files and {f} folder{}" => {
+            let files = positional(args, 0).and_then(count).unwrap_or(0);
+            let plural = positional(args, 1).and_then(text).unwrap_or("");
+            let f = named(args, "f").and_then(count).unwrap_or(0);
+            crate::i18n::tr_format!("{} files and {f} folder{}", files, plural, f = f)
+        }
+        "{} item{}" => {
+            let n = positional(args, 0).and_then(count).unwrap_or(0);
+            let plural = positional(args, 1).and_then(text).unwrap_or("");
+            crate::i18n::tr_format!("{} item{}", n, plural)
+        }
+        _ => return None,
+    };
+    Some(formatted)
 }
 
 fn positional<'a, 'b>(args: &'a [(&str, FormatArg<'b>)], index: usize) -> Option<&'a FormatArg<'b>> {

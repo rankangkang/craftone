@@ -104,7 +104,10 @@ fn positional<'a, 'b>(args: &'a [(&str, FormatArg<'b>)], index: usize) -> Option
 
 fn format_arg(out: &mut String, arg: FormatArg<'_>, spec: &str) {
     match arg {
-        FormatArg::Text(value) => out.push_str(value),
+        FormatArg::Text(value) => match precision(spec) {
+            Some(limit) => out.extend(value.chars().take(limit)),
+            None => out.push_str(value),
+        },
         FormatArg::Count(value) => match precision(spec) {
             Some(digits) => push_number(out, value as f64, spec.starts_with('+'), digits),
             None => out.push_str(&value.to_string()),
@@ -142,5 +145,19 @@ mod tests {
         assert_eq!(format_template("{} photos", &args[1..]), "3 photos");
         assert_eq!(format_template("{0:.1}° × {1}", &[("", FormatArg::Number(12.34)), ("", FormatArg::Text("wide"))]), "12.3° × wide");
         assert_eq!(format_template("{{literal}} {missing}", &args), "{literal} {missing}");
+        assert_eq!(
+            format_template(
+                "已选 {n} 张照片{:.0} · {pages} 页{:.0}",
+                &[("", FormatArg::Text("s")), ("", FormatArg::Text("s")), ("n", FormatArg::Count(5)), ("pages", FormatArg::Count(2))]
+            ),
+            "已选 5 张照片 · 2 页"
+        );
+        assert_eq!(
+            format_template(
+                "将“{keyword}”添加到 {n} 张照片{s:.0}",
+                &[("keyword", FormatArg::Text("旅行")), ("n", FormatArg::Count(3)), ("s", FormatArg::Text("s"))]
+            ),
+            "将“旅行”添加到 3 张照片"
+        );
     }
 }

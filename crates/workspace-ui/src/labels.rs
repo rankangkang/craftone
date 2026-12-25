@@ -28,8 +28,9 @@ impl Labels {
                 continue;
             }
             if let Some(tail) = rest.strip_prefix('{')
-                && let Some((name, after)) = tail.split_once('}')
+                && let Some((field, after)) = tail.split_once('}')
             {
+                let (name, spec) = field.split_once(':').map_or((field, ""), |(name, spec)| (name, spec));
                 let value = if name.is_empty() {
                     let i = position;
                     position += 1;
@@ -40,11 +41,14 @@ impl Labels {
                     args.iter().find(|(key, _)| *key == name)
                 };
                 if let Some((_, value)) = value {
-                    result.push_str(value)
+                    match spec.strip_prefix('.').and_then(|digits| digits.parse::<usize>().ok()) {
+                        Some(limit) => result.extend(value.chars().take(limit)),
+                        None => result.push_str(value),
+                    }
                 } else {
                     result.push('{');
-                    result.push_str(name);
-                    result.push('}')
+                    result.push_str(field);
+                    result.push('}');
                 }
                 rest = after;
                 continue;
@@ -54,5 +58,26 @@ impl Labels {
             rest = &rest[ch.len_utf8()..];
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Labels;
+
+    #[test]
+    fn format_honors_zero_precision_for_plural_suppression() {
+        let labels = Labels::new([
+            ("Add {n} photo{} to “{}”", "将 {n} 张照片{:.0}添加到“{}”".to_owned()),
+            ("Add “{keyword}” to {n} photo{s}", "将“{keyword}”添加到 {n} 张照片{s:.0}".to_owned()),
+        ]);
+        assert_eq!(
+            labels.format("Add {n} photo{} to “{}”", &[("", "s".to_owned()), ("", "旅行".to_owned()), ("n", "4".to_owned())]),
+            "将 4 张照片添加到“旅行”",
+        );
+        assert_eq!(
+            labels.format("Add “{keyword}” to {n} photo{s}", &[("keyword", "人像".to_owned()), ("n", "3".to_owned()), ("s", "s".to_owned())]),
+            "将“人像”添加到 3 张照片",
+        );
     }
 }
