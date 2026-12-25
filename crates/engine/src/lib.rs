@@ -26,6 +26,7 @@ pub fn version_label(version: &str) -> String {
 pub mod activity;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agent_settings;
+pub mod agent_state;
 pub mod aidefringe;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod apple_photos;
@@ -523,6 +524,8 @@ pub struct Session {
     /// balance, so an interaction preview records it as requested even when it equals the one shown.
     names_wb: bool,
     pub catalog: Catalog,
+    /// Agent version tokens, batch idempotency, and later browse/draft state.
+    pub(crate) agent: agent_state::AgentState,
     pub source: LibrarySource,
     pub filter: Filter,
     /// The filter `library.toggleFilters` put aside (Library > Enable Filters off); not persisted.
@@ -846,6 +849,7 @@ impl Session {
             auto_sync: false,
             names_wb: false,
             catalog: Catalog::new(),
+            agent: agent_state::AgentState::default(),
             source: LibrarySource::All,
             filter: Filter::default(),
             shelved_filter: None,
