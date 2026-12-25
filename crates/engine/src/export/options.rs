@@ -56,6 +56,38 @@ impl ExportFormat {
     pub fn is_rendered(self) -> bool {
         !matches!(self, Self::Original | Self::Dng)
     }
+
+    /// PNG, TIFF and WebP can store a straight alpha channel.
+    pub fn holds_alpha(self) -> bool {
+        matches!(self, Self::Png | Self::Tiff | Self::Webp)
+    }
+}
+
+/// Background colour used when a transparent source is flattened for export.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MatteColor {
+    #[default]
+    White,
+    Black,
+}
+
+impl MatteColor {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "white" => Some(Self::White),
+            "black" => Some(Self::Black),
+            _ => None,
+        }
+    }
+
+    /// Linear RGB of this matte in the working space (white and black are the same in every RGB space).
+    pub fn linear_rgb(self) -> [f32; 3] {
+        match self {
+            Self::White => [1.0; 3],
+            Self::Black => [0.0; 3],
+        }
+    }
 }
 
 /// How the output size is chosen (see [`Resize`]).

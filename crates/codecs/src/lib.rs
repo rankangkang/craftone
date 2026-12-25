@@ -136,6 +136,17 @@ impl Decoded {
         working_pixels(self.image, &self.space, self.alpha.as_ref())
     }
 
+    /// Linear Rec.2020 RGB without flattening transparency, plus the straight alpha plane.
+    pub fn into_working_with_alpha(self) -> (Rgb32f, Option<Plane>) {
+        let alpha = self.alpha;
+        (working_pixels_matte(self.image, &self.space, None, None), alpha)
+    }
+
+    /// Convert owned pixels to the working space, compositing straight alpha over `matte` in linear light.
+    pub fn into_working_over(self, matte: [f32; 3]) -> Rgb32f {
+        working_pixels_matte(self.image, &self.space, self.alpha.as_ref(), Some(matte))
+    }
+
     /// Display-encoded 8-bit sRGB (gamut clipped), with alpha.
     pub fn to_srgb8(&self) -> Rgba8 {
         let m = self.space.to_space(&lightcraft_color::SRGB);
@@ -291,19 +302,27 @@ pub fn to_working(d: &Decoded) -> Rgb32f {
     working_pixels(d.image.clone(), &d.space, d.alpha.as_ref())
 }
 
-fn working_pixels(mut img: Rgb32f, space: &SourceSpace, alpha: Option<&Plane>) -> Rgb32f {
+fn working_pixels(img: Rgb32f, space: &SourceSpace, alpha: Option<&Plane>) -> Rgb32f {
+    working_pixels_matte(img, space, alpha, Some([1.0; 3]))
+}
+
+/// Convert linear source RGB to the working space, optionally compositing straight alpha over `matte`.
+///
+/// When `matte` is `Some(bg)`, transparency is flattened in linear light (`rgb * a + bg * (1 - a)`),
+/// matching [`to_working`] when `bg` is white. When `matte` is `None`, RGB is converted without
+/// flattening so an alpha-preserving export can keep unassociated foreground colour.
+pub fn working_pixels_matte(mut image: Rgb32f, space: &SourceSpace, alpha: Option<&Plane>, matte: Option<[f32; 3]>) -> Rgb32f {
     if !space.is_working() {
         let m = space.to_working().to_f32();
-        img.map_in_place(|p| mat_apply(&m, p));
+        image.map_in_place(|p| mat_apply(&m, p));
     }
-    // white is (1, 1, 1) in the working space too: the conversion is white-preserving
-    if let Some(a) = alpha.filter(|a| a.width == img.width && a.height == img.height) {
-        for (p, &av) in img.data.iter_mut().zip(&a.data) {
+    if let (Some(a), Some(bg)) = (alpha.filter(|a| a.width == image.width && a.height == image.height), matte) {
+        for (p, &av) in image.data.iter_mut().zip(&a.data) {
             let av = av.clamp(0.0, 1.0);
-            *p = p.map(|c| c * av + (1.0 - av));
+            *p = [0, 1, 2].map(|i| p[i] * av + bg[i] * (1.0 - av));
         }
     }
-    img
+    image
 }
 
 /// Where a thumbnail came from.
@@ -426,5 +445,50 @@ mod checked_arithmetic_tests {
     fn decoded_image_with_all_pixels_is_accepted() {
         assert!(check_has_pixels(Format::Png, &image(4, 4, 16)).is_ok());
         assert!(check_has_pixels(Format::Png, &image(1, 1, 1)).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod working_alpha_tests {
+    use super::*;
+    use crate::encode::{EncodeImage, EncodeMeta, Samples, encode_png};
+
+    fn transparent_png() -> Vec<u8> {
+        // opaque red, fully transparent, half-transparent red
+        let data = [200, 40, 40, 255, 0, 0, 0, 0, 200, 40, 40, 128];
+        encode_png(&EncodeImage::new(3, 1, 4, Samples::U8(&data)), &EncodeMeta::default()).unwrap()
+    }
+
+    #[test]
+    fn working_pixels_matte_none_keeps_unassociated_colour() {
+        let d = decode(&transparent_png(), DecodeOptions::default()).unwrap();
+        let straight = d.image.get(2, 0);
+        let (rgb, alpha) = d.clone().into_working_with_alpha();
+        assert!(alpha.is_some());
+        let kept = rgb.get(2, 0);
+        let want = working_pixels_matte(d.image.clone(), &d.space, None, None).get(2, 0);
+        assert!(kept.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-5), "{kept:?} != {want:?}");
+        // flattening would mix the foreground with the matte; unflattened stays the foreground
+        let flattened = d.to_working().get(2, 0);
+        assert!(kept.iter().zip(flattened).any(|(k, f)| (k - f).abs() > 1e-3), "unflattened {kept:?} flattened {flattened:?} straight {straight:?}");
+    }
+
+    #[test]
+    fn into_working_over_white_matches_to_working() {
+        let d = decode(&transparent_png(), DecodeOptions::default()).unwrap();
+        let white = d.clone().into_working_over([1.0; 3]);
+        let current = d.to_working();
+        for i in 0..3 {
+            let (a, b) = (white.get(i, 0), current.get(i, 0));
+            assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6), "{i}: {a:?} != {b:?}");
+        }
+    }
+
+    #[test]
+    fn into_working_over_black_mattes_transparent_pixels() {
+        let d = decode(&transparent_png(), DecodeOptions::default()).unwrap();
+        let black = d.into_working_over([0.0; 3]);
+        assert!(black.get(1, 0).iter().all(|&c| c.abs() < 1e-5), "{:?}", black.get(1, 0));
+        assert!(black.get(0, 0)[0] > 0.3 && black.get(0, 0)[1] < 0.1, "{:?}", black.get(0, 0));
     }
 }
