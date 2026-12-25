@@ -658,6 +658,9 @@ fn draw_wipe_before(
 /// Once a photo is on screen, prepare its neighbours in filmstrip order (source decoded and kept,
 /// view render cached) so stepping to them is instant.
 fn prefetch_neighbours(app: &mut LightcraftApp, id: PhotoId, main_area: Rect, ppp: f32, texture_side: usize, with_crop: bool) {
+    if app.preheat_paused_for_power_or_thermal() {
+        return;
+    }
     // only once this photo is on screen
     if app.renderer.is_pending(Slot::Main) || app.renderer.textures.get(&Slot::Main).is_none_or(|t| t.photo != id) {
         return;
@@ -717,6 +720,9 @@ fn neighbour_job(
 
 /// What Settings ▸ Performance lets the mode the user is in prepare ahead.
 fn prepare_ahead(app: &LightcraftApp) -> Prepare {
+    if app.preheat_paused_for_power_or_thermal() {
+        return Prepare::Nothing;
+    }
     let mode = prep_mode(app);
     let prep = app.runtime().session().prep_settings();
     Prepare::of(prep.ahead(mode), prep.scope(mode))

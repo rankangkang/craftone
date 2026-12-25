@@ -44,6 +44,8 @@ mod metal_photo;
 mod native_menu;
 #[cfg(target_os = "macos")]
 mod panel_menu;
+#[cfg(target_os = "macos")]
+mod power_thermal;
 #[cfg(any(target_os = "linux", windows))]
 mod profile_file;
 #[cfg(target_os = "macos")]

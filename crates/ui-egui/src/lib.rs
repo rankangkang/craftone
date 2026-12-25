@@ -114,7 +114,8 @@ pub use clock::{monotonic_ms, now_ms};
 pub use services::OpenModelFolderFn;
 pub use services::{
     BackupLibrary, BackupRequest, BackupStarted, CheckEditorFn, OpenAllWithFn, OpenUrlFn, OpenWithFn, PickFiles, PickFolder, PngEncode,
-    RestoreLibrary, RevealFn, RevealManyFn, Revealed, SaveFile, ScreenProfileFn, Services, SharedWrite, SystemReduceMotionFn, SystemThemeFn, WriteFn,
+    PowerThermalState, RestoreLibrary, RevealFn, RevealManyFn, Revealed, SaveFile, ScreenProfileFn, Services, SharedWrite, SystemPowerThermalFn,
+    SystemReduceMotionFn, SystemThemeFn, WriteFn,
 };
 use state::{GestureFrame, InjectedPress};
 
@@ -455,6 +456,14 @@ pub struct LightcraftApp {
     /// The last answer of `services.system_reduce_motion` and when it was read.
     pub(crate) system_reduce_motion: Option<bool>,
     pub(crate) system_reduce_motion_read: Option<f64>,
+    /// The last answer of `services.system_power_thermal` and when it was read.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) system_power_thermal: Option<PowerThermalState>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) system_power_thermal_read: Option<f64>,
+    /// A background preview build was stopped to pause preheating for power/thermal reasons.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) system_power_thermal_stopped_build: bool,
     /// The library failed to open at launch: the blocking window, then the temporary-session
     /// banner (issue #100). Cleared once a library opens.
     pub library_problem: Option<panels::library_problem::LibraryProblem>,

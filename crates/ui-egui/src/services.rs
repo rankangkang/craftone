@@ -59,6 +59,22 @@ pub type ScreenProfileFn = Box<dyn FnMut() -> Option<Vec<u8>>>;
 /// Whether the system asks for reduced motion (`None`: not known).
 pub type SystemReduceMotionFn = Box<dyn FnMut() -> Option<bool>>;
 
+/// Low Power Mode and thermal reduction reported by the system.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PowerThermalState {
+    pub low_power: bool,
+    pub thermal_throttled: bool,
+}
+
+impl PowerThermalState {
+    pub fn should_pause_preheat(self) -> bool {
+        self.low_power || self.thermal_throttled
+    }
+}
+
+/// The system's Low Power Mode and thermal state (`None`: not known).
+pub type SystemPowerThermalFn = Box<dyn FnMut() -> Option<PowerThermalState>>;
+
 /// Whether an external editor can be started (its name as in [`Services::open_with`]); the
 /// error says why not and what to do (e.g. PhotoCraft isn't installed).
 pub type CheckEditorFn = Box<dyn Fn(&str) -> Result<(), String>>;
@@ -101,6 +117,10 @@ pub struct Services {
     /// has not been changed by the user; read at most once a second, on frames the app draws (an idle
     /// window notices on its next input), as people switch it while the app runs.
     pub system_reduce_motion: Option<SystemReduceMotionFn>,
+    /// Low Power Mode and thermal pressure (macOS): automatic background preheating pauses while
+    /// either says to; read at most once a second. Native hosts only (the web asks no AppKit).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub system_power_thermal: Option<SystemPowerThermalFn>,
     /// Save dialog for an exported `.lcpreset` file.
     pub save_preset_file: Option<SaveFile>,
     /// Open dialog for a keyword list file (`.txt`, Photo Supreme's `.utf8`; File ▸ Import Keywords…).

@@ -6,7 +6,7 @@ use super::prefs::display_profile_dir;
 use super::win_screen_profile;
 use super::{Launch, Services, Session, appearance, editors};
 #[cfg(target_os = "macos")]
-use super::{reduce_motion, screen_profile};
+use super::{power_thermal, reduce_motion, screen_profile};
 use lightcraft_workspace_api::library_problem::StartupProblem;
 
 /// The platform services; `cc` is the window the file dialogs belong to (its `egui_ctx` repaints
@@ -154,6 +154,11 @@ pub(crate) fn services(cc: &eframe::CreationContext<'_>, log_file: Option<&std::
         system_reduce_motion: Some(Box::new(reduce_motion::system)),
         #[cfg(not(target_os = "macos"))]
         system_reduce_motion: None,
+        // Pause automatic background preheating in Low Power Mode or at serious/critical thermal pressure
+        #[cfg(target_os = "macos")]
+        system_power_thermal: Some(Box::new(power_thermal::system)),
+        #[cfg(not(target_os = "macos"))]
+        system_power_thermal: None,
         // Linux: the profile the desktop assigns in colord, read off the UI thread
         #[cfg(target_os = "linux")]
         screen_profile: Some(colord::service()),
