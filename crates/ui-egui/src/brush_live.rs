@@ -143,6 +143,8 @@ impl LiveStroke {
             if x0 >= x1 || y0 >= y1 {
                 continue;
             }
+            let r2 = r * r;
+            let hard2 = hard * hard;
             for y in y0..y1 {
                 let span = y * self.w + x0..y * self.w + x1;
                 let Some(row) = self.alpha.get_mut(span.clone()) else { continue };
@@ -150,21 +152,15 @@ impl LiveStroke {
                 match (build, edge) {
                     (Some(build), Some(edge)) if by_stroke => {
                         for (x, ((v, b), e)) in (x0..x1).zip(row.iter_mut().zip(build.iter_mut()).zip(edge.iter_mut())) {
-                            let dd = Point::new(x as f64 + 0.5, y as f64 + 0.5).dist(d);
-                            if dd > r {
-                                continue;
-                            }
-                            feather_dab(b, e, dab_alpha(dd, r, hard), flow);
+                            let Some(a) = dab_alpha_fast(x, y, d, r, hard, r2, hard2) else { continue };
+                            feather_dab(b, e, a, flow);
                             *v = stroke_coverage(*b, *e, density);
                         }
                     }
                     _ => {
                         for (x, v) in (x0..x1).zip(row.iter_mut()) {
-                            let dd = Point::new(x as f64 + 0.5, y as f64 + 0.5).dist(d);
-                            if dd > r {
-                                continue;
-                            }
-                            *v = accumulate(*v, dab_alpha(dd, r, hard), flow, density);
+                            let Some(a) = dab_alpha_fast(x, y, d, r, hard, r2, hard2) else { continue };
+                            *v = accumulate(*v, a, flow, density);
                         }
                     }
                 }
@@ -210,6 +206,20 @@ impl LiveStroke {
             (Some(_), None) => {}
         }
         self.texture.as_ref()
+    }
+}
+
+/// Dab coverage at buffer pixel `(x, y)`: squared-distance reject, hard-core bypass, else `dab_alpha`.
+fn dab_alpha_fast(x: usize, y: usize, d: Point, r: f64, hard: f64, r2: f64, hard2: f64) -> Option<f32> {
+    let dx = x as f64 + 0.5 - d.x;
+    let dy = y as f64 + 0.5 - d.y;
+    let d2 = dx * dx + dy * dy;
+    if d2 > r2 {
+        None
+    } else if d2 <= hard2 {
+        Some(1.0)
+    } else {
+        Some(dab_alpha(d2.sqrt(), r, hard))
     }
 }
 
@@ -407,5 +417,33 @@ mod tests {
         let mut odd = LiveStroke::new(params());
         odd.stamp(&pts, &[f32::NAN]);
         assert!(odd.alpha.iter().all(|v| v.is_finite()));
+    }
+
+    /// The squared-distance stamp matches the reference `Point::dist` dab within 1e-6, and the
+    /// dirty rectangle stays inside the dab's bounding box.
+    #[test]
+    fn fast_stamp_matches_reference_dab_and_keeps_dirty_tight() {
+        let p = params();
+        let mut s = LiveStroke::new(p);
+        s.stamp(&[pos2(40.0, 50.0)], &[]);
+        let d = Point::new(40.0, 50.0);
+        let (r, hard) = (p.r as f64, p.hard as f64);
+        for y in 0..s.h {
+            for x in 0..s.w {
+                let dd = Point::new(x as f64 + 0.5, y as f64 + 0.5).dist(d);
+                let want = if dd > r { 0.0 } else { dab_alpha(dd, r, hard) };
+                let got = s.coverage(x, y);
+                assert!((got - want).abs() < 1e-6, "({x},{y}): {got} vs {want}");
+            }
+        }
+        let dirty = s.dirty.expect("a stamp marks the pixels it touched");
+        let x0 = (d.x - r).floor().clamp(0.0, s.w as f64) as usize;
+        let x1 = (d.x + r).ceil().clamp(0.0, s.w as f64) as usize;
+        let y0 = (d.y - r).floor().clamp(0.0, s.h as f64) as usize;
+        let y1 = (d.y + r).ceil().clamp(0.0, s.h as f64) as usize;
+        assert_eq!(dirty, (x0, y0, x1, y1));
+        assert!(dirty.2 - dirty.0 < s.w && dirty.3 - dirty.1 < s.h, "dirty is not the whole buffer");
+        let image = s.region(dirty);
+        assert_eq!(image.size, [dirty.2 - dirty.0, dirty.3 - dirty.1]);
     }
 }

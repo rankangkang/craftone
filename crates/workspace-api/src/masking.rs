@@ -191,6 +191,8 @@ pub const LOCAL: &[LocalSpec] = &[
 
 pub const AMOUNT_SPEC: LocalSpec = local("amount", "Amount", 0.0, 200.0, 100.0, 1.0, 0);
 pub const REFINE_SPEC: LocalSpec = local("refine", "Refine Edges", 0.0, 100.0, 0.0, 1.0, 0);
+pub const MASK_FEATHER_SPEC: LocalSpec = local("maskFeather", "Feather", 0.0, 100.0, 0.0, 1.0, 0);
+pub const MASK_EDGE_SPEC: LocalSpec = local("maskEdge", "Edge", -100.0, 100.0, 0.0, 1.0, 0);
 pub const LENS_BLUR_SPECS: [LocalSpec; 3] = [
     local("lens_blur", "Amount", 0.0, 100.0, 0.0, 1.0, 0),
     local("lens_blur_boost", "Boost", 0.0, 100.0, 0.0, 1.0, 0),
@@ -287,6 +289,8 @@ pub enum AdjustmentField {
     Local(LocalField),
     Amount,
     Refine,
+    Feather,
+    Edge,
     LensBlur(LensBlurField),
 }
 
@@ -296,6 +300,8 @@ impl AdjustmentField {
             Self::Local(field) => field.spec(),
             Self::Amount => &AMOUNT_SPEC,
             Self::Refine => &REFINE_SPEC,
+            Self::Feather => &MASK_FEATHER_SPEC,
+            Self::Edge => &MASK_EDGE_SPEC,
             Self::LensBlur(field) => field.spec(),
         }
     }
@@ -492,6 +498,8 @@ pub struct Adjustments {
     pub locals: Vec<AdjustmentScalar>,
     pub amount: AdjustmentScalar,
     pub refine: AdjustmentScalar,
+    pub feather: AdjustmentScalar,
+    pub edge: AdjustmentScalar,
     pub lens_blur: LensBlurBlock,
     pub components: Vec<Component>,
 }
@@ -505,6 +513,8 @@ impl Adjustments {
             locals: LocalField::ALL.into_iter().map(|field| AdjustmentScalar::new(AdjustmentField::Local(field), field.spec().default)).collect(),
             amount: AdjustmentScalar::new(AdjustmentField::Amount, AMOUNT_SPEC.default),
             refine: AdjustmentScalar::new(AdjustmentField::Refine, REFINE_SPEC.default),
+            feather: AdjustmentScalar::new(AdjustmentField::Feather, MASK_FEATHER_SPEC.default),
+            edge: AdjustmentScalar::new(AdjustmentField::Edge, MASK_EDGE_SPEC.default),
             lens_blur: LensBlurBlock {
                 enabled: false,
                 outside: false,
@@ -526,6 +536,8 @@ impl Adjustments {
             AdjustmentField::Local(..) => self.locals.iter().find(|row| row.field == field),
             AdjustmentField::Amount => Some(&self.amount),
             AdjustmentField::Refine => Some(&self.refine),
+            AdjustmentField::Feather => Some(&self.feather),
+            AdjustmentField::Edge => Some(&self.edge),
             AdjustmentField::LensBlur(..) => self.lens_blur.rows.iter().find(|row| row.field == field),
         }
     }

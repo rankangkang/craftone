@@ -822,6 +822,32 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            "mask.set",
+            "Set Mask Feather and Edge",
+            [],
+            None,
+            "{id?, feather?: 0..100, edge?: -100..100, interaction?: number} — mask-level Feather (Gaussian, resolution-independent) and Edge (steepen below 0, soften above 0)",
+            has_active,
+            |s, p| {
+                let mid = mask_id(p, s.active_mask, "mask.set")?;
+                let feather = p.get("feather").and_then(Value::as_f64);
+                let edge = p.get("edge").and_then(Value::as_f64);
+                if feather.is_none() && edge.is_none() {
+                    return Err(bad("mask.set", "give feather and/or edge"));
+                }
+                masks_edit(s, "mask.set", "Mask Feather / Edge", |masks, _| {
+                    let i = find(masks, mid, "mask.set")?;
+                    if let Some(v) = feather {
+                        masks[i].feather = if v.is_finite() { v.clamp(0.0, 100.0) } else { 0.0 };
+                    }
+                    if let Some(v) = edge {
+                        masks[i].edge = if v.is_finite() { v.clamp(-100.0, 100.0) } else { 0.0 };
+                    }
+                    Ok(())
+                })
+            }
+        ),
+        cmd!(
             "mask.adjust",
             "Set Mask Adjustments",
             [],
@@ -1465,6 +1491,26 @@ mod tests {
         assert_eq!(tall.first(), pts.first());
         assert_eq!(tall.last(), pts.last());
         assert_eq!(wide.last(), pts.last());
+    }
+
+    #[test]
+    fn mask_set_clamps_feather_and_edge_and_undoes() {
+        let mut s = Session::with_demo();
+        s.execute("mask.add", &json!({"kind": "linear", "start": [0.2, 0.5], "end": [0.8, 0.5]})).unwrap();
+        s.execute("mask.set", &json!({"feather": 140.0, "edge": -180.0})).unwrap();
+        let id = s.active().unwrap();
+        let mask = |s: &Session| s.develop_of(id).unwrap().masks[0].clone();
+        assert_eq!((mask(&s).feather, mask(&s).edge), (100.0, -100.0));
+        s.execute("mask.set", &json!({"feather": -4.0, "edge": 250.0})).unwrap();
+        assert_eq!((mask(&s).feather, mask(&s).edge), (0.0, 100.0));
+        s.execute("mask.set", &json!({"feather": 35.0, "edge": 12.0})).unwrap();
+        assert_eq!((mask(&s).feather, mask(&s).edge), (35.0, 12.0));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!((mask(&s).feather, mask(&s).edge), (0.0, 100.0));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!((mask(&s).feather, mask(&s).edge), (100.0, -100.0));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!((mask(&s).feather, mask(&s).edge), (0.0, 0.0));
     }
 
     #[test]

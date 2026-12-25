@@ -33,6 +33,8 @@ fn preview(
     let m = settings.masks.iter().find(|mask| mask.id == mask_id)?;
     if m.components.is_empty()
         || m.refine > 0.
+        || m.feather > 0.
+        || m.edge != 0.
         || !m.components.iter().all(|component| match &component.shape {
             MaskShape::Linear { .. } | MaskShape::Radial { .. } => true,
             MaskShape::Brush { strokes } => !strokes.is_empty() && strokes.iter().all(|stroke| !stroke.auto_mask),

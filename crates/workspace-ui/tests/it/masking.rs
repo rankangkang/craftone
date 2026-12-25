@@ -198,6 +198,8 @@ fn set_adjustment(model: &mut Adjustments, field: AdjustmentField, value: f64) {
         }
         AdjustmentField::Amount => model.amount = AdjustmentScalar::new(field, value),
         AdjustmentField::Refine => model.refine = AdjustmentScalar::new(field, value),
+        AdjustmentField::Feather => model.feather = AdjustmentScalar::new(field, value),
+        AdjustmentField::Edge => model.edge = AdjustmentScalar::new(field, value),
         AdjustmentField::LensBlur(_) => {
             if let Some(row) = model.lens_blur.rows.iter_mut().find(|row| row.field == field) {
                 *row = AdjustmentScalar::new(field, value);

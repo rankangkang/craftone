@@ -455,6 +455,8 @@ fn build(photo: PhotoRef, mask_id: u32, revision: u64, settings: &DevelopSetting
         LocalField::ALL.into_iter().map(|field| AdjustmentScalar::new(AdjustmentField::Local(field), local_value(&mask.adjust, field))).collect();
     let amount = AdjustmentScalar::new(AdjustmentField::Amount, mask.adjust.amount);
     let refine = AdjustmentScalar::new(AdjustmentField::Refine, mask.refine);
+    let feather = AdjustmentScalar::new(AdjustmentField::Feather, mask.feather);
+    let edge = AdjustmentScalar::new(AdjustmentField::Edge, mask.edge);
     let lens_blur = LensBlurBlock {
         enabled: !mask.adjust.lens_blur_off,
         outside: mask.adjust.lens_blur_outside,
@@ -482,6 +484,8 @@ fn build(photo: PhotoRef, mask_id: u32, revision: u64, settings: &DevelopSetting
         locals,
         amount,
         refine,
+        feather,
+        edge,
         lens_blur,
         components,
     })
@@ -570,6 +574,8 @@ fn with_interaction(mut command: Command, serial: Option<u64>) -> Command {
 fn value_command(mask: u32, field: AdjustmentField, value: f64, serial: Option<u64>) -> Command {
     let command = match field {
         AdjustmentField::Refine => ("mask.refine", json!({"id": mask, "value": value})),
+        AdjustmentField::Feather => ("mask.set", json!({"id": mask, "feather": value})),
+        AdjustmentField::Edge => ("mask.set", json!({"id": mask, "edge": value})),
         _ => ("mask.adjust", json!({"id": mask, "values": {field.key(): value}})),
     };
     with_interaction(command, serial)
@@ -580,6 +586,8 @@ fn current_field_value(mask: &Mask, field: AdjustmentField) -> f64 {
         AdjustmentField::Local(field) => local_value(&mask.adjust, field),
         AdjustmentField::Amount => mask.adjust.amount,
         AdjustmentField::Refine => mask.refine,
+        AdjustmentField::Feather => mask.feather,
+        AdjustmentField::Edge => mask.edge,
         AdjustmentField::LensBlur(field) => match field {
             LensBlurField::Amount => mask.adjust.lens_blur,
             LensBlurField::Boost => mask.adjust.lens_blur_boost,
