@@ -231,6 +231,12 @@ impl LightcraftApp {
             screen_profile_read: None,
             system_reduce_motion: None,
             system_reduce_motion_read: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            system_power_thermal: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            system_power_thermal_read: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            system_power_thermal_stopped_build: false,
             library_problem: None,
             library_window_input: Default::default(),
             alt_asks_for_library: false,
@@ -855,7 +861,48 @@ impl LightcraftApp {
     /// run in progress is looked at, so that one started here is polled for its end from this frame on.
     pub(crate) fn tick_preview_builds(&mut self, ctx: &egui::Context) {
         self.runtime_mut().session_mut().start_waiting();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.preheat_paused_for_power_or_thermal() {
+            self.pause_background_preview_build();
+        }
         self.preview_build_status(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.release_paused_background_preview_build();
+    }
+
+    /// Stop an automatic background preview build while Low Power Mode or thermal pressure
+    /// pauses preheating; explicit builds (`background == false`) are left alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pause_background_preview_build(&mut self) {
+        use std::sync::atomic::Ordering;
+        let Some(b) = self.runtime().session().preview_build.clone().filter(|b| b.background && b.running()) else {
+            return;
+        };
+        b.cancel.store(true, Ordering::Relaxed);
+        self.system_power_thermal_stopped_build = true;
+    }
+
+    /// Forget a background build stopped by power/thermal throttling once it ends, so the engine's
+    /// preparation clears it without recording the view as declined by the user.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn release_paused_background_preview_build(&mut self) {
+        use std::sync::atomic::Ordering;
+        if !self.system_power_thermal_stopped_build {
+            return;
+        }
+        let Some(b) = self.runtime().session().preview_build.clone() else {
+            self.system_power_thermal_stopped_build = false;
+            return;
+        };
+        if !b.background || !b.cancel.load(Ordering::Relaxed) {
+            self.system_power_thermal_stopped_build = false;
+            return;
+        }
+        if b.running() {
+            return;
+        }
+        self.runtime_mut().session_mut().preview_build = None;
+        self.system_power_thermal_stopped_build = false;
     }
 
     /// Announce the end of a Build Previews run, and of those a build waiting in line replaced before it was announced
@@ -981,6 +1028,13 @@ impl LightcraftApp {
     /// once the user is culling in the loupe, built from the photo on screen in the direction of travel.
     /// Advanced on every logic pass, the hidden ones too (a minimised window keeps preparing).
     pub(crate) fn background_prep(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.system_power_thermal_stopped_build {
+            return;
+        }
+        if self.preheat_paused_for_power_or_thermal() {
+            return;
+        }
         #[cfg(test)]
         {
             self.prep_ticks += 1;

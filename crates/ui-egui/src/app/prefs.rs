@@ -1,4 +1,6 @@
 use super::{LightcraftApp, SCREEN_PROFILE, theme};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::services::PowerThermalState;
 
 impl LightcraftApp {
     /// The system's appearance: the host's answer first, then egui's (none: unknown).
@@ -27,10 +29,36 @@ impl LightcraftApp {
         self.system_reduce_motion = read();
     }
 
+    /// Read Low Power Mode and thermal state (`services.system_power_thermal`) at most once a second.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn follow_system_power_thermal(&mut self) {
+        let now = self.tick_now();
+        if self.system_power_thermal_read.is_some_and(|t| (0.0..1.0).contains(&(now - t))) {
+            return;
+        }
+        let Some(read) = self.services.system_power_thermal.as_mut() else { return };
+        self.system_power_thermal_read = Some(now);
+        self.system_power_thermal = read();
+    }
+
+    /// Whether Low Power Mode or thermal pressure pauses automatic background preheating.
+    pub(crate) fn preheat_paused_for_power_or_thermal(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.system_power_thermal.is_some_and(PowerThermalState::should_pause_preheat)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
     /// Restyle `ctx` when the theme the settings select (Appearance Mode, the dark and light
     /// themes, the system's appearance in Auto) is not the one it shows. A no-op otherwise.
     pub fn sync_theme(&mut self, ctx: &egui::Context) {
         self.follow_system_reduce_motion();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_system_power_thermal();
         crate::motion::sync(ctx, self.reduce_motion());
         let wanted = self.ui.settings.theme(self.system_theme(ctx));
         if theme::current(ctx) != Some(wanted) {
@@ -155,5 +183,218 @@ impl LightcraftApp {
         });
         self.renderer.set_display(display);
         self.screen_profile = icc;
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use crate::headless::Headless;
+    use crate::render::Slot;
+    use crate::state::{RightPanel, ViewMode};
+    use crate::tests_fixtures::SyntheticLibrary;
+    use crate::{LightcraftApp, PowerThermalState, Services};
+    use lightcraft_engine::cmd::previews::PreviewBuild;
+    use lightcraft_engine::{Selection, Session};
+
+    fn app_with_power_thermal(session: Session, state: Rc<Cell<Option<PowerThermalState>>>) -> LightcraftApp {
+        LightcraftApp::new(session, Services { png: None, system_power_thermal: Some(Box::new(move || state.get())), ..Default::default() })
+    }
+
+    #[test]
+    fn low_power_or_thermal_pressure_pauses_preheat() {
+        let cases = [
+            (PowerThermalState::default(), false),
+            (PowerThermalState { low_power: true, thermal_throttled: false }, true),
+            (PowerThermalState { low_power: false, thermal_throttled: true }, true),
+            (PowerThermalState { low_power: true, thermal_throttled: true }, true),
+        ];
+        for (state, paused) in cases {
+            assert_eq!(state.should_pause_preheat(), paused, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn power_thermal_state_is_polled_at_most_once_a_second() {
+        let low_power = PowerThermalState { low_power: true, thermal_throttled: false };
+        let thermal = PowerThermalState { low_power: false, thermal_throttled: true };
+        let state = Rc::new(Cell::new(Some(low_power)));
+        let reads = Rc::new(Cell::new(0u32));
+        let seen = state.clone();
+        let count = reads.clone();
+        let mut app = LightcraftApp::new(
+            Session::new(),
+            Services {
+                png: None,
+                system_power_thermal: Some(Box::new(move || {
+                    count.set(count.get() + 1);
+                    seen.get()
+                })),
+                ..Default::default()
+            },
+        );
+        let ctx = egui::Context::default();
+
+        app.set_simulated_clock(Some(10.0));
+        app.sync_theme(&ctx);
+        assert_eq!(reads.get(), 1);
+        assert_eq!(app.system_power_thermal, Some(low_power));
+        assert!(app.preheat_paused_for_power_or_thermal());
+
+        state.set(Some(thermal));
+        app.set_simulated_clock(Some(10.9));
+        app.sync_theme(&ctx);
+        assert_eq!(reads.get(), 1, "the cached answer lasts one second");
+        assert_eq!(app.system_power_thermal, Some(low_power));
+
+        app.set_simulated_clock(Some(11.0));
+        app.sync_theme(&ctx);
+        assert_eq!(reads.get(), 2, "the answer is read again afterwards");
+        assert_eq!(app.system_power_thermal, Some(thermal));
+    }
+
+    #[test]
+    fn low_power_or_thermal_pressure_pauses_neighbour_prefetch_but_not_main_photo() {
+        let photos = SyntheticLibrary::with_photos("power-prefetch", 4);
+        let state = Rc::new(Cell::new(Some(PowerThermalState { low_power: true, thermal_throttled: false })));
+        let mut app = photos.app();
+        app.services.system_power_thermal = Some(Box::new({
+            let state = state.clone();
+            move || state.get()
+        }));
+        app.ui.settings.gpu = false;
+        let mut h = Headless::new(app, [900.0, 650.0], 1.0);
+        let request = Duration::from_secs(20);
+        let settle = Duration::from_secs(120);
+
+        let r = h.request("ui.set", json!({"view": "detail", "right": "none", "filmstrip": false}), request);
+        assert_eq!(r["ok"], true, "{r}");
+        let first = h.app.runtime().session().active().expect("an active photo");
+        let shown = |h: &Headless, id: lightcraft_catalog::PhotoId| {
+            h.app.renderer.textures.get(&Slot::Main).is_some_and(|t| t.photo == id) && !h.app.renderer.is_pending(Slot::Main)
+        };
+        assert!(h.step_until(settle, |h| shown(h, first)), "the active photo renders in low power mode");
+        assert_eq!(h.app.renderer.prefetch_slots_asked(), 0, "low power skips neighbour prefetch");
+
+        let ids = h.app.runtime_mut().session_mut().visible_cloned();
+        let next = ids.get(1).copied().expect("a next photo");
+        let r = h.request("engine.execute", json!({"command": "library.select", "params": {"ids": [next.0], "active": next.0}}), request);
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(h.step_until(settle, |h| shown(h, next)), "stepping still renders the active photo");
+        assert_eq!(h.app.renderer.prefetch_slots_asked(), 0, "neighbours stay unprefetched");
+
+        state.set(Some(PowerThermalState { low_power: false, thermal_throttled: true }));
+        h.time += 1.1;
+        h.step();
+        assert!(h.app.preheat_paused_for_power_or_thermal());
+        for _ in 0..4 {
+            h.step();
+        }
+        assert_eq!(h.app.renderer.prefetch_slots_asked(), 0, "thermal pressure also skips neighbour prefetch");
+
+        state.set(Some(PowerThermalState::default()));
+        h.time += 1.1;
+        h.step();
+        assert!(!h.app.preheat_paused_for_power_or_thermal());
+        assert!(h.step_until(settle, |h| h.app.renderer.prefetch_slots_asked() > 0), "neighbour prefetch resumes when normal");
+    }
+
+    #[test]
+    fn power_thermal_pause_skips_automatic_background_preheat_and_resumes() {
+        let photos = SyntheticLibrary::with_photos("power-build", 4);
+        let root = tempfile::tempdir().expect("a temp library");
+        let paths: Vec<String> = photos.paths().iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let mut session = Session::new().with_fs();
+        session.open_library(root.path().join("lib"), false).expect("the library opens");
+        session.execute("library.import", &json!({"paths": paths})).expect("the photos import");
+        session.execute("denoise.pump", &json!({"pace": "pause"})).expect("the denoise index is made");
+        let ids = session.visible_cloned();
+        assert!(ids.len() >= 4);
+
+        let state = Rc::new(Cell::new(Some(PowerThermalState { low_power: false, thermal_throttled: true })));
+        let mut app = app_with_power_thermal(session, state.clone());
+        app.ui.settings.gpu = false;
+        app.ui.view = ViewMode::Detail;
+        app.ui.right = RightPanel::None;
+        let ctx = egui::Context::default();
+        let mut now = 10.0;
+        for &id in &ids[..3] {
+            now += 0.05;
+            app.runtime_mut().session_mut().selection = Selection::single(id);
+            app.set_simulated_clock(Some(now));
+            app.sync_theme(&ctx);
+            app.background_prep(&ctx);
+            app.tick_preview_builds(&ctx);
+        }
+        assert!(app.runtime().session().preview_build.is_none(), "no automatic build while throttled");
+        assert!(!app.runtime().session().prep_planning(), "no planning while throttled");
+
+        state.set(Some(PowerThermalState::default()));
+        now += 1.1;
+        app.set_simulated_clock(Some(now));
+        app.sync_theme(&ctx);
+        assert!(!app.preheat_paused_for_power_or_thermal());
+        for &id in &ids[..3] {
+            now += 0.05;
+            app.runtime_mut().session_mut().selection = Selection::single(id);
+            app.set_simulated_clock(Some(now));
+            app.sync_theme(&ctx);
+            app.background_prep(&ctx);
+            app.tick_preview_builds(&ctx);
+            if app.runtime().session().preview_build.is_some() {
+                break;
+            }
+        }
+        let build = app.runtime().session().preview_build.clone().expect("automatic preheat resumes");
+        assert!(build.background, "the resumed build is automatic background preheat");
+        build.cancel.store(true, Ordering::Relaxed);
+        for _ in 0..1500 {
+            if !build.running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!build.running(), "the test's background build stops");
+        drop(app);
+    }
+
+    #[test]
+    fn power_thermal_pause_stops_background_preview_builds_but_not_explicit_ones() {
+        let state = Rc::new(Cell::new(Some(PowerThermalState { low_power: true, thermal_throttled: false })));
+        let mut app = app_with_power_thermal(Session::new(), state.clone());
+        let ctx = egui::Context::default();
+        app.set_simulated_clock(Some(1.0));
+        app.sync_theme(&ctx);
+
+        let explicit = Arc::new(PreviewBuild::default());
+        app.runtime_mut().session_mut().preview_build = Some(explicit.clone());
+        app.tick_preview_builds(&ctx);
+        assert!(!explicit.cancel.load(Ordering::Relaxed), "an explicit build is not cancelled");
+        assert!(app.runtime().session().preview_build.as_ref().is_some_and(|b| Arc::ptr_eq(b, &explicit)));
+
+        let background = Arc::new(PreviewBuild { background: true, ..Default::default() });
+        app.runtime_mut().session_mut().preview_build = Some(background.clone());
+        app.tick_preview_builds(&ctx);
+        assert!(background.cancel.load(Ordering::Relaxed), "background preheat is paused");
+        assert!(app.system_power_thermal_stopped_build, "the stopped build is remembered");
+        background.finished.store(true, Ordering::Release);
+        app.tick_preview_builds(&ctx);
+        assert!(app.runtime().session().preview_build.is_none(), "the stopped build is forgotten for a clean resume");
+        assert!(!app.system_power_thermal_stopped_build);
+
+        state.set(Some(PowerThermalState::default()));
+        app.set_simulated_clock(Some(3.0));
+        app.sync_theme(&ctx);
+        let resumed = Arc::new(PreviewBuild { background: true, ..Default::default() });
+        app.runtime_mut().session_mut().preview_build = Some(resumed.clone());
+        app.tick_preview_builds(&ctx);
+        assert!(!resumed.cancel.load(Ordering::Relaxed), "background preheat runs again when normal");
     }
 }
