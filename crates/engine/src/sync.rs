@@ -2,23 +2,28 @@
 //! Lightroom Classic's Synchronize Folder does.
 //!
 //! A [scan](scan_with) compares the folder (and the folders inside it) with the library and finds
-//! three kinds of change, touching nothing:
+//! these kinds of change, touching nothing:
 //!
 //! - **new** files: supported files the library doesn't have, by path or by content (the import
 //!   scan's duplicate rules, [`crate::import::scan_with`]);
 //! - **missing** photos: library photos in the folder whose file is gone (the Missing Photos rule,
 //!   [`lightcraft_catalog::Photo::library_file`]);
+//! - **changed** originals: photos whose file at its catalog path has a different byte length or
+//!   modification time;
 //! - **metadata** updates: photos whose XMP sidecar file was saved after the photo came into the
 //!   library or was last edited here, and says something the library doesn't (rating, flag,
 //!   label, metadata, capture time or develop settings). Reading one makes the sidecar win, as
 //!   Read Metadata from File does. Embedded XMP in a raw is not a sidecar and is not looked at.
+//! - **restorable** removed versions: photos in Recently Deleted whose original file is still in
+//!   the folder on disk.
 //!
-//! [`synchronize`] then imports the new files (in place), relinks the moved photos, moves the
-//! missing photos to Recently Deleted and reads the metadata updates — each only when chosen — as
-//! one undo step. It runs in halves ([`SyncJob`]) so that, in the app, every file it reads is
-//! read on a worker thread and only the catalog changes happen on the UI thread — with what every
-//! command does after them there: the library's durable save and, with XMP auto-write on, the
-//! sidecars of the photos whose metadata was read.
+//! [`synchronize`] then imports the new files (in place), reloads changed originals, relinks the
+//! moved photos, moves the missing photos to Recently Deleted, restores the removed versions and
+//! reads the metadata updates — each only when chosen — as one undo step. It runs in halves
+//! ([`SyncJob`]) so that, in the app, every file it reads is read on a worker thread and only the
+//! catalog changes happen on the UI thread — with what every command does after them there: the
+//! library's durable save and, with XMP auto-write on, the sidecars of the photos whose metadata
+//! was read.
 //!
 //! The scan runs without the session ([`SyncInput`] + [`scan_with`]), so the app can run it on a
 //! worker thread: a folder on a sleeping network share must never stall a frame.
@@ -33,6 +38,8 @@
 //!   with a fixed clock, so their own times say little;
 //! - a sidecar is found as Read Metadata from File finds it, including the other naming
 //!   scheme's file (`IMG_1.xmp` for `IMG_1.JPG` beside `IMG_1.CR3`).
+//! - Convert to DNG records the new file's length but keeps the raw's recorded time, so DNG
+//!   originals are checked by byte length only.
 //!
 //! The walk for new files stops at the import's limits on depth and entries (logged), or when the
 //! scan is cancelled.
@@ -101,6 +108,8 @@ pub struct SyncInput {
     scan: ScanInput,
     /// The library's photos in the folder.
     ids: Vec<PhotoId>,
+    /// The folder's photos in Recently Deleted, checked for originals still in the folder.
+    trashed: Vec<Arc<Photo>>,
     /// How the library names sidecars; how each photo's is named is worked out by the scan (a
     /// pass over the library, which the session's thread does not wait for).
     naming: SidecarNaming,
@@ -130,8 +139,10 @@ pub struct FolderChanges {
     pub unreadable: Vec<ImportCandidate>,
     /// Photos whose file is gone.
     pub missing: Vec<FolderPhoto>,
-    /// Originals present at their catalog path with a different byte length.
+    /// Originals present at their catalog path whose file changed on disk.
     pub changed: Vec<FolderPhoto>,
+    /// Recently Deleted photos whose original file is still in the folder on disk.
+    pub restorable: Vec<FolderPhoto>,
     /// Photos whose sidecar has news.
     pub metadata: Vec<FolderPhoto>,
     /// Photos whose file was renamed or moved within the folder (found by its content).
@@ -177,13 +188,23 @@ pub struct SyncChoice {
     pub relink_moved: bool,
     pub remove_missing: bool,
     pub read_metadata: bool,
+    pub reload_changed: bool,
+    pub restore_removed: bool,
 }
 
 impl Default for SyncChoice {
     /// Lightroom Classic's defaults: import the new files, leave the rest to be looked at; and
-    /// photos whose file moved follow it (nothing is lost, and undo puts them back).
+    /// photos whose file moved follow it (nothing is lost, and undo puts them back). Reloading
+    /// changed originals and restoring removed versions stay opt-in.
     fn default() -> Self {
-        SyncChoice { import_new: true, relink_moved: true, remove_missing: false, read_metadata: false }
+        SyncChoice {
+            import_new: true,
+            relink_moved: true,
+            remove_missing: false,
+            read_metadata: false,
+            reload_changed: false,
+            restore_removed: false,
+        }
     }
 }
 
@@ -191,8 +212,10 @@ impl Default for SyncChoice {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SyncReport {
     pub imported: usize,
+    pub reloaded: usize,
     pub relinked: usize,
     pub removed: usize,
+    pub restored: usize,
     pub read: usize,
     /// (path or photo, why) for what couldn't be done.
     pub failed: Vec<(String, String)>,
@@ -214,18 +237,24 @@ impl SyncInput {
         if lightcraft_catalog::folders::is_startup_disk(path) {
             return Err(invalid("choose a folder, not the whole startup disk"));
         }
-        let f = Filter { library_folder: Some(path.to_string()), ..Default::default() };
-        let ids = s.catalog.query(&f, &Sort::default());
-        if ids.is_empty() {
+        let folder = path.to_string();
+        let ids = s.catalog.query(&Filter { library_folder: Some(folder.clone()), ..Default::default() }, &Sort::default());
+        let trashed_ids = s.catalog.query(&Filter { library_folder: Some(folder.clone()), deleted: true, ..Default::default() }, &Sort::default());
+        if ids.is_empty() && trashed_ids.is_empty() {
             return Err(invalid(format!("{path}: no photo in the library was imported from it")));
         }
-        if !disk && (lightcraft_catalog::folders::is_disk_root(path) || crate::cmd::library::covers_other_disks(s, path, &ids)) {
+        if !disk
+            && (lightcraft_catalog::folders::is_disk_root(path)
+                || crate::cmd::library::covers_other_disks(s, path, &ids)
+                || crate::cmd::library::covers_other_disks(s, path, &trashed_ids))
+        {
             return Err(invalid(format!("{path} is a whole disk or holds disks: pass `disk: true` to synchronize it")));
         }
         let (scan, _) = ScanInput::new(s, &[path.to_string()]);
         let labels = scan.library();
         let detector_edits = ids.iter().filter_map(|id| s.detector_region_edits.get(id).map(|n| (*id, *n))).collect();
-        Ok(SyncInput { folder: path.to_string(), scan, ids, naming: s.xmp.naming, region_frame: s.xmp.region_frame, labels, detector_edits })
+        let trashed = trashed_ids.iter().filter_map(|id| s.catalog.photo(*id)).map(Arc::clone).collect();
+        Ok(SyncInput { folder, scan, ids, trashed, naming: s.xmp.naming, region_frame: s.xmp.region_frame, labels, detector_edits })
     }
 }
 
@@ -241,7 +270,7 @@ pub fn scan_with(input: SyncInput, progress: &SyncProgress) -> FolderChanges {
 
 /// Like [`scan_with`], with an explicit choice of checks for known photos.
 pub fn scan_with_mode(input: SyncInput, progress: &SyncProgress, mode: SyncMode) -> FolderChanges {
-    let SyncInput { folder, scan, ids, naming, region_frame, labels, detector_edits } = input;
+    let SyncInput { folder, scan, ids, trashed, naming, region_frame, labels, detector_edits } = input;
     let seen: Vec<Arc<Photo>> = ids.iter().filter_map(|id| labels.photo(*id)).map(Arc::clone).collect();
     if !cfg!(target_arch = "wasm32") && !Path::new(&folder).is_dir() {
         progress.listed.store(true, std::sync::atomic::Ordering::Release);
@@ -299,7 +328,19 @@ pub fn scan_with_mode(input: SyncInput, progress: &SyncProgress, mode: SyncMode)
         listing.folders.len(),
         listing.asked.load(std::sync::atomic::Ordering::Relaxed)
     );
+    let mut restorable = Vec::new();
+    for p in &trashed {
+        if progress.files.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let Source::File { path } = &p.source else { continue };
+        let file = Path::new(path);
+        if listing.or_ask(listing.is_file(file), || file.is_file()) {
+            restorable.push(FolderPhoto { id: p.id.0, path: path.clone() });
+        }
+    }
     let mut changes = FolderChanges { path: folder, mode, seen, detector_edits, ..Default::default() };
+    changes.restorable = restorable;
     for ((p, _), (check, replaced)) in photos.iter().zip(checks) {
         let Some(file) = p.library_file() else { continue };
         let found = FolderPhoto { id: p.id.0, path: file.to_string() };
@@ -352,6 +393,7 @@ fn same_for_sync(a: &Arc<Photo>, b: &Arc<Photo>) -> bool {
     };
     (&a.source, a.deleted, a.local, a.copy_of, &a.content_hash, a.file_size, a.rating, a.flag, a.label, &a.captured, &a.edited, &a.develop)
         == (&b.source, b.deleted, b.local, b.copy_of, &b.content_hash, b.file_size, b.rating, b.flag, b.label, &b.captured, &b.edited, &b.develop)
+        && a.file_modified == b.file_modified
         && meta(a) == meta(b)
 }
 
@@ -602,6 +644,26 @@ fn check_photo(p: &Photo, naming: SidecarLookup, labels: &Catalog, listing: &Lis
     }
 }
 
+/// Whether an original at its catalog path changed on disk: a different byte length or
+/// modification time, checked in Full mode only.
+fn changed_original(p: &Photo, listing: &Listing) -> bool {
+    if listing.mode != SyncMode::Full || p.copy_of.is_some() {
+        return false;
+    }
+    let Some(path) = p.library_file() else { return false };
+    let file = Path::new(path);
+    if p.file_size > 0 && listing.size_changed(file, p.file_size) {
+        return true;
+    }
+    // shortcut: Convert to DNG records the DNG's length but keeps the raw's timestamp, so a DNG
+    // stays on the byte-length check; refresh that timestamp in Convert to DNG to enable it.
+    if p.format.eq_ignore_ascii_case("DNG") {
+        return false;
+    }
+    let Some(recorded) = p.file_modified.as_deref() else { return false };
+    std::fs::metadata(file).ok().as_ref().and_then(crate::files::modified_iso).is_some_and(|now| now != recorded)
+}
+
 /// [`check_photo`] for each photo, in order, on several threads (each file is a wait on the
 /// disk, not work for the CPU). Photos not reached before a cancel count as nothing found.
 fn check_photos(photos: &[(Arc<Photo>, SidecarLookup)], labels: &Catalog, listing: &Listing, progress: &SyncProgress) -> Vec<(Check, bool)> {
@@ -610,11 +672,7 @@ fn check_photos(photos: &[(Arc<Photo>, SidecarLookup)], labels: &Catalog, listin
     let cancel = &progress.files.cancel;
     let check = |p: &Photo, naming: SidecarLookup| {
         let c = check_photo(p, naming, labels, listing);
-        let replaced = listing.mode == SyncMode::Full
-            && c != Check::Missing
-            && p.copy_of.is_none()
-            && p.file_size > 0
-            && p.library_file().is_some_and(|path| listing.size_changed(Path::new(path), p.file_size));
+        let replaced = c != Check::Missing && changed_original(p, listing);
         progress.checked.fetch_add(1, Relaxed);
         (c, replaced)
     };
@@ -752,6 +810,9 @@ pub struct SyncWork {
     missing: Vec<FolderPhoto>,
     /// (photo, its file, how its sidecar is named)
     sidecars: Vec<(PhotoId, String, SidecarLookup, crate::crs::Target)>,
+    /// The session's file probe and the changed originals to read again.
+    reload: Option<(Option<crate::media::FileProbe>, Vec<crate::cmd::reload::Item>)>,
+    restorable: Vec<FolderPhoto>,
 }
 
 /// The catalog half of a synchronize (see [`SyncJob`]).
@@ -780,6 +841,10 @@ pub enum SyncStep {
     Remove(Vec<PhotoId>),
     /// Sidecars read (photo, its file, what the sidecar says or why it couldn't be read).
     Sidecars(Vec<(PhotoId, String, std::result::Result<crate::sidecar::SidecarData, String>)>),
+    /// Changed originals probed for reloading.
+    Reload { items: Vec<crate::cmd::reload::Item>, results: Vec<std::result::Result<crate::media::ProbeInfo, String>> },
+    /// Recently Deleted photos whose file is still in the folder.
+    Restore(Vec<PhotoId>),
 }
 
 impl SyncJob {
@@ -791,7 +856,10 @@ impl SyncJob {
         if changes.mode == SyncMode::Fast && choice.read_metadata {
             return Err(invalid("Reading sidecar updates requires a Full scan"));
         }
-        let FolderChanges { new, missing, metadata, moved, probes, .. } = changes;
+        if changes.mode == SyncMode::Fast && choice.reload_changed {
+            return Err(invalid("Reloading changed originals requires a Full scan"));
+        }
+        let FolderChanges { new, missing, metadata, moved, changed, restorable, probes, .. } = changes;
         let opts = ImportOptions { mode: ImportMode::Add, ..Default::default() };
         let import = if choice.import_new && !new.is_empty() {
             s.import_probes = probes;
@@ -814,11 +882,20 @@ impl SyncJob {
         } else {
             Vec::new()
         };
+        let reload = if choice.reload_changed && !changed.is_empty() {
+            let ids = changed.iter().filter_map(|c| s.catalog.photo(PhotoId(c.id)).map(|p| p.id)).collect();
+            let items = crate::cmd::reload::plan_ids(s, ids);
+            (!items.is_empty()).then(|| (crate::cmd::reload::file_probe(s), items))
+        } else {
+            None
+        };
         let work = SyncWork {
             import,
             moved: if choice.relink_moved { moved } else { Vec::new() },
             missing: if choice.remove_missing { missing } else { Vec::new() },
             sidecars,
+            reload,
+            restorable: if choice.restore_removed { restorable } else { Vec::new() },
         };
         let commit = SyncCommit {
             opts,
@@ -840,8 +917,13 @@ impl SyncWork {
     pub fn run(self, progress: &SyncProgress, mut send: impl FnMut(SyncStep) -> bool) {
         use std::sync::atomic::Ordering::Relaxed;
         let cancel = &progress.files.cancel;
-        let SyncWork { import, moved, missing, sidecars } = self;
-        let pieces = import.as_ref().map_or(0, |(_, f)| f.len()) + moved.len() + missing.len() + sidecars.len();
+        let SyncWork { import, moved, missing, sidecars, reload, restorable } = self;
+        let pieces = import.as_ref().map_or(0, |(_, f)| f.len())
+            + moved.len()
+            + missing.len()
+            + sidecars.len()
+            + reload.as_ref().map_or(0, |(_, items)| items.len())
+            + restorable.len();
         progress.to_check.store(pieces, Relaxed);
         progress.checked.store(0, Relaxed);
         let step = |n: usize| {
@@ -894,6 +976,28 @@ impl SyncWork {
         }
         if !read.is_empty() {
             send(SyncStep::Sidecars(read));
+        }
+        if let Some((probe, items)) = reload {
+            if cancel.load(Relaxed) {
+                return;
+            }
+            let results = crate::cmd::reload::probe(probe.as_ref(), &items, cancel, &|_| {});
+            if cancel.load(Relaxed) {
+                return;
+            }
+            step(items.len());
+            if !items.is_empty() && !send(SyncStep::Reload { items, results }) {
+                return;
+            }
+        }
+        if cancel.load(Relaxed) {
+            return;
+        }
+        let restore_len = restorable.len();
+        let restore: Vec<PhotoId> = restorable.into_iter().filter(|r| Path::new(&r.path).is_file()).map(|r| PhotoId(r.id)).collect();
+        step(restore_len);
+        if !restore.is_empty() {
+            send(SyncStep::Restore(restore));
         }
     }
 }
@@ -980,6 +1084,27 @@ impl SyncCommit {
                     }
                 }
             }
+            SyncStep::Reload { items, results } => match crate::cmd::reload::apply(s, items, results) {
+                Ok(r) => {
+                    report.reloaded += r.reloaded.len();
+                    report.failed.extend(r.failed.into_iter().map(|f| (f.path, f.error)));
+                }
+                Err(e) => report.failed.push((String::new(), e.to_string())),
+            },
+            SyncStep::Restore(restore) => {
+                let ops: Vec<Op> = restore
+                    .into_iter()
+                    .filter(|id| s.catalog.photo(*id).is_some_and(|p| p.deleted && !p.local))
+                    .map(|id| Op::SetDeleted { id, deleted: false })
+                    .collect();
+                let n = ops.len();
+                if n > 0 {
+                    match s.commit("Restore Removed Versions", Op::Batch { ops }) {
+                        Ok(()) => report.restored += n,
+                        Err(e) => report.failed.push((String::new(), e.to_string())),
+                    }
+                }
+            }
         }
     }
 
@@ -1004,3 +1129,270 @@ mod tests_listing;
 #[cfg(test)]
 #[path = "sync/tests_browsed.rs"]
 mod tests_browsed;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::{Duration, SystemTime};
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("lc-sync-l15-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            self.0.join(rel)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_png(path: &Path, width: usize, height: usize, seed: u8) {
+        let data: Vec<[u8; 4]> = (0..width * height).map(|i| [(i % width * 9) as u8, (i / width * 13) as u8, seed, 255]).collect();
+        let img = lightcraft_raster::Rgba8 { width, height, data };
+        let bytes = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&img), &lightcraft_codecs::EncodeMeta::default()).unwrap();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn photo_id(s: &Session, name: &str) -> PhotoId {
+        s.catalog.photos().find(|p| p.file_name == name).unwrap().id
+    }
+
+    #[test]
+    fn scanning_a_folder_reports_restorable_recently_deleted_photos() {
+        let dir = Scratch::new("restorable-scan");
+        let a_path = dir.path("trip/a.png");
+        write_png(&a_path, 24, 16, 1);
+        let mut s = Session::new().with_fs();
+        s.execute("library.import", &json!({"paths": [dir.path("trip").to_string_lossy().into_owned()]})).unwrap();
+        let a = photo_id(&s, "a.png");
+        s.execute("photo.delete", &json!({"ids": [a.0]})).unwrap();
+        let folder = dir.path("trip").to_string_lossy().into_owned();
+        for mode in ["full", "fast"] {
+            let r = s.execute("folder.scanChanges", &json!({"path": folder, "mode": mode})).unwrap();
+            assert_eq!(r["restorable"].as_array().unwrap().len(), 1, "{mode}: {r}");
+            assert_eq!(r["restorable"][0]["id"], a.0);
+            assert_eq!(Path::new(r["restorable"][0]["path"].as_str().unwrap()), a_path.as_path());
+            assert!(r["new"].as_array().unwrap().is_empty(), "a restorable original is not new: {mode}: {r}");
+            assert_eq!(r["duplicates"], 0, "{mode}: {r}");
+        }
+        std::fs::remove_file(&a_path).unwrap();
+        let r = s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
+        assert!(r["restorable"].as_array().unwrap().is_empty(), "{r}");
+    }
+
+    #[test]
+    fn synchronize_restores_removed_versions_with_edits_and_undoes_it() {
+        let dir = Scratch::new("restore");
+        let a_path = dir.path("trip/a.png");
+        write_png(&a_path, 24, 16, 1);
+        write_png(&dir.path("trip/b.png"), 24, 16, 2);
+        let mut s = Session::new().with_fs();
+        s.execute("library.import", &json!({"paths": [dir.path("trip").to_string_lossy().into_owned()]})).unwrap();
+        let a = photo_id(&s, "a.png");
+        s.execute("photo.rate", &json!({"ids": [a.0], "rating": 4})).unwrap();
+        s.execute("develop.set", &json!({"ids": [a.0], "control": "light.exposure", "value": 0.75})).unwrap();
+        s.execute("photo.delete", &json!({"ids": [a.0]})).unwrap();
+        let folder = dir.path("trip").to_string_lossy().into_owned();
+        s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
+        std::fs::remove_file(&a_path).unwrap();
+        let r = s.execute("folder.synchronize", &json!({"path": folder, "scanned": true, "restoreRemoved": true})).unwrap();
+        assert_eq!(r["restored"].as_u64(), Some(0), "a missing file is not restored: {r}");
+        assert!(s.catalog.photo(a).unwrap().deleted);
+
+        write_png(&a_path, 24, 16, 1);
+        s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
+        let steps = s.undo.len();
+        let r = s.execute("folder.synchronize", &json!({"path": folder, "scanned": true, "restoreRemoved": true})).unwrap();
+        assert_eq!(r["restored"].as_u64(), Some(1), "{r}");
+        assert_eq!(s.undo.len(), steps + 1, "restore is one undo step");
+        let p = s.catalog.photo(a).unwrap();
+        assert!(p.in_library());
+        assert_eq!(p.rating, 4);
+        assert_eq!(s.develop_of(a).unwrap().light.exposure, 0.75);
+
+        let undo = s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(undo["undone"], "Synchronize Folder");
+        assert!(s.catalog.photo(a).unwrap().deleted);
+        assert_eq!(s.catalog.photo(a).unwrap().rating, 4);
+        assert_eq!(s.develop_of(a).unwrap().light.exposure, 0.75);
+    }
+
+    #[test]
+    fn synchronize_reloads_changed_originals_keeping_edits_and_undo_restores_facts() {
+        let dir = Scratch::new("reload");
+        let a_path = dir.path("trip/a.png");
+        write_png(&a_path, 24, 16, 1);
+        let mut s = Session::new().with_fs();
+        s.execute("library.import", &json!({"paths": [dir.path("trip").to_string_lossy().into_owned()]})).unwrap();
+        let a = photo_id(&s, "a.png");
+        let original = (**s.catalog.photo(a).unwrap()).clone();
+        s.execute("photo.rate", &json!({"ids": [a.0], "rating": 5})).unwrap();
+        s.execute("develop.set", &json!({"ids": [a.0], "control": "light.exposure", "value": 0.6})).unwrap();
+        write_png(&a_path, 40, 30, 7);
+        std::fs::File::options().write(true).open(&a_path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        let changed_bytes = std::fs::read(&a_path).unwrap();
+        let changed_modified = crate::files::modified_iso(&std::fs::metadata(&a_path).unwrap());
+        assert_ne!(changed_modified, original.file_modified);
+        let folder = dir.path("trip").to_string_lossy().into_owned();
+
+        let r = s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
+        assert_eq!(r["changed"].as_array().map(Vec::len), Some(1), "{r}");
+        let steps = s.undo.len();
+        let r = s.execute("folder.synchronize", &json!({"path": folder, "scanned": true})).unwrap();
+        assert_eq!(r["reloaded"].as_u64(), Some(0), "reloading is opt-in: {r}");
+        assert_eq!(s.undo.len(), steps);
+        assert_eq!(s.catalog.photo(a).unwrap().width, original.width);
+
+        s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
+        let r = s.execute("folder.synchronize", &json!({"path": folder, "scanned": true, "reloadChanged": true})).unwrap();
+        assert_eq!(r["reloaded"].as_u64(), Some(1), "{r}");
+        assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+        let p = s.catalog.photo(a).unwrap();
+        assert_eq!((p.width, p.height, p.file_size), (40, 30, changed_bytes.len() as u64));
+        assert_eq!(p.content_hash, Some(lightcraft_preview::hash_bytes(&changed_bytes).to_string()));
+        assert_eq!(p.file_modified, changed_modified);
+        assert_eq!(p.rating, 5);
+        assert_eq!(s.develop_of(a).unwrap().light.exposure, 0.6);
+
+        let undo = s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(undo["undone"], "Synchronize Folder");
+        let p = s.catalog.photo(a).unwrap();
+        assert_eq!((p.width, p.height, p.file_size), (original.width, original.height, original.file_size));
+        assert_eq!(p.content_hash, original.content_hash);
+        assert_eq!(p.file_modified, original.file_modified);
+        assert_eq!(p.rating, 5);
+        assert_eq!(s.develop_of(a).unwrap().light.exposure, 0.6);
+    }
+
+    #[test]
+    fn a_changed_original_that_cannot_be_read_is_reported_and_left_unchanged() {
+        let dir = Scratch::new("reload-failed");
+        let a_path = dir.path("trip/a.png");
+        write_png(&a_path, 24, 16, 1);
+        let mut s = Session::new().with_fs();
+        s.execute("library.import", &json!({"paths": [dir.path("trip").to_string_lossy().into_owned()]})).unwrap();
+        let a = photo_id(&s, "a.png");
+        write_png(&a_path, 40, 30, 7);
+        let folder = dir.path("trip").to_string_lossy().into_owned();
+        s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
+        let before = (**s.catalog.photo(a).unwrap()).clone();
+        std::fs::remove_file(&a_path).unwrap();
+        let steps = s.undo.len();
+        let r = s.execute("folder.synchronize", &json!({"path": folder, "scanned": true, "reloadChanged": true})).unwrap();
+        assert_eq!(r["reloaded"].as_u64(), Some(0), "{r}");
+        assert_eq!(r["failed"].as_array().map(Vec::len), Some(1), "{r}");
+        assert_eq!(s.undo.len(), steps);
+        let p = s.catalog.photo(a).unwrap();
+        assert_eq!((p.width, p.height, p.file_size), (before.width, before.height, before.file_size));
+        assert_eq!((&p.content_hash, &p.file_modified), (&before.content_hash, &before.file_modified));
+    }
+
+    #[test]
+    fn a_multi_category_synchronize_is_one_undo_step() {
+        let dir = Scratch::new("combined");
+        let a_path = dir.path("trip/a.png");
+        let b_path = dir.path("trip/b.png");
+        write_png(&a_path, 24, 16, 1);
+        write_png(&b_path, 24, 16, 2);
+        write_png(&dir.path("trip/c.png"), 24, 16, 3);
+        let mut s = Session::new().with_fs();
+        s.execute("library.import", &json!({"paths": [dir.path("trip").to_string_lossy().into_owned()]})).unwrap();
+        let (a, b, c) = (photo_id(&s, "a.png"), photo_id(&s, "b.png"), photo_id(&s, "c.png"));
+        s.execute("photo.rate", &json!({"ids": [a.0], "rating": 4})).unwrap();
+        s.execute("photo.rate", &json!({"ids": [c.0], "rating": 3})).unwrap();
+        s.execute("photo.delete", &json!({"ids": [c.0]})).unwrap();
+        write_png(&a_path, 40, 30, 5);
+        std::fs::File::options().write(true).open(&a_path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        std::fs::remove_file(&b_path).unwrap();
+        write_png(&dir.path("trip/new.png"), 24, 16, 9);
+        let folder = dir.path("trip").to_string_lossy().into_owned();
+        let r = s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
+        assert_eq!(r["new"].as_array().map(Vec::len), Some(1), "{r}");
+        assert_eq!(r["changed"].as_array().map(Vec::len), Some(1), "{r}");
+        assert_eq!(r["missing"].as_array().map(Vec::len), Some(1), "{r}");
+        assert_eq!(r["restorable"].as_array().map(Vec::len), Some(1), "{r}");
+        assert_eq!(r["missing"][0]["id"], b.0, "{r}");
+        assert_eq!(r["restorable"][0]["id"], c.0, "{r}");
+
+        let steps = s.undo.len();
+        let r = s
+            .execute(
+                "folder.synchronize",
+                &json!({
+                    "path": folder,
+                    "scanned": true,
+                    "importNew": true,
+                    "reloadChanged": true,
+                    "restoreRemoved": true,
+                    "removeMissing": true
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            (r["imported"].as_u64(), r["reloaded"].as_u64(), r["restored"].as_u64(), r["removed"].as_u64()),
+            (Some(1), Some(1), Some(1), Some(1)),
+            "{r}"
+        );
+        assert!(r["failed"].as_array().unwrap().is_empty(), "{r}");
+        assert_eq!(s.undo.len(), steps + 1, "every operation shares one undo step");
+        let pa = s.catalog.photo(a).unwrap();
+        assert_eq!((pa.width, pa.height, pa.rating, pa.deleted), (40, 30, 4, false));
+        assert!(s.catalog.photo(b).unwrap().deleted);
+        let pc = s.catalog.photo(c).unwrap();
+        assert_eq!((pc.deleted, pc.rating), (false, 3));
+        assert!(s.catalog.photos().any(|p| p.file_name == "new.png" && p.in_library()));
+
+        let undo = s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(undo["undone"], "Synchronize Folder");
+        let pa = s.catalog.photo(a).unwrap();
+        assert_eq!((pa.width, pa.height, pa.rating), (24, 16, 4));
+        assert!(s.catalog.photo(b).unwrap().in_library());
+        let pc = s.catalog.photo(c).unwrap();
+        assert_eq!((pc.deleted, pc.rating), (true, 3));
+        assert!(!s.catalog.photos().any(|p| p.file_name == "new.png"));
+    }
+
+    #[test]
+    fn changed_originals_use_length_and_modification_time_in_full_mode() {
+        let dir = Scratch::new("changed-rule");
+        let path = dir.path("original.bin");
+        std::fs::write(&path, b"first-content").unwrap();
+        let original = std::fs::metadata(&path).unwrap();
+        let recorded_time = crate::files::modified_iso(&original).unwrap();
+        let original_modified = original.modified().unwrap();
+        let mut photo = Photo::new(PhotoId(1), Source::File { path: path.to_string_lossy().into_owned() }, "original.bin", "PNG", 2, 2, "2026-01-01");
+        photo.file_size = 13;
+        photo.file_modified = Some(recorded_time);
+        let full = Listing { mode: SyncMode::Full, ..Default::default() };
+
+        assert!(!changed_original(&photo, &full));
+        let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        assert!(changed_original(&photo, &full), "a changed modification time is a change");
+        let mut dng = photo.clone();
+        dng.format = "DNG".into();
+        assert!(!changed_original(&dng, &full), "Convert to DNG leaves a raw's recorded time on the DNG");
+
+        let fast = Listing { mode: SyncMode::Fast, ..Default::default() };
+        assert!(!changed_original(&photo, &fast), "Fast mode leaves originals unchecked");
+
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(original_modified).unwrap();
+        assert!(!changed_original(&photo, &full));
+        photo.file_size = 12;
+        assert!(changed_original(&photo, &full), "a different byte length is a change, even with the old time");
+    }
+}

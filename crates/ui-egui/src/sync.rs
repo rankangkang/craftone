@@ -62,6 +62,8 @@ pub fn open(app: &mut LightcraftApp, path: &str, name: &str, disk: bool) -> Resu
         relink_moved: d.relink_moved,
         remove_missing: d.remove_missing,
         read_metadata: d.read_metadata,
+        reload_changed: d.reload_changed,
+        restore_removed: d.restore_removed,
     });
     Ok(())
 }
@@ -125,6 +127,7 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
         unreadable: changes.unreadable.len(),
         missing: changes.missing.len(),
         changed: changes.changed.len(),
+        restorable: changes.restorable.len(),
         changed_paths: changes.changed.iter().map(|p| p.path.clone()).collect(),
         metadata: changes.metadata.len(),
         moved: changes.moved.len(),
@@ -155,7 +158,21 @@ fn progress(app: &LightcraftApp) -> Option<ScanStage> {
 
 /// The dialog's body.
 pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
-    let Dialog::SynchronizeFolder { path, name, counts, import_new, relink_moved, remove_missing, read_metadata, .. } = dlg else { return };
+    let Dialog::SynchronizeFolder {
+        path,
+        name,
+        counts,
+        import_new,
+        relink_moved,
+        remove_missing,
+        read_metadata,
+        reload_changed,
+        restore_removed,
+        ..
+    } = dlg
+    else {
+        return;
+    };
     let t = Tokens::get(ui.ctx());
     ui.set_min_width(420.0);
     ui.label(crate::i18n::tr("Bring the library up to date with this folder and the folders inside it:"));
@@ -183,7 +200,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
         return;
     }
     if mode == SyncMode::Fast {
-        ui.label(crate::i18n::tr("Fast compares names for known photos. Choose Full to check sizes and read sidecar updates."));
+        ui.label(crate::i18n::tr("Fast compares names for known photos. Choose Full to check sizes, modification times and sidecar updates."));
     }
     let Some(c) = counts.as_ref() else {
         ui.horizontal(|ui| {
@@ -215,7 +232,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
         }
     };
     if c.changed > 0 {
-        dim(ui, &count("Original files changed on disk: use Reload from Disk to update these photos", c.changed));
+        dim(ui, &count("Original files changed on disk", c.changed));
         let row = ui.text_style_height(&egui::TextStyle::Body);
         egui::ScrollArea::both().max_height(4.0 * row).show_rows(ui, row, c.changed_paths.len(), |ui, rows| {
             for path in &c.changed_paths[rows] {
@@ -233,7 +250,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
         // (`only_shows`)
         if c.mode == SyncMode::Fast {
             ui.label(crate::i18n::tr("No photos to import, relink or remove."));
-        } else if c.changed == 0 {
+        } else {
             ui.label(crate::i18n::tr("The library is up to date with this folder."));
         }
         skipped(ui);
@@ -241,7 +258,15 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
     }
     choice(ui, import_new, c.new, count("Import new photos", c.new), "syncImportNew");
     choice(ui, relink_moved, c.moved, count("Relink photos whose file was renamed or moved", c.moved), "syncRelinkMoved");
+    if c.changed > 0 {
+        let text = crate::i18n::tr_format!("Reload {n} changed originals", n = c.changed);
+        choice(ui, reload_changed, c.changed, text, "syncReloadChanged");
+    }
     choice(ui, remove_missing, c.missing, count("Remove missing photos from the library", c.missing), "syncRemoveMissing");
+    if c.restorable > 0 {
+        let text = crate::i18n::tr_format!("Restore {n} removed photos", n = c.restorable);
+        choice(ui, restore_removed, c.restorable, text, "syncRestoreRemoved");
+    }
     if c.mode == SyncMode::Full {
         choice(ui, read_metadata, c.metadata, count("Read metadata updates from XMP sidecars", c.metadata), "syncReadMetadata");
     }
@@ -260,7 +285,19 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, dlg: &mut Dialog) {
 /// stale (the folder's photos changed meanwhile) is refused and made again, keeping the choices.
 /// A folder that is up to date has nothing to hand over: confirming it only closes the dialog.
 pub fn confirm(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, String> {
-    let Dialog::SynchronizeFolder { path, name, disk, counts: Some(counts), import_new, relink_moved, remove_missing, read_metadata, .. } = dlg
+    let Dialog::SynchronizeFolder {
+        path,
+        name,
+        disk,
+        counts: Some(counts),
+        import_new,
+        relink_moved,
+        remove_missing,
+        read_metadata,
+        reload_changed,
+        restore_removed,
+        ..
+    } = dlg
     else {
         return Err("the folder is still being scanned".into());
     };
@@ -280,17 +317,31 @@ pub fn confirm(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, String> {
     if app.import.is_some() {
         return Err(crate::i18n::tr("Wait for the import to finish").to_string());
     }
-    let choice = SyncChoice { import_new: *import_new, relink_moved: *relink_moved, remove_missing: *remove_missing, read_metadata: *read_metadata };
+    let choice = SyncChoice {
+        import_new: *import_new,
+        relink_moved: *relink_moved,
+        remove_missing: *remove_missing,
+        read_metadata: *read_metadata,
+        reload_changed: *reload_changed,
+        restore_removed: *restore_removed,
+    };
     app.sync_owns_changes = false;
     match SyncRun::start(app.runtime_mut().session_mut(), path, name, choice, counts.mode) {
         Ok(run) => app.sync_run = Some(run),
         Err(e) => {
             // look again, in the background, keeping what was ticked
             if open(app, path, name, *disk).is_ok()
-                && let Some(Dialog::SynchronizeFolder { import_new: i, relink_moved: l, remove_missing: m, read_metadata: x, .. }) =
-                    &mut app.ui.dialog
+                && let Some(Dialog::SynchronizeFolder {
+                    import_new: i,
+                    relink_moved: l,
+                    remove_missing: m,
+                    read_metadata: x,
+                    reload_changed: rl,
+                    restore_removed: rs,
+                    ..
+                }) = &mut app.ui.dialog
             {
-                (*i, *l, *m, *x) = (*import_new, *relink_moved, *remove_missing, *read_metadata);
+                (*i, *l, *m, *x, *rl, *rs) = (*import_new, *relink_moved, *remove_missing, *read_metadata, *reload_changed, *restore_removed);
             }
             return Err(e);
         }
@@ -341,12 +392,19 @@ pub fn poll_run(app: &mut LightcraftApp, ctx: &egui::Context) {
     for e in &not_saved {
         log::warn!("synchronize {name}: not saved: {e}");
     }
-    let mut parts: Vec<String> =
-        [("Imported", r.imported), ("Relinked", r.relinked), ("Removed", r.removed), ("Metadata read", r.read), ("Failed", r.failed.len())]
-            .into_iter()
-            .filter(|(_, n)| *n > 0)
-            .map(|(what, n)| format!("{} {n}", crate::i18n::tr(what)))
-            .collect();
+    let mut parts: Vec<String> = [
+        ("Imported", r.imported),
+        ("Reloaded", r.reloaded),
+        ("Relinked", r.relinked),
+        ("Removed", r.removed),
+        ("Restored", r.restored),
+        ("Metadata read", r.read),
+        ("Failed", r.failed.len()),
+    ]
+    .into_iter()
+    .filter(|(_, n)| *n > 0)
+    .map(|(what, n)| format!("{} {n}", crate::i18n::tr(what)))
+    .collect();
     // how it ended comes first: never "up to date" for a run that was stopped or failed
     if crashed {
         parts.insert(0, crate::i18n::tr("Stopped by an error (see the log)").to_string());

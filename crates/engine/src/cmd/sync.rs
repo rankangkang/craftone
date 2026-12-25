@@ -21,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Scan Folder for Changes",
             [],
             None,
-            "{path, mode?: full (default, including size and sidecar checks) | fast (check known paths by name, still probe new files), disk?: bool (a whole disk or share, or a folder holding disks)} — compare a folder of the library (and the folders inside it) with the disk; changes nothing → {path, mode, sidecars: originals with a listed sidecar in fast mode (contents unchecked), new: [{path, name, format, …}] files the library doesn't have, duplicates: files whose content it already has, unreadable: [{path, error}], changed: [{id, path}] originals with a different byte length at the same path (photo.reload reads them again), missing: [{id, path}] photos whose file is gone, moved: [{id, from, to}] photos whose file is elsewhere in the folder (same content), metadata: [{id, path}] photos whose XMP sidecar was saved after they came in or were last edited here and says something the library doesn't}. Changed originals are reported by folder.scanChanges; use photo.reload to update them. Folder scans skip the library's managed folders.",
+            "{path, mode?: full (default, including size, modification time and sidecar checks) | fast (check known paths by name, still probe new files), disk?: bool (a whole disk or share, or a folder holding disks)} — compare a folder of the library (and the folders inside it) with the disk; changes nothing → {path, mode, sidecars: originals with a listed sidecar in fast mode (contents unchecked), new: [{path, name, format, …}] files the library doesn't have, duplicates: files whose content it already has, unreadable: [{path, error}], changed: [{id, path}] originals whose file at their catalog path has a different byte length or modification time, restorable: [{id, path}] Recently Deleted photos whose original file is still in the folder on disk, missing: [{id, path}] photos whose file is gone, moved: [{id, from, to}] photos whose file is elsewhere in the folder (same content), metadata: [{id, path}] photos whose XMP sidecar was saved after they came in or were last edited here and says something the library doesn't}. folder.synchronize can reload changed originals and restore restorable ones. Folder scans skip the library's managed folders.",
             always,
             |s, p| {
                 const C: &str = "folder.scanChanges";
@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Synchronize Folder",
             [],
             None,
-            "{path, mode?: full | fast, disk?: bool, scanned?: bool, importNew?: true, relinkMoved?: true, removeMissing?: false, readMetadata?: false} — bring a folder of the library up to date with the disk (see folder.scanChanges): import its new files in place, relink photos whose file was renamed or moved within it, move photos whose file is gone to Recently Deleted, read XMP sidecars saved by other apps (the sidecar wins); readMetadata requires full mode. Uses the last folder.scanChanges of the folder in the requested mode (default full, or the reviewed mode with scanned: true) while it is current (the folder's photos unchanged), else scans again — or, with `scanned: true`, refuses; one undo step, no file is touched → {imported, relinked, removed, read, failed: [[path, error]]}. Changed originals are reported by folder.scanChanges; use photo.reload to update them. Folder scans skip the library's managed folders.",
+            "{path, mode?: full | fast, disk?: bool, scanned?: bool, importNew?: true, relinkMoved?: true, removeMissing?: false, readMetadata?: false, reloadChanged?: false, restoreRemoved?: false} — bring a folder of the library up to date with the disk (see folder.scanChanges): import its new files in place, reload changed originals (re-probing their files while keeping user edits), relink photos whose file was renamed or moved within it, move photos whose file is gone to Recently Deleted, restore Recently Deleted photos whose file is still in the folder (keeping user edits), read XMP sidecars saved by other apps (the sidecar wins); readMetadata and reloadChanged require full mode. Uses the last folder.scanChanges of the folder in the requested mode (default full, or the reviewed mode with scanned: true) while it is current (the folder's photos unchanged), else scans again — or, with `scanned: true`, refuses; one undo step, no file is touched → {imported, reloaded, relinked, removed, restored, read, failed: [[path, error]]}. Folder scans skip the library's managed folders.",
             always,
             sync
         ),
@@ -53,6 +53,8 @@ fn sync(s: &mut Session, p: &Value) -> Result<Value> {
         relink_moved: bool_or(p, "relinkMoved", d.relink_moved),
         remove_missing: bool_or(p, "removeMissing", d.remove_missing),
         read_metadata: bool_or(p, "readMetadata", d.read_metadata),
+        reload_changed: bool_or(p, "reloadChanged", d.reload_changed),
+        restore_removed: bool_or(p, "restoreRemoved", d.restore_removed),
     };
     let scanned = bool_or(p, "scanned", false);
     let requested = mode(p, C)?.or_else(|| (!scanned).then_some(SyncMode::Full));
@@ -63,5 +65,13 @@ fn sync(s: &mut Session, p: &Value) -> Result<Value> {
         None => scan_mode(s, &path, bool_or(p, "disk", false), requested.unwrap_or_default()).map_err(|e| bad(C, e.to_string()))?,
     };
     let r = synchronize(s, changes, choice)?;
-    Ok(json!({"imported": r.imported, "relinked": r.relinked, "removed": r.removed, "read": r.read, "failed": r.failed}))
+    Ok(json!({
+        "imported": r.imported,
+        "reloaded": r.reloaded,
+        "relinked": r.relinked,
+        "removed": r.removed,
+        "restored": r.restored,
+        "read": r.read,
+        "failed": r.failed
+    }))
 }
