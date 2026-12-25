@@ -3494,12 +3494,13 @@ mod p19d2_dialogs {
                 metadata: AllMetadataSnapshot {
                     title: "All Metadata".into(),
                     exif: vec![
-                        MetadataRow { group: "Camera".into(), name: "Model".into(), value: "X100".into() },
-                        MetadataRow { group: "Exposure".into(), name: "ISO".into(), value: "200".into() },
+                        MetadataRow { group: "Camera".into(), name: "Model".into(), value: "X100".into(), mixed: false },
+                        MetadataRow { group: "Exposure".into(), name: "ISO".into(), value: "200".into(), mixed: false },
                     ],
                     xmp: vec![],
                     note: "No metadata found".into(),
                     search: String::new(),
+                    selected_count: 0,
                 },
                 keyword: KeywordTagDraft { name: "Travel".into(), parent: Some("Places".into()), has_selection: true, ..Default::default() },
                 keyword_submitted: false,

@@ -225,6 +225,176 @@ fn pagination_usize(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
+/// One photo's EXIF and XMP rows, as read for All Metadata.
+struct PhotoMetadata {
+    exif: Vec<lightcraft_meta::TagRow>,
+    xmp: Vec<(String, String)>,
+}
+
+/// Read one photo's EXIF tag rows and XMP properties; `Err` says why its file couldn't be read.
+fn read_photo_metadata(s: &Session, ph: &Photo) -> std::result::Result<PhotoMetadata, String> {
+    let lightcraft_catalog::Source::File { path } = &ph.source else {
+        return Err("a generated demo photo has no file".into());
+    };
+    let bytes = match &s.media.file_bytes {
+        Some(r) => r(path),
+        None => std::fs::read(path).map_err(|e| format!("{path}: {e}")),
+    }?;
+    let exif = lightcraft_meta::file_tag_rows(&bytes);
+    // Keep sidecar precedence; reuse the loaded bytes for embedded XMP.
+    let packet = match s.sidecar_lookup(ph.id).find(path) {
+        Some(sc) => std::fs::read_to_string(sc).ok(),
+        None => lightcraft_meta::embedded(&bytes).xmp,
+    };
+    let xmp = packet
+        .and_then(|x| lightcraft_meta::parse_xmp(&x).ok())
+        .map(|d| d.properties.into_iter().filter(|(k, _)| !k.starts_with("lc:")).map(|(k, v)| (k, v.join("; "))).collect())
+        .unwrap_or_default();
+    Ok(PhotoMetadata { exif, xmp })
+}
+
+/// One merged row while collecting a multi-photo All Metadata result.
+struct MergedMetadataRow {
+    group: String,
+    tag: u16,
+    name: String,
+    value: String,
+    /// How many readable photos had the row, counting each photo once.
+    present: usize,
+    /// The last readable photo index that added the row (dedupes rows within one file).
+    photo: usize,
+    mixed: bool,
+}
+
+#[derive(Default)]
+struct MergedMetadataRows {
+    rows: Vec<MergedMetadataRow>,
+    index: HashMap<(String, String), usize>,
+}
+
+impl MergedMetadataRows {
+    fn add(&mut self, photo: usize, group: &str, tag: u16, name: &str, value: &str) {
+        let key = (group.to_owned(), name.to_owned());
+        if let Some(&i) = self.index.get(&key) {
+            let row = &mut self.rows[i];
+            if row.photo != photo {
+                row.photo = photo;
+                row.present += 1;
+            }
+            if row.value != value {
+                row.mixed = true;
+            }
+        } else {
+            self.index.insert(key, self.rows.len());
+            self.rows.push(MergedMetadataRow {
+                group: group.to_owned(),
+                tag,
+                name: name.to_owned(),
+                value: value.to_owned(),
+                present: 1,
+                photo,
+                mixed: false,
+            });
+        }
+    }
+
+    /// Rows in first-appearance order; differing or partially present rows are Mixed with no value.
+    fn finish(self, readable: usize) -> Vec<MergedMetadataRow> {
+        self.rows
+            .into_iter()
+            .map(|mut row| {
+                row.mixed |= row.present != readable;
+                if row.mixed {
+                    row.value.clear();
+                }
+                row
+            })
+            .collect()
+    }
+}
+
+/// Merge EXIF and XMP rows across several photos; missing and unreadable photos are counted.
+fn merged_metadata_json(s: &Session, ids: &[PhotoId]) -> Value {
+    let mut exif = MergedMetadataRows::default();
+    let mut xmp = MergedMetadataRows::default();
+    let mut readable = 0usize;
+    let mut unreadable = 0usize;
+    for id in ids {
+        let Some(photo) = s.catalog.photo(*id) else {
+            unreadable += 1;
+            continue;
+        };
+        let Ok(meta) = read_photo_metadata(s, photo) else {
+            unreadable += 1;
+            continue;
+        };
+        for row in meta.exif {
+            exif.add(readable, row.group, row.tag, &row.name, &row.value);
+        }
+        for (name, value) in meta.xmp {
+            xmp.add(readable, "XMP", 0, &name, &value);
+        }
+        readable += 1;
+    }
+    let exif: Vec<Value> = exif
+        .finish(readable)
+        .into_iter()
+        .map(|row| json!({"group": row.group, "tag": row.tag, "name": row.name, "value": row.value, "mixed": row.mixed}))
+        .collect();
+    let xmp: Vec<Value> = xmp.finish(readable).into_iter().map(|row| json!({"name": row.name, "value": row.value, "mixed": row.mixed})).collect();
+    let mut out = json!({"exif": exif, "xmp": xmp, "photoCount": ids.len()});
+    if readable == 0 {
+        out["note"] = json!("None of the selected photos could be read");
+    }
+    if unreadable > 0 {
+        out["unreadableCount"] = json!(unreadable);
+    }
+    out
+}
+
+/// One photo's All Metadata result, keeping the single-photo response shape.
+fn single_metadata_json(s: &Session, ph: &Photo) -> crate::Result<Value> {
+    if matches!(&ph.source, lightcraft_catalog::Source::Demo { .. }) {
+        return Ok(json!({"exif": [], "xmp": [], "note": "a generated demo photo has no file"}));
+    }
+    let meta = read_photo_metadata(s, ph).map_err(|e| bad("photo.allMetadata", e))?;
+    let exif: Vec<Value> = meta.exif.into_iter().map(|r| json!({"group": r.group, "tag": r.tag, "name": r.name, "value": r.value})).collect();
+    let xmp: Vec<Value> = meta.xmp.into_iter().map(|(name, value)| json!({"name": name, "value": value})).collect();
+    Ok(json!({"exif": exif, "xmp": xmp}))
+}
+
+/// The photos `photo.allMetadata` reads: `ids` (several merge), `id`, the selection for
+/// `selected: true`, else the active photo.
+fn all_metadata_targets(s: &Session, p: &Value) -> crate::Result<Vec<PhotoId>> {
+    const CMD: &str = "photo.allMetadata";
+    if let Some(ids) = super::photo_ids(p, CMD)? {
+        return Ok(ids);
+    }
+    if let Some(id) = super::photo_id(p, CMD)? {
+        return Ok(vec![id]);
+    }
+    match p.get("selected") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(true)) => return Ok(s.selected()),
+        Some(Value::Bool(false)) => {}
+        Some(_) => return Err(bad(CMD, "`selected` must be true or false")),
+    }
+    photo_arg(s, p, CMD).map(|id| vec![id])
+}
+
+fn all_metadata(s: &mut Session, p: &Value) -> crate::Result<Value> {
+    const CMD: &str = "photo.allMetadata";
+    let ids = all_metadata_targets(s, p)?;
+    match ids.as_slice() {
+        [id] => {
+            let ph = s.catalog.photo(*id).ok_or_else(|| bad(CMD, format!("no such photo {}", id.0)))?;
+            single_metadata_json(s, ph)
+        }
+        [] => Ok(json!({"exif": [], "xmp": [], "photoCount": 0, "note": "No photos selected"})),
+        _ => Ok(merged_metadata_json(s, &ids)),
+    }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(read "catalog.query", "Query Photos", [], None, "{filter?: Filter, sort?: Sort, offset?, limit?} — omit filter to list the current view", always, |s, p| {
@@ -274,32 +444,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "clipboard": s.clipboard.is_some(),
             }))
         }),
-        cmd!(read "photo.allMetadata", "All Metadata", [], None, "{id?} → {exif: [{group, tag, name, value}], xmp: [{name, value}]} — every EXIF / TIFF / GPS tag of the file and its XMP properties", always, |s, p| {
-            let id = photo_arg(s, p, "photo.allMetadata")?;
-            let ph = s.catalog.photo(id).ok_or_else(|| super::bad("photo.allMetadata", "no such photo"))?.clone();
-            let lightcraft_catalog::Source::File { path } = &ph.source else {
-                return Ok(json!({"exif": [], "xmp": [], "note": "a generated demo photo has no file"}));
-            };
-            let bytes = match &s.media.file_bytes {
-                Some(r) => r(path),
-                None => std::fs::read(path).map_err(|e| format!("{path}: {e}")),
-            }
-            .map_err(|e| super::bad("photo.allMetadata", e))?;
-            let exif: Vec<Value> = lightcraft_meta::file_tag_rows(&bytes)
-                .into_iter()
-                .map(|r| json!({"group": r.group, "tag": r.tag, "name": r.name, "value": r.value}))
-                .collect();
-            // Keep sidecar precedence; reuse the loaded bytes for embedded XMP.
-            let packet = match s.sidecar_lookup(ph.id).find(path) {
-                Some(sc) => std::fs::read_to_string(sc).ok(),
-                None => lightcraft_meta::embedded(&bytes).xmp,
-            };
-            let xmp: Vec<Value> = packet
-                .and_then(|x| lightcraft_meta::parse_xmp(&x).ok())
-                .map(|d| d.properties.into_iter().filter(|(k, _)| !k.starts_with("lc:")).map(|(k, v)| json!({"name": k, "value": v.join("; ")})).collect())
-                .unwrap_or_default();
-            Ok(json!({"exif": exif, "xmp": xmp}))
-        }),
+        cmd!(read "photo.allMetadata", "All Metadata", [], None, "{id? | ids?, selected?: false} → {exif: [{group, tag, name, value, mixed?}], xmp: [{name, value, mixed?}], photoCount?, unreadableCount?, note?} — every EXIF / TIFF / GPS tag of the file and its XMP properties; several `ids` (or `selected: true` with several selected photos) merge them, marking rows only some readable photos have or that differ as `mixed: true` with an empty value", always, all_metadata),
         cmd!(
             read "photo.vectorscope",
             "Vectorscope",
