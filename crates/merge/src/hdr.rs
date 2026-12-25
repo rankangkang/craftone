@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::align::{self, Alignment};
 use crate::frame::{Frame, FrameColor, consensus_multipliers};
+use crate::half::{self, Rgb16f};
 use crate::response::{Linear, ResponseCurve, Samples};
 use crate::{MergeError, Progress, Result, check};
 
@@ -161,10 +162,60 @@ fn shared_curve(aligned: &[Aligned]) -> std::result::Result<ResponseCurve, Optio
     crate::response::fit(&samples).map_err(Some)
 }
 
+/// Per-frame metadata kept beside the half-float pixels of an aligned bracket.
+struct HdrFrameMeta {
+    clip: f32,
+    raw: bool,
+    display_referred: bool,
+    color: FrameColor,
+    orientation: lightcraft_geom::Orientation,
+    metadata: lightcraft_meta::Metadata,
+    baseline_exposure: f64,
+    lens: Vec<lightcraft_raw::Opcode>,
+    wb_multipliers: Option<[f32; 3]>,
+}
+
+/// One aligned frame: metadata plus half-float pixels.
+struct HdrStored {
+    meta: HdrFrameMeta,
+    image: Rgb16f,
+}
+
+impl HdrStored {
+    fn from_frame(frame: Frame) -> Self {
+        HdrStored {
+            image: Rgb16f::from_rgb32f(&frame.image),
+            meta: HdrFrameMeta {
+                clip: frame.clip,
+                raw: frame.raw,
+                display_referred: frame.display_referred,
+                color: frame.color,
+                orientation: frame.orientation,
+                metadata: frame.metadata,
+                baseline_exposure: frame.baseline_exposure,
+                lens: frame.lens,
+                wb_multipliers: frame.wb_multipliers,
+            },
+        }
+    }
+
+    fn width(&self) -> usize {
+        self.image.width
+    }
+
+    fn height(&self) -> usize {
+        self.image.height
+    }
+
+    fn pixel(&self, i: usize) -> [f32; 3] {
+        self.image.pixel(i)
+    }
+}
+
 /// A bracket ordered by brightness and aligned to its reference: [`merge_hdr`] up to the camera response.
 pub struct Aligned {
     /// In brightness order (`input[p]` is the caller's index of position `p`).
-    frames: Vec<Frame>,
+    frames: Vec<HdrStored>,
     valid: Vec<Option<Vec<bool>>>,
     exif: Option<Vec<f64>>,
     medians: Vec<f32>,
@@ -176,7 +227,7 @@ impl Aligned {
     /// The bracket's samples for a camera response fit, or why it gives none: `Err(None)` when it isn't display-referred
     /// (its decode is linear light already), `Err(Some(_))` when it is but can't have a curve.
     pub fn curve_samples(&self) -> std::result::Result<Samples, Option<Linear>> {
-        if !self.frames.iter().all(|f| f.display_referred) {
+        if !self.frames.iter().all(|f| f.meta.display_referred) {
             return Err(None);
         }
         let Some(e) = &self.exif else { return Err(Some(Linear::NoExposureTimes)) };
@@ -184,7 +235,8 @@ impl Aligned {
             return Err(Some(Linear::SameExposure));
         }
         let ln_dt: Vec<f64> = e.iter().map(|v| v * std::f64::consts::LN_2).collect();
-        Ok(crate::response::samples(&self.frames, &self.valid, &ln_dt))
+        let images: Vec<&Rgb16f> = self.frames.iter().map(|f| &f.image).collect();
+        Ok(crate::response::samples_half(&images, &self.valid, &ln_dt))
     }
 }
 
@@ -231,7 +283,13 @@ pub fn align_bracket(mut frames: Vec<Frame>, opts: &HdrOptions, progress: &Progr
     // From here on frames are in brightness order (`input[p]` is the caller's index of position `p`): alignment seeds,
     // sums and deghost masks no longer depend on the order the caller passed. Per-frame results go back at the end.
     let mut slots: Vec<Option<Frame>> = frames.into_iter().map(Some).collect();
-    let mut frames: Vec<Frame> = input.iter().filter_map(|&i| slots.get_mut(i).and_then(Option::take)).collect();
+    let mut frames: Vec<HdrStored> = Vec::with_capacity(n);
+    for &i in &input {
+        let Some(frame) = slots.get_mut(i).and_then(Option::take) else {
+            return Err(MergeError::Mismatch("HDR merge lost a frame while ordering them".into()));
+        };
+        frames.push(HdrStored::from_frame(frame));
+    }
     if frames.len() != n {
         return Err(MergeError::Mismatch("HDR merge lost a frame while ordering them".into()));
     }
@@ -256,7 +314,7 @@ pub fn align_bracket(mut frames: Vec<Frame>, opts: &HdrOptions, progress: &Progr
             .par_iter()
             .enumerate()
             .map(|(i, f)| {
-                let (p, s) = align::work_image(&f.image, g0 * rel[i], align::WORK_EDGE);
+                let (p, s) = align::work_image_half(&f.image, g0 * rel[i], align::WORK_EDGE);
                 (crate::features::detect(&p, 1500), s)
             })
             .collect();
@@ -272,8 +330,9 @@ pub fn align_bracket(mut frames: Vec<Frame>, opts: &HdrOptions, progress: &Progr
         check(progress, 0.35, "Resampling")?;
         // one frame at a time (the warp is parallel inside): each warped copy replaces its frame before the next is made
         for i in (0..n).filter(|&i| i != reference && alignments[i].model != "identity") {
-            let (img, v) = align::warp(&frames[i].image, &alignments[i].h);
-            frames[i].image = img;
+            let src = frames[i].image.to_rgb32f();
+            let (img, v) = align::warp(&src, &alignments[i].h);
+            frames[i].image = Rgb16f::from_rgb32f(&img);
             valid[i] = Some(v);
         }
     }
@@ -307,7 +366,7 @@ pub fn merge_aligned(
         // each frame is a full-resolution pass: a cancel is seen before the next one and before the ratios
         for (i, f) in frames.iter_mut().enumerate() {
             check(progress, 0.45 + 0.08 * i as f32 / n as f32, "Normalising exposures")?;
-            curve.linearise(f);
+            curve.linearise_half(&mut f.image, &mut f.meta.clip);
         }
         check(progress, 0.53, "Normalising exposures")?;
     }
@@ -341,9 +400,9 @@ pub fn merge_aligned(
     check(progress, 0.7, "Merging")?;
 
     let darkest = order[0];
-    let clips: Vec<f32> = frames.iter().map(|f| f.clip).collect();
+    let clips: Vec<f32> = frames.iter().map(|f| f.meta.clip).collect();
     // how close each pixel of each frame is to saturation: its brightest channel within 1 px (see `saturation`)
-    let sat: Vec<Vec<f32>> = frames.par_iter().map(|f| saturation(&f.image)).collect();
+    let sat: Vec<Vec<u16>> = frames.par_iter().map(|f| saturation(&f.image)).collect();
     let mut out = Rgb32f::new(w, h);
     let fr = &frames;
     let vd = &valid;
@@ -354,14 +413,14 @@ pub fn merge_aligned(
             let mut acc = [0f64; 3];
             let mut ws = 0f64;
             // the reference at or near its clip: the radiance is at least this
-            let mr = maxc(fr[reference].image.data[i_px]);
+            let mr = maxc(fr[reference].pixel(i_px));
             let bound = if mr >= 0.80 * clips[reference] { mr / k[reference] } else { 0.0 };
             for i in 0..n {
                 if vd[i].as_ref().is_some_and(|v| !v[i_px]) {
                     continue;
                 }
-                let v = fr[i].image.data[i_px];
-                let m = sat[i][i_px];
+                let v = fr[i].pixel(i_px);
+                let m = half::plane_f16(&sat[i], i_px);
                 let mut wt = k[i] * (1.0 - smoothstep(0.80 * clips[i], 0.96 * clips[i], m));
                 if i == darkest {
                     wt += 1e-6;
@@ -390,7 +449,7 @@ pub fn merge_aligned(
             if ws > 0.0 {
                 row[x] = acc.map(|a| (a / ws) as f32);
             } else {
-                row[x] = fr[reference].image.data[i_px];
+                row[x] = fr[reference].pixel(i_px);
             }
         }
     });
@@ -426,8 +485,9 @@ pub fn merge_aligned(
     });
     let rf = &frames[reference];
     // the merge's white balance is the median of its inputs', as a panorama's: a CR2's or NEF's colour tags have none
-    let wb_multipliers = consensus_multipliers(&frames);
-    let mut color = rf.color.clone();
+    let votes: Vec<Frame> = frames.iter().map(vote_frame).collect();
+    let wb_multipliers = consensus_multipliers(&votes);
+    let mut color = rf.meta.color.clone();
     if let Some(multipliers) = wb_multipliers {
         color.set_as_shot_multipliers(multipliers);
     }
@@ -439,15 +499,32 @@ pub fn merge_aligned(
         ev_exif,
         alignments: alignments_in,
         color,
-        raw: rf.raw,
-        orientation: rf.orientation,
-        metadata: rf.metadata.clone(),
-        baseline_exposure: rf.baseline_exposure,
-        lens: rf.lens.clone(),
+        raw: rf.meta.raw,
+        orientation: rf.meta.orientation,
+        metadata: rf.meta.metadata.clone(),
+        baseline_exposure: rf.meta.baseline_exposure,
+        lens: rf.meta.lens.clone(),
         wb_multipliers,
         response,
         linear,
     })
+}
+
+/// A metadata-only [`Frame`] so [`consensus_multipliers`] can vote without rebuilding pixels.
+fn vote_frame(f: &HdrStored) -> Frame {
+    Frame {
+        image: Rgb32f::new(0, 0),
+        clip: f.meta.clip,
+        exposure: None,
+        raw: f.meta.raw,
+        display_referred: f.meta.display_referred,
+        color: f.meta.color.clone(),
+        orientation: f.meta.orientation,
+        metadata: lightcraft_meta::Metadata::default(),
+        baseline_exposure: f.meta.baseline_exposure,
+        lens: Vec::new(),
+        wb_multipliers: f.meta.wb_multipliers,
+    }
 }
 
 /// Bilinear sample of a plane at continuous coordinates (pixel centres at +0.5).
@@ -459,11 +536,11 @@ pub(crate) fn sample_plane(p: &Plane, x: f32, y: f32) -> f32 {
 }
 
 /// Median of ln(b / a) on the green channel over pixels well exposed in both (≥ 500 samples).
-fn log_ratio(a: &Frame, va: Option<&[bool]>, b: &Frame, vb: Option<&[bool]>) -> Option<f64> {
+fn log_ratio(a: &HdrStored, va: Option<&[bool]>, b: &HdrStored, vb: Option<&[bool]>) -> Option<f64> {
     let len = a.image.data.len();
     let step = (len / 400_000).max(1);
-    let (ca, cb) = (a.clip, b.clip);
-    let lo = |f: &Frame| if f.raw { 0.01 } else { 0.04 };
+    let (ca, cb) = (a.meta.clip, b.meta.clip);
+    let lo = |f: &HdrStored| if f.meta.raw { 0.01 } else { 0.04 };
     let (la, lb) = (lo(a) * ca, lo(b) * cb);
     let mut v: Vec<f32> = (0..len)
         .into_par_iter()
@@ -472,7 +549,7 @@ fn log_ratio(a: &Frame, va: Option<&[bool]>, b: &Frame, vb: Option<&[bool]>) -> 
             if va.is_some_and(|v| !v[i]) || vb.is_some_and(|v| !v[i]) {
                 return None;
             }
-            let (pa, pb) = (a.image.data[i], b.image.data[i]);
+            let (pa, pb) = (a.pixel(i), b.pixel(i));
             if maxc(pa) >= 0.8 * ca || maxc(pb) >= 0.8 * cb || pa[1] <= la || pb[1] <= lb {
                 return None;
             }
@@ -487,7 +564,7 @@ fn log_ratio(a: &Frame, va: Option<&[bool]>, b: &Frame, vb: Option<&[bool]>) -> 
 }
 
 /// Box-downsample by `fac` (with the fraction of valid source pixels).
-fn shrink(img: &Rgb32f, valid: Option<&[bool]>, fac: usize) -> (Rgb32f, Vec<f32>) {
+fn shrink(img: &Rgb16f, valid: Option<&[bool]>, fac: usize) -> (Rgb32f, Vec<f32>) {
     let (w, h) = (img.width.div_ceil(fac), img.height.div_ceil(fac));
     let mut out = Rgb32f::new(w, h);
     let mut vf = vec![0f32; w * h];
@@ -500,7 +577,7 @@ fn shrink(img: &Rgb32f, valid: Option<&[bool]>, fac: usize) -> (Rgb32f, Vec<f32>
                     let i = sy * img.width + sx;
                     nt += 1;
                     if valid.is_none_or(|v| v[i]) {
-                        let p = img.data[i];
+                        let p = img.pixel(i);
                         for c in 0..3 {
                             s[c] += p[c];
                         }
@@ -519,7 +596,7 @@ fn shrink(img: &Rgb32f, valid: Option<&[bool]>, fac: usize) -> (Rgb32f, Vec<f32>
 
 /// Per-frame ghost masks (0..1) at 1/`fac` scale; the reference's is all zero.
 fn deghost_maps(
-    frames: &[Frame],
+    frames: &[HdrStored],
     valid: &[Option<Vec<bool>>],
     k: &[f32],
     order: &[usize],
@@ -539,9 +616,9 @@ fn deghost_maps(
     let good = |i: usize, p: usize, dark: f32| -> bool {
         let f = &frames[i];
         let m = maxc(small[i].0.data[p]);
-        small[i].1[p] > 0.99 && m < 0.8 * f.clip && m > dark * f.clip
+        small[i].1[p] > 0.99 && m < 0.8 * f.meta.clip && m > dark * f.meta.clip
     };
-    let dark = |i: usize| if frames[i].raw { 0.01 } else { 0.04 };
+    let dark = |i: usize| if frames[i].meta.raw { 0.01 } else { 0.04 };
     // predicted reference radiance per pixel
     let pred: Vec<[f32; 3]> = (0..sw * sh)
         .into_par_iter()
@@ -552,7 +629,7 @@ fn deghost_maps(
             if good(reference, p, dark(reference) * 0.1) {
                 return rad(reference);
             }
-            let bright = maxc(small[reference].0.data[p]) >= 0.8 * frames[reference].clip;
+            let bright = maxc(small[reference].0.data[p]) >= 0.8 * frames[reference].meta.clip;
             if bright {
                 for q in (0..rpos).rev() {
                     if good(order[q], p, dark(order[q])) {
@@ -577,7 +654,7 @@ fn deghost_maps(
                 return Plane::new(sw, sh);
             }
             let f = &frames[i];
-            let e = if f.raw { 0.01 } else { 0.03 } * f.clip;
+            let e = if f.meta.raw { 0.01 } else { 0.03 } * f.meta.clip;
             let mut m = Plane::new(sw, sh);
             for p in 0..sw * sh {
                 if small[i].1[p] < 0.5 {
@@ -586,8 +663,8 @@ fn deghost_maps(
                 let obs = small[i].0.data[p];
                 let mut d = 0f32;
                 for c in 0..3 {
-                    let o = obs[c].min(f.clip);
-                    let pr = (pred[p][c] * k[i]).min(f.clip);
+                    let o = obs[c].min(f.meta.clip);
+                    let pr = (pred[p][c] * k[i]).min(f.meta.clip);
                     d = d.max(((o + e) / (pr + e)).ln().abs());
                 }
                 m.data[p] = smoothstep(thr * 0.7, thr, d);
@@ -608,23 +685,25 @@ fn deghost_maps(
 /// photosites is interpolated from them and reads low in the channel that clipped (green, in camera RGB), so it loses
 /// its weight with them. On real ARW brackets the brightest frame's green was 3–5 % low within 2 px of clipped pixels
 /// (and linear to 1 % elsewhere), and as that frame carries the most weight, bright windows got magenta fringes.
-fn saturation(img: &Rgb32f) -> Vec<f32> {
+fn saturation(img: &Rgb16f) -> Vec<u16> {
     let (w, h) = (img.width, img.height);
-    let m: Vec<f32> = img.data.iter().map(|p| maxc(*p)).collect();
+    let m: Vec<u16> = (0..img.data.len()).map(|i| half::f32_to_f16(maxc(img.pixel(i)))).collect();
     if w == 0 || h == 0 {
         return m;
     }
-    let mut rows = vec![0f32; w * h];
+    let mut rows = vec![0u16; w * h];
     rows.par_chunks_mut(w).zip(m.par_chunks(w)).for_each(|(out, src)| {
         for (x, o) in out.iter_mut().enumerate() {
-            *o = src[x.saturating_sub(1)..=(x + 1).min(w - 1)].iter().copied().fold(0.0, f32::max);
+            let lo = x.saturating_sub(1);
+            let hi = (x + 1).min(w - 1);
+            *o = (lo..=hi).map(|xx| src[xx]).max_by(|a, b| half::f16_to_f32(*a).total_cmp(&half::f16_to_f32(*b))).unwrap_or(0);
         }
     });
-    let mut out = vec![0f32; w * h];
+    let mut out = vec![0u16; w * h];
     out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         let (a, b) = (y.saturating_sub(1), (y + 1).min(h - 1));
         for (x, v) in row.iter_mut().enumerate() {
-            *v = (a..=b).map(|yy| rows[yy * w + x]).fold(0.0, f32::max);
+            *v = (a..=b).map(|yy| rows[yy * w + x]).max_by(|p, q| half::f16_to_f32(*p).total_cmp(&half::f16_to_f32(*q))).unwrap_or(0);
         }
     });
     out

@@ -154,7 +154,19 @@ impl ResponseCurve {
     pub fn linearise(&self, frame: &mut Frame) {
         let tables = [0, 1, 2].map(|c| self.table(c));
         frame.image.data.par_iter_mut().for_each(|p| *p = [0, 1, 2].map(|c| lookup(&tables[c], p[c])));
-        frame.clip = (0..3).map(|c| self.apply(c, frame.clip)).fold(f32::INFINITY, f32::min);
+        frame.clip = self.linearised_clip(frame.clip);
+    }
+
+    /// [`Self::linearise`] on a half-float frame: each pixel is converted, looked up and written back
+    /// without allocating a full 32-bit copy.
+    pub(crate) fn linearise_half(&self, image: &mut crate::half::Rgb16f, clip: &mut f32) {
+        let tables = [0, 1, 2].map(|c| self.table(c));
+        image.map_in_place(|p| [0, 1, 2].map(|c| lookup(&tables[c], p[c])));
+        *clip = self.linearised_clip(*clip);
+    }
+
+    fn linearised_clip(&self, clip: f32) -> f32 {
+        (0..3).map(|c| self.apply(c, clip)).fold(f32::INFINITY, f32::min)
     }
 
     /// Channel `c`'s curve at `TABLE` points even in `√v`: closest near black, where the sRGB levels are closest in `v`.
@@ -219,6 +231,35 @@ pub fn samples(frames: &[Frame], valid: &[Option<Vec<bool>>], ln_dt: &[f64]) -> 
     } else {
         sample(&frames.iter().map(|f| &f.image).collect::<Vec<_>>(), valid)
     };
+    Samples { rows: rows.into_iter().map(|zs| zs.into_iter().zip(ln_dt.iter().copied()).collect()).collect() }
+}
+
+/// [`samples`] from half-float frames: large frames are box-fitted without a full 32-bit copy.
+pub(crate) fn samples_half(images: &[&crate::half::Rgb16f], valid: &[Option<Vec<bool>>], ln_dt: &[f64]) -> Samples {
+    let n = images.len();
+    if n < 2 || ln_dt.len() != n || valid.len() != n || ln_dt.iter().any(|v| !v.is_finite()) {
+        return Samples::default();
+    }
+    let Some(first) = images.first() else { return Samples::default() };
+    let (w, h) = (first.width, first.height);
+    if images.iter().any(|f| f.width != w || f.height != h || f.data.len() != w * h) {
+        return Samples::default();
+    }
+    let rows = if w.max(h) > FIT_EDGE {
+        let fitted: Vec<lightcraft_raster::Rgb32f> = images.par_iter().map(|f| f.fit_rgb32f(FIT_EDGE)).collect();
+        return samples_fitted(&fitted, valid, ln_dt, w, h);
+    } else {
+        let rgb: Vec<lightcraft_raster::Rgb32f> = images.iter().map(|f| f.to_rgb32f()).collect();
+        sample(&rgb.iter().collect::<Vec<_>>(), valid)
+    };
+    Samples { rows: rows.into_iter().map(|zs| zs.into_iter().zip(ln_dt.iter().copied()).collect()).collect() }
+}
+
+fn samples_fitted(images: &[lightcraft_raster::Rgb32f], valid: &[Option<Vec<bool>>], ln_dt: &[f64], w: usize, h: usize) -> Samples {
+    let (sw, sh) = images.first().map_or((0, 0), |i| (i.width, i.height));
+    let valid: Vec<Option<Vec<bool>>> = valid.iter().map(|v| v.as_ref().map(|v| shrink_mask(v, w, h, sw, sh))).collect();
+    let images: Vec<&lightcraft_raster::Rgb32f> = images.iter().collect();
+    let rows = sample(&images, &valid);
     Samples { rows: rows.into_iter().map(|zs| zs.into_iter().zip(ln_dt.iter().copied()).collect()).collect() }
 }
 

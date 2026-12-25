@@ -18,6 +18,7 @@ pub mod align;
 pub mod features;
 pub mod flow;
 pub mod frame;
+mod half;
 pub mod hdr;
 pub mod linalg;
 pub mod output;
