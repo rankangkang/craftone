@@ -909,8 +909,15 @@ pub fn workbench_amount(
 }
 
 /// The workbench Refine Edges row, drawn with the compact `maskLocal` identity.
+/// Feather and Edge sit beside it: mask-level smoothing and transition shaping.
 pub fn workbench_refine(ui: &mut Ui, model: &Adjustments, text: &Labels) -> Emitted<AdjustmentAction> {
-    local_scalar(ui, model, AdjustmentField::Refine, text)
+    let mut emitted = local_scalar(ui, model, AdjustmentField::Refine, text);
+    for field in [AdjustmentField::Feather, AdjustmentField::Edge] {
+        let out = local_scalar(ui, model, field, text);
+        emitted.actions.extend(out.actions);
+        emitted.focus.extend(out.focus);
+    }
+    emitted
 }
 
 struct EventRow {
@@ -1196,7 +1203,7 @@ pub fn classic_adjustments(
         emitted.actions.extend(out.actions);
         emitted.focus.extend(out.focus);
     }
-    for field in [AdjustmentField::Amount, AdjustmentField::Refine] {
+    for field in [AdjustmentField::Amount, AdjustmentField::Refine, AdjustmentField::Feather, AdjustmentField::Edge] {
         let out = local_scalar(ui, model, field, text);
         emitted.actions.extend(out.actions);
         emitted.focus.extend(out.focus);

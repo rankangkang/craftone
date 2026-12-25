@@ -257,6 +257,7 @@ pub fn evaluate_one(m: &Mask, frame: &Frame, w: usize, h: usize, img: &Rgb32f, l
             *a += (r - *a) * k.sqrt();
         }
     }
+    apply_mask_feather_edge(&mut alpha, m.feather, m.edge, frame, w, h);
     if m.invert {
         alpha.data.iter_mut().for_each(|v| *v = 1.0 - *v);
     }
@@ -482,6 +483,54 @@ fn frame_px(frame: &Frame, w: usize) -> f32 {
 
 fn smooth_plane(p: &mut Plane, sigma: f32) {
     *p = lightcraft_raster::blur::gaussian(p, sigma.max(0.5));
+}
+
+/// Feather 0..100 → Gaussian sigma in pixels, up to ~3 % of the output long edge.
+pub fn mask_feather_sigma(feather: f64, frame: &Frame, w: usize, h: usize) -> Option<f32> {
+    let k = (feather / 100.0).clamp(0.0, 1.0) as f32;
+    (k > 0.0).then(|| (0.03 * frame.output_long(w, h) as f32 * k).max(0.5))
+}
+
+/// Positive Edge 0..100 → Gaussian sigma, matching Object/Prompt (up to 2 % of the long edge).
+pub fn mask_edge_sigma(edge: f64, frame: &Frame, w: usize, h: usize) -> Option<f32> {
+    let e = (edge / 100.0).clamp(-1.0, 1.0) as f32;
+    (e > 0.0).then(|| (e * 0.02 * frame.output_long(w, h) as f32).max(0.5))
+}
+
+/// Negative Edge: steepen the composed alpha around 0.5 with the same logit gain Object/Prompt use
+/// (`1 − 7e` at Edge −100). Values at 0 and 1 stay put.
+pub fn steepen_mask_edge(alpha: &mut Plane, edge: f64) {
+    let e = (edge / 100.0).clamp(-1.0, 1.0) as f32;
+    if e >= 0.0 {
+        return;
+    }
+    let gain = 1.0 - 7.0 * e;
+    for v in &mut alpha.data {
+        *v = contrast_around_half(*v, gain);
+    }
+}
+
+fn contrast_around_half(a: f32, gain: f32) -> f32 {
+    if a <= 0.0 {
+        0.0
+    } else if a >= 1.0 {
+        1.0
+    } else {
+        let logit = (a / (1.0 - a)).ln();
+        (1.0 / (1.0 + (-gain * logit).exp())).clamp(0.0, 1.0)
+    }
+}
+
+/// Mask-level Feather then Edge on a composed (and refined) alpha, before invert and amount.
+pub fn apply_mask_feather_edge(alpha: &mut Plane, feather: f64, edge: f64, frame: &Frame, w: usize, h: usize) {
+    if let Some(sigma) = mask_feather_sigma(feather, frame, w, h) {
+        smooth_plane(alpha, sigma);
+    }
+    if edge < 0.0 {
+        steepen_mask_edge(alpha, edge);
+    } else if let Some(sigma) = mask_edge_sigma(edge, frame, w, h) {
+        smooth_plane(alpha, sigma);
+    }
 }
 
 /// The union (max) of `mattes` (0..255, over the EXIF-oriented source) at output resolution,
@@ -1109,3 +1158,90 @@ fn rasterize_brush(strokes: &[BrushStroke], frame: &Frame, w: usize, h: usize, i
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod feather_edge_tests {
+    use super::*;
+    use lightcraft_develop::{DevelopSettings, MaskComponent};
+
+    fn frame(w: usize, h: usize) -> Frame {
+        Frame::new(w, h, &DevelopSettings::default(), true)
+    }
+
+    fn linear_mask(feather: f64, edge: f64, start: f64, end: f64) -> Mask {
+        Mask {
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Linear { start: Point::new(start, 0.5), end: Point::new(end, 0.5) },
+            }],
+            feather,
+            edge,
+            ..Default::default()
+        }
+    }
+
+    fn eval(m: &Mask, n: usize) -> Plane {
+        evaluate_one(m, &frame(n, n), n, n, &Rgb32f::new(n, n), &Plane::new(n, n), 0.0, None)
+    }
+
+    fn transition_width(a: &Plane) -> usize {
+        let y = a.height / 2;
+        (0..a.width).filter(|&x| (0.05..0.95).contains(&a.get(x, y))).count()
+    }
+
+    fn mid_slope(a: &Plane) -> f32 {
+        let y = a.height / 2;
+        let mut best = 0.0f32;
+        for x in 1..a.width {
+            let (p, q) = (a.get(x - 1, y), a.get(x, y));
+            if (p - 0.5).abs() < 0.35 || (q - 0.5).abs() < 0.35 {
+                best = best.max((q - p).abs());
+            }
+        }
+        best
+    }
+
+    /// Feather > 0 softens a hard step, and the softened width scales with the output so a preview
+    /// and an export cover the same fraction of the photo.
+    #[test]
+    fn feather_softens_a_hard_step_proportionally() {
+        let hard = eval(&linear_mask(0.0, 0.0, 0.499, 0.501), 200);
+        let soft = eval(&linear_mask(80.0, 0.0, 0.499, 0.501), 200);
+        assert!(transition_width(&soft) > transition_width(&hard) + 2, "feather widens the step");
+        let a = eval(&linear_mask(80.0, 0.0, 0.499, 0.501), 100);
+        let b = eval(&linear_mask(80.0, 0.0, 0.499, 0.501), 200);
+        let fa = transition_width(&a) as f32 / 100.0;
+        let fb = transition_width(&b) as f32 / 200.0;
+        assert!((fa - fb).abs() < 0.08, "preview {fa} vs export {fb}");
+        assert!(fa > transition_width(&eval(&linear_mask(0.0, 0.0, 0.499, 0.501), 100)) as f32 / 100.0);
+    }
+
+    /// Edge < 0 steepens a soft gradient around 0.5; Edge > 0 softens it.
+    #[test]
+    fn edge_steepens_or_softens_around_half() {
+        let (w, h) = (160, 32);
+        let mut ramp = Plane::new(w, h);
+        let mut step = Plane::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                ramp.data[y * w + x] = x as f32 / (w - 1) as f32;
+                step.data[y * w + x] = if x < w / 2 { 0.0 } else { 1.0 };
+            }
+        }
+        let f = frame(w, h);
+        let mut hard = ramp.clone();
+        let mut soft = step.clone();
+        apply_mask_feather_edge(&mut hard, 0.0, -80.0, &f, w, h);
+        apply_mask_feather_edge(&mut soft, 0.0, 80.0, &f, w, h);
+        assert!(mid_slope(&hard) > mid_slope(&ramp) + 0.01, "hard {} vs plain {}", mid_slope(&hard), mid_slope(&ramp));
+        assert!(transition_width(&hard) < transition_width(&ramp));
+        assert!(transition_width(&soft) > transition_width(&step), "positive Edge feathers a hard step");
+        assert!(mid_slope(&soft) < 0.5, "positive Edge lowers the step's slope");
+        let mid = w / 2;
+        assert!((hard.get(mid, h / 2) - 0.5).abs() < 0.05, "Edge keeps the 0.5 crossing");
+        assert!(hard.get(mid - 20, h / 2) < ramp.get(mid - 20, h / 2), "below 0.5 falls toward 0");
+        assert!(hard.get(mid + 20, h / 2) > ramp.get(mid + 20, h / 2), "above 0.5 rises toward 1");
+    }
+}

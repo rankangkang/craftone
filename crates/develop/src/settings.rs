@@ -1624,6 +1624,13 @@ pub struct Mask {
     /// Refine Edges 0..100: the mask's edges snap to the photo's (guided filter).
     #[serde(skip_serializing_if = "is_zero")]
     pub refine: f64,
+    /// Feather 0..100: Gaussian-smooth the composed mask; sigma scales with the output long edge
+    /// (up to ~3 % at 100) so previews and exports match.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub feather: f64,
+    /// Edge −100..100: below 0 a steeper transition around 0.5, above 0 a softer one.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub edge: f64,
     /// Where its coordinates (gradients, brush strokes, AI selections) live: `true`, on the photo as
     /// shot (user orientation, before lens corrections, Upright and Transform), so the mask stays
     /// on the same content whatever those do; `false`, a mask from before that, on the corrected
@@ -1652,8 +1659,31 @@ impl Default for Mask {
             components: Vec::new(),
             adjust: LocalAdjustments::default(),
             refine: 0.0,
+            feather: 0.0,
+            edge: 0.0,
             on_photo: true,
         }
+    }
+}
+
+#[cfg(test)]
+mod mask_feather_edge_serde {
+    use super::Mask;
+
+    /// Older catalogs omit `feather` and `edge`; they load as 0 and stay omitted when written back.
+    #[test]
+    fn mask_feather_and_edge_default_and_skip_when_zero() {
+        let old = r#"{"id":1,"name":"Mask 1","visible":true,"invert":false,"components":[],"adjust":{},"refine":0.0,"on_photo":true}"#;
+        let loaded: Mask = serde_json::from_str(old).expect("legacy mask JSON");
+        assert_eq!((loaded.feather, loaded.edge), (0.0, 0.0));
+        let written = serde_json::to_value(Mask { feather: 0.0, edge: 0.0, ..Mask::default() }).expect("serialize default mask");
+        assert!(written.get("feather").is_none(), "{written}");
+        assert!(written.get("edge").is_none(), "{written}");
+        let kept = serde_json::to_value(Mask { feather: 40.0, edge: -25.0, ..Mask::default() }).expect("serialize edited mask");
+        assert_eq!(kept.get("feather").and_then(|v| v.as_f64()), Some(40.0));
+        assert_eq!(kept.get("edge").and_then(|v| v.as_f64()), Some(-25.0));
+        let round: Mask = serde_json::from_value(kept).expect("round-trip mask");
+        assert_eq!((round.feather, round.edge), (40.0, -25.0));
     }
 }
 
