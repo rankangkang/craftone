@@ -1,18 +1,66 @@
-//! Agent-facing session state: photo version tokens, request idempotency, and room for later
-//! browse/draft work (Wave 5C).
+//! Agent-facing session state: photo version tokens, request idempotency, independent browse
+//! sessions, develop drafts, and 1:1 tile tokens.
 
 use std::collections::{HashMap, VecDeque};
 
-use lightcraft_catalog::Photo;
+use lightcraft_catalog::{Photo, PhotoId};
+use lightcraft_develop::DevelopSettings;
 use serde_json::{Map, Value, json};
 
 /// How many completed `requestId` results the session keeps.
 pub(crate) const IDEMPOTENCY_CAP: usize = 256;
+/// How many independent browse sessions the session keeps.
+pub(crate) const BROWSE_CAP: usize = 32;
+/// How many independent develop drafts the session keeps.
+pub(crate) const DRAFT_CAP: usize = 32;
+/// How many 1:1 tile tokens the session keeps.
+pub(crate) const TILE_CAP: usize = 64;
 
-/// Session-scoped agent state. Browse cursors and develop drafts will live here later.
-#[derive(Clone, Debug, Default)]
+/// Session-scoped agent state. Browse cursors, develop drafts and tile tokens live here and never
+/// touch the user's view, filter or selection.
+#[derive(Clone, Debug)]
 pub struct AgentState {
     pub(crate) idempotency: IdempotencyStore,
+    pub(crate) browse: BoundedStore<BrowseSession>,
+    pub(crate) drafts: BoundedStore<DevelopDraft>,
+    pub(crate) tiles: BoundedStore<TileToken>,
+    next_browse: u64,
+    next_draft: u64,
+    next_tile: u64,
+}
+
+impl Default for AgentState {
+    fn default() -> Self {
+        Self {
+            idempotency: IdempotencyStore::default(),
+            browse: BoundedStore::new(BROWSE_CAP),
+            drafts: BoundedStore::new(DRAFT_CAP),
+            tiles: BoundedStore::new(TILE_CAP),
+            next_browse: 1,
+            next_draft: 1,
+            next_tile: 1,
+        }
+    }
+}
+
+impl AgentState {
+    pub(crate) fn alloc_browse_id(&mut self) -> String {
+        let id = format!("browse-{}", self.next_browse);
+        self.next_browse = self.next_browse.saturating_add(1);
+        id
+    }
+
+    pub(crate) fn alloc_draft_id(&mut self) -> String {
+        let id = format!("draft-{}", self.next_draft);
+        self.next_draft = self.next_draft.saturating_add(1);
+        id
+    }
+
+    pub(crate) fn alloc_tile_id(&mut self) -> String {
+        let id = format!("tile-{}", self.next_tile);
+        self.next_tile = self.next_tile.saturating_add(1);
+        id
+    }
 }
 
 /// One stored `requestId` outcome.
@@ -49,6 +97,86 @@ impl IdempotencyStore {
         self.order.push_back(request_id.clone());
         self.entries.insert(request_id, IdempotencyEntry { digest, result });
     }
+}
+
+/// Insertion-ordered map that drops the oldest entry when it is full.
+#[derive(Clone, Debug)]
+pub(crate) struct BoundedStore<T> {
+    cap: usize,
+    order: VecDeque<String>,
+    entries: HashMap<String, T>,
+}
+
+impl<T> BoundedStore<T> {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self { cap: cap.max(1), order: VecDeque::new(), entries: HashMap::new() }
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<&T> {
+        self.entries.get(id)
+    }
+
+    pub(crate) fn get_mut(&mut self, id: &str) -> Option<&mut T> {
+        self.entries.get_mut(id)
+    }
+
+    pub(crate) fn insert(&mut self, id: String, value: T) {
+        if let Some(slot) = self.entries.get_mut(&id) {
+            *slot = value;
+            return;
+        }
+        while self.entries.len() >= self.cap {
+            let Some(old) = self.order.pop_front() else { break };
+            self.entries.remove(&old);
+        }
+        self.order.push_back(id.clone());
+        self.entries.insert(id, value);
+    }
+
+    pub(crate) fn remove(&mut self, id: &str) -> Option<T> {
+        let value = self.entries.remove(id)?;
+        self.order.retain(|kept| kept != id);
+        Some(value)
+    }
+}
+
+impl<T> Default for BoundedStore<T> {
+    fn default() -> Self {
+        Self::new(32)
+    }
+}
+
+/// Frozen photo list and independent cursor for one agent browse session.
+#[derive(Clone, Debug)]
+pub(crate) struct BrowseSession {
+    pub id: String,
+    pub ids: Vec<PhotoId>,
+    pub page_size: usize,
+    pub cursor: usize,
+}
+
+/// In-memory develop settings that can be previewed without writing the catalog.
+#[derive(Clone, Debug)]
+pub(crate) struct DevelopDraft {
+    pub id: String,
+    pub photo_id: PhotoId,
+    pub base_version: String,
+    pub base_settings: DevelopSettings,
+    pub settings: DevelopSettings,
+}
+
+/// One 1:1 (or scaled) sub-region preview, used later by cross-tile heal/clone.
+#[derive(Clone, Debug)]
+pub(crate) struct TileToken {
+    pub id: String,
+    pub photo_id: PhotoId,
+    pub draft_id: Option<String>,
+    pub version_token: String,
+    pub image_w: usize,
+    pub image_h: usize,
+    pub region_norm: [f64; 4],
+    pub output_w: usize,
+    pub output_h: usize,
 }
 
 /// Lowercase hex SHA-256 of `bytes`.
