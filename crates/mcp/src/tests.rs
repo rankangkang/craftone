@@ -1011,3 +1011,555 @@ fn render_preview_returns_structured_size() {
     assert!(w > 0 && h > 0 && w.max(h) <= 64, "{sc}");
     assert!(r["result"]["content"].as_array().unwrap().iter().any(|c| c["type"] == "image"));
 }
+
+const AGENT_HELPERS: [&str; 15] = [
+    "photo_versions",
+    "apply_batch",
+    "jobs_list",
+    "job_resume",
+    "browse_open",
+    "browse_page",
+    "browse_close",
+    "contact_sheet_page",
+    "draft_open",
+    "draft_update",
+    "draft_render",
+    "draft_commit",
+    "draft_discard",
+    "tile_preview",
+    "cross_tile_heal",
+];
+
+const PREVIEW_SHARING_DISABLED: &str = "Photo preview sharing is disabled in Settings › AI Agents";
+
+fn rpc_call(s: &mut Server, id: u64, name: &str, args: Value) -> Value {
+    rpc(s, id, "tools/call", json!({"name": name, "arguments": args}))["result"].clone()
+}
+
+fn listed_tool<'a>(tools: &'a [Value], name: &str) -> &'a Value {
+    tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("missing tool {name}"))
+}
+
+fn agent_photo_ids(s: &mut Server, id: u64) -> Vec<u64> {
+    let r = rpc_call(s, id, "query_photos", json!({"limit": 8}));
+    assert_eq!(r["isError"], false, "{r}");
+    r["structuredContent"]["photos"].as_array().unwrap().iter().filter_map(|p| p["id"].as_u64()).collect()
+}
+
+fn agent_photo(s: &mut Server, id: u64, rpc_id: u64) -> Value {
+    let r = rpc_call(s, rpc_id, "query_photos", json!({"limit": 200}));
+    assert_eq!(r["isError"], false, "{r}");
+    r["structuredContent"]["photos"].as_array().unwrap().iter().find(|p| p["id"] == id).cloned().unwrap_or_else(|| panic!("missing photo {id}"))
+}
+
+fn agent_versions(s: &mut Server, rpc_id: u64, ids: &[u64]) -> Vec<Value> {
+    let r = rpc_call(s, rpc_id, "photo_versions", json!({"ids": ids}));
+    assert_eq!(r["isError"], false, "{r}");
+    r["structuredContent"]["versions"].as_array().unwrap().clone()
+}
+
+fn decode_tool_image(result: &Value) -> lightcraft_codecs::Decoded {
+    let image = result["content"].as_array().unwrap().iter().find(|c| c["type"] == "image").unwrap_or_else(|| panic!("no image: {result}"));
+    let bytes = crate::base64_decode(image["data"].as_str().unwrap()).unwrap();
+    lightcraft_codecs::decode(&bytes, lightcraft_codecs::DecodeOptions::default()).unwrap()
+}
+
+fn image_metadata(result: &Value, mime: &str) -> Value {
+    let content = result["content"].as_array().unwrap();
+    let image = content.iter().find(|c| c["type"] == "image").unwrap_or_else(|| panic!("no image block: {result}"));
+    assert_eq!(image["mimeType"], mime, "{result}");
+    assert!(!image["data"].as_str().unwrap().is_empty());
+    let text = content.iter().find(|c| c["type"] == "text").unwrap_or_else(|| panic!("no metadata text: {result}"));
+    let text = text["text"].as_str().unwrap();
+    assert!(!text.contains("dataBase64"), "image base64 leaked into metadata text: {text}");
+    assert!(!text.contains("\"mimeType\""), "image mimeType leaked into metadata text: {text}");
+    let metadata: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(metadata, result["structuredContent"], "text and structured metadata differ");
+    metadata
+}
+
+#[test]
+fn agent_helpers_are_listed_with_engine_parameter_schemas() {
+    let mut s = server();
+    let listed = rpc(&mut s, 1, "tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    for name in AGENT_HELPERS {
+        let t = listed_tool(tools, name);
+        let schema = &t["inputSchema"];
+        assert_eq!(schema["type"], "object", "{name}");
+        assert_eq!(schema["additionalProperties"], false, "{name}");
+        assert!(schema["properties"].is_object(), "{name}");
+        let required = schema["required"].as_array().unwrap_or_else(|| panic!("{name} has no required array"));
+        for key in required {
+            assert!(schema["properties"].get(key.as_str().unwrap()).is_some(), "{name}: required `{key}` is undeclared");
+        }
+        for hint in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+            assert!(t["annotations"][hint].is_boolean(), "{name}: {hint}");
+        }
+    }
+    let apply = &listed_tool(tools, "apply_batch")["inputSchema"];
+    let item = &apply["properties"]["items"]["items"];
+    assert_eq!(item["required"], json!(["photoId"]));
+    for key in ["photoId", "expectedVersion", "develop", "rating", "flag", "label", "title", "caption", "addKeywords", "removeKeywords"] {
+        assert!(item["properties"].get(key).is_some(), "apply_batch item missing `{key}`");
+    }
+    for key in ["items", "label", "requestId", "dryRun"] {
+        assert!(apply["properties"].get(key).is_some(), "apply_batch missing `{key}`");
+    }
+    assert_eq!(listed_tool(tools, "draft_open")["inputSchema"]["required"], json!(["photoId"]));
+    assert_eq!(listed_tool(tools, "job_resume")["inputSchema"]["required"], json!(["kind"]));
+    assert_eq!(listed_tool(tools, "cross_tile_heal")["inputSchema"]["required"], json!(["targetTileId", "target", "sourceTileId", "source"]));
+    let export = &listed_tool(tools, "export")["inputSchema"]["properties"];
+    assert_eq!(export["preserveAlpha"]["type"], "boolean");
+    assert_eq!(export["jpegMatte"]["enum"], json!(["white", "black"]));
+
+    for (name, args, expected) in [
+        ("draft_open", json!({"photoId": "1"}), "photoId"),
+        ("browse_page", json!({}), "sessionId"),
+        ("apply_batch", json!({"items": [{"photoId": 1, "rating": "high"}]}), "rating"),
+        ("apply_batch", json!({"items": [{"photoId": 1, "bogus": true}]}), "bogus"),
+        ("cross_tile_heal", json!({"targetTileId": "a", "target": [0.5], "sourceTileId": "b", "source": [0.5, 0.5]}), "target"),
+    ] {
+        let error = crate::tools::check_args(name, &args).expect_err("invalid agent helper arguments");
+        assert!(error.contains(expected) && error.contains(name), "{name} {args}: {error}");
+    }
+    assert_eq!(crate::tools::check_args("export", &json!({"preserveAlpha": true, "jpegMatte": "black"})), Ok(()));
+}
+
+#[test]
+fn browse_and_numbered_contact_sheet_flow_leaves_the_selection_alone() {
+    let mut s = server();
+    let ids = agent_photo_ids(&mut s, 1);
+    assert!(ids.len() >= 3, "{ids:?}");
+    let selected = rpc_call(&mut s, 2, "select_photos", json!({"ids": [ids[0]]}));
+    assert_eq!(selected["isError"], false, "{selected}");
+    let before = rpc_call(&mut s, 3, "doc_inspect", json!({}))["structuredContent"]["library"]["selection"].clone();
+
+    let opened = rpc_call(&mut s, 4, "browse_open", json!({"ids": [ids[1], ids[2]], "pageSize": 1}));
+    assert_eq!(opened["isError"], false, "{opened}");
+    let open = &opened["structuredContent"];
+    let session_id = open["sessionId"].as_str().unwrap();
+    assert_eq!(open["total"], 2);
+    assert_eq!(open["pageSize"], 1);
+    assert_eq!(open["pageCount"], 2);
+    assert_eq!(open["cursor"], 0);
+
+    let first = rpc_call(&mut s, 5, "browse_page", json!({"sessionId": session_id, "advance": true}));
+    assert_eq!(first["isError"], false, "{first}");
+    assert_eq!(first["structuredContent"]["items"][0]["index"], 1);
+    assert_eq!(first["structuredContent"]["items"][0]["photoId"], ids[1]);
+    assert_eq!(first["structuredContent"]["hasMore"], true);
+    let second = rpc_call(&mut s, 6, "browse_page", json!({"sessionId": session_id}));
+    assert_eq!(second["structuredContent"]["offset"], 1);
+    assert_eq!(second["structuredContent"]["items"][0]["photoId"], ids[2]);
+    assert_eq!(second["structuredContent"]["hasMore"], false);
+
+    let sheet = rpc_call(&mut s, 7, "contact_sheet_page", json!({"sessionId": session_id, "page": 0, "columns": 2, "cellSize": 64, "format": "png"}));
+    assert_eq!(sheet["isError"], false, "{sheet}");
+    let metadata = image_metadata(&sheet, "image/png");
+    assert_eq!(metadata["width"], 128);
+    assert_eq!(metadata["height"], 64);
+    assert_eq!(metadata["columns"], 2);
+    assert_eq!(metadata["rows"], 1);
+    let cells = metadata["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 1);
+    assert_eq!(cells[0]["index"], 1);
+    assert_eq!(cells[0]["photoId"], ids[1]);
+    let image = decode_tool_image(&sheet);
+    assert_eq!((image.width, image.height), (128, 64));
+
+    let after = rpc_call(&mut s, 8, "doc_inspect", json!({}))["structuredContent"]["library"]["selection"].clone();
+    assert_eq!(before, after, "browse or contact sheet changed the active selection");
+    let closed = rpc_call(&mut s, 9, "browse_close", json!({"sessionId": session_id}));
+    assert_eq!(closed["isError"], false, "{closed}");
+    assert_eq!(closed["structuredContent"]["closed"], true);
+    let gone = rpc_call(&mut s, 10, "browse_page", json!({"sessionId": session_id}));
+    assert_eq!(gone["isError"], true, "{gone}");
+}
+
+#[test]
+fn draft_flow_renders_without_touching_the_catalog_and_commits_once() {
+    let mut s = server();
+    let id = agent_photo_ids(&mut s, 1)[0];
+    let initial = agent_versions(&mut s, 2, &[id])[0].clone();
+    let history_before = initial["historyLen"].as_u64().unwrap();
+    let develop_before = rpc_call(&mut s, 3, "get_develop", json!({"id": id}))["structuredContent"].clone();
+
+    let opened = rpc_call(&mut s, 4, "draft_open", json!({"photoId": id}));
+    assert_eq!(opened["isError"], false, "{opened}");
+    let draft_id = opened["structuredContent"]["draftId"].as_str().unwrap().to_string();
+    assert_eq!(opened["structuredContent"]["photoId"], id);
+    assert_eq!(opened["structuredContent"]["baseVersion"], initial["versionToken"]);
+
+    let updated = rpc_call(&mut s, 5, "draft_update", json!({"draftId": draft_id, "values": {"light.exposure": 0.75}}));
+    assert_eq!(updated["isError"], false, "{updated}");
+    assert_eq!(updated["structuredContent"]["changedControls"], json!(["light.exposure"]));
+    let rendered = rpc_call(&mut s, 6, "draft_render", json!({"draftId": draft_id, "size": 64, "format": "png"}));
+    assert_eq!(rendered["isError"], false, "{rendered}");
+    let metadata = image_metadata(&rendered, "image/png");
+    assert_eq!(metadata["draftId"], draft_id);
+    assert_eq!(metadata["photoId"], id);
+    let image = decode_tool_image(&rendered);
+    assert_eq!((metadata["width"].as_u64().unwrap(), metadata["height"].as_u64().unwrap()), (image.width as u64, image.height as u64));
+    assert!(image.width.max(image.height) <= 64);
+    assert_eq!(rpc_call(&mut s, 7, "get_develop", json!({"id": id}))["structuredContent"], develop_before, "rendering a draft changed the catalog");
+
+    let committed = rpc_call(&mut s, 8, "draft_commit", json!({"draftId": draft_id, "label": "Agent test"}));
+    assert_eq!(committed["isError"], false, "{committed}");
+    assert_eq!(committed["structuredContent"]["committed"], true);
+    assert_eq!(committed["structuredContent"]["photoId"], id);
+    let committed_develop = rpc_call(&mut s, 9, "get_develop", json!({"id": id}))["structuredContent"].clone();
+    assert_eq!(committed_develop["light"]["exposure"], 0.75);
+    let committed_version = agent_versions(&mut s, 10, &[id])[0].clone();
+    assert_eq!(committed_version["historyLen"], history_before + 1);
+    assert_ne!(committed_version["versionToken"], initial["versionToken"]);
+
+    let again = rpc_call(&mut s, 11, "draft_commit", json!({"draftId": draft_id}));
+    assert_eq!(again["isError"], true, "{again}");
+    assert_eq!(agent_versions(&mut s, 12, &[id])[0]["historyLen"], history_before + 1, "a second commit wrote history");
+}
+
+#[test]
+fn draft_commit_conflicts_after_a_catalog_edit_and_draft_discard_cleans_up() {
+    let mut s = server();
+    let id = agent_photo_ids(&mut s, 1)[0];
+    let opened = rpc_call(&mut s, 2, "draft_open", json!({"photoId": id}));
+    let draft_id = opened["structuredContent"]["draftId"].as_str().unwrap().to_string();
+    let updated = rpc_call(&mut s, 3, "draft_update", json!({"draftId": draft_id, "values": {"light.contrast": 25.0}}));
+    assert_eq!(updated["isError"], false, "{updated}");
+    let edited = rpc_call(&mut s, 4, "set_develop", json!({"id": id, "values": {"light.exposure": 0.25}}));
+    assert_eq!(edited["isError"], false, "{edited}");
+    let develop = rpc_call(&mut s, 5, "get_develop", json!({"id": id}))["structuredContent"].clone();
+    let versions = agent_versions(&mut s, 6, &[id]);
+
+    let conflict = rpc_call(&mut s, 7, "draft_commit", json!({"draftId": draft_id}));
+    assert_eq!(conflict["isError"], true, "{conflict}");
+    let message = conflict["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("version conflict"), "{message}");
+    assert_eq!(rpc_call(&mut s, 8, "get_develop", json!({"id": id}))["structuredContent"], develop, "a conflicting commit wrote settings");
+    assert_eq!(agent_versions(&mut s, 9, &[id]), versions, "a conflicting commit wrote history");
+
+    let discarded = rpc_call(&mut s, 10, "draft_discard", json!({"draftId": draft_id}));
+    assert_eq!(discarded["isError"], false, "{discarded}");
+    assert_eq!(discarded["structuredContent"]["discarded"], true);
+    let gone = rpc_call(&mut s, 11, "draft_discard", json!({"draftId": draft_id}));
+    assert_eq!(gone["isError"], true, "{gone}");
+}
+
+#[test]
+fn tile_preview_and_cross_tile_heal_flow_maps_points_and_commits_one_edit() {
+    let mut s = server();
+    let id = agent_photo_ids(&mut s, 1)[0];
+    let develop = rpc_call(&mut s, 2, "get_develop", json!({"id": id}))["structuredContent"].clone();
+    let spots_before = develop["spots"].as_array().map_or(0, Vec::len);
+    let version_before = agent_versions(&mut s, 3, &[id])[0].clone();
+
+    let left = rpc_call(&mut s, 4, "tile_preview", json!({"photoId": id, "rectNorm": [0.1, 0.1, 0.1, 0.1], "maxSize": 64, "format": "png"}));
+    assert_eq!(left["isError"], false, "{left}");
+    let left_meta = image_metadata(&left, "image/png");
+    for key in ["tileId", "photoId", "versionToken", "imageSize", "regionPx", "regionNorm", "outputSize"] {
+        assert!(left_meta.get(key).is_some_and(|v| !v.is_null()), "tile metadata missing {key}: {left_meta}");
+    }
+    assert_eq!(left_meta["photoId"], id);
+    let left_image = decode_tool_image(&left);
+    assert_eq!(left_meta["outputSize"], json!([left_image.width, left_image.height]));
+
+    let right = rpc_call(&mut s, 5, "tile_preview", json!({"photoId": id, "rectNorm": [0.7, 0.7, 0.1, 0.1], "maxSize": 64, "format": "png"}));
+    let right_meta = image_metadata(&right, "image/png");
+    assert_eq!(left_meta["versionToken"], right_meta["versionToken"]);
+
+    let healed = rpc_call(
+        &mut s,
+        6,
+        "cross_tile_heal",
+        json!({
+            "targetTileId": left_meta["tileId"],
+            "target": [0.5, 0.6],
+            "sourceTileId": right_meta["tileId"],
+            "source": [0.25, 0.75],
+            "mode": "heal"
+        }),
+    );
+    assert_eq!(healed["isError"], false, "{healed}");
+    let healed = &healed["structuredContent"];
+    assert_eq!(healed["photoId"], id);
+    assert_eq!(healed["spotCount"], spots_before + 1);
+    assert!((healed["targetNorm"][0].as_f64().unwrap() - 0.15).abs() < 1e-6, "{healed}");
+    assert!((healed["targetNorm"][1].as_f64().unwrap() - 0.16).abs() < 1e-6, "{healed}");
+    assert!((healed["sourceNorm"][0].as_f64().unwrap() - 0.725).abs() < 1e-6, "{healed}");
+    assert!((healed["sourceNorm"][1].as_f64().unwrap() - 0.775).abs() < 1e-6, "{healed}");
+    let after = rpc_call(&mut s, 7, "get_develop", json!({"id": id}))["structuredContent"].clone();
+    assert_eq!(after["spots"].as_array().unwrap().len(), spots_before + 1);
+    let version_after = agent_versions(&mut s, 8, &[id])[0].clone();
+    assert_ne!(version_after["versionToken"], version_before["versionToken"]);
+    assert_eq!(version_after["historyLen"], version_before["historyLen"].as_u64().unwrap() + 1);
+}
+
+#[test]
+fn photo_versions_and_apply_batch_are_atomic_conflict_safe_and_idempotent() {
+    let mut s = server();
+    let ids = agent_photo_ids(&mut s, 1);
+    assert!(ids.len() >= 3, "{ids:?}");
+    let selected = rpc_call(&mut s, 2, "select_photos", json!({"ids": [ids[0]]}));
+    assert_eq!(selected["isError"], false, "{selected}");
+    let selection = rpc_call(&mut s, 3, "doc_inspect", json!({}))["structuredContent"]["library"]["selection"].clone();
+    let versions = agent_versions(&mut s, 4, &ids[..3]);
+    assert_eq!(versions.len(), 3);
+    let token = |index: usize| versions[index]["versionToken"].clone();
+
+    let payload = json!({
+        "requestId": "wave5d-batch",
+        "label": "Wave 5D",
+        "items": [
+            {"photoId": ids[0], "expectedVersion": token(0), "rating": 4, "label": "red", "develop": {"light.exposure": 0.75}},
+            {"photoId": ids[1], "expectedVersion": token(1), "flag": "pick", "addKeywords": ["wave5d"]},
+            {"photoId": ids[2], "expectedVersion": token(2), "rating": 2, "title": "Batch title"}
+        ]
+    });
+    let applied = rpc_call(&mut s, 5, "apply_batch", payload.clone());
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(applied["structuredContent"]["applied"], 3);
+    assert_eq!(applied["structuredContent"]["replayed"], false);
+    assert_eq!(applied["structuredContent"]["requestId"], "wave5d-batch");
+    assert_eq!(agent_photo(&mut s, ids[0], 6)["rating"], 4);
+    assert_eq!(agent_photo(&mut s, ids[0], 7)["label"], "red");
+    assert_eq!(rpc_call(&mut s, 8, "get_develop", json!({"id": ids[0]}))["structuredContent"]["light"]["exposure"], 0.75);
+    let second_photo = agent_photo(&mut s, ids[1], 9);
+    assert_eq!(second_photo["flag"], "pick");
+    assert!(second_photo["keywords"].as_array().unwrap().iter().any(|k| k == "wave5d"), "{second_photo}");
+    let third_photo = agent_photo(&mut s, ids[2], 10);
+    assert_eq!(third_photo["rating"], 2);
+    assert_eq!(third_photo["title"], "Batch title");
+    assert_eq!(
+        rpc_call(&mut s, 11, "doc_inspect", json!({}))["structuredContent"]["library"]["selection"],
+        selection,
+        "apply_batch changed the selection"
+    );
+    let histories = agent_versions(&mut s, 12, &ids[..3]);
+
+    let replay = rpc_call(&mut s, 13, "apply_batch", payload);
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(replay["structuredContent"]["replayed"], true);
+    assert_eq!(replay["structuredContent"]["applied"], 3);
+    assert_eq!(agent_versions(&mut s, 14, &ids[..3]), histories, "an idempotent replay wrote history");
+
+    let edited = rpc_call(&mut s, 15, "command_run", json!({"id": "photo.rate", "params": {"ids": [ids[1]], "rating": 5}}));
+    assert_eq!(edited["isError"], false, "{edited}");
+    let first_before = agent_photo(&mut s, ids[0], 16);
+    let third_before = agent_photo(&mut s, ids[2], 17);
+    let histories = agent_versions(&mut s, 18, &ids[..3]);
+    let conflicting = json!({
+        "items": [
+            {"photoId": ids[0], "expectedVersion": histories[0]["versionToken"], "rating": 1},
+            {"photoId": ids[1], "expectedVersion": token(1), "rating": 1},
+            {"photoId": ids[2], "expectedVersion": histories[2]["versionToken"], "rating": 5}
+        ]
+    });
+    let conflict = rpc_call(&mut s, 19, "apply_batch", conflicting);
+    assert_eq!(conflict["isError"], true, "{conflict}");
+    assert!(conflict["content"][0]["text"].as_str().unwrap().contains("version conflict"), "{conflict}");
+    assert_eq!(agent_photo(&mut s, ids[0], 20), first_before, "a conflicting batch wrote the first photo");
+    assert_eq!(agent_photo(&mut s, ids[2], 21), third_before, "a conflicting batch wrote the third photo");
+    assert_eq!(agent_versions(&mut s, 22, &ids[..3]), histories, "a conflicting batch wrote history");
+
+    let reuse = rpc_call(&mut s, 23, "apply_batch", json!({"requestId": "wave5d-batch", "items": [{"photoId": ids[0], "rating": 1}]}));
+    assert_eq!(reuse["isError"], true, "{reuse}");
+    assert!(reuse["content"][0]["text"].as_str().unwrap().contains("requestId conflict"), "{reuse}");
+    assert_eq!(agent_photo(&mut s, ids[0], 24), first_before, "a requestId conflict wrote the photo");
+}
+
+#[test]
+fn jobs_list_returns_structured_jobs_and_job_resume_reaches_the_engine() {
+    let mut s = server();
+    let listed = rpc_call(&mut s, 1, "jobs_list", json!({}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    assert!(listed["structuredContent"]["jobs"].is_array(), "{listed}");
+    let text = listed["content"][0]["text"].as_str().unwrap();
+    let parsed: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(parsed, listed["structuredContent"]);
+
+    let resumed = rpc_call(&mut s, 2, "job_resume", json!({"kind": "export"}));
+    assert_eq!(resumed["isError"], true, "{resumed}");
+    assert!(resumed["content"][0]["text"].as_str().unwrap().contains("no resumable export job"), "{resumed}");
+}
+
+#[test]
+fn headless_preview_sharing_blocks_pixels_but_allows_metadata_calls() {
+    let mut s = Server::new(Box::new(Headless::demo().with_preview_sharing(false)));
+    let id = agent_photo_ids(&mut s, 1)[0];
+    let draft = rpc_call(&mut s, 2, "draft_open", json!({"photoId": id}));
+    assert_eq!(draft["isError"], false, "{draft}");
+    let draft_id = draft["structuredContent"]["draftId"].as_str().unwrap().to_string();
+
+    let blocked = [
+        ("contact_sheet_page", json!({"ids": [id], "cellSize": 64})),
+        ("tile_preview", json!({"photoId": id, "rectNorm": [0.1, 0.1, 0.1, 0.1], "maxSize": 64})),
+        ("draft_render", json!({"draftId": draft_id})),
+        ("render_preview", json!({"id": id, "max_side": 32})),
+        ("ui_screenshot", json!({})),
+        ("command_run", json!({"id": "slideshow.preview"})),
+        ("command_run", json!({"id": "mask.previewHighlights"})),
+    ];
+    for (index, (name, args)) in blocked.into_iter().enumerate() {
+        let r = rpc_call(&mut s, 10 + index as u64, name, args);
+        assert_eq!(r["isError"], true, "{name}: {r}");
+        assert_eq!(r["content"][0]["text"], PREVIEW_SHARING_DISABLED, "{name}: {r}");
+    }
+
+    let versions = rpc_call(&mut s, 30, "photo_versions", json!({"id": id}));
+    assert_eq!(versions["isError"], false, "{versions}");
+    assert_eq!(versions["structuredContent"]["versions"][0]["photoId"], id);
+    let browse = rpc_call(&mut s, 31, "browse_open", json!({"ids": [id]}));
+    assert_eq!(browse["isError"], false, "{browse}");
+    let develop = rpc_call(&mut s, 32, "get_develop", json!({"id": id}));
+    assert_eq!(develop["isError"], false, "{develop}");
+}
+
+#[test]
+fn export_forwarding_preserves_alpha_and_applies_the_jpeg_matte() {
+    let base = std::env::temp_dir().join(format!("lc-mcp-agent-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let pixels = (0..16 * 8)
+        .map(|i| {
+            let x = i % 16;
+            if x < 8 { [255, 0, 0, 0] } else { [0, 255, 0, 255] }
+        })
+        .collect();
+    let source = base.join("transparent.png");
+    let image = lightcraft_raster::Rgba8 { width: 16, height: 8, data: pixels };
+    let png = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&image), &lightcraft_codecs::EncodeMeta::default()).unwrap();
+    std::fs::write(&source, png).unwrap();
+
+    let mut s = Server::new(Box::new(Headless::default()));
+    let imported = rpc_call(&mut s, 1, "import", json!({"paths": [source.to_string_lossy()]}));
+    assert_eq!(imported["isError"], false, "{imported}");
+    let id = imported["structuredContent"]["imported"][0].as_u64().unwrap();
+    let alpha = rpc_call(
+        &mut s,
+        2,
+        "export",
+        json!({"ids": [id], "dir": base.join("png"), "format": "png", "longEdge": 16, "dontEnlarge": true, "preserveAlpha": true}),
+    );
+    assert_eq!(alpha["isError"], false, "{alpha}");
+    let alpha_path = alpha["structuredContent"]["files"][0]["path"].as_str().unwrap();
+    let decoded = lightcraft_codecs::decode(&std::fs::read(alpha_path).unwrap(), Default::default()).unwrap();
+    assert!(decoded.has_alpha, "preserveAlpha did not reach the export");
+    assert!(decoded.alpha.as_ref().unwrap().get(0, 0) < 0.05, "transparent pixel lost alpha");
+
+    let matte = rpc_call(
+        &mut s,
+        3,
+        "export",
+        json!({
+            "ids": [id],
+            "dir": base.join("jpeg"),
+            "format": "jpeg",
+            "longEdge": 16,
+            "dontEnlarge": true,
+            "quality": 100,
+            "jpegMatte": "black"
+        }),
+    );
+    assert_eq!(matte["isError"], false, "{matte}");
+    let jpeg_path = matte["structuredContent"]["files"][0]["path"].as_str().unwrap();
+    let jpeg = lightcraft_codecs::decode(&std::fs::read(jpeg_path).unwrap(), Default::default()).unwrap().to_srgb8();
+    let transparent = jpeg.get(0, 0);
+    assert!(transparent[0] < 40 && transparent[1] < 40 && transparent[2] < 40, "black matte not applied: {transparent:?}");
+    let opaque = jpeg.get(15, 0);
+    assert!(opaque[1] > 80 && opaque[0] < 60, "opaque foreground changed: {opaque:?}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+struct ScopedJobsProbe {
+    calls: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    response: Value,
+}
+
+impl Backend for ScopedJobsProbe {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        assert_eq!(method, "engine.execute", "{method}");
+        self.calls.lock().unwrap().push(params.clone());
+        match params["command"].as_str().unwrap_or_default() {
+            "agent.jobs" | "library.importJobs" => Ok(self.response.clone()),
+            "agent.resumeJob" => Ok(json!({"resumed": true})),
+            other => Err(format!("unexpected command `{other}`")),
+        }
+    }
+
+    fn has_ui(&self) -> bool {
+        false
+    }
+
+    fn describe(&self) -> String {
+        "scoped jobs probe".into()
+    }
+}
+
+#[test]
+fn scoped_agent_helpers_work_and_job_resume_stays_inside_the_roots() {
+    let base = std::env::temp_dir().join(format!("lc-mcp-agent-roots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (read, write, outside) = (base.join("read"), base.join("write"), base.join("outside"));
+    for dir in [&read, &write, &outside] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let roots = crate::Roots::new(read.to_str(), write.to_str()).unwrap();
+    let mut demo = Server::new(roots.clone().bind(Box::new(Headless::demo())));
+    let id = agent_photo_ids(&mut demo, 1)[0];
+    let versions = rpc_call(&mut demo, 2, "photo_versions", json!({"id": id}));
+    assert_eq!(versions["isError"], false, "{versions}");
+    let browse = rpc_call(&mut demo, 3, "browse_open", json!({"ids": [id]}));
+    assert_eq!(browse["isError"], false, "{browse}");
+    let verify = rpc_call(&mut demo, 4, "jobs_list", json!({"verify": true}));
+    assert_eq!(verify["isError"], true, "{verify}");
+    assert!(verify["content"][0]["text"].as_str().unwrap().contains("cannot be confined"), "{verify}");
+    let denied = rpc_call(&mut demo, 5, "export", json!({"id": id, "path": outside.join("denied.jpg")}));
+    assert_eq!(denied["isError"], true, "{denied}");
+    assert!(denied["content"][0]["text"].as_str().unwrap().contains("outside the permitted automation root"), "{denied}");
+
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let export_job = json!({"jobs": [{"id": "export-1", "resumable": true, "summary": {"dir": write.join("out").to_string_lossy()}}]});
+    let mut scoped = roots.clone().bind(Box::new(ScopedJobsProbe { calls: calls.clone(), response: export_job }));
+    let resumed = scoped.call("engine.execute", json!({"command": "agent.resumeJob", "params": {"kind": "export", "id": "export-1"}}));
+    assert_eq!(resumed.unwrap()["resumed"], true);
+    let forwarded: Vec<String> = calls.lock().unwrap().iter().filter_map(|p| p["command"].as_str().map(str::to_string)).collect();
+    assert_eq!(forwarded, ["agent.jobs", "agent.resumeJob"]);
+
+    calls.lock().unwrap().clear();
+    let outside_job = json!({"jobs": [{"id": "export-2", "resumable": true, "summary": {"dir": outside.join("out").to_string_lossy()}}]});
+    let mut scoped = roots.clone().bind(Box::new(ScopedJobsProbe { calls: calls.clone(), response: outside_job }));
+    let refused = scoped.call("engine.execute", json!({"command": "agent.resumeJob", "params": {"kind": "export", "id": "export-2"}}));
+    assert!(refused.unwrap_err().contains("outside the permitted automation root"));
+    let forwarded: Vec<String> = calls.lock().unwrap().iter().filter_map(|p| p["command"].as_str().map(str::to_string)).collect();
+    assert_eq!(forwarded, ["agent.jobs"], "an outside export destination was forwarded");
+
+    calls.lock().unwrap().clear();
+    let source = read.join("source.png");
+    let destination = write.join("dest/source.png");
+    let import_job = json!({"available": true, "jobs": [{
+        "id": "import-1",
+        "status": "Interrupted",
+        "destination": write.join("dest").to_string_lossy(),
+        "items": [{"source": source.to_string_lossy(), "destination": destination.to_string_lossy()}]
+    }]});
+    let mut scoped = roots.clone().bind(Box::new(ScopedJobsProbe { calls: calls.clone(), response: import_job }));
+    let resumed = scoped.call("engine.execute", json!({"command": "agent.resumeJob", "params": {"kind": "import", "id": "import-1"}}));
+    assert_eq!(resumed.unwrap()["resumed"], true);
+    let forwarded: Vec<String> = calls.lock().unwrap().iter().filter_map(|p| p["command"].as_str().map(str::to_string)).collect();
+    assert_eq!(forwarded, ["library.importJobs", "agent.resumeJob"]);
+
+    calls.lock().unwrap().clear();
+    let outside_source_job = json!({"available": true, "jobs": [{
+        "id": "import-2",
+        "status": "Interrupted",
+        "destination": write.join("dest").to_string_lossy(),
+        "items": [{"source": outside.join("source.png").to_string_lossy()}]
+    }]});
+    let mut scoped = roots.bind(Box::new(ScopedJobsProbe { calls: calls.clone(), response: outside_source_job }));
+    let refused = scoped.call("engine.execute", json!({"command": "agent.resumeJob", "params": {"kind": "import", "id": "import-2"}}));
+    assert!(refused.unwrap_err().contains("outside the permitted automation root"));
+    let forwarded: Vec<String> = calls.lock().unwrap().iter().filter_map(|p| p["command"].as_str().map(str::to_string)).collect();
+    assert_eq!(forwarded, ["library.importJobs"], "an outside import source was forwarded");
+    let _ = std::fs::remove_dir_all(&base);
+}

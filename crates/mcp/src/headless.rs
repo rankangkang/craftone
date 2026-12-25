@@ -10,11 +10,25 @@ use serde_json::{Value, json};
 
 use crate::backend::{Backend, ProgressHook};
 
+const PREVIEW_SHARING_DISABLED: &str = "Photo preview sharing is disabled in Settings › AI Agents";
+
+fn preview_sharing_blocked(method: &str, params: &Value) -> bool {
+    match method {
+        "ui.render" | "ui.screenshot" => true,
+        "engine.execute" | "ui.menu.invoke" | "command" => {
+            let command = params.get("command").and_then(Value::as_str).or_else(|| params.get("id").and_then(Value::as_str));
+            matches!(command, Some("agent.contactSheet" | "agent.tilePreview" | "agent.draftRender" | "slideshow.preview" | "mask.previewHighlights"))
+        }
+        _ => false,
+    }
+}
+
 /// Headless backend: a [`Session`] with filesystem hooks.
 pub struct Headless {
     pub session: Session,
     progress: Option<ProgressHook>,
     roots: Option<crate::Roots>,
+    preview_sharing: bool,
 }
 
 impl Drop for Headless {
@@ -44,12 +58,17 @@ impl Default for Headless {
 
 impl Headless {
     pub fn new(session: Session) -> Self {
-        Self { session, progress: None, roots: None }
+        Self { session, progress: None, roots: None, preview_sharing: true }
     }
 
     /// Check the resolved output path after token expansion and conflict handling.
     pub fn with_roots(mut self, roots: crate::Roots) -> Self {
         self.roots = Some(roots);
+        self
+    }
+    /// Whether agents may receive rendered pixels (default true).
+    pub fn with_preview_sharing(mut self, enabled: bool) -> Self {
+        self.preview_sharing = enabled;
         self
     }
     /// A headless session with the procedurally generated demo library.
@@ -159,6 +178,9 @@ impl Backend for Headless {
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        if !self.preview_sharing && preview_sharing_blocked(method, &params) {
+            return Err(PREVIEW_SHARING_DISABLED.to_string());
+        }
         let p = if params.is_null() { json!({}) } else { params };
         match method {
             "engine.execute" | "ui.menu.invoke" | "command" => {

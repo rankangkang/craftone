@@ -2,9 +2,7 @@
 //! before backend dispatch (including command aliases), and at the writer.
 //! Never infer access from a working directory or desktop preference.
 use crate::{Backend, ProgressHook};
-use serde_json::Value;
-#[cfg(not(target_arch = "wasm32"))]
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -203,7 +201,27 @@ impl Roots {
             | "mask.duplicate"
             | "mask.deleteAll"
             | "mask.move"
-            | "mask.component" => {}
+            | "mask.component"
+            | "agent.version"
+            | "agent.applyBatch"
+            | "agent.browseOpen"
+            | "agent.browsePage"
+            | "agent.browseClose"
+            | "agent.contactSheet"
+            | "agent.draftOpen"
+            | "agent.draftUpdate"
+            | "agent.draftRender"
+            | "agent.draftCommit"
+            | "agent.draftDiscard"
+            | "agent.tilePreview"
+            | "agent.crossTileHeal" => {}
+            "agent.jobs" => {
+                // Import verification re-reads recorded source and destination files, which a
+                // command-level root check cannot confine.
+                if p.get("verify").and_then(Value::as_bool) == Some(true) {
+                    return Err(refused());
+                }
+            }
             _ if matches!(
                 cmd.split_once('.').map(|(kind, _)| kind),
                 Some("develop" | "activity" | "crop" | "history" | "version" | "versions" | "spot" | "redEye" | "stack" | "album" | "snapshot")
@@ -218,6 +236,76 @@ struct Scoped {
     roots: Roots,
     backend: Box<dyn Backend>,
 }
+
+fn resume_refused() -> String {
+    "agent.resumeJob requires file access that cannot be confined to the automation roots".to_string()
+}
+
+impl Scoped {
+    fn check_command(&mut self, cmd: &str, p: &Value) -> Result<(), String> {
+        if cmd == "agent.resumeJob" { self.check_resume_job(p) } else { self.roots.command(cmd, p) }
+    }
+
+    fn check_resume_job(&mut self, p: &Value) -> Result<(), String> {
+        match p.get("kind").and_then(Value::as_str) {
+            Some("export") => self.check_export_resume(p),
+            Some("import") => self.check_import_resume(p),
+            _ => Err(resume_refused()),
+        }
+    }
+
+    fn check_export_resume(&mut self, p: &Value) -> Result<(), String> {
+        if p.get("dryRun").and_then(Value::as_bool) == Some(true) {
+            return Ok(());
+        }
+        let id = p.get("id").and_then(Value::as_str).filter(|id| !id.is_empty());
+        let listed = self.backend.call("engine.execute", json!({"command": "agent.jobs", "params": {"kind": "export"}}))?;
+        let jobs = listed.get("jobs").and_then(Value::as_array).ok_or_else(resume_refused)?;
+        let job = match id {
+            Some(id) => jobs.iter().find(|job| job["id"].as_str() == Some(id)),
+            None => jobs.iter().find(|job| job["resumable"].as_bool() == Some(true)),
+        };
+        let Some(job) = job else {
+            return Err(match id {
+                Some(id) => format!("no export job {id}"),
+                None => "there is no resumable export job in this library".into(),
+            });
+        };
+        let dir = job["summary"]["dir"].as_str().ok_or_else(resume_refused)?;
+        self.roots.write(dir)
+    }
+
+    fn check_import_resume(&mut self, p: &Value) -> Result<(), String> {
+        let id = p.get("id").and_then(Value::as_str).filter(|id| !id.is_empty());
+        let listed = self.backend.call("engine.execute", json!({"command": "library.importJobs", "params": {}}))?;
+        if listed.get("available").and_then(Value::as_bool) == Some(false) {
+            return Err("open a library on disk to resume a copy import".into());
+        }
+        let jobs = listed.get("jobs").and_then(Value::as_array).ok_or_else(resume_refused)?;
+        let job = match id {
+            Some(id) => jobs.iter().find(|job| job["id"].as_str() == Some(id)),
+            None => jobs.iter().find(|job| job["status"].as_str() != Some("Completed")),
+        };
+        let Some(job) = job else {
+            return Err(match id {
+                Some(id) => format!("No copy-import job {id} was found in this library"),
+                None => "There is no resumable copy-import job in this library".into(),
+            });
+        };
+        let destination = job["destination"].as_str().ok_or_else(resume_refused)?;
+        self.roots.write(destination)?;
+        for item in job["items"].as_array().into_iter().flatten() {
+            if let Some(source) = item["source"].as_str().filter(|source| !source.is_empty()) {
+                self.roots.read(source)?;
+            }
+            if let Some(destination) = item["destination"].as_str().filter(|path| !path.is_empty()) {
+                self.roots.write(destination)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Backend for Scoped {
     fn roots(&self) -> Option<&Roots> {
         Some(&self.roots)
@@ -227,7 +315,7 @@ impl Backend for Scoped {
             "engine.commands" | "ui.inspect" | "ui.widgets" => {}
             "engine.execute" | "command" | "ui.menu.invoke" => {
                 let cmd = params.get("command").or_else(|| params.get("id")).and_then(Value::as_str).ok_or("missing command")?;
-                self.roots.command(cmd, &params["params"])?;
+                self.check_command(cmd, &params["params"])?;
             }
             "ui.render" | "ui.screenshot" => self.roots.write(params["path"].as_str().ok_or("missing output path")?)?,
             _ => return Err(format!("{method} cannot be confined to the automation roots")),

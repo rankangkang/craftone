@@ -64,7 +64,7 @@ impl ToolResult {
     }
 }
 
-fn tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+pub(crate) fn tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
         "name": name,
         "title": title,
@@ -276,6 +276,8 @@ pub fn helper_tools(has_ui: bool) -> Vec<Value> {
                     "bitDepth": {"type": "integer", "description": "Bits per channel (8, 10, 16 or 32): PNG 8|16 (default 8), TIFF 8|16|32 (default 16; 32 = linear float with a linear profile), PSD 8|16 (default 16), AVIF 8|10, JPEG XL 8|16; JPEG/WebP are 8-bit"},
                     "hdr": {"type": "boolean", "description": "HDR output for photos edited in HDR (develop.hdr): JPEG as an ISO 21496-1 gain map JPEG, AVIF as 10-bit, PNG and JPEG XL as 16-bit Rec. 2020 PQ, 32-bit TIFF with highlights above 1; other formats and SDR edits export as usual"},
                     "hdrTransfer": {"type": "string", "enum": ["pq", "hlg"], "description": "Transfer curve of HDR AVIF output (default pq): pq = SMPTE ST 2084, hlg = ITU-R BT.2100 hybrid log-gamma"},
+                    "preserveAlpha": {"type": "boolean", "description": "Keep a transparent source's alpha in PNG, TIFF and WebP (default false; JPEG always flattens alpha)"},
+                    "jpegMatte": {"type": "string", "enum": ["white", "black"], "description": "Background colour when alpha is flattened, including JPEG output (default white)"},
                     "addToPhotos": {"type": "boolean", "description": "macOS: after writing the files, add them to Apple Photos (Apple Events to Photos' import; the first time, macOS asks the user to allow Craftone to control Photos). The outcome is `applePhotos` in the result, the import job: {job, running, requested, album, imported?, ids?, warning?, error?}; headless waits for Photos, the desktop app returns the running job (outcome: command export.photosImports {job}). The files are written either way. An error before exporting on other platforms, or while another import is reserved or running"},
                     "photosAlbum": {"type": "string", "description": "With addToPhotos: the album to add them to, a top-level Photos album of exactly this name, made when missing (several of that name: nothing is added); default none"},
                     "watermark": {"description": "Literal text or {text, photoTags (boolean, default false, expands {caption}, {title}, {date}, {copyright}, {creator}, {filename} without extension and {file} with extension even if metadata is omitted), vertical (boolean; defaults to false: upright columns right to left), size (text height as a fraction of the short edge, 0.005..0.5; default 0.035), opacity (0..1; default 0.7), anchor (topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight), insetX (margin from the left or right edge as a fraction of the short edge, 0..0.4; default 0.025), insetY (margin from the top or bottom edge, same units), inset (sets both), rotation (degrees clockwise: 0|90|180|270; default 0; the watermark is sized before it is turned), color [r,g,b] (sRGB 0..255), shadow (boolean), image (path of a graphic drawn instead of the text), imageWidth (fraction of the photo's width, 0.01..1; default 0.2)}. Unknown keys and out-of-range sizes are errors"}
@@ -290,6 +292,7 @@ pub fn helper_tools(has_ui: bool) -> Vec<Value> {
             &[],
         ),
     ];
+    v.extend(crate::agent_tools::helper_tools());
     if has_ui {
         v.extend([
             tool("ui_inspect", "Inspect UI", "UI state: view, open panel, window and image rects, active photo, selection, active mask, status.", json!({}), &[]),
@@ -849,6 +852,9 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, args: &Value) -> ToolResult {
         // Command ids never contain `_`, so the mapping is reversible.
         return ToolResult::from(exec(b, &rest.replace('_', "."), args.clone()));
     }
+    if let Some(result) = crate::agent_tools::call_tool(b, name, args) {
+        return result;
+    }
     match name {
         #[cfg(not(target_arch = "wasm32"))]
         craft_control::agents::FOLDERS_TOOL => ToolResult::json(b.agent_folders()),
@@ -1039,6 +1045,8 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, args: &Value) -> ToolResult {
                         "bitDepth",
                         "hdr",
                         "hdrTransfer",
+                        "preserveAlpha",
+                        "jpegMatte",
                         "preset",
                         "background",
                         "resize",
