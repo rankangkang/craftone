@@ -1,5 +1,5 @@
 use super::options::{
-    Conflict, DestinationMode, ExportFormat, HdrCurve, MetadataPolicy, Resize, ResizeMode, RightsOverride, SharpenAmount, SharpenFor,
+    Conflict, DestinationMode, ExportFormat, HdrCurve, MatteColor, MetadataPolicy, Resize, ResizeMode, RightsOverride, SharpenAmount, SharpenFor,
 };
 use super::place::clean_subfolder;
 use super::prepare::DngCompression;
@@ -37,6 +37,8 @@ impl Default for ExportOptions {
             add_to_photos: false,
             photos_album: String::new(),
             hdr_transfer: HdrCurve::Pq,
+            preserve_alpha: false,
+            jpeg_matte: MatteColor::White,
         }
     }
 }
@@ -83,6 +85,8 @@ pub const OPTION_PARAMS: &[&str] = &[
     "addToPhotos",
     "photosAlbum",
     "hdrTransfer",
+    "preserveAlpha",
+    "jpegMatte",
 ];
 
 /// Why an export can't add its files to Apple Photos on this platform (`None`: it can, when the
@@ -313,7 +317,7 @@ impl ExportOptions {
                     }
                     serde_json::from_value::<Resize>(v.clone()).map_err(|e| bad(format!("`{k}`: {e}")))?;
                 }
-                "dontEnlarge" | "removeLocation" | "background" | "hdr" | "jxlLossless" | "jxlProgressive" => {
+                "dontEnlarge" | "removeLocation" | "background" | "hdr" | "jxlLossless" | "jxlProgressive" | "preserveAlpha" => {
                     boolean(k, v)?;
                 }
                 "addToPhotos" => {
@@ -334,6 +338,7 @@ impl ExportOptions {
                 "sharpen" => parses(k, v, |s| SharpenFor::parse(s).is_some(), &["none", "screen", "matte", "glossy"])?,
                 "sharpenAmount" => parses(k, v, |s| SharpenAmount::parse(s).is_some(), &["low", "standard", "high"])?,
                 "hdrTransfer" => one_of(k, v, &["pq", "hlg"])?,
+                "jpegMatte" => parses(k, v, |s| MatteColor::parse(s).is_some(), &["white", "black"])?,
                 "conflict" => parses(k, v, |s| Conflict::parse(s).is_some(), &["unique", "overwrite", "skip"])?,
                 "destinationMode" => one_of(k, v, &["specificFolder", "sameAsOriginal"])?,
                 "tiffCompression" => one_of(k, v, &["none", "lzw", "zip", "deflate"])?,
@@ -557,6 +562,8 @@ impl ExportOptions {
             add_to_photos: p.get("addToPhotos").and_then(Value::as_bool).unwrap_or(d.add_to_photos),
             photos_album: s("photosAlbum").map_or(d.photos_album, |a| a.trim().to_string()),
             hdr_transfer: s("hdrTransfer").and_then(HdrCurve::parse).unwrap_or(d.hdr_transfer),
+            preserve_alpha: p.get("preserveAlpha").and_then(Value::as_bool).unwrap_or(d.preserve_alpha),
+            jpeg_matte: s("jpegMatte").and_then(MatteColor::parse).unwrap_or(d.jpeg_matte),
         }
     }
 

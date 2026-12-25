@@ -8,8 +8,8 @@ use lightcraft_catalog::{MediaKind, Meta};
 use lightcraft_color::cct::xy_to_temp_tint;
 use lightcraft_geom::Orientation;
 use lightcraft_pipeline::SourceInfo;
-use lightcraft_raster::Rgb32f;
 use lightcraft_raster::resample::{Filter, fit};
+use lightcraft_raster::{Plane, Rgb32f};
 
 use lightcraft_raw::dcp::DcpProfile;
 
@@ -30,6 +30,29 @@ use fs::quick_image_srgb;
 pub use fs::{fs_hooks, fs_pair_loader, fs_reduced_loader};
 pub(crate) use load::{DngWhite, WbScaleOf, dng_tone_curve};
 pub use load::{load_bytes, load_bytes_decoded, load_bytes_with, load_vec, load_vec_pair, load_vec_reduced};
+
+/// Decode a file to linear Rec.2020 without flattening transparency, oriented and fitted like
+/// [`load_bytes`]. Preview and develop still flatten onto white; export uses this when it needs
+/// the source alpha. Camera raws have no alpha plane.
+pub fn load_bytes_unflattened(bytes: &[u8], max_edge: usize) -> Result<(Rgb32f, Option<Plane>), String> {
+    if lightcraft_raw::probe(bytes).is_some() {
+        let (img, _) = load_bytes(bytes, max_edge)?;
+        return Ok((img, None));
+    }
+    let d = lightcraft_codecs::decode(bytes, preview::fit_box(max_edge)).map_err(|e| e.to_string())?;
+    let orientation = d.orientation;
+    let (img, alpha) = d.into_working_with_alpha();
+    let (img, alpha) = if img.width.max(img.height) > max_edge {
+        let fitted = fit(&img, max_edge, max_edge, Filter::Mitchell);
+        let alpha = alpha.map(|a| fit(&a, max_edge, max_edge, Filter::Mitchell));
+        (fitted, alpha)
+    } else {
+        (img, alpha)
+    };
+    let o = Orientation::from_exif(orientation);
+    Ok((img.into_oriented(o), alpha.map(|a| a.into_oriented(o))))
+}
+
 #[cfg(test)]
 use preview::PLAN_PREFIX;
 pub(crate) use preview::decode_raw_preview;

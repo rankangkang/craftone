@@ -28,12 +28,12 @@ mod watermark;
 use batch::run_batch_with;
 pub use batch::{export_parallelism, run_batch};
 pub use encoding::{
-    encode_deep, encode_gain_map_jpeg, encode_image, encode_rendered, encode_with_metadata, export_metadata, named_space, output_sharpen,
-    output_sharpen_deep, removes_location, srgb8_in,
+    encode_deep, encode_gain_map_jpeg, encode_image, encode_rendered, encode_rendered_alpha, encode_with_metadata, export_metadata, named_space,
+    output_sharpen, output_sharpen_deep, removes_location, srgb8_in,
 };
 pub use options::{
-    Conflict, DestinationMode, ExportFormat, ExportPreset, HdrCurve, MAX_ENLARGED_PIXELS, MetadataPolicy, Resize, ResizeMode, RightsOverride,
-    SharpenAmount, SharpenFor, builtin_presets,
+    Conflict, DestinationMode, ExportFormat, ExportPreset, HdrCurve, MAX_ENLARGED_PIXELS, MatteColor, MetadataPolicy, Resize, ResizeMode,
+    RightsOverride, SharpenAmount, SharpenFor, builtin_presets,
 };
 pub use params::{
     OPTION_PARAMS, RIGHTS_PARAMS, TARGET_PARAMS, WATERMARK_IMAGE_WIDTH_RANGE, WATERMARK_INSET_RANGE, WATERMARK_PARAMS, WATERMARK_SIZE_RANGE,
@@ -132,6 +132,14 @@ pub struct ExportOptions {
     pub photos_album: String,
     /// The curve of an HDR AVIF: PQ (default) or HLG.
     pub hdr_transfer: HdrCurve,
+    /// Keep the source's straight alpha in PNG, TIFF and WebP. Off by default: transparency is
+    /// flattened onto [`ExportOptions::jpeg_matte`] (white, matching the develop path).
+    #[serde(default)]
+    pub preserve_alpha: bool,
+    /// Background a transparent source is composited onto when alpha is not written (JPEG, or
+    /// `preserve_alpha` off). White by default.
+    #[serde(default)]
+    pub jpeg_matte: MatteColor,
 }
 
 #[cfg(test)]

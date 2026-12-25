@@ -18,6 +18,8 @@ pub struct Variant {
     pub quality: u8,
     pub remove_location: bool,
     pub naming: String,
+    pub preserve_alpha: bool,
+    pub jpeg_matte: super::MatteColor,
 }
 
 impl Default for Variant {
@@ -30,6 +32,8 @@ impl Default for Variant {
             quality: 90,
             remove_location: false,
             naming: "{name}".into(),
+            preserve_alpha: false,
+            jpeg_matte: super::MatteColor::White,
         }
     }
 }

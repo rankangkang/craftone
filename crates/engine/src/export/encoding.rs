@@ -269,10 +269,142 @@ pub fn srgb8_in(space: OutputSpace, c: [u8; 3]) -> [u8; 3] {
 /// Encode a render according to `o`: its high-bit-depth samples when it has them (16-bit PNG/TIFF,
 /// 10-bit AVIF, 32-bit float linear TIFF), else its 8-bit image.
 pub fn encode_rendered(r: &lightcraft_pipeline::Rendered, o: &ExportOptions, meta: Option<&Metadata>) -> Result<Vec<u8>, String> {
-    match &r.deep {
-        Some(d) if o.effective_depth() != OutputDepth::U8 => encode_deep(d, o, meta),
-        _ => encode_with_metadata(&r.image, o, meta),
+    encode_rendered_alpha(r, o, meta, None)
+}
+
+/// [`encode_rendered`] with a straight alpha plane already transformed to the output size.
+/// Alpha-capable formats write RGBA when `alpha` is present and [`ExportOptions::preserve_alpha`]
+/// is on; otherwise the developed RGB is composited over [`ExportOptions::jpeg_matte`].
+pub fn encode_rendered_alpha(
+    r: &lightcraft_pipeline::Rendered,
+    o: &ExportOptions,
+    meta: Option<&Metadata>,
+    alpha: Option<&lightcraft_raster::Plane>,
+) -> Result<Vec<u8>, String> {
+    let Some(alpha) = alpha.filter(|a| a.width == r.image.width && a.height == r.image.height) else {
+        return match &r.deep {
+            Some(d) if o.effective_depth() != OutputDepth::U8 => encode_deep(d, o, meta),
+            _ => encode_with_metadata(&r.image, o, meta),
+        };
+    };
+    if o.preserve_alpha && o.format.holds_alpha() {
+        return encode_with_alpha(r, o, meta, alpha);
     }
+    let matted = composite_render(r, o, alpha);
+    match &matted.deep {
+        Some(d) if o.effective_depth() != OutputDepth::U8 => encode_deep(d, o, meta),
+        _ => encode_with_metadata(&matted.image, o, meta),
+    }
+}
+
+fn encode_with_alpha(
+    r: &lightcraft_pipeline::Rendered,
+    o: &ExportOptions,
+    meta: Option<&Metadata>,
+    alpha: &lightcraft_raster::Plane,
+) -> Result<Vec<u8>, String> {
+    match &r.deep {
+        Some(d) if o.effective_depth() != OutputDepth::U8 => encode_deep_alpha(d, o, meta, alpha),
+        _ => {
+            let mut img = r.image.clone();
+            write_alpha8(&mut img, alpha);
+            encode_with_metadata(&img, o, meta)
+        }
+    }
+}
+
+fn write_alpha8(img: &mut Rgba8, alpha: &lightcraft_raster::Plane) {
+    for (p, &a) in img.data.iter_mut().zip(&alpha.data) {
+        p[3] = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    }
+}
+
+fn encode_deep_alpha(img: &DeepImage, o: &ExportOptions, meta: Option<&Metadata>, alpha: &lightcraft_raster::Plane) -> Result<Vec<u8>, String> {
+    let img = finish_deep(img, o);
+    if alpha.width != img.width || alpha.height != img.height {
+        return Err("alpha size does not match the render".into());
+    }
+    let profile = match img.samples {
+        DeepSamples::F32(_) => icc::write_matrix_trc(&img.space.rgb_space(), &lightcraft_codecs::Trc::Linear),
+        DeepSamples::U16(_) => icc::write_named(named_space(img.space)),
+    };
+    let exif = meta.map(lightcraft_meta::write_exif);
+    let xmp = meta.map(|m| lightcraft_meta::write_xmp(m, None));
+    let meta = EncodeMeta { icc: Some(&profile), exif: exif.as_deref(), xmp: xmp.as_deref(), ppi: Some(o.ppi) };
+    let (w, h) = (img.width as u32, img.height as u32);
+    let encoded = match &img.samples {
+        DeepSamples::U16(v) => {
+            let mut rgba = Vec::with_capacity(img.width.saturating_mul(img.height).saturating_mul(4));
+            for (rgb, &a) in v.as_chunks::<3>().0.iter().zip(&alpha.data) {
+                rgba.extend_from_slice(rgb);
+                rgba.push((a.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16);
+            }
+            let e = EncodeImage::new(w, h, 4, Samples::U16(&rgba));
+            match o.format {
+                ExportFormat::Png => encode::encode_png_with(&e, &meta, o.png_compression),
+                ExportFormat::Tiff => encode::encode_tiff(&e, o.tiff_compression, &meta),
+                f => return Err(format!("{f:?} export cannot write high-bit-depth alpha")),
+            }
+        }
+        DeepSamples::F32(v) => {
+            let mut rgba = Vec::with_capacity(img.width.saturating_mul(img.height).saturating_mul(4));
+            for (rgb, &a) in v.as_chunks::<3>().0.iter().zip(&alpha.data) {
+                rgba.extend_from_slice(rgb);
+                rgba.push(a.clamp(0.0, 1.0));
+            }
+            let e = EncodeImage::new(w, h, 4, Samples::F32(&rgba));
+            match o.format {
+                ExportFormat::Tiff => encode::encode_tiff(&e, o.tiff_compression, &meta),
+                f => return Err(format!("{f:?} export cannot write float alpha")),
+            }
+        }
+    };
+    encoded.map_err(|e| e.to_string())
+}
+
+fn composite_render(r: &lightcraft_pipeline::Rendered, o: &ExportOptions, alpha: &lightcraft_raster::Plane) -> lightcraft_pipeline::Rendered {
+    let bg = o.jpeg_matte.linear_rgb();
+    let mut image = r.image.clone();
+    composite_rgba8(&mut image, alpha, o.effective_space(), bg);
+    let deep = r.deep.as_ref().map(|d| composite_deep(d, alpha, bg));
+    lightcraft_pipeline::Rendered { image, histogram: r.histogram.clone(), deep }
+}
+
+fn composite_rgba8(img: &mut Rgba8, alpha: &lightcraft_raster::Plane, space: OutputSpace, bg: [f32; 3]) {
+    let trc = space.trc();
+    for (p, &a) in img.data.iter_mut().zip(&alpha.data) {
+        let a = a.clamp(0.0, 1.0);
+        for c in 0..3 {
+            let lin = trc.decode(p[c] as f32 / 255.0);
+            p[c] = (trc.encode(lin * a + bg[c] * (1.0 - a)) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+        p[3] = 255;
+    }
+}
+
+fn composite_deep(img: &DeepImage, alpha: &lightcraft_raster::Plane, bg: [f32; 3]) -> DeepImage {
+    let mut out = img.clone();
+    match &mut out.samples {
+        DeepSamples::U16(v) => {
+            let trc = img.space.trc();
+            for (rgb, &a) in v.as_chunks_mut::<3>().0.iter_mut().zip(&alpha.data) {
+                let a = a.clamp(0.0, 1.0);
+                for c in 0..3 {
+                    let lin = trc.decode(rgb[c] as f32 / 65535.0);
+                    rgb[c] = (trc.encode(lin * a + bg[c] * (1.0 - a)) * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
+                }
+            }
+        }
+        DeepSamples::F32(v) => {
+            for (rgb, &a) in v.as_chunks_mut::<3>().0.iter_mut().zip(&alpha.data) {
+                let a = a.clamp(0.0, 1.0);
+                for c in 0..3 {
+                    rgb[c] = rgb[c] * a + bg[c] * (1.0 - a);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Encode a high-bit-depth image (see [`encode_rendered`]).

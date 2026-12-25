@@ -259,6 +259,7 @@ pub fn options_to_engine(value: &api::ExportOptions) -> ExportOptions {
             api::HdrCurve::Pq => HdrCurve::Pq,
             api::HdrCurve::Hlg => HdrCurve::Hlg,
         },
+        ..Default::default()
     }
 }
 
@@ -372,6 +373,8 @@ pub fn variant_to_engine(value: &api::Variant) -> lightcraft_engine::export::var
         quality: value.quality,
         remove_location: value.remove_location,
         naming: value.naming.clone(),
+        preserve_alpha: false,
+        jpeg_matte: lightcraft_engine::export::MatteColor::default(),
     }
 }
 

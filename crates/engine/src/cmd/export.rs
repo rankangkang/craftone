@@ -1,6 +1,8 @@
 //! Export presets: built-in ones ([`crate::export::builtin_presets`]) and the user's, saved with the
 //! library. `app.export {preset}` (desktop app, MCP, `craftone-cli run`) starts from a preset's
 //! params; the call's own params override them (see [`Session::export_params`]).
+//! `preserveAlpha` keeps a transparent source's alpha in PNG, TIFF and WebP; `jpegMatte` (`white` or
+//! `black`) is the background when alpha is flattened.
 
 use serde_json::{Value, json};
 

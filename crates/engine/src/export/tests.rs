@@ -1446,6 +1446,8 @@ fn assert_invalid_export_params() {
     assert!(err(json!({"bitDepth": 12})).contains("`bitDepth` must be 8, 10, 16 or 32"));
     assert!(err(json!({"colorSpace": "cmyk"})).contains("`colorSpace` must be one of"));
     assert!(err(json!({"dontEnlarge": "no"})).contains("`dontEnlarge` must be true or false"));
+    assert!(err(json!({"preserveAlpha": "yes"})).contains("`preserveAlpha` must be true or false"));
+    assert!(err(json!({"jpegMatte": "gray"})).contains("`jpegMatte` must be one of white|black"));
     assert!(err(json!({"fit": "sideways"})).contains("`fit` must be one of dimensions|widthHeight"));
     assert!(err(json!({"resize": {"mode": "longEdge", "valeu": 10}})).contains("did you mean `value`"));
     assert!(err(json!({"resize": {"mode": "diagonal", "value": 10}})).contains("`resize`:"));
@@ -2345,4 +2347,131 @@ fn names_keep_both_photos_on_the_real_disk(tag: &str, first: &str, second: &str)
         assert_eq!(on_disk, vec![b"one".to_vec(), b"two".to_vec()], "{first} and {second}, round {round}: both photos, in two files");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn transparent_export_png() -> Vec<u8> {
+    // 8×4: left two columns transparent, next two half-transparent red, rest opaque green
+    let (w, h) = (8usize, 4usize);
+    let mut data = Vec::with_capacity(w * h * 4);
+    for _y in 0..h {
+        for x in 0..w {
+            let px = if x < 2 {
+                [0, 0, 0, 0]
+            } else if x < 4 {
+                [220, 30, 30, 128]
+            } else {
+                [20, 200, 40, 255]
+            };
+            data.extend_from_slice(&px);
+        }
+    }
+    lightcraft_codecs::encode_png(
+        &lightcraft_codecs::EncodeImage::new(w as u32, h as u32, 4, lightcraft_codecs::Samples::U8(&data)),
+        &lightcraft_codecs::EncodeMeta::default(),
+    )
+    .unwrap()
+}
+
+fn import_transparent_png(tag: &str) -> (crate::Session, lightcraft_catalog::PhotoId, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("lc-export-alpha-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("alpha.png");
+    std::fs::write(&src, transparent_export_png()).unwrap();
+    let mut s = crate::Session::new().with_fs();
+    s.execute("library.import", &json!({"paths": [src.to_string_lossy()]})).unwrap();
+    let id = s.catalog.photos().next().unwrap().id;
+    (s, id, dir)
+}
+
+fn decoded_alpha(bytes: &[u8]) -> lightcraft_codecs::Decoded {
+    lightcraft_codecs::decode(bytes, Default::default()).unwrap()
+}
+
+fn alpha_at(d: &lightcraft_codecs::Decoded, x: usize, y: usize) -> f32 {
+    d.alpha.as_ref().map(|a| a.get(x, y)).unwrap_or(1.0)
+}
+
+#[test]
+fn preserve_alpha_png_keeps_transparency_after_crop_and_resize() {
+    let (mut s, id, dir) = import_transparent_png("png");
+    let plain = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "png"})), 1).unwrap();
+    let flat = decoded_alpha(&plain.bytes);
+    assert!(!flat.has_alpha, "default export still flattens transparency");
+    let kept = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "png", "preserveAlpha": true})), 1).unwrap();
+    let d = decoded_alpha(&kept.bytes);
+    assert!(d.has_alpha);
+    assert!(alpha_at(&d, 0, 0) < 0.05, "transparent {}", alpha_at(&d, 0, 0));
+    let mid = alpha_at(&d, 3, 1);
+    assert!(mid > 0.3 && mid < 0.7, "semi-transparent {mid}");
+    assert!(alpha_at(&d, 6, 1) > 0.95, "opaque {}", alpha_at(&d, 6, 1));
+    s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+    s.execute("crop.set", &json!({"rect": [0.0, 0.0, 0.75, 1.0]})).unwrap();
+    let cropped = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "png", "preserveAlpha": true})), 1).unwrap();
+    let c = decoded_alpha(&cropped.bytes);
+    assert!(c.has_alpha);
+    assert!(c.width < d.width, "crop shortens the export: {} vs {}", c.width, d.width);
+    assert!(alpha_at(&c, 0, 0) < 0.05, "cropped transparent {}", alpha_at(&c, 0, 0));
+    let resized =
+        export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "png", "preserveAlpha": true, "longEdge": 4, "dontEnlarge": true})), 1)
+            .unwrap();
+    let r = decoded_alpha(&resized.bytes);
+    assert!(r.has_alpha);
+    assert_eq!(r.width.max(r.height), 4);
+    assert!(alpha_at(&r, 0, 0) < 0.25, "resized transparent {}", alpha_at(&r, 0, 0));
+    let last = (r.width as usize).saturating_sub(1);
+    assert!(alpha_at(&r, last, 0) > 0.7, "resized opaque {}", alpha_at(&r, last, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn preserve_alpha_tiff_and_webp_keep_transparency() {
+    let (mut s, id, dir) = import_transparent_png("tiff-webp");
+    for (format, depth) in [("tiff", None), ("tiff", Some(8)), ("tiff", Some(16)), ("webp", None)] {
+        let mut p = json!({"format": format, "preserveAlpha": true});
+        if let Some(d) = depth {
+            p["bitDepth"] = d.into();
+        }
+        let out = export_photo(&mut s, id, &ExportOptions::from_json(&p), 1).unwrap();
+        let decoded = decoded_alpha(&out.bytes);
+        assert!(decoded.has_alpha, "{format} {depth:?}");
+        assert!(alpha_at(&decoded, 0, 0) < 0.05, "{format} {depth:?} transparent");
+        let mid = alpha_at(&decoded, 3, 1);
+        assert!(mid > 0.25 && mid < 0.75, "{format} {depth:?} semi {mid}");
+        assert!(alpha_at(&decoded, 6, 1) > 0.95, "{format} {depth:?} opaque");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jpeg_matte_white_and_black_fill_transparent_areas() {
+    let (mut s, id, dir) = import_transparent_png("jpeg-matte");
+    let white = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "jpeg", "quality": 100, "jpegMatte": "white"})), 1).unwrap();
+    let black = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "jpeg", "quality": 100, "jpegMatte": "black"})), 1).unwrap();
+    let w = decoded_alpha(&white.bytes).to_srgb8();
+    let b = decoded_alpha(&black.bytes).to_srgb8();
+    let wp = w.get(0, 0);
+    let bp = b.get(0, 0);
+    assert!(wp[0] > 240 && wp[1] > 240 && wp[2] > 240, "white matte {wp:?}");
+    assert!(bp[0] < 15 && bp[1] < 15 && bp[2] < 15, "black matte {bp:?}");
+    let wg = w.get(6, 1);
+    let bg = b.get(6, 1);
+    assert!(wg[1] > wg[0] && wg[1] > 80, "opaque foreground stays {wg:?}");
+    assert!(bg[1] > bg[0] && bg[1] > 80, "opaque foreground stays {bg:?}");
+    let default = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "jpeg", "quality": 100})), 1).unwrap();
+    let d = decoded_alpha(&default.bytes).to_srgb8().get(0, 0);
+    assert!(d[0] > 240 && d[1] > 240 && d[2] > 240, "default jpeg matte stays white {d:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn preserve_alpha_defaults_stay_off() {
+    assert!(!ExportOptions::default().preserve_alpha);
+    assert_eq!(ExportOptions::default().jpeg_matte, MatteColor::White);
+    assert!(!ExportOptions::from_json(&json!({})).preserve_alpha);
+    assert_eq!(ExportOptions::from_json(&json!({})).jpeg_matte, MatteColor::White);
+    let o = ExportOptions::from_params(&json!({"preserveAlpha": true, "jpegMatte": "black", "format": "png"})).unwrap();
+    assert!(o.preserve_alpha);
+    assert_eq!(o.jpeg_matte, MatteColor::Black);
+    assert!(ExportOptions::from_json(&o.to_json()).preserve_alpha);
 }
