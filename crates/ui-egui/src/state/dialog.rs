@@ -457,6 +457,10 @@ pub enum Dialog {
         relink_moved: bool,
         remove_missing: bool,
         read_metadata: bool,
+        #[serde(default)]
+        reload_changed: bool,
+        #[serde(default)]
+        restore_removed: bool,
     },
     About,
     Shortcuts,
@@ -483,6 +487,9 @@ pub struct SyncCounts {
     pub new: usize,
     #[serde(default)]
     pub changed: usize,
+    /// Recently Deleted photos whose original file is still in the folder.
+    #[serde(default)]
+    pub restorable: usize,
     /// Snapshot of the paths behind this count, shared by cloned dialog frames.
     #[serde(default)]
     pub changed_paths: std::sync::Arc<[String]>,
@@ -495,9 +502,9 @@ pub struct SyncCounts {
 }
 
 impl SyncCounts {
-    /// The folder is there and the scan found nothing to bring in, relink, remove or read: the
-    /// dialog only says so (files it skipped are not changes).
+    /// The folder is there and the scan found nothing to import, reload, relink, restore, remove
+    /// or read: the dialog only says so (files it skipped are not changes).
     pub fn up_to_date(&self) -> bool {
-        !self.offline && self.new + self.moved + self.missing + self.metadata == 0
+        !self.offline && self.new + self.changed + self.restorable + self.moved + self.missing + self.metadata == 0
     }
 }

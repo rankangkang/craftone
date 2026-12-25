@@ -130,6 +130,7 @@ M	engine	crates/engine/src/cmd/organize.rs
 M	engine	crates/engine/src/cmd/query.rs
 M	engine	crates/engine/src/cmd/reload.rs
 M	product	crates/engine/src/cmd/slideshow.rs
+M	files	crates/engine/src/cmd/sync.rs
 M	engine	crates/engine/src/config.rs
 M	product	crates/engine/src/demo.rs
 M	product	crates/engine/src/denoise/gpu.rs
@@ -173,6 +174,7 @@ M	product	crates/engine/src/slide_overlay.rs
 M	engine	crates/engine/src/slide_template.rs
 M	test	crates/engine/src/slide_template/tests.rs
 M	engine	crates/engine/src/slideshow.rs
+M	files	crates/engine/src/sync.rs
 M	engine	crates/engine/src/sync_same.rs
 M	test	crates/engine/src/tests.rs
 M	test	crates/engine/src/tests/autosync_wb.rs
@@ -187,6 +189,7 @@ M	test	crates/engine/src/tests/merge.rs
 M	test	crates/engine/src/tests/persist.rs
 M	test	crates/engine/src/tests/prefs.rs
 M	test	crates/engine/src/tests/segment.rs
+M	test	crates/engine/src/tests/sync.rs
 M	test	crates/engine/src/tests/xmp.rs
 M	product	crates/faces/src/catalog.rs
 M	product	crates/faces/src/suggest.rs
@@ -195,6 +198,7 @@ M	test	crates/fetch/src/tests.rs
 M	pixels	crates/gpu/src/lib.rs
 M	product	crates/gpu/src/nn.rs
 M	pixels	crates/gpu/src/params.rs
+M	pixels	crates/gpu/src/render.rs
 M	product	crates/gpu/src/sam3.rs
 M	product	crates/gpu/src/sam3/neck.rs
 M	pixels	crates/gpu/src/wgsl/finish.wgsl
@@ -259,6 +263,7 @@ M	panel	crates/ui-egui/src/app/input.rs
 M	bridge	crates/ui-egui/src/app/prefs.rs
 M	bridge	crates/ui-egui/src/app/screenshot.rs
 M	bridge	crates/ui-egui/src/auto_settings.rs
+M	panel	crates/ui-egui/src/brush_live.rs
 M	bridge	crates/ui-egui/src/caches.rs
 M	bridge	crates/ui-egui/src/channel.rs
 M	bridge	crates/ui-egui/src/control.rs
@@ -459,6 +464,7 @@ M	test	crates/ui-egui/src/tests/negative.rs
 M	test	crates/ui-egui/src/tests/preset_groups.rs
 M	test	crates/ui-egui/src/tests/progress.rs
 M	test	crates/ui-egui/src/tests/switch_library.rs
+M	test	crates/ui-egui/src/tests/sync.rs
 M	test	crates/ui-egui/src/tests/tallies.rs
 M	test	crates/ui-egui/src/tests/text_prompt.rs
 M	test	crates/ui-egui/src/tests/welcome.rs
