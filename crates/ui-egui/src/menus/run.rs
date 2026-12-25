@@ -1765,16 +1765,41 @@ fn ui_commands_8(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
         }),
         "dialog.cameraCheck" => camera_check(app, p),
         "dialog.allMetadata" => {
-            let r = match app.runtime_mut().session_mut().execute("photo.allMetadata", p) {
+            let mut params = p.clone();
+            let auto = p.get("id").is_none_or(Value::is_null)
+                && p.get("ids").is_none_or(Value::is_null)
+                && p.get("selected").is_none_or(Value::is_null)
+                && app.ui.settings.info_selected_photos
+                && app.runtime().session().selection.ids.len() > 1;
+            if auto {
+                params = json!({"selected": true});
+            }
+            let r = match app.runtime_mut().session_mut().execute("photo.allMetadata", &params) {
                 Ok(r) => r,
                 Err(e) => return Some(Err(e.to_string())),
             };
-            let title = app
-                .runtime()
-                .active_photo_id()
-                .and_then(|id| app.runtime().session().catalog.photo(id))
-                .map(|p| p.file_name.clone())
-                .unwrap_or_default();
+            let count = r["photoCount"].as_u64().unwrap_or(0);
+            let title = if count > 1 {
+                crate::i18n::tr_format!("{n} selected photos", n = count)
+            } else {
+                let session = app.runtime().session();
+                let selected = params.get("selected").and_then(Value::as_bool) == Some(true);
+                let id = params
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .map(lightcraft_catalog::PhotoId)
+                    .or_else(|| {
+                        params
+                            .get("ids")
+                            .and_then(Value::as_array)
+                            .and_then(|ids| ids.first())
+                            .and_then(Value::as_u64)
+                            .map(lightcraft_catalog::PhotoId)
+                    })
+                    .or_else(|| selected.then(|| session.selected().into_iter().next()).flatten())
+                    .or_else(|| session.active());
+                id.and_then(|id| session.catalog.photo(id)).map(|p| p.file_name.clone()).unwrap_or_default()
+            };
             app.ui.dialog = Some(Dialog::AllMetadata { title, rows: r, search: String::new() });
             Ok(Value::Null)
         }

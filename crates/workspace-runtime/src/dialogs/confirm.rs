@@ -531,6 +531,7 @@ pub fn all_metadata_snapshot(title: &str, rows: &Value, search: &str) -> AllMeta
             group: row["group"].as_str().unwrap_or_default().to_owned(),
             name: row["name"].as_str().unwrap_or_default().to_owned(),
             value: row["value"].as_str().unwrap_or_default().to_owned(),
+            mixed: row["mixed"] == true,
         })
         .collect();
     let xmp = rows["xmp"]
@@ -541,10 +542,12 @@ pub fn all_metadata_snapshot(title: &str, rows: &Value, search: &str) -> AllMeta
             group: "XMP".into(),
             name: row["name"].as_str().unwrap_or_default().to_owned(),
             value: row["value"].as_str().unwrap_or_default().to_owned(),
+            mixed: row["mixed"] == true,
         })
         .collect();
     let note = rows["note"].as_str().unwrap_or("No metadata found").to_owned();
-    AllMetadataSnapshot { title: title.to_owned(), exif, xmp, note, search: search.to_owned() }
+    let selected_count = rows["photoCount"].as_u64().unwrap_or_default() as usize;
+    AllMetadataSnapshot { title: title.to_owned(), exif, xmp, note, search: search.to_owned(), selected_count }
 }
 
 pub fn lens_database_snapshot() -> LensDatabaseSnapshot {
@@ -584,4 +587,36 @@ pub fn rejected_snapshot(review: &Value) -> ConfirmRejectedSnapshot {
 
 pub fn empty_deleted_snapshot(ids: usize, files: usize, paths: &[String]) -> EmptyRecentlyDeletedSnapshot {
     EmptyRecentlyDeletedSnapshot { photos: ids, files, paths: paths.to_vec() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_metadata_snapshot_carries_mixed_rows_and_photo_count() {
+        let rows = json!({
+            "exif": [
+                {"group": "Camera", "tag": 272, "name": "Model", "value": "X100", "mixed": false},
+                {"group": "Exposure", "tag": 34855, "name": "ISO", "value": "", "mixed": true}
+            ],
+            "xmp": [
+                {"name": "dc:title", "value": "Dawn", "mixed": false},
+                {"name": "dc:description", "value": "", "mixed": true}
+            ],
+            "photoCount": 3,
+            "unreadableCount": 1
+        });
+        let snapshot = all_metadata_snapshot("All Metadata", &rows, "");
+        assert_eq!(snapshot.selected_count, 3);
+        assert_eq!(snapshot.exif.iter().map(|row| row.mixed).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(snapshot.xmp.iter().map(|row| row.mixed).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(snapshot.groups("Mixed").iter().map(|group| group.name.as_str()).collect::<Vec<_>>(), ["Exposure", "XMP"]);
+        assert!(snapshot.is_mixed("Exposure", "ISO"));
+        assert!(snapshot.is_mixed("XMP", "dc:description"));
+
+        let single = all_metadata_snapshot("All Metadata", &json!({}), "");
+        assert_eq!(single.selected_count, 0);
+        assert!(!single.is_mixed("Camera", "Model"));
+    }
 }

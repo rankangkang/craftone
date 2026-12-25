@@ -43,6 +43,15 @@ fn write_png(path: &Path, seed: u8) {
     std::fs::write(path, bytes).unwrap();
 }
 
+fn write_meta_jpeg(path: &Path, seed: u8, meta: &lightcraft_meta::Metadata) {
+    let img = lightcraft_raster::Rgba8 { width: 16, height: 8, data: vec![[seed, 120, 200, 255]; 128] };
+    let exif = lightcraft_meta::write_exif(meta);
+    let xmp = lightcraft_meta::write_xmp(meta, None);
+    let encode = lightcraft_codecs::EncodeMeta { exif: Some(&exif), xmp: Some(&xmp), ..Default::default() };
+    let bytes = lightcraft_codecs::encode_jpeg(&lightcraft_codecs::EncodeImage::rgba8(&img), 90, Default::default(), &encode).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
 pub(crate) fn synthetic_psd_with_metadata(metadata: &lightcraft_meta::Metadata) -> Vec<u8> {
     let exif = lightcraft_meta::write_exif(metadata);
     let xmp = lightcraft_meta::write_xmp(metadata, None);
@@ -1855,7 +1864,144 @@ fn all_metadata_lists_exif_and_xmp() {
     let exif = r["exif"].as_array().unwrap();
     assert!(exif.iter().any(|e| e["name"] == "Make" && e["value"] == "Maker"), "{r}");
     assert!(exif.iter().any(|e| e["name"] == "ISO Speed" && e["value"] == "800"));
+    assert!(exif.iter().all(|e| e.get("mixed").is_none()), "single-photo rows keep their shape: {r}");
     assert!(r["xmp"].as_array().unwrap().iter().any(|x| x["name"] == "dc:title" && x["value"] == "A title"), "the sidecar's fields: {r}");
+    assert!(r["xmp"].as_array().unwrap().iter().all(|x| x.get("mixed").is_none()), "single-photo rows keep their shape: {r}");
+    assert!(r.get("photoCount").is_none(), "a single photo has no photoCount: {r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn all_metadata_merges_selected_photos_and_marks_mixed() {
+    let dir = temp_dir("allmeta-selected");
+    let a = dir.join("a.jpg");
+    let b = dir.join("b.jpg");
+    write_meta_jpeg(
+        &a,
+        1,
+        &lightcraft_meta::Metadata {
+            make: Some("Shared Maker".into()),
+            model: Some("Model A".into()),
+            software: Some("Editor".into()),
+            iso: Some(800),
+            title: Some("Shared title".into()),
+            caption: Some("Only A".into()),
+            artist: Some("Shared Artist".into()),
+            ..Default::default()
+        },
+    );
+    write_meta_jpeg(
+        &b,
+        2,
+        &lightcraft_meta::Metadata {
+            make: Some("Shared Maker".into()),
+            model: Some("Model B".into()),
+            software: Some("Editor".into()),
+            f_number: Some(2.8),
+            title: Some("Shared title".into()),
+            alt_text: Some("Only B alt".into()),
+            artist: Some("Shared Artist".into()),
+            ..Default::default()
+        },
+    );
+    let mut s = Session::new().with_fs();
+    let imported = s.execute("library.import", &json!({"paths": [a.to_string_lossy(), b.to_string_lossy()]})).unwrap();
+    let ids: Vec<u64> = imported["imported"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
+    assert_eq!(ids.len(), 2, "{imported}");
+
+    let single = s.execute("photo.allMetadata", &json!({"id": ids[0]})).unwrap();
+    assert!(single.get("photoCount").is_none(), "{single}");
+    assert!(
+        single["exif"].as_array().unwrap().iter().all(|row| row.get("mixed").is_none())
+            && single["xmp"].as_array().unwrap().iter().all(|row| row.get("mixed").is_none()),
+        "single-photo rows keep their shape: {single}"
+    );
+    assert!(single["exif"].as_array().unwrap().iter().any(|row| row["name"] == "Model" && row["value"] == "Model A"), "{single}");
+
+    let merged = s.execute("photo.allMetadata", &json!({"ids": ids})).unwrap();
+    assert_eq!(merged["photoCount"], 2, "{merged}");
+    assert!(merged.get("unreadableCount").is_none(), "{merged}");
+    let exif = merged["exif"].as_array().unwrap();
+    let exif_row = |group: &str, name: &str| {
+        exif.iter().find(|row| row["group"] == group && row["name"] == name).unwrap_or_else(|| panic!("missing EXIF {group}/{name}: {merged}"))
+    };
+    assert_eq!(exif_row("TIFF", "Make")["value"], "Shared Maker");
+    assert_eq!(exif_row("TIFF", "Make")["mixed"], false);
+    assert_eq!(exif_row("TIFF", "Software")["value"], "Editor");
+    assert_eq!(exif_row("TIFF", "Software")["mixed"], false);
+    assert_eq!(exif_row("TIFF", "Model")["value"], "");
+    assert_eq!(exif_row("TIFF", "Model")["mixed"], true);
+    assert_eq!(exif_row("EXIF", "ISO Speed")["value"], "");
+    assert_eq!(exif_row("EXIF", "ISO Speed")["mixed"], true);
+    assert_eq!(exif_row("EXIF", "F-Number")["mixed"], true);
+    let position = |name: &str| exif.iter().position(|row| row["name"] == name).unwrap();
+    assert!(position("Make") < position("Model"), "rows stay in first-appearance order: {merged}");
+    assert!(position("ISO Speed") < position("F-Number"), "a tag first seen on the second photo follows the first photo's rows: {merged}");
+
+    let xmp = merged["xmp"].as_array().unwrap();
+    let xmp_row = |name: &str| xmp.iter().find(|row| row["name"] == name).unwrap_or_else(|| panic!("missing XMP {name}: {merged}"));
+    assert_eq!(xmp_row("dc:title")["value"], "Shared title");
+    assert_eq!(xmp_row("dc:title")["mixed"], false);
+    assert_eq!(xmp_row("dc:creator")["value"], "Shared Artist");
+    assert_eq!(xmp_row("dc:creator")["mixed"], false);
+    assert_eq!(xmp_row("dc:description")["value"], "");
+    assert_eq!(xmp_row("dc:description")["mixed"], true);
+    assert_eq!(xmp_row("Iptc4xmpCore:AltTextAccessibility")["mixed"], true);
+    let xmp_position = |name: &str| xmp.iter().position(|row| row["name"] == name).unwrap();
+    assert!(
+        xmp_position("dc:title") < xmp_position("Iptc4xmpCore:AltTextAccessibility"),
+        "a property first seen on the second photo follows the first photo's rows: {merged}"
+    );
+
+    s.execute("library.select", &json!({"ids": ids})).unwrap();
+    let selected = s.execute("photo.allMetadata", &json!({"selected": true})).unwrap();
+    assert_eq!(selected["photoCount"], 2, "{selected}");
+    assert_eq!(selected["exif"], merged["exif"]);
+    assert_eq!(selected["xmp"], merged["xmp"]);
+
+    let one = s.execute("photo.allMetadata", &json!({"ids": [ids[0]]})).unwrap();
+    assert!(one.get("photoCount").is_none() && one["exif"].as_array().unwrap().iter().all(|row| row.get("mixed").is_none()), "{one}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn all_metadata_handles_unreadable_photos_in_batch() {
+    let dir = temp_dir("allmeta-unreadable");
+    let readable = dir.join("readable.jpg");
+    let removed = dir.join("removed.jpg");
+    write_meta_jpeg(
+        &readable,
+        5,
+        &lightcraft_meta::Metadata { make: Some("Maker".into()), title: Some("Only readable".into()), ..Default::default() },
+    );
+    write_meta_jpeg(&removed, 6, &lightcraft_meta::Metadata::default());
+    let mut s = Session::new().with_fs();
+    s.execute("library.import", &json!({"paths": [readable.to_string_lossy(), removed.to_string_lossy()]})).unwrap();
+    let readable_id = s.catalog.photos().find(|p| p.file_name == "readable.jpg").unwrap().id.0;
+    let removed_id = s.catalog.photos().find(|p| p.file_name == "removed.jpg").unwrap().id.0;
+    std::fs::remove_file(&removed).unwrap();
+    crate::demo::load(&mut s);
+    let demo_id = s.catalog.photos().find(|p| matches!(p.source, lightcraft_catalog::Source::Demo { .. })).unwrap().id.0;
+    let missing_id = 999_999u64;
+
+    let some_readable = s.execute("photo.allMetadata", &json!({"ids": [readable_id, demo_id, removed_id, missing_id]})).unwrap();
+    assert_eq!(some_readable["photoCount"], 4, "{some_readable}");
+    assert_eq!(some_readable["unreadableCount"], 3, "{some_readable}");
+    let make = some_readable["exif"].as_array().unwrap().iter().find(|row| row["group"] == "TIFF" && row["name"] == "Make").unwrap();
+    assert_eq!((make["value"].as_str(), make["mixed"].as_bool()), (Some("Maker"), Some(false)), "{some_readable}");
+    let title = some_readable["xmp"].as_array().unwrap().iter().find(|row| row["name"] == "dc:title").unwrap();
+    assert_eq!((title["value"].as_str(), title["mixed"].as_bool()), (Some("Only readable"), Some(false)), "{some_readable}");
+    assert!(some_readable.get("note").is_none(), "{some_readable}");
+
+    let none_readable = s.execute("photo.allMetadata", &json!({"ids": [demo_id, removed_id, missing_id]})).unwrap();
+    assert_eq!(none_readable["photoCount"], 3, "{none_readable}");
+    assert_eq!(none_readable["unreadableCount"], 3, "{none_readable}");
+    assert!(none_readable["exif"].as_array().unwrap().is_empty() && none_readable["xmp"].as_array().unwrap().is_empty(), "{none_readable}");
+    assert!(none_readable["note"].as_str().is_some_and(|note| !note.is_empty()), "no readable photos explain themselves: {none_readable}");
+
+    let demo = s.execute("photo.allMetadata", &json!({"id": demo_id})).unwrap();
+    assert_eq!(demo["note"], "a generated demo photo has no file", "{demo}");
+    assert!(demo.get("photoCount").is_none(), "{demo}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -592,7 +592,12 @@ pub fn all_metadata(ui: &mut Ui, snapshot: &mut AllMetadataSnapshot, text: &impl
     let live = !measuring(ui);
     let mut search = snapshot.search.clone();
     let t = Tokens::get(ui.ctx());
-    ui.label(RichText::new(snapshot.title.as_str()).color(t.text_label));
+    let header = if snapshot.selected_count > 1 {
+        text.format("{n} selected photos", &[("n", FormatArg::Count(snapshot.selected_count))])
+    } else {
+        snapshot.title.clone()
+    };
+    ui.label(RichText::new(header).color(t.text_label));
     crate::text_field::TextField::singleline("field:metadataSearch", &mut search)
         .hint(text.label("Filter fields"))
         .label(text.label("Filter fields"))
@@ -612,7 +617,11 @@ pub fn all_metadata(ui: &mut Ui, snapshot: &mut AllMetadataSnapshot, text: &impl
             egui::Grid::new(format!("meta-{}", group.name)).num_columns(2).spacing([16.0, 3.0]).striped(true).show(ui, |ui| {
                 for (name, value) in &group.rows {
                     ui.label(RichText::new(name).color(t.text_dim));
-                    ui.add(egui::Label::new(RichText::new(value).color(t.text_label)).wrap().selectable(true));
+                    if snapshot.is_mixed(&group.name, name) {
+                        ui.add(egui::Label::new(RichText::new(text.label("Mixed")).italics().color(t.text_dim)).wrap());
+                    } else {
+                        ui.add(egui::Label::new(RichText::new(value).color(t.text_label)).wrap().selectable(true));
+                    }
                     ui.end_row();
                 }
             });
@@ -860,4 +869,50 @@ pub fn remove_folder(ui: &mut Ui, snapshot: &RemoveFolderSnapshot, text: &impl T
         if snapshot.disk { "All the photos imported from this disk are included." } else { "That includes the photos in the folders inside it." };
     ui.label(RichText::new(text.label(scope)).color(t.text_dim));
     ui.label(RichText::new(text.label("They move to Recently Deleted and can be restored; no file on disk is touched.")).color(t.text_dim));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::labels::Labels;
+    use crate::text::LabelsText;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use lightcraft_workspace_api::dialogs::common::MetadataRow;
+
+    fn setup(ctx: &egui::Context) {
+        let mut fonts = egui::FontDefinitions::default();
+        let proportional = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts.families.insert(egui::FontFamily::Name(crate::theme::FONT_SEMIBOLD.into()), proportional);
+        ctx.set_fonts(fonts);
+    }
+
+    #[test]
+    fn all_metadata_shows_the_selected_count_and_mixed_rows() {
+        let snapshot = AllMetadataSnapshot {
+            title: "IMG_0001.JPG".into(),
+            exif: vec![
+                MetadataRow { group: "Camera".into(), name: "Model".into(), value: "X100".into(), mixed: false },
+                MetadataRow { group: "Camera".into(), name: "Serial".into(), value: String::new(), mixed: true },
+            ],
+            xmp: vec![],
+            note: "No metadata found".into(),
+            search: String::new(),
+            selected_count: 3,
+        };
+        let mut h = Harness::builder().with_context_setup(setup).with_size(vec2(720.0, 480.0)).build_ui_state(
+            |ui, snapshot: &mut AllMetadataSnapshot| {
+                let labels = Labels::default();
+                all_metadata(ui, snapshot, &LabelsText(&labels), crate::text_field::Options::default());
+            },
+            snapshot,
+        );
+        h.run_steps(3);
+        assert!(h.query_by_label("3 selected photos").is_some());
+        assert!(h.query_by_label("X100").is_some());
+        assert!(h.query_by_label("Mixed").is_some());
+        h.state_mut().search = "Mixed".into();
+        h.run_steps(2);
+        assert!(h.query_by_label("Serial").is_some());
+        assert!(h.query_by_label("Model").is_none(), "filtering by Mixed drops shared rows");
+    }
 }

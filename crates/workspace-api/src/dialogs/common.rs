@@ -436,6 +436,8 @@ pub struct MetadataRow {
     pub group: String,
     pub name: String,
     pub value: String,
+    /// Whether the selected photos don't all have this row with the same value.
+    pub mixed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -452,26 +454,38 @@ pub struct AllMetadataSnapshot {
     pub xmp: Vec<MetadataRow>,
     pub note: String,
     pub search: String,
+    /// How many photos the snapshot covers: 0 or 1 for one photo, >1 for a selection.
+    pub selected_count: usize,
 }
 
 impl AllMetadataSnapshot {
-    /// The visible groups after applying the filter text to names and values.
+    /// The visible groups after applying the filter text to names, values and "Mixed".
     pub fn groups(&self, search: &str) -> Vec<MetadataGroup> {
         let q = search.trim().to_lowercase();
-        let keep = |name: &str, value: &str| q.is_empty() || name.to_lowercase().contains(&q) || value.to_lowercase().contains(&q);
+        let keep = |row: &MetadataRow| {
+            q.is_empty() || row.name.to_lowercase().contains(&q) || row.value.to_lowercase().contains(&q) || (row.mixed && "mixed".contains(&q))
+        };
         let mut groups: Vec<MetadataGroup> = Vec::new();
-        for row in self.exif.iter().filter(|row| keep(&row.name, &row.value)) {
+        for row in self.exif.iter().filter(|row| keep(row)) {
             match groups.iter_mut().find(|group| group.name == row.group) {
                 Some(group) => group.rows.push((row.name.clone(), row.value.clone())),
                 None => groups.push(MetadataGroup { name: row.group.clone(), rows: vec![(row.name.clone(), row.value.clone())] }),
             }
         }
-        let xmp: Vec<(String, String)> =
-            self.xmp.iter().filter(|row| keep(&row.name, &row.value)).map(|row| (row.name.clone(), row.value.clone())).collect();
+        let xmp: Vec<(String, String)> = self.xmp.iter().filter(|row| keep(row)).map(|row| (row.name.clone(), row.value.clone())).collect();
         if !xmp.is_empty() {
             groups.push(MetadataGroup { name: "XMP".into(), rows: xmp });
         }
         groups
+    }
+
+    /// Whether `name` in the visible `group` is a Mixed row.
+    pub fn is_mixed(&self, group: &str, name: &str) -> bool {
+        if group == "XMP" {
+            self.xmp.iter().any(|row| row.mixed && row.name == name)
+        } else {
+            self.exif.iter().any(|row| row.mixed && row.group == group && row.name == name)
+        }
     }
 }
 
@@ -612,16 +626,41 @@ mod tests {
         let snapshot = AllMetadataSnapshot {
             title: "Camera".into(),
             exif: vec![
-                MetadataRow { group: "Camera".into(), name: "Model".into(), value: "X100".into() },
-                MetadataRow { group: "Exposure".into(), name: "ISO".into(), value: "200".into() },
+                MetadataRow { group: "Camera".into(), name: "Model".into(), value: "X100".into(), mixed: false },
+                MetadataRow { group: "Exposure".into(), name: "ISO".into(), value: "200".into(), mixed: false },
             ],
-            xmp: vec![MetadataRow { group: "XMP".into(), name: "Creator".into(), value: "Ada".into() }],
+            xmp: vec![MetadataRow { group: "XMP".into(), name: "Creator".into(), value: "Ada".into(), mixed: false }],
             note: "No metadata found".into(),
             search: String::new(),
+            selected_count: 0,
         };
         assert_eq!(snapshot.groups("").len(), 3);
         let filtered = snapshot.groups("x100");
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].rows[0].0, "Model");
+    }
+
+    #[test]
+    fn metadata_groups_filter_and_mark_mixed_rows() {
+        let snapshot = AllMetadataSnapshot {
+            title: "2 selected photos".into(),
+            exif: vec![
+                MetadataRow { group: "Camera".into(), name: "Model".into(), value: "X100".into(), mixed: false },
+                MetadataRow { group: "Exposure".into(), name: "ISO".into(), value: String::new(), mixed: true },
+            ],
+            xmp: vec![MetadataRow { group: "XMP".into(), name: "dc:description".into(), value: String::new(), mixed: true }],
+            note: "No metadata found".into(),
+            search: String::new(),
+            selected_count: 2,
+        };
+        assert_eq!(snapshot.selected_count, 2);
+        assert!(snapshot.is_mixed("Exposure", "ISO"));
+        assert!(snapshot.is_mixed("XMP", "dc:description"));
+        assert!(!snapshot.is_mixed("Camera", "Model"));
+        let mixed = snapshot.groups("Mixed");
+        assert_eq!(mixed.iter().map(|group| group.name.as_str()).collect::<Vec<_>>(), ["Exposure", "XMP"]);
+        assert_eq!(mixed[0].rows, [("ISO".into(), String::new())]);
+        assert_eq!(snapshot.groups("mix").len(), 2, "the Mixed label matches case-insensitively");
+        assert_eq!(snapshot.groups("Model").len(), 1, "a row name still filters");
     }
 }

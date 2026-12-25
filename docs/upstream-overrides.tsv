@@ -187,6 +187,7 @@ M	test	crates/engine/src/tests/merge.rs
 M	test	crates/engine/src/tests/persist.rs
 M	test	crates/engine/src/tests/prefs.rs
 M	test	crates/engine/src/tests/segment.rs
+M	test	crates/engine/src/tests/xmp.rs
 M	product	crates/faces/src/catalog.rs
 M	product	crates/faces/src/suggest.rs
 M	test	crates/fetch/src/http.rs
