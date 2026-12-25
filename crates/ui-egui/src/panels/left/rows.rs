@@ -17,6 +17,7 @@ pub(crate) use lightcraft_workspace_ui::sidebar::rows::{SideOut, indent_step, tr
 pub(crate) use lightcraft_workspace_ui::sidebar::rows::{content_width, measuring, settle_layout};
 
 pub(crate) use lightcraft_workspace_api::sidebar::LIBFOLDER_REVEALED;
+pub(crate) use lightcraft_workspace_api::sidebar::albums::{apply_click, prune_selection, select_context, select_plain};
 
 /// The row labels shared by every sidebar list on the host side.
 pub(crate) fn words(ctx: &egui::Context) -> Arc<Labels> {

@@ -4,8 +4,9 @@ use lightcraft_workspace_api::sidebar::{AlbumDrop, AlbumMenuAction, AlbumSnapsho
 use lightcraft_workspace_runtime::sidebar::albums as runtime;
 use lightcraft_workspace_ui::labels::Labels;
 use lightcraft_workspace_ui::sidebar::albums as view;
+use serde_json::json;
 
-use super::rows::{AlbumDrag, MenuAt, host_menu, set_tree_open, words};
+use super::rows::{AlbumDrag, MenuAt, apply_click, host_menu, prune_selection, select_context, select_plain, set_tree_open, words};
 use super::{AlbumId, LightcraftApp, Tokens};
 
 pub(crate) use lightcraft_workspace_api::sidebar::SIDEBAR_ALBUMS;
@@ -48,17 +49,26 @@ pub(crate) fn albums_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, reveal: Op
         fix_heading,
     };
     let snapshot = runtime::snapshot(app.runtime().session(), &counts, &problems, reveal, &text);
+    prune_selection(&mut app.ui.selected_albums, &mut app.ui.album_selection_anchor, |id| snapshot.entry(*id).is_some());
     let labels = words(ui.ctx());
-    let out = view::album_tree(ui, &snapshot, app.ui.show_counts, salt, &labels);
+    let out = view::album_tree_picked(ui, &snapshot, app.ui.show_counts, salt, &labels, &app.ui.selected_albums);
     let mut request: Option<(String, MenuAt)> = None;
     for event in &out.events {
         match event {
             view::AlbumEvent::Activate { id } => {
+                select_plain(&mut app.ui.selected_albums, &mut app.ui.album_selection_anchor, *id);
                 if let Ok((command, params)) = runtime::source_command(app.runtime().session(), &snapshot, *id) {
                     let _ = app.run(command, params);
                 }
             }
-            view::AlbumEvent::Menu { key, at, .. } => request = Some((key.clone(), MenuAt::Point(pos2(at[0], at[1])))),
+            view::AlbumEvent::Pick { id, mods, visible } => {
+                let seed = snapshot.selected.or(app.ui.album_selection_anchor);
+                apply_click(&mut app.ui.selected_albums, &mut app.ui.album_selection_anchor, visible, *id, *mods, seed);
+            }
+            view::AlbumEvent::Menu { key, id, at } => {
+                select_context(&mut app.ui.selected_albums, &mut app.ui.album_selection_anchor, *id);
+                request = Some((key.clone(), MenuAt::Point(pos2(at[0], at[1]))));
+            }
         }
     }
     let drag = app.ui.dragging_photos.as_deref().map(|ids| runtime::photo_drag(app.runtime().session(), ids));
@@ -81,10 +91,25 @@ pub(crate) fn albums_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, reveal: Op
             devices: &devices,
             local_only_selection: runtime::local_only_selection(app.runtime().session()),
         };
-        if let Some(action) = view::album_context_menu(ui, &snapshot, node.id, &input, &labels) {
+        if app.ui.selected_albums.len() >= 2 && app.ui.selected_albums.contains(&node.id) {
+            let ids: Vec<u64> = app.ui.selected_albums.iter().copied().collect();
+            if let Some(action) = view::album_batch_menu(ui, &snapshot, &ids, &labels) {
+                apply_album_batch(app, ui, action);
+            }
+        } else if let Some(action) = view::album_context_menu(ui, &snapshot, node.id, &input, &labels) {
             apply_album_action(app, ui, &snapshot, action);
         }
     });
+}
+
+fn apply_album_batch(app: &mut LightcraftApp, ui: &mut egui::Ui, action: view::AlbumBatchAction) {
+    let result = match action {
+        view::AlbumBatchAction::Delete { ids } => app.run("album.delete", json!({ "ids": ids })),
+        view::AlbumBatchAction::Move { ids, parent } => app.run("album.move", json!({ "ids": ids, "parent": parent })),
+    };
+    if let Err(e) = result {
+        app.toast(ui.ctx(), e);
+    }
 }
 
 /// Run one Albums context-menu action through the runtime command plan.
@@ -187,6 +212,32 @@ pub(crate) fn forget_hover(app: &LightcraftApp, ctx: &egui::Context) {
     view::forget_hover(ctx, &ids);
 }
 
+fn moving_albums(app: &LightcraftApp, dragged: u64) -> Vec<u64> {
+    if app.ui.selected_albums.len() >= 2 && app.ui.selected_albums.contains(&dragged) {
+        app.ui.selected_albums.iter().copied().collect()
+    } else {
+        vec![dragged]
+    }
+}
+
+fn drop_albums(app: &mut LightcraftApp, snapshot: &AlbumSnapshot, dragged: u64, drop: AlbumDrop) -> Result<serde_json::Value, String> {
+    let ids = moving_albums(app, dragged);
+    if ids.len() >= 2
+        && let AlbumDrop::Into(folder) = drop
+    {
+        return app.run("album.move", json!({ "ids": ids, "parent": folder }));
+    }
+    runtime::drop_command(app.runtime().session(), snapshot, dragged, drop).and_then(|(command, params)| app.run(command, params))
+}
+
+fn drop_albums_top(app: &mut LightcraftApp, snapshot: &AlbumSnapshot, dragged: u64) -> Result<serde_json::Value, String> {
+    let ids = moving_albums(app, dragged);
+    if ids.len() >= 2 {
+        return app.run("album.move", json!({ "ids": ids, "parent": null }));
+    }
+    runtime::top_level_drop_command(app.runtime().session(), snapshot, dragged).and_then(|(command, params)| app.run(command, params))
+}
+
 /// A row while an album is dragged: paint where it would land and run the move or placement on
 /// release. A closed folder opens once the pointer rests on it.
 fn album_drag_over(app: &mut LightcraftApp, ui: &mut egui::Ui, rect: Rect, node: &view::AlbumNode, snapshot: &AlbumSnapshot, salt: &str) {
@@ -213,8 +264,7 @@ fn album_drag_over(app: &mut LightcraftApp, ui: &mut egui::Ui, rect: Rect, node:
         let t = Tokens::get(ui.ctx());
         view::paint_drop(ui, rect, node.depth, drop, t.accent);
         if ui.input(|i| i.pointer.primary_released()) {
-            let result =
-                runtime::drop_command(app.runtime().session(), snapshot, dragged, drop).and_then(|(command, params)| app.run(command, params));
+            let result = drop_albums(app, snapshot, dragged, drop);
             finish_drop(app, ui, dragged, result);
         }
     }
@@ -233,8 +283,7 @@ pub(crate) fn top_level_drop_target(app: &mut LightcraftApp, ui: &mut egui::Ui, 
     let over = pointer_over(ui, header);
     view::paint_top_level_drop(ui, header, t.accent, t.text_dim, t.font(12.5), over, crate::i18n::tr("Top Level"));
     if over && ui.input(|i| i.pointer.primary_released()) {
-        let result =
-            runtime::top_level_drop_command(app.runtime().session(), &snapshot, dragged).and_then(|(command, params)| app.run(command, params));
+        let result = drop_albums_top(app, &snapshot, dragged);
         finish_drop(app, ui, dragged, result);
     }
 }
@@ -319,5 +368,34 @@ fn photo_drop_target(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lightcraft_catalog::AlbumId;
+    use lightcraft_engine::Session;
+    use serde_json::json;
+
+    fn album(session: &mut Session, name: &str) -> u64 {
+        session.execute("album.create", &json!({ "name": name })).unwrap()["id"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn sidebar_batch_album_delete_and_move_are_one_undo_step() {
+        let mut session = Session::new();
+        let folder = session.execute("album.create", &json!({ "name": "Folder", "folder": true })).unwrap()["id"].as_u64().unwrap();
+        let a = album(&mut session, "A");
+        let b = album(&mut session, "B");
+        let c = album(&mut session, "C");
+        session.execute("album.delete", &json!({ "ids": [a, c] })).unwrap();
+        assert!(session.catalog.album(AlbumId(a)).is_none());
+        assert!(session.catalog.album(AlbumId(b)).is_some());
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert!(session.catalog.album(AlbumId(a)).is_some() && session.catalog.album(AlbumId(c)).is_some());
+        session.execute("album.move", &json!({ "ids": [a, b], "parent": folder })).unwrap();
+        assert_eq!(session.catalog.album(AlbumId(a)).unwrap().parent, Some(AlbumId(folder)));
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(session.catalog.album(AlbumId(a)).unwrap().parent, None);
     }
 }

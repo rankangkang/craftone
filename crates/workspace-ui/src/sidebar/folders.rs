@@ -1,7 +1,8 @@
 //! Catalog Folders tree, drop feedback, spring-open timer and context menus.
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use egui::{Rect, Stroke, StrokeKind, vec2};
+use lightcraft_workspace_api::sidebar::albums::{ClickKind, ClickMods};
 use lightcraft_workspace_api::{
     Label,
     sidebar::{
@@ -12,7 +13,7 @@ use lightcraft_workspace_api::{
 
 use crate::labels::Labels;
 
-use super::rows::{SideOutput, entry, rule, set_tree_open, set_tree_open_with, side_list, submenu, tree_inside, tree_open};
+use super::rows::{SideOutput, click_mods, entry, rule, set_tree_open, set_tree_open_with, side_list_picked, submenu, tree_inside, tree_open};
 
 /// The localized strings the Folders surface uses.
 pub const KEYS: &[&str] = &[
@@ -40,6 +41,7 @@ pub const KEYS: &[&str] = &[
     "Remove Disk from Library…",
     "Moves every photo imported from this disk to Recently Deleted; no file is touched",
     "Remove from Library…",
+    "Remove {n} Folders from Library…",
     "Moves the photos imported from this folder to Recently Deleted; no file is touched",
 ];
 
@@ -93,7 +95,16 @@ pub struct FolderRow {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FolderEvent {
     Activate { path: String },
+    Pick { path: String, mods: ClickMods, visible: Vec<String> },
     Menu { key: String, path: String, at: [f32; 2] },
+}
+
+/// A batch Folders menu choice for two or more selected rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderBatchAction {
+    Remove { paths: Vec<String>, disk: bool },
+    SetLabel { paths: Vec<String>, label: Option<Label> },
+    EditLabelNames,
 }
 
 /// One Folders pass.
@@ -153,6 +164,18 @@ fn flatten(ui: &egui::Ui, ctx: &mut FlattenCtx<'_>, nodes: &[FolderNode], depth:
 
 /// Draw the library Folders tree and report row metadata and host-facing events.
 pub fn folder_tree(ui: &mut egui::Ui, snapshot: &FolderSnapshot, show_counts: bool, labels: &Labels, style: &LabelStyle) -> FolderOutput {
+    folder_tree_picked(ui, snapshot, show_counts, labels, style, &BTreeSet::new())
+}
+
+/// [`folder_tree`] with the current multi-selection highlighted (paths).
+pub fn folder_tree_picked(
+    ui: &mut egui::Ui,
+    snapshot: &FolderSnapshot,
+    show_counts: bool,
+    labels: &Labels,
+    style: &LabelStyle,
+    picked: &BTreeSet<String>,
+) -> FolderOutput {
     let seen = egui::Id::unique(LIBFOLDER_REVEALED);
     let now = snapshot.selection.chosen_key.clone();
     if ui.data(|d| d.get_temp::<Option<String>>(seen)) != Some(now.clone()) {
@@ -165,8 +188,11 @@ pub fn folder_tree(ui: &mut egui::Ui, snapshot: &FolderSnapshot, show_counts: bo
     let mut map = HashMap::new();
     let mut ctx = FlattenCtx { style, labels, rows: &mut rows, out: &mut map };
     flatten(ui, &mut ctx, &snapshot.nodes, 0, None);
+    let extra: Vec<String> = picked.iter().filter_map(|path| snapshot.node(path).map(|node| node.row_id())).collect();
+    let visible: Vec<String> = rows.iter().filter_map(|row| map.get(&row.key).map(|folder| folder.path.clone())).collect();
     let spec = SideSpec::new("folders", labels.text("Folders"), show_counts).selected(snapshot.selection.selected_key.as_deref());
-    let side = side_list(ui, spec, rows, labels);
+    let side = side_list_picked(ui, spec, rows, labels, &extra);
+    let mods = click_mods(ui);
     let mut events = Vec::new();
     for event in &side.events {
         match event {
@@ -178,11 +204,16 @@ pub fn folder_tree(ui: &mut egui::Ui, snapshot: &FolderSnapshot, show_counts: bo
             }
             SideEvent::Activate(key) => {
                 let Some(row) = map.get(key) else { continue };
+                if mods.kind() != ClickKind::Plain {
+                    events.push(FolderEvent::Pick { path: row.path.clone(), mods, visible: visible.clone() });
+                    continue;
+                }
                 let selectable = snapshot.node(&row.path).is_some_and(|node| node.selectable);
                 if selectable {
                     events.push(FolderEvent::Activate { path: row.path.clone() });
                 } else {
                     set_tree_open(ui, row.open_id, !row.open);
+                    events.push(FolderEvent::Activate { path: row.path.clone() });
                 }
             }
             SideEvent::Menu { key, at } => {
@@ -380,4 +411,38 @@ pub fn folder_menu(ui: &mut egui::Ui, node: &FolderNode, input: &FolderMenuInput
         action = Some(FolderMenuAction::RemoveFromLibrary { path: path.to_owned(), name: node.path_label.clone(), count: node.count, disk: false });
     }
     action
+}
+
+/// Draw the batch context menu for two or more selected library folders.
+pub fn folder_batch_menu(ui: &mut egui::Ui, paths: &[String], disk: bool, style: &LabelStyle, labels: &Labels) -> Option<FolderBatchAction> {
+    let mut action = None;
+    if let Some(choice) = label_menu(ui, None, style, labels) {
+        action = Some(match choice {
+            LabelChoice::Label(label) => FolderBatchAction::SetLabel { paths: paths.to_vec(), label },
+            LabelChoice::EditNames => FolderBatchAction::EditLabelNames,
+        });
+    }
+    rule(ui);
+    let remove = labels.format("Remove {n} Folders from Library…", &[("n", paths.len().to_string())]);
+    if entry("folder", &remove).tip(labels.text("Moves the photos imported from this folder to Recently Deleted; no file is touched")).show(ui) {
+        action = Some(FolderBatchAction::Remove { paths: paths.to_vec(), disk });
+    }
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_folder_menu_labels_and_intents_cover_remove_and_colour() {
+        let labels = Labels::default();
+        assert_eq!(labels.format("Remove {n} Folders from Library…", &[("n", "3".into())]), "Remove 3 Folders from Library…");
+        let paths = vec!["/pics/a".into(), "/pics/b".into()];
+        assert_eq!(FolderBatchAction::Remove { paths: paths.clone(), disk: false }, FolderBatchAction::Remove { paths: paths.clone(), disk: false });
+        assert_eq!(
+            FolderBatchAction::SetLabel { paths, label: Some(Label::Red) },
+            FolderBatchAction::SetLabel { paths: vec!["/pics/a".into(), "/pics/b".into()], label: Some(Label::Red) }
+        );
+    }
 }

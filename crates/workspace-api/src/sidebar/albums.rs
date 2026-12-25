@@ -1,5 +1,120 @@
 //! Albums and smart albums: display snapshot, hierarchy rules, drop placement and menu intents.
+use std::collections::BTreeSet;
 use std::sync::Arc;
+
+/// How a sidebar tree row was clicked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClickMods {
+    /// Cmd on macOS, Ctrl on Windows and Linux.
+    pub command: bool,
+    pub shift: bool,
+}
+
+/// What a click asks the host to do with a tree's multi-selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClickKind {
+    /// Replace the set with this row and run the existing single-row action.
+    Plain,
+    /// Toggle this row, seeding from the active row when the set was empty.
+    Toggle,
+    /// Select the visible range from the anchor (or active row) to this row.
+    Range,
+}
+
+impl ClickMods {
+    pub fn kind(self) -> ClickKind {
+        if self.shift {
+            ClickKind::Range
+        } else if self.command {
+            ClickKind::Toggle
+        } else {
+            ClickKind::Plain
+        }
+    }
+}
+
+/// Replace the set with `key` and make it the anchor.
+pub fn select_plain<K: Ord + Clone>(selected: &mut BTreeSet<K>, anchor: &mut Option<K>, key: K) {
+    selected.clear();
+    selected.insert(key.clone());
+    *anchor = Some(key);
+}
+
+/// Toggle `key`. An empty set is seeded with `seed` (the active or anchor row) first.
+pub fn select_toggle<K: Ord + Clone>(selected: &mut BTreeSet<K>, anchor: &mut Option<K>, key: K, seed: Option<K>) {
+    if selected.is_empty()
+        && let Some(seed) = seed.filter(|seed| seed != &key)
+    {
+        selected.insert(seed);
+    }
+    if !selected.remove(&key) {
+        selected.insert(key.clone());
+    }
+    *anchor = Some(key);
+}
+
+/// Select every visible key between the anchor (or `fallback`) and `key`.
+pub fn select_range<K: Ord + Clone + PartialEq>(selected: &mut BTreeSet<K>, anchor: &mut Option<K>, visible: &[K], key: K, fallback: Option<K>) {
+    let from = anchor.clone().or(fallback).unwrap_or_else(|| key.clone());
+    let start = visible.iter().position(|item| item == &from);
+    let end = visible.iter().position(|item| item == &key);
+    selected.clear();
+    match (start, end) {
+        (Some(a), Some(b)) => {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            selected.extend(visible[lo..=hi].iter().cloned());
+        }
+        _ => {
+            selected.insert(key.clone());
+        }
+    }
+    if anchor.is_none() {
+        *anchor = Some(from);
+    }
+}
+
+/// Drop keys that are no longer in the tree. A missing anchor is cleared.
+pub fn prune_selection<K: Ord>(selected: &mut BTreeSet<K>, anchor: &mut Option<K>, live: impl Fn(&K) -> bool) {
+    selected.retain(|key| live(key));
+    if anchor.as_ref().is_some_and(|key| !live(key)) {
+        *anchor = None;
+    }
+}
+
+/// Right-click: keep a multi-selection of two or more that already holds `key`; otherwise collapse to `key`.
+pub fn select_context<K: Ord + Clone>(selected: &mut BTreeSet<K>, anchor: &mut Option<K>, key: K) -> bool {
+    if selected.len() >= 2 && selected.contains(&key) {
+        true
+    } else {
+        select_plain(selected, anchor, key);
+        false
+    }
+}
+
+/// Apply a click to the set. Returns whether the existing single-row action should still run.
+pub fn apply_click<K: Ord + Clone + PartialEq>(
+    selected: &mut BTreeSet<K>,
+    anchor: &mut Option<K>,
+    visible: &[K],
+    key: K,
+    mods: ClickMods,
+    seed: Option<K>,
+) -> bool {
+    match mods.kind() {
+        ClickKind::Plain => {
+            select_plain(selected, anchor, key);
+            true
+        }
+        ClickKind::Toggle => {
+            select_toggle(selected, anchor, key, seed);
+            false
+        }
+        ClickKind::Range => {
+            select_range(selected, anchor, visible, key, seed);
+            false
+        }
+    }
+}
 
 /// The sidebar's Albums list's salt; the Map view's own list has another.
 pub const SIDEBAR_ALBUMS: &str = "albums";
@@ -321,6 +436,53 @@ mod tests {
         assert_eq!(album_photo_action(&[], &local), AlbumPhotoAction::RefuseLocalOnly);
         let mixed = AlbumPhotoDrag { ids: vec![1, 4], library_count: 1, local_only: false };
         assert_eq!(album_photo_action(&[1], &mixed), AlbumPhotoAction::RefuseLocal { skipped: 1 });
+    }
+
+    #[test]
+    fn cmd_click_toggles_and_seeds_from_the_active_row() {
+        let mut selected = BTreeSet::new();
+        let mut anchor = None;
+        select_toggle(&mut selected, &mut anchor, 2, Some(1));
+        assert_eq!(selected, BTreeSet::from([1, 2]));
+        assert_eq!(anchor, Some(2));
+        select_toggle(&mut selected, &mut anchor, 1, Some(1));
+        assert_eq!(selected, BTreeSet::from([2]));
+        select_toggle(&mut selected, &mut anchor, 2, Some(2));
+        assert!(selected.is_empty(), "toggling the last row leaves the set empty");
+    }
+
+    #[test]
+    fn shift_click_selects_the_visible_range_in_both_directions() {
+        let visible = [10, 20, 30, 40];
+        let mut selected = BTreeSet::from([20]);
+        let mut anchor = Some(20);
+        select_range(&mut selected, &mut anchor, &visible, 40, Some(20));
+        assert_eq!(selected, BTreeSet::from([20, 30, 40]));
+        assert_eq!(anchor, Some(20), "the anchor stays put across a range");
+        select_range(&mut selected, &mut anchor, &visible, 10, Some(20));
+        assert_eq!(selected, BTreeSet::from([10, 20]));
+    }
+
+    #[test]
+    fn plain_click_resets_the_set_and_stale_keys_are_pruned() {
+        let mut selected = BTreeSet::from([1, 2, 3]);
+        let mut anchor = Some(3);
+        select_plain(&mut selected, &mut anchor, 2);
+        assert_eq!(selected, BTreeSet::from([2]));
+        assert_eq!(anchor, Some(2));
+        selected.extend([2, 9]);
+        prune_selection(&mut selected, &mut anchor, |id| *id != 9 && *id != 2);
+        assert!(selected.is_empty());
+        assert_eq!(anchor, None);
+        selected.extend([4, 5]);
+        anchor = Some(4);
+        assert!(select_context(&mut selected, &mut anchor, 5), "a row already in a multi-selection keeps it");
+        assert!(!select_context(&mut selected, &mut anchor, 7), "a row outside the set collapses to itself");
+        assert_eq!(selected, BTreeSet::from([7]));
+        assert!(!apply_click(&mut selected, &mut anchor, &[7, 8], 8, ClickMods { command: true, shift: false }, Some(7)));
+        assert_eq!(selected, BTreeSet::from([7, 8]));
+        assert!(apply_click(&mut selected, &mut anchor, &[7, 8], 8, ClickMods::default(), Some(7)));
+        assert_eq!(selected, BTreeSet::from([8]));
     }
 
     #[test]

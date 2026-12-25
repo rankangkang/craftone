@@ -617,6 +617,24 @@ pub struct UiState {
     /// An album or folder row being dragged in the sidebar (dropped on a folder to move it there).
     #[serde(skip)]
     pub dragging_album: Option<u64>,
+    /// Albums and album folders chosen together in the sidebar (Cmd/Ctrl-click, Shift-click).
+    #[serde(skip)]
+    pub selected_albums: std::collections::BTreeSet<u64>,
+    /// The album row a Shift-click range starts from.
+    #[serde(skip)]
+    pub album_selection_anchor: Option<u64>,
+    /// Keywords chosen together in the sidebar Keywords tree.
+    #[serde(skip)]
+    pub selected_keywords: std::collections::BTreeSet<String>,
+    /// The keyword row a Shift-click range starts from.
+    #[serde(skip)]
+    pub keyword_selection_anchor: Option<String>,
+    /// Library folders chosen together in the sidebar Folders tree (paths).
+    #[serde(skip)]
+    pub selected_folders: std::collections::BTreeSet<String>,
+    /// The folder row a Shift-click range starts from.
+    #[serde(skip)]
+    pub folder_selection_anchor: Option<String>,
     /// A sidebar section being dragged by its header (dropped between sections to move it there).
     #[serde(skip)]
     pub dragging_section: Option<crate::sidebar::SidebarSection>,
@@ -1047,6 +1065,12 @@ impl Default for UiState {
             reveal_keyword: None,
             reveal_folder: None,
             dragging_album: None,
+            selected_albums: std::collections::BTreeSet::new(),
+            album_selection_anchor: None,
+            selected_keywords: std::collections::BTreeSet::new(),
+            keyword_selection_anchor: None,
+            selected_folders: std::collections::BTreeSet::new(),
+            folder_selection_anchor: None,
             dragging_section: None,
             curve_channel: "parametric".into(),
             mixer_mode: "red".into(),

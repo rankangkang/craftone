@@ -5,7 +5,7 @@ use lightcraft_workspace_runtime::sidebar::folders as runtime;
 use lightcraft_workspace_ui::sidebar::folders as view;
 
 use super::albums::pointer_over_row;
-use super::rows::{MenuAt, host_menu, words};
+use super::rows::{MenuAt, apply_click, host_menu, prune_selection, select_context, select_plain, words};
 use super::{LightcraftApp, Tokens, json};
 
 fn catalog_label(label: Label) -> lightcraft_catalog::ColorLabel {
@@ -31,18 +31,28 @@ fn label_style(catalog: &lightcraft_catalog::Catalog) -> view::LabelStyle {
 
 pub(super) fn folder_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, nodes: &[lightcraft_catalog::FolderNode]) {
     let snapshot = runtime::snapshot(app.runtime().session(), nodes);
+    prune_selection(&mut app.ui.selected_folders, &mut app.ui.folder_selection_anchor, |path| snapshot.node(path).is_some());
     let labels = words(ui.ctx());
     let style = label_style(&app.runtime().session().catalog);
-    let out = view::folder_tree(ui, &snapshot, app.ui.show_counts, &labels, &style);
+    let out = view::folder_tree_picked(ui, &snapshot, app.ui.show_counts, &labels, &style, &app.ui.selected_folders);
     let mut request: Option<(String, MenuAt)> = None;
+    let seed = snapshot.selection.selected_key.as_deref().and_then(|key| key.strip_prefix("libfolder:")).map(str::to_string);
     for event in &out.events {
         match event {
             view::FolderEvent::Activate { path } => {
+                select_plain(&mut app.ui.selected_folders, &mut app.ui.folder_selection_anchor, path.clone());
                 if let Ok((command, params)) = runtime::row_command(app.runtime().session(), &snapshot, path) {
                     let _ = app.run(command, params);
                 }
             }
-            view::FolderEvent::Menu { key, at, .. } => request = Some((key.clone(), MenuAt::Point(egui::pos2(at[0], at[1])))),
+            view::FolderEvent::Pick { path, mods, visible } => {
+                let from = seed.clone().or(app.ui.folder_selection_anchor.clone());
+                apply_click(&mut app.ui.selected_folders, &mut app.ui.folder_selection_anchor, visible, path.clone(), *mods, from);
+            }
+            view::FolderEvent::Menu { key, path, at } => {
+                select_context(&mut app.ui.selected_folders, &mut app.ui.folder_selection_anchor, path.clone());
+                request = Some((key.clone(), MenuAt::Point(egui::pos2(at[0], at[1]))));
+            }
         }
     }
     if app.ui.dragging_photos.is_some() {
@@ -101,10 +111,31 @@ pub(super) fn folder_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, nodes: &[l
             reveal_label,
             style: &style,
         };
-        if let Some(action) = view::folder_menu(ui, node, &input, &labels) {
+        if app.ui.selected_folders.len() >= 2
+            && app.ui.selected_folders.iter().any(|path| lightcraft_workspace_api::sidebar::same_folder(path, &node.path))
+        {
+            let paths: Vec<String> = app.ui.selected_folders.iter().cloned().collect();
+            let disk = paths.iter().any(|path| snapshot.node(path).is_some_and(|folder| folder.volume || !folder.selectable));
+            if let Some(action) = view::folder_batch_menu(ui, &paths, disk, &style, &labels) {
+                apply_folder_batch(app, ui, action);
+            }
+        } else if let Some(action) = view::folder_menu(ui, node, &input, &labels) {
             apply_folder_action(app, ui, &snapshot, action);
         }
     });
+}
+
+fn apply_folder_batch(app: &mut LightcraftApp, ui: &mut egui::Ui, action: view::FolderBatchAction) {
+    let result = match action {
+        view::FolderBatchAction::Remove { paths, disk } => app.run("library.removeFolder", json!({ "paths": paths, "disk": disk })),
+        view::FolderBatchAction::SetLabel { paths, label } => {
+            app.run("folder.label", json!({ "paths": paths, "label": lightcraft_workspace_api::sidebar::label_id(label) }))
+        }
+        view::FolderBatchAction::EditLabelNames => app.run("dialog.labelNames", json!({})),
+    };
+    if let Err(e) = result {
+        app.toast(ui.ctx(), e);
+    }
 }
 
 /// The Folders row that stands for folder `dir`, however it is spelled. `None` when no row is
@@ -252,5 +283,27 @@ fn apply_folder_action(app: &mut LightcraftApp, ui: &mut egui::Ui, snapshot: &Fo
             app.ui.dialog = Some(crate::state::Dialog::RemoveFolder { path, name, count, disk });
         }
         Err(e) => app.toast(ui.ctx(), e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lightcraft_catalog::{Op, Photo, Source};
+    use lightcraft_engine::Session;
+    use serde_json::json;
+
+    #[test]
+    fn sidebar_batch_folder_remove_and_label_are_one_undo_step() {
+        let mut session = Session::new();
+        for path in ["/pics/2025/alps/a.jpg", "/pics/2026/beach/c.jpg"] {
+            let id = session.catalog.alloc_photo_id();
+            let photo = Photo::new(id, Source::File { path: path.into() }, "x.jpg", "JPEG", 8, 6, "2026-01-01T00:00:00");
+            session.catalog.apply(Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+        }
+        let paths = ["/pics/2025/alps", "/pics/2026/beach"];
+        session.execute("folder.label", &json!({ "paths": paths, "label": "red" })).unwrap();
+        session.execute("edit.undo", &json!({})).unwrap();
+        session.execute("library.removeFolder", &json!({ "paths": paths })).unwrap();
+        session.execute("edit.undo", &json!({})).unwrap();
     }
 }

@@ -1,6 +1,6 @@
 //! Hierarchical Keyword List data, layout, selection ticks and pure interaction rules.
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::keywords::{clean, same};
@@ -369,6 +369,11 @@ pub fn reveal(flat: &Flat, path: &str, filter: &str, open: &[String]) -> Result<
         return Err(RevealError::Filtered(filter.trim().to_string()));
     }
     Ok(Reveal { path: canonical, open: Vec::new() })
+}
+
+/// Whether `path` is in the Keyword List multi-selection, ignoring case.
+pub fn keyword_picked(selected: &BTreeSet<String>, path: &str) -> bool {
+    selected.iter().any(|known| same(known, path))
 }
 
 /// After `from` became `to`, follow it in the picked keyword and maintain opened containing levels.
