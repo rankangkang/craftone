@@ -280,6 +280,7 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
     let mut report = ImportReport { scanned: prepared.scanned, skipped: prepared.skipped, ..Default::default() };
     let mut default_denoiser = None;
     let mut ops = Vec::new();
+    let mut copy_journal = super::resume::CommitJournal::new(s, opts);
     // Move: placed at the destination, sources untouched until the records are committed
     // (with its backup: where it was made, or why it wasn't, so the source stays)
     let mut placed: Vec<(crate::import_move::Placed, Option<Result<PathBuf, String>>)> = Vec::new();
@@ -351,6 +352,7 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
                     })
                 });
                 let trashed = existing.filter(|id| s.catalog.photo(*id).is_some_and(|p| p.deleted));
+                copy_journal.duplicate(&path, existing.map(|id| id.0), reason);
                 match trashed {
                     // (browsing a folder in Local only looks: it never restores)
                     Some(id) if opts.on_deleted == OnDeleted::Restore && !opts.local => {
@@ -383,13 +385,20 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
                     }
                 }
             }
-            PreparedItem::Failed(path, e) => report.failed.push((path, e)),
-            PreparedItem::Kept(k) => report.kept.push(k),
+            PreparedItem::Failed(path, e) => {
+                copy_journal.failed(&path, &e);
+                report.failed.push((path, e));
+            }
+            PreparedItem::Kept(k) => {
+                copy_journal.kept(&k.path, &k.reason);
+                report.kept.push(k);
+            }
             PreparedItem::Ready(r) => {
                 let ReadyFile { path, stored, info, sidecar, placed: pl, backup } = *r;
                 let backed_up = note_backup(&mut report, &path, &stored, backup);
                 placed.extend(pl.map(|p| (p, backed_up)));
                 let id = s.catalog.alloc_photo_id();
+                copy_journal.cataloged(&path, &stored, id.0);
                 if let Some(h) = &info.content_hash {
                     new_hash.insert(h.clone(), id);
                 }
@@ -485,8 +494,10 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
     {
         // nothing was catalogued: take the moves back (their sources were never touched)
         placed.iter().for_each(|(p, _)| crate::import_move::rollback(p));
+        copy_journal.failed_commit(s, opts);
         return Err(e);
     }
+    copy_journal.finish(s, opts);
     if !placed.is_empty() {
         finish_moves(s, placed, log0, &mut report);
     }

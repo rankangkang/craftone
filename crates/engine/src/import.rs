@@ -40,6 +40,7 @@ mod defaults;
 mod files;
 mod job;
 mod reads;
+pub mod resume;
 mod scan;
 mod types;
 

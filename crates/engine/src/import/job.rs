@@ -31,6 +31,8 @@ pub struct ImportJob {
     mode: ImportMode,
     lib_dir: Option<PathBuf>,
     copy_root: Option<PathBuf>,
+    /// The persisted copy-import job this import updates (on-disk Copy imports only).
+    copy_job: Option<String>,
     /// [`ImportOptions::backup`], when the import copies or moves.
     backup_root: Option<PathBuf>,
     /// The library as it was when the import was set up, until it is looked up
@@ -252,12 +254,23 @@ impl ImportJob {
             return Err(crate::cmd::bad("library.import", e));
         }
         let fresh = opts.on_deleted == OnDeleted::Fresh;
+        let now = (s.clock)();
+        let copy_job = if mode == ImportMode::Copy && lib_dir.is_some() {
+            let root = copy_root.as_deref().ok_or_else(|| crate::EngineError::Other("copying needs a destination folder".into()))?;
+            Some(
+                super::resume::begin_job(s, &opts, root, &now)
+                    .map_err(|e| crate::EngineError::Other(format!("Can't record the copy import job: {e}")))?,
+            )
+        } else {
+            None
+        };
         Ok(ImportJob {
             seq: Some(opts.rename_start.max(1)),
             opts,
             mode,
             lib_dir,
             copy_root,
+            copy_job,
             backup_root,
             library: Some((s.catalog.clone(), fresh)),
             stem_rivals: None,
@@ -270,12 +283,62 @@ impl ImportJob {
             naming: s.xmp.naming,
             region_frame: s.xmp.region_frame,
             listed: ListedFolders::default(),
-            now: (s.clock)(),
+            now,
             total: Default::default(),
             done: Default::default(),
             read_total: Default::default(),
             read_done: Default::default(),
         })
+    }
+
+    fn record_sources(&self, files: &[String]) {
+        if let (Some(job_id), Some(dir)) = (self.copy_job.as_deref(), self.lib_dir.as_deref())
+            && let Err(e) = super::resume::note_sources(dir, job_id, files)
+        {
+            log::error!("import: could not record copy job items: {e}");
+        }
+    }
+
+    fn record_source_facts(&self, todo: &[String], probed: &[Result<ProbeInfo, String>]) {
+        if let (Some(job_id), Some(dir)) = (self.copy_job.as_deref(), self.lib_dir.as_deref()) {
+            let facts: Vec<(String, Option<String>, u64)> = todo
+                .iter()
+                .zip(probed)
+                .filter_map(|(path, info)| info.as_ref().ok().map(|info| (path.clone(), info.content_hash.clone(), info.file_size)))
+                .collect();
+            if let Err(e) = super::resume::note_source_facts(dir, job_id, &facts) {
+                log::error!("import: could not record source facts for the copy job: {e}");
+            }
+        }
+    }
+
+    fn record_planned_destinations(&self, plan: &Plan) {
+        if let (Some(job_id), Some(dir)) = (self.copy_job.as_deref(), self.lib_dir.as_deref()) {
+            let planned: Vec<(String, String)> = plan
+                .transfers
+                .iter()
+                .filter_map(|transfer| match &transfer.how {
+                    How::Copy { name } => {
+                        let name = name.clone().unwrap_or_else(|| {
+                            Path::new(&transfer.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "photo".into())
+                        });
+                        Some((transfer.path.clone(), transfer.dir.join(name).to_string_lossy().into_owned()))
+                    }
+                    How::Place { .. } => None,
+                })
+                .collect();
+            if let Err(e) = super::resume::note_planned_destinations(dir, job_id, &planned) {
+                log::error!("import: could not record planned copy destinations: {e}");
+            }
+        }
+    }
+
+    fn record_prepared(&self, items: &[PreparedItem]) {
+        if let (Some(job_id), Some(dir)) = (self.copy_job.as_deref(), self.lib_dir.as_deref())
+            && let Err(e) = super::resume::note_prepared(dir, job_id, items)
+        {
+            log::error!("import: could not record copy job delivery receipts: {e}");
+        }
     }
 
     /// The file-system half of importing `paths`: expand folders, skip known paths, probe, skip
@@ -323,6 +386,7 @@ impl ImportJob {
         listed.absorb(walked);
         listed.forget_files();
         self.listed = listed;
+        self.record_sources(&found.files);
         self.total.fetch_add(found.files.len(), std::sync::atomic::Ordering::Relaxed);
         found
     }
@@ -413,6 +477,7 @@ impl ImportJob {
     /// [`ImportJob::prepare`] for files [`ImportJob::expand`] returned.
     pub fn prepare_files(&mut self, files: Vec<String>, cancel: &std::sync::atomic::AtomicBool) -> Prepared {
         use std::sync::atomic::Ordering::Relaxed;
+        self.record_sources(&files);
         // the library as it was, kept for the ownership of the shared stem sidecars below
         if let Some(library) = self.look_up_library() {
             self.stem_rivals = Some(crate::sidecar::StemRivals::of_library(&library));
@@ -447,6 +512,7 @@ impl ImportJob {
         let probed: Vec<Result<ProbeInfo, String>> =
             cached.into_iter().map(|c| c.map(Ok).unwrap_or_else(|| fresh.next().unwrap_or_else(|| Err("not probed".into())))).collect();
         crate::memory::release();
+        self.record_source_facts(&todo, &probed);
         // Who owns the shared stem sidecar (`IMG_0001.xmp`) among the library's files and the ones
         // arriving with this import: a JPEG or a TIFF arriving beside its raw reads its own sidecar
         // and never the raw's packet (issue #1905), in this batch or a later one.
@@ -674,6 +740,7 @@ impl ImportJob {
     /// Run the transfers `plan` collected (on several threads) and append its items to `out` in
     /// file order. Transfers not started because `cancel` was set leave no item.
     fn run_plan(&mut self, plan: &mut Plan, out: &mut Prepared, cancel: &std::sync::atomic::AtomicBool) {
+        self.record_planned_destinations(plan);
         plan.pending_hashes.clear();
         plan.pending_families.clear();
         let mut done = run_transfers(std::mem::take(&mut plan.transfers), self.file_bytes.as_ref(), cancel, &self.done).into_iter();
@@ -695,6 +762,7 @@ impl ImportJob {
             }
             out.items.push(item);
         }
+        self.record_prepared(&out.items);
     }
 }
 

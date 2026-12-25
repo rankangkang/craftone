@@ -25,6 +25,7 @@ mod face_recognize;
 pub mod filters;
 mod focus;
 pub mod geocode;
+mod import_resume;
 pub mod keywords;
 pub(crate) mod lens_choice;
 pub mod lens_refresh;
@@ -178,6 +179,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         let mut v = Vec::new();
         v.extend(edit::specs());
         v.extend(library::specs());
+        v.extend(import_resume::specs());
         v.extend(trash_files::specs());
         v.extend(develop::specs());
         v.extend(negative::specs());
