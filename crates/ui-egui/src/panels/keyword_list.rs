@@ -190,6 +190,19 @@ fn show_photos(app: &mut LightcraftApp, path: &str, ctx: &egui::Context) {
 
 fn drop_keyword(app: &mut LightcraftApp, ctx: &egui::Context, keyword: &str, target: &DropTarget) {
     app.ui.dragging_keyword = None;
+    let picks = keyword_view::list_picks(ctx);
+    if picks.len() >= 2 && picks.iter().any(|known| same(known, keyword)) {
+        let parent = match target {
+            DropTarget::TopLevel => serde_json::Value::Null,
+            DropTarget::Keyword(path) => serde_json::json!(path),
+        };
+        let keywords: Vec<String> = picks.into_iter().collect();
+        match app.run("keyword.move", serde_json::json!({ "keywords": keywords, "parent": parent })) {
+            Ok(_) => {}
+            Err(e) => app.toast(ctx, e),
+        }
+        return;
+    }
     let scope = keyword_runtime::Scope::of(app.runtime().session());
     match keyword_runtime::drop_keyword(app.runtime().session(), &scope, keyword, target) {
         Ok(keyword_runtime::DropOutcome::Ignore | keyword_runtime::DropOutcome::Refused) => {}
@@ -215,7 +228,17 @@ fn apply_menu(app: &mut LightcraftApp, ctx: &egui::Context, action: MenuAction) 
             app.ui.dialog = Some(d);
         }
         MenuAction::Edit(path) => app.ui.dialog = Some(edit_dialog(app, &path)),
-        MenuAction::Delete(path) => app.ui.dialog = Some(delete_dialog(app, &path)),
+        MenuAction::Delete(path) => {
+            let picks = keyword_view::list_picks(ctx);
+            if picks.len() >= 2 {
+                let keywords: Vec<String> = picks.into_iter().collect();
+                if let Err(e) = app.run("keyword.delete", serde_json::json!({ "keywords": keywords })) {
+                    app.toast(ctx, e);
+                }
+            } else {
+                app.ui.dialog = Some(delete_dialog(app, &path));
+            }
+        }
         MenuAction::ShowPhotos(path) => show_photos(app, &path, ctx),
         other => {
             if let Err(e) = run_keyword_command(app, Action::Menu(other)) {
@@ -294,7 +317,17 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             Action::Menu(action) => apply_menu(app, &ctx, action),
             Action::Edit(path) => app.ui.dialog = Some(edit_dialog(app, &path)),
             Action::CreateKeyword => app.ui.dialog = Some(create_dialog(app)),
-            Action::DeleteKeyword(path) => app.ui.dialog = Some(delete_dialog(app, &path)),
+            Action::DeleteKeyword(path) => {
+                let picks = keyword_view::list_picks(&ctx);
+                if picks.len() >= 2 {
+                    let keywords: Vec<String> = picks.into_iter().collect();
+                    if let Err(e) = app.run("keyword.delete", serde_json::json!({ "keywords": keywords })) {
+                        app.toast(&ctx, e);
+                    }
+                } else {
+                    app.ui.dialog = Some(delete_dialog(app, &path));
+                }
+            }
             Action::RevealTaken(path) => {
                 if app.ui.keyword_list_reveal.as_deref() == Some(path.as_str()) {
                     app.ui.keyword_list_reveal = None;

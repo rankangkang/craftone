@@ -1,7 +1,8 @@
 //! Albums tree, drag feedback and context menu on the framework collection primitives.
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use egui::{Align2, FontId, Rect, Stroke, StrokeKind, pos2, vec2};
+use lightcraft_workspace_api::sidebar::albums::{ClickKind, ClickMods};
 use lightcraft_workspace_api::sidebar::{
     ALBUM_LEVEL, ALBUM_LISTS, AlbumDevice, AlbumDrop, AlbumEntry, AlbumImportKind, AlbumMenuAction, AlbumPhotoAction, AlbumPhotoDrag, AlbumSnapshot,
     HOVER_OPEN_SECS, MAX_DEPTH, NewAlbumKind, SideEvent, SideRow, SideSpec, album_photo_action,
@@ -9,7 +10,7 @@ use lightcraft_workspace_api::sidebar::{
 
 use crate::{labels::Labels, registry::register};
 
-use super::rows::{SideOutput, entry, rule, set_tree_open, set_tree_open_with, side_list, submenu, tree_inside, tree_open};
+use super::rows::{SideOutput, click_mods, entry, rule, set_tree_open, set_tree_open_with, side_list_picked, submenu, tree_inside, tree_open};
 
 /// The localized strings and format templates the Albums surface uses.
 pub const KEYS: &[&str] = &[
@@ -40,6 +41,7 @@ pub const KEYS: &[&str] = &[
     "Top Level",
     "Rename…",
     "Delete",
+    "Delete {n} Albums…",
     "Photos stay in All Photos. Deleting a folder also deletes its albums. You can undo this.",
     "Can't add to an album folder",
     "An album folder holds albums, not photos: drop on an album inside it",
@@ -67,8 +69,27 @@ pub struct AlbumNode {
 /// A row event that needs the host.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AlbumEvent {
-    Activate { id: u64 },
-    Menu { key: String, id: u64, at: [f32; 2] },
+    Activate {
+        id: u64,
+    },
+    /// Cmd/Ctrl-click or Shift-click: update the multi-selection without opening the album.
+    Pick {
+        id: u64,
+        mods: ClickMods,
+        visible: Vec<u64>,
+    },
+    Menu {
+        key: String,
+        id: u64,
+        at: [f32; 2],
+    },
+}
+
+/// A batch Albums menu choice for two or more selected rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AlbumBatchAction {
+    Delete { ids: Vec<u64> },
+    Move { ids: Vec<u64>, parent: Option<u64> },
 }
 
 /// One Albums pass: the list output, resolved row metadata and host events.
@@ -130,12 +151,27 @@ fn flatten(
 
 /// Draw the Albums tree for `snapshot` and return row metadata and host-facing events.
 pub fn album_tree(ui: &mut egui::Ui, snapshot: &AlbumSnapshot, show_counts: bool, salt: &str, labels: &Labels) -> AlbumOutput {
+    album_tree_picked(ui, snapshot, show_counts, salt, labels, &BTreeSet::new())
+}
+
+/// [`album_tree`] with the current multi-selection highlighted.
+pub fn album_tree_picked(
+    ui: &mut egui::Ui,
+    snapshot: &AlbumSnapshot,
+    show_counts: bool,
+    salt: &str,
+    labels: &Labels,
+    picked: &BTreeSet<u64>,
+) -> AlbumOutput {
     let mut rows = Vec::new();
     let mut nodes = HashMap::new();
     flatten(ui, snapshot, None, 0, None, &mut rows, &mut nodes);
+    let visible: Vec<u64> = rows.iter().filter_map(|row| nodes.get(&row.key).map(|node| node.id)).collect();
     let selected = snapshot.selected.map(|id| format!("album:{id}"));
+    let extra: Vec<String> = picked.iter().filter_map(|id| snapshot.entry(*id).map(AlbumEntry::row_id)).collect();
     let spec = SideSpec::new(salt, labels.text("Albums"), show_counts).selected(selected.as_deref()).album_drag();
-    let side = side_list(ui, spec, rows, labels);
+    let side = side_list_picked(ui, spec, rows, labels, &extra);
+    let mods = click_mods(ui);
     let mut events = Vec::new();
     for event in &side.events {
         match event {
@@ -147,10 +183,15 @@ pub fn album_tree(ui: &mut egui::Ui, snapshot: &AlbumSnapshot, show_counts: bool
             }
             SideEvent::Activate(key) => {
                 let Some(node) = nodes.get(key) else { continue };
+                if mods.kind() != ClickKind::Plain {
+                    events.push(AlbumEvent::Pick { id: node.id, mods, visible: visible.clone() });
+                    continue;
+                }
                 if node.folder {
                     if let Some(open_id) = node.open_id {
                         set_tree_open(ui, open_id, !node.open);
                     }
+                    events.push(AlbumEvent::Activate { id: node.id });
                 } else {
                     events.push(AlbumEvent::Activate { id: node.id });
                 }
@@ -417,4 +458,89 @@ pub fn album_context_menu(
         action = Some(AlbumMenuAction::Delete { id: album.id });
     }
     action
+}
+
+/// Folders every selected album may move into.
+pub fn batch_move_targets(snapshot: &AlbumSnapshot, ids: &[u64]) -> Vec<u64> {
+    snapshot
+        .entries
+        .iter()
+        .filter(|entry| entry.folder && ids.iter().all(|id| snapshot.move_targets(*id).iter().any(|folder| folder.id == entry.id)))
+        .map(|entry| entry.id)
+        .collect()
+}
+
+/// Draw the batch context menu for two or more selected albums or folders.
+pub fn album_batch_menu(ui: &mut egui::Ui, snapshot: &AlbumSnapshot, ids: &[u64], labels: &Labels) -> Option<AlbumBatchAction> {
+    let mut action = None;
+    submenu(ui, labels.text("Move to"), None, true, |ui, _| {
+        if entry("move", labels.text("Top Level"))
+            .enabled(ids.iter().any(|id| snapshot.entry(*id).is_some_and(|album| album.parent.is_some())))
+            .show(ui)
+        {
+            action = Some(AlbumBatchAction::Move { ids: ids.to_vec(), parent: None });
+        }
+        for folder in batch_move_targets(snapshot, ids) {
+            if let Some(entry_folder) = snapshot.entry(folder)
+                && entry(&format!("move-{folder}"), &entry_folder.name).show(ui)
+            {
+                action = Some(AlbumBatchAction::Move { ids: ids.to_vec(), parent: Some(folder) });
+            }
+        }
+    });
+    let delete = labels.format("Delete {n} Albums…", &[("n", ids.len().to_string())]);
+    if entry("album", &delete)
+        .widget("albumDeleteMany")
+        .tip(labels.text("Photos stay in All Photos. Deleting a folder also deletes its albums. You can undo this."))
+        .show(ui)
+    {
+        action = Some(AlbumBatchAction::Delete { ids: ids.to_vec() });
+    }
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lightcraft_workspace_api::sidebar::AlbumEntry;
+
+    fn album_entry(id: u64, parent: Option<u64>, folder: bool, children: Vec<u64>) -> AlbumEntry {
+        AlbumEntry {
+            id,
+            parent,
+            name: format!("Album {id}"),
+            folder,
+            smart: false,
+            quick: false,
+            count: None,
+            photos: Vec::new().into(),
+            children,
+            target: false,
+            problems: false,
+            tip: None,
+            exportable: false,
+            ordered: false,
+        }
+    }
+
+    #[test]
+    fn batch_move_targets_are_folders_every_selected_album_can_enter() {
+        let snapshot = AlbumSnapshot {
+            library: 1,
+            top: vec![1, 3, 4],
+            entries: vec![
+                album_entry(1, None, true, vec![2]),
+                album_entry(2, Some(1), false, Vec::new()),
+                album_entry(3, None, false, Vec::new()),
+                album_entry(4, None, true, Vec::new()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(batch_move_targets(&snapshot, &[2, 3]), vec![1, 4]);
+        assert!(!batch_move_targets(&snapshot, &[1, 2]).contains(&1), "a folder is not a target for itself");
+        let labels = Labels::default();
+        assert_eq!(labels.format("Delete {n} Albums…", &[("n", "2".into())]), "Delete 2 Albums…");
+        assert_eq!(AlbumBatchAction::Delete { ids: vec![2, 3] }, AlbumBatchAction::Delete { ids: vec![2, 3] });
+        assert_eq!(AlbumBatchAction::Move { ids: vec![2, 3], parent: Some(4) }, AlbumBatchAction::Move { ids: vec![2, 3], parent: Some(4) });
+    }
 }

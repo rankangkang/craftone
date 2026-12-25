@@ -1,5 +1,6 @@
 //! Hierarchical Keyword List panel: filter, virtualized tree rows, tri-state ticks, menus,
 //! focus retention, reveal scrolling and drag/drop feedback. Engine work stays with the host.
+use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -18,9 +19,10 @@ use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKi
 use lightcraft_workspace_api::{
     keyword_list::{
         Action, DropTarget, FILTER, Flat, INDENT, INSIDE_NAMED, MenuAction, PhotoDrop, ROW_H, Row, Shown, Tick, Ticks, drag_leaf, hover_path,
-        is_under, one_line, rows_in_view, spoken_path,
+        is_under, keyword_picked, one_line, rows_in_view, spoken_path,
     },
     keywords::same,
+    sidebar::albums::{ClickKind, apply_click, prune_selection, select_context},
 };
 
 use crate::{
@@ -60,12 +62,37 @@ pub const KEYS: &[&str] = &[
     "Use This as Keyword Shortcut",
     "Purge Unused Keywords",
     "Delete Keyword…",
+    "Delete {n} Keywords…",
     "Part of the keyword shortcut",
     "Cut",
     "Copy",
     "Paste",
     "Select All",
 ];
+
+fn picks_id() -> egui::Id {
+    egui::Id::unique("keyword-list-picks")
+}
+
+fn anchor_id() -> egui::Id {
+    egui::Id::unique("keyword-list-anchor")
+}
+
+/// The Keyword List multi-selection kept for this window.
+pub fn list_picks(ctx: &egui::Context) -> BTreeSet<String> {
+    ctx.data(|d| d.get_temp(picks_id())).unwrap_or_default()
+}
+
+fn list_anchor(ctx: &egui::Context) -> Option<String> {
+    ctx.data(|d| d.get_temp(anchor_id())).flatten()
+}
+
+fn store_picks(ctx: &egui::Context, picks: BTreeSet<String>, anchor: Option<String>) {
+    ctx.data_mut(|d| {
+        d.insert_temp(picks_id(), picks);
+        d.insert_temp(anchor_id(), anchor);
+    });
+}
 
 /// One Keyword List pass's catalog-derived inputs and retained UI state.
 pub struct Model<'a> {
@@ -160,6 +187,8 @@ struct List<'a> {
     can_fold: bool,
     last: &'a Held,
     text: &'a Labels,
+    picks: &'a BTreeSet<String>,
+    visible: &'a [String],
 }
 
 fn disclosure_name(text: &Labels, open: bool, name: &str) -> String {
@@ -188,6 +217,8 @@ fn drag_photos_hint(ctx: &egui::Context, text: String) {
 pub fn panel_view(ui: &mut Ui, model: &Model<'_>, host: &mut dyn Host, text: &Labels) -> Output {
     let mut output = Output::default();
     let t = Tokens::get(ui.ctx());
+    let mut picks = list_picks(ui.ctx());
+    let mut anchor = list_anchor(ui.ctx());
     panel::divider(ui);
     let (_, title) = ui.allocate_space(vec2(ui.available_width(), 46.0));
     let dragging = model.dragging_keyword;
@@ -225,9 +256,12 @@ pub fn panel_view(ui: &mut Ui, model: &Model<'_>, host: &mut dyn Host, text: &La
         if header_action(ui, "keywordList:create", "+", text.text("Create Keyword Tag"), true) && !measuring(ui) {
             output.actions.push(Action::CreateKeyword);
         }
-        if header_action(ui, "keywordList:delete", "−", text.text("Delete Keyword"), picked.is_some())
+        let many = picks.len() >= 2;
+        let delete_label =
+            if many { text.format("Delete {n} Keywords…", &[("n", picks.len().to_string())]) } else { text.text("Delete Keyword").to_owned() };
+        if header_action(ui, "keywordList:delete", "−", &delete_label, picked.is_some() || many)
             && !measuring(ui)
-            && let Some(k) = picked
+            && let Some(k) = picked.or(model.selected)
         {
             output.actions.push(Action::DeleteKeyword(k.to_string()));
         }
@@ -238,6 +272,11 @@ pub fn panel_view(ui: &mut Ui, model: &Model<'_>, host: &mut dyn Host, text: &La
     }
     ui.add_space(6.0);
     let Some((flat, rows, ticks)) = queried else { return output };
+    prune_selection(&mut picks, &mut anchor, |path| flat.has(path));
+    if !measuring(ui) {
+        store_picks(ui.ctx(), picks.clone(), anchor.clone());
+    }
+    let visible: Vec<String> = rows.iter().filter_map(|shown| flat.row(*shown).map(|row| row.path.to_string())).collect();
     if rows.is_empty() {
         let none = if filter.trim().is_empty() { "No keywords yet" } else { "No keywords match" };
         ui.horizontal(|ui| {
@@ -271,7 +310,7 @@ pub fn panel_view(ui: &mut Ui, model: &Model<'_>, host: &mut dyn Host, text: &La
     built.sort_unstable();
     built.dedup();
     let mut next = Held { focus: None, menu: None, focused: focused_rec(ui.ctx()).map(|rec| rec.stop.id) };
-    let list = List { model, ticks: &ticks, can_fold: filter.trim().is_empty(), last: &held, text };
+    let list = List { model, ticks: &ticks, can_fold: filter.trim().is_empty(), last: &held, text, picks: &picks, visible: &visible };
     let mut after = 0;
     for i in built {
         let Some(r) = rows.get(i).and_then(|&s| flat.row(s)) else { continue };
@@ -287,6 +326,7 @@ pub fn panel_view(ui: &mut Ui, model: &Model<'_>, host: &mut dyn Host, text: &La
     }
     if !measuring(ui) {
         next.put(ui.ctx());
+        store_picks(ui.ctx(), picks, anchor);
     }
     ui.add_space(12.0);
     output
@@ -388,10 +428,10 @@ fn header_action(ui: &mut Ui, widget: &str, face: &'static str, label: &str, ena
 }
 
 fn row(ui: &mut Ui, r: &Row<'_>, place: SetPosition, list: &List<'_>, host: &mut dyn Host, next: &mut Held, actions: &mut Vec<Action>) {
-    let List { model, ticks, can_fold, last, text } = *list;
+    let List { model, ticks, can_fold, last, text, picks, visible } = *list;
     let t = Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-    let picked = model.selected.is_some_and(|k| same(k, r.path));
+    let picked = model.selected.is_some_and(|k| same(k, r.path)) || keyword_picked(picks, r.path);
     let visible_path = spoken_path(r.path);
     let place = place.level(r.depth + 1);
     let resp =
@@ -513,7 +553,14 @@ fn row(ui: &mut Ui, r: &Row<'_>, place: SetPosition, list: &List<'_>, host: &mut
     }
     let resp = resp.on_hover_text(hover_path(r.path));
     if resp.clicked() {
-        actions.push(Action::Select(r.path.to_string()));
+        let mods = ui.input(|i| lightcraft_workspace_api::sidebar::albums::ClickMods { command: i.modifiers.command, shift: i.modifiers.shift });
+        let mut next_picks = picks.clone();
+        let mut next_anchor = list_anchor(ui.ctx());
+        let run = apply_click(&mut next_picks, &mut next_anchor, visible, r.path.to_string(), mods, model.selected.map(str::to_string));
+        store_picks(ui.ctx(), next_picks, next_anchor);
+        if run || mods.kind() != ClickKind::Plain {
+            actions.push(Action::Select(r.path.to_string()));
+        }
     }
     if resp.double_clicked() {
         actions.push(Action::Edit(r.path.to_string()));
@@ -521,7 +568,18 @@ fn row(ui: &mut Ui, r: &Row<'_>, place: SetPosition, list: &List<'_>, host: &mut
     if !registry::carrying(ui.ctx()) {
         Menu::context(r.path.to_string(), &resp.response).id_salt(("keyword-context", r.path)).show(ui, |ui, _| {
             next.menu = Some(r.path.to_string());
-            menu(ui, r.path, model, text, actions);
+            let mut next_picks = list_picks(ui.ctx());
+            let mut next_anchor = list_anchor(ui.ctx());
+            let batch = select_context(&mut next_picks, &mut next_anchor, r.path.to_string());
+            store_picks(ui.ctx(), next_picks.clone(), next_anchor);
+            if batch {
+                let delete = text.format("Delete {n} Keywords…", &[("n", next_picks.len().to_string())]);
+                if MenuItem::new(delete).id_salt(("keyword-menu", r.path, "delete-many")).show(ui).ran && !measuring(ui) {
+                    actions.push(Action::DeleteKeyword(r.path.to_string()));
+                }
+            } else {
+                menu(ui, r.path, model, text, actions);
+            }
         });
     }
 }
@@ -537,7 +595,11 @@ fn drop_target(ui: &mut Ui, host: &dyn Host, text: &Labels, rect: Rect, path: &s
         ui.painter().rect_stroke(rect.shrink2(vec2(16.0, 1.0)), 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
     };
     if let Some(k) = model.dragging_keyword {
-        if is_under(path, k) {
+        let moving = {
+            let picks = list_picks(ui.ctx());
+            if picks.len() >= 2 && keyword_picked(&picks, k) { picks.into_iter().collect::<Vec<_>>() } else { vec![k.to_string()] }
+        };
+        if moving.iter().any(|dragged| is_under(path, dragged)) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
             let frame = ui.ctx().cumulative_frame_nr();
             ui.data_mut(|d| d.insert_temp(egui::Id::unique("drag-keyword-hint"), (frame, text.text("Can't go inside itself").to_owned())));

@@ -18,6 +18,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, ThemeScope, with_env};
 use craft::ui::style::{StyleCx, TypeRole};
 use egui::{Pos2, Rect, pos2, vec2};
+use lightcraft_workspace_api::sidebar::albums::ClickMods;
 use lightcraft_workspace_api::sidebar::{
     AlbumDrag, COLLAPSE_NAME, EXPAND_NAME, INDENT_STEP, REVEAL_RECT, ROW_HEIGHT, SCROLL_TO_ROW, Said, SideEvent, SideRole, SideRow, SideSpec, newest,
     step_for,
@@ -441,13 +442,23 @@ impl SideOutput {
     }
 }
 
+/// The click modifiers of this pass (Cmd/Ctrl and Shift).
+pub fn click_mods(ui: &egui::Ui) -> ClickMods {
+    ui.input(|i| ClickMods { command: i.modifiers.command, shift: i.modifiers.shift })
+}
+
 /// A sidebar list on the framework's collection.
 pub fn side_list(ui: &mut egui::Ui, spec: SideSpec<'_>, rows: Vec<SideRow>, labels: &Labels) -> SideOutput {
+    side_list_picked(ui, spec, rows, labels, &[])
+}
+
+/// [`side_list`] with extra rows shown as selected (sidebar multi-selection).
+pub fn side_list_picked(ui: &mut egui::Ui, spec: SideSpec<'_>, rows: Vec<SideRow>, labels: &Labels, picked: &[String]) -> SideOutput {
     if craft::ui::runtime::measure::active(ui.ctx()) && !ui.is_sizing_pass() {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).sizing_pass().invisible());
-        side_list_in(&mut child, spec, rows, labels)
+        side_list_in(&mut child, spec, rows, labels, picked)
     } else {
-        side_list_in(ui, spec, rows, labels)
+        side_list_in(ui, spec, rows, labels, picked)
     }
 }
 
@@ -527,7 +538,7 @@ fn list_row(item: &SideRow, pinned: &Pinned, tree: bool, show_counts: bool, labe
     row
 }
 
-fn side_list_in(ui: &mut egui::Ui, spec: SideSpec<'_>, rows: Vec<SideRow>, labels: &Labels) -> SideOutput {
+fn side_list_in(ui: &mut egui::Ui, spec: SideSpec<'_>, rows: Vec<SideRow>, labels: &Labels, picked: &[String]) -> SideOutput {
     if spec.tree {
         let step = indent_step(ui.ctx());
         with_env(
@@ -535,23 +546,25 @@ fn side_list_in(ui: &mut egui::Ui, spec: SideSpec<'_>, rows: Vec<SideRow>, label
             |env| {
                 env.values.set(TreeIndent::new(step));
             },
-            move |ui| side_list_rows(ui, spec, rows, labels),
+            move |ui| side_list_rows(ui, spec, rows, labels, picked),
         )
     } else {
-        side_list_rows(ui, spec, rows, labels)
+        side_list_rows(ui, spec, rows, labels, picked)
     }
 }
 
-fn side_list_rows(ui: &mut egui::Ui, spec: SideSpec<'_>, rows: Vec<SideRow>, labels: &Labels) -> SideOutput {
+fn is_picked(key: &str, selected: Option<&str>, picked: &[String]) -> bool {
+    selected == Some(key) || picked.iter().any(|item| item == key)
+}
+
+fn side_list_rows(ui: &mut egui::Ui, spec: SideSpec<'_>, rows: Vec<SideRow>, labels: &Labels, picked: &[String]) -> SideOutput {
     if rows.is_empty() {
         return SideOutput::default();
     }
     let SideSpec { salt, build_all, tree, .. } = spec;
     let want = scroll_target(ui);
     let (mut rows, above, below) = if !build_all && rows.len() > WINDOW_FROM { built_rows(ui, rows, salt, want.as_ref()) } else { (rows, 0.0, 0.0) };
-    if let Some(selected) = spec.selected
-        && let Some(row) = rows.iter_mut().find(|row| row.register && row.key == selected)
-    {
+    for row in rows.iter_mut().filter(|row| row.register && is_picked(&row.key, spec.selected, picked)) {
         row.strong = true;
     }
     if tree && let Some(deepest) = rows.iter().map(steps_of).max() {
@@ -561,7 +574,7 @@ fn side_list_rows(ui: &mut egui::Ui, spec: SideSpec<'_>, rows: Vec<SideRow>, lab
     if above > 0.0 {
         ui.add_space(above);
     }
-    let draw = |ui: &mut egui::Ui| show_side_list(ui, &spec, &source, labels);
+    let draw = |ui: &mut egui::Ui| show_side_list(ui, &spec, &source, labels, picked);
     let out = if source.rows.iter().any(|row| row.register) {
         let origin = ui.cursor().min;
         let width = ui.available_width();
@@ -599,7 +612,7 @@ pub fn library_rows<R>(ui: &mut egui::Ui, salt: &str, size: egui::Vec2, mut draw
     out
 }
 
-fn show_side_list(ui: &mut egui::Ui, spec: &SideSpec<'_>, source: &SideRows, labels: &Labels) -> SideOutput {
+fn show_side_list(ui: &mut egui::Ui, spec: &SideSpec<'_>, source: &SideRows, labels: &Labels, picked: &[String]) -> SideOutput {
     let SideSpec { salt, name, selected, show_counts, tree, focus_on_press, section_drag, album_drag, .. } = *spec;
     let has_notes = source.rows.iter().any(|row| row.note.is_some());
     let has_marks = source.rows.iter().any(|row| row.mark.is_some());
@@ -624,7 +637,14 @@ fn show_side_list(ui: &mut egui::Ui, spec: &SideSpec<'_>, source: &SideRows, lab
     if source.rows.iter().any(|row| row.register) {
         note_count_room(ui, width);
     }
-    let mut chosen = selected.map(|key| Selection::single(key.to_owned())).unwrap_or_default();
+    let mut items: Vec<String> = picked.to_vec();
+    if let Some(key) = selected
+        && !items.iter().any(|item| item == key)
+    {
+        items.push(key.to_owned());
+    }
+    let lead = selected.map(str::to_owned).or_else(|| items.first().cloned());
+    let mut chosen = if items.is_empty() { Selection::default() } else { Selection::new(items, lead.clone(), lead) };
     let mut list = List::<String>::new(name.to_owned())
         .id_salt(("left-list", salt))
         .header(false)
@@ -670,7 +690,7 @@ fn show_side_list(ui: &mut egui::Ui, spec: &SideSpec<'_>, source: &SideRows, lab
     if let Some(first) = out.shown.first() {
         note_row_height(ui, salt, first.rect.height());
     }
-    let shown = list_shown(ui, &out, source, selected, counts, &style);
+    let shown = list_shown(ui, &out, source, selected, picked, counts, &style);
     let mut events = list_events(&out, source);
     let secondary = ui.input(|i| if i.pointer.button_clicked(egui::PointerButton::Secondary) { i.pointer.interact_pos() } else { None });
     if let Some(at) = secondary {
@@ -688,6 +708,7 @@ fn list_shown<E>(
     out: &CollectionResponse<String, E>,
     source: &SideRows,
     selected: Option<&str>,
+    picked: &[String],
     counts: Counts,
     style: &StyleCx<'_>,
 ) -> Vec<SideShown> {
@@ -696,7 +717,7 @@ fn list_shown<E>(
         let item = &source.rows[source.index[&row.key]];
         let pinned = Pinned::of(style, row.rect, &row.cells, item, counts);
         if item.register {
-            register_row(ui, item, row.rect, &pinned, selected == Some(item.key.as_str()));
+            register_row(ui, item, row.rect, &pinned, is_picked(&item.key, selected, picked));
         }
         if let Some(toggle) = &item.toggle {
             for (_, response) in &row.openers {

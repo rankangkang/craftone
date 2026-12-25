@@ -1,7 +1,8 @@
 //! Sidebar Keywords tree: flattened rows, open/fold state and context menu.
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use egui::pos2;
+use lightcraft_workspace_api::sidebar::albums::{ClickKind, ClickMods};
 use lightcraft_workspace_api::{
     keywords::same,
     sidebar::{KeywordEvent, KeywordMenuAction, KeywordNode, KeywordSnapshot, MAX_DEPTH, Said, SideEvent, SideRow, SideSpec, keyword_tip},
@@ -9,16 +10,30 @@ use lightcraft_workspace_api::{
 
 use crate::labels::Labels;
 
-use super::rows::{MenuAt, SideOutput, entry, host_menu, rule, set_tree_open_with, side_list, tree_inside, tree_open};
+use super::rows::{MenuAt, SideOutput, click_mods, entry, host_menu, rule, set_tree_open_with, side_list_picked, tree_inside, tree_open};
 
-pub const KEYS: &[&str] =
-    &["Keywords", "Keyword", "Add to Selected Photos", "Remove from Selected Photos", "Rename Keyword…", "Merge into…", "Delete Keyword"];
+pub const KEYS: &[&str] = &[
+    "Keywords",
+    "Keyword",
+    "Add to Selected Photos",
+    "Remove from Selected Photos",
+    "Rename Keyword…",
+    "Merge into…",
+    "Delete Keyword",
+    "Delete {n} Keywords…",
+];
 
 /// What one sidebar Keywords pass emitted.
 #[derive(Default)]
 pub struct KeywordOutput {
     pub side: SideOutput,
     pub events: Vec<KeywordEvent>,
+    /// Cmd/Ctrl-click or Shift-click on a row.
+    pub pick: Option<(String, ClickMods, Vec<String>)>,
+    /// A right-click on a row, before the menu runs.
+    pub menu_path: Option<String>,
+    /// Batch delete of the current multi-selection.
+    pub delete_many: Option<Vec<String>>,
 }
 
 fn row_id(path: &str) -> String {
@@ -50,16 +65,37 @@ fn flatten(ui: &egui::Ui, nodes: &[KeywordNode], depth: usize, rows: &mut Vec<Si
 
 /// Draw the sidebar Keywords tree and return its row events and context-menu choices.
 pub fn keyword_tree(ui: &mut egui::Ui, snapshot: &KeywordSnapshot, show_counts: bool, has_selection: bool, labels: &Labels) -> KeywordOutput {
+    keyword_tree_picked(ui, snapshot, show_counts, has_selection, labels, &BTreeSet::new())
+}
+
+/// [`keyword_tree`] with the current multi-selection highlighted.
+pub fn keyword_tree_picked(
+    ui: &mut egui::Ui,
+    snapshot: &KeywordSnapshot,
+    show_counts: bool,
+    has_selection: bool,
+    labels: &Labels,
+    picked: &BTreeSet<String>,
+) -> KeywordOutput {
     let chosen = snapshot.selected.as_deref();
     let mut rows = Vec::new();
     let mut paths = HashMap::new();
     flatten(ui, &snapshot.nodes, 0, &mut rows, &mut paths, None);
     let selected =
         rows.iter().find(|row| paths.get(&row.key).zip(chosen).is_some_and(|(path, chosen)| same(path, chosen))).map(|row| row.key.clone());
+    let extra: Vec<String> = rows
+        .iter()
+        .filter(|row| paths.get(&row.key).is_some_and(|path| picked.iter().any(|known| same(known, path))))
+        .map(|row| row.key.clone())
+        .collect();
+    let visible: Vec<String> = rows.iter().filter_map(|row| paths.get(&row.key).cloned()).collect();
     let spec = SideSpec::new("keywords", labels.text("Keywords"), show_counts).selected(selected.as_deref());
-    let out = side_list(ui, spec, rows, labels);
+    let out = side_list_picked(ui, spec, rows, labels, &extra);
+    let mods = click_mods(ui);
     let mut events = Vec::new();
     let mut request = None;
+    let mut pick = None;
+    let mut menu_path = None;
     for event in &out.events {
         match event {
             SideEvent::Open { key, open } => {
@@ -70,19 +106,32 @@ pub fn keyword_tree(ui: &mut egui::Ui, snapshot: &KeywordSnapshot, show_counts: 
             }
             SideEvent::Activate(key) => {
                 if let Some(path) = paths.get(key) {
-                    events.push(KeywordEvent::Activate { path: path.clone(), selected: selected.as_deref() == Some(key.as_str()) });
+                    if mods.kind() != ClickKind::Plain {
+                        pick = Some((path.clone(), mods, visible.clone()));
+                    } else {
+                        events.push(KeywordEvent::Activate { path: path.clone(), selected: selected.as_deref() == Some(key.as_str()) });
+                    }
                 }
             }
-            SideEvent::Menu { key, at } => request = Some((key.clone(), MenuAt::Point(pos2(at[0], at[1])))),
+            SideEvent::Menu { key, at } => {
+                request = Some((key.clone(), MenuAt::Point(pos2(at[0], at[1]))));
+                menu_path = paths.get(key).cloned();
+            }
         }
     }
+    let mut delete_many = None;
     host_menu(ui, "keywords", labels.text("Keyword"), out.response.as_ref(), request, |ui, key| {
         let Some(path) = paths.get(key) else { return };
-        if let Some(action) = keyword_menu(ui, path, has_selection, labels) {
+        if picked.len() >= 2 && picked.iter().any(|known| same(known, path)) {
+            let ids: Vec<String> = picked.iter().cloned().collect();
+            if keyword_batch_menu(ui, ids.len(), labels) {
+                delete_many = Some(ids);
+            }
+        } else if let Some(action) = keyword_menu(ui, path, has_selection, labels) {
             events.push(KeywordEvent::Menu(action));
         }
     });
-    KeywordOutput { side: out, events }
+    KeywordOutput { side: out, events, pick, menu_path, delete_many }
 }
 
 /// A keyword's context menu: give or take the keyword on the selected photos, and rename, merge
@@ -106,4 +155,21 @@ pub fn keyword_menu(ui: &mut egui::Ui, path: &str, has_selection: bool, labels: 
         action = Some(KeywordMenuAction::Delete(path.to_owned()));
     }
     action
+}
+
+/// Batch Keywords menu: delete every selected keyword.
+pub fn keyword_batch_menu(ui: &mut egui::Ui, n: usize, labels: &Labels) -> bool {
+    let delete = labels.format("Delete {n} Keywords…", &[("n", n.to_string())]);
+    entry("keyword", &delete).show(ui)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_keyword_delete_label_counts_the_selection() {
+        let labels = Labels::default();
+        assert_eq!(labels.format("Delete {n} Keywords…", &[("n", "4".into())]), "Delete 4 Keywords…");
+    }
 }
