@@ -57,6 +57,8 @@ mod slideshow;
 mod sync;
 pub(crate) mod transfer;
 pub use transfer::{CompletedTransfer, PreparedTransfer, TransferStart, prepare_transfer, start_transfer};
+mod trash_files;
+pub(crate) use trash_files::trash_path_key;
 mod xmp;
 
 use serde::Serialize;
@@ -176,6 +178,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         let mut v = Vec::new();
         v.extend(edit::specs());
         v.extend(library::specs());
+        v.extend(trash_files::specs());
         v.extend(develop::specs());
         v.extend(negative::specs());
         v.extend(color::specs());

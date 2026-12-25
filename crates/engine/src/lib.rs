@@ -172,8 +172,12 @@ pub(crate) struct BeforeStep {
     log: usize,
     /// The redo history, taken out of the session (a commit clears it).
     redo: Vec<UndoEntry>,
+    /// File put-back records for `redo`.
+    trash_redo: Vec<Option<TrashRecord>>,
     /// The oldest undo step, taken out when the history was at [`UNDO_LIMIT`] (a commit would push it out).
     oldest: Option<UndoEntry>,
+    /// File put-back record for `oldest`.
+    oldest_trash: Option<TrashRecord>,
 }
 
 /// The Lens Blur fields an edit supplied (a paste, sync, Auto Sync or preset), which stay in the frame they came in
@@ -226,6 +230,86 @@ pub struct UndoEntry {
     pub(crate) stem_shares: rename::StemShares,
     /// Session-only selection displaced by removing photos from the displayed album.
     album_selection: Option<Box<(lightcraft_catalog::AlbumId, Selection)>>,
+}
+
+/// Where a file moved by `photo.trashFiles` is now, for undoing or redoing that step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TrashFilePlace {
+    /// At its original path, with this identity when it could be read.
+    InPlace(Option<FileStamp>),
+    /// In the Trash at a known location, where `Bin::put_back` can retrieve it.
+    InTrash(std::path::PathBuf),
+    /// In the Trash, but the Trash did not report where.
+    SomewhereInTrash,
+    /// Permanently erased after an explicit `eraseIfNoTrash`.
+    Erased,
+}
+
+/// One file `photo.trashFiles` moved out of its place.
+#[derive(Clone, Debug)]
+pub(crate) struct TrashFileMove {
+    pub(crate) original: std::path::PathBuf,
+    pub(crate) place: TrashFilePlace,
+}
+
+/// Identity of a file put back by undo, so redo does not move a different file that took its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FileStamp {
+    fn of(path: &std::path::Path) -> Option<Self> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self { len: meta.len(), modified: meta.modified().ok(), dev: meta.dev(), ino: meta.ino() })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self { len: meta.len(), modified: meta.modified().ok() })
+        }
+    }
+
+    fn matches(&self, path: &std::path::Path) -> bool {
+        Self::of(path).as_ref() == Some(self)
+    }
+}
+
+/// File put-back metadata kept beside one catalog undo step (session-only).
+#[derive(Clone, Debug)]
+struct TrashRecord {
+    label: String,
+    op: Op,
+    files: Vec<TrashFileMove>,
+}
+
+impl TrashRecord {
+    fn matches(&self, entry: &UndoEntry) -> bool {
+        self.label == entry.label && self.op == entry.op
+    }
+
+    fn attach(&mut self, entry: &UndoEntry) {
+        self.label = entry.label.clone();
+        self.op = entry.op.clone();
+    }
+}
+
+pub(crate) fn files_word(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
+}
+
+fn noted(label: String, note: Option<String>) -> String {
+    match note {
+        Some(note) => format!("{label} ({note})"),
+        None => label,
+    }
 }
 
 /// The one photo an undo step changes, when it changes exactly one through its edit, rating, flag,
@@ -482,10 +566,16 @@ pub struct Session {
     /// Photos in the current source with no filter on (cached like `visible`).
     total: Option<((u64, String), usize, Option<String>)>,
     pub undo: Vec<UndoEntry>,
+    /// File put-back records parallel to `undo` (None for catalog-only steps).
+    trash_undo: Vec<Option<TrashRecord>>,
     /// Undo steps committed in this session, ever (the history drops its oldest past 1000, so
     /// its length can't tell how many steps a command just made; see [`Session::commits`]).
     commits: u64,
     pub redo: Vec<UndoEntry>,
+    /// File put-back records parallel to `redo`.
+    trash_redo: Vec<Option<TrashRecord>>,
+    /// The Trash `photo.trashFiles` moves files to (the system's; tests inject their own).
+    pub trash_bin: std::sync::Arc<dyn crate::trash::Bin>,
     /// Exact filesystem repairs from discarded history; catalog inverses stay discarded.
     pub(crate) pending_sidecar_repairs: Vec<rename::SidecarMove>,
     pub interaction: Option<Interaction>,
@@ -778,8 +868,11 @@ impl Session {
             visible_copies: 0,
             total: None,
             undo: Vec::new(),
+            trash_undo: Vec::new(),
             commits: 0,
             redo: Vec::new(),
+            trash_redo: Vec::new(),
+            trash_bin: std::sync::Arc::new(crate::trash::SystemBin),
             pending_sidecar_repairs: Vec::new(),
             interaction: None,
             interaction_serial: 0,
@@ -1123,6 +1216,7 @@ impl Session {
     }
 
     fn commit_op(&mut self, label: &str, mut op: Op, invalidate_reads: bool, auto_wb: AutoWb) -> Result<()> {
+        self.sync_trash_slots();
         // an edit that converts a negative differently takes its Auto white balance along, in its own undo step
         // (pixels may have changed with this commit, so what was worked out for the preset panel goes)
         self.auto_wb_memo.clear();
@@ -1154,14 +1248,17 @@ impl Session {
             stem_shares: rename::StemShares::new(),
             album_selection,
         });
+        self.trash_undo.push(None);
         self.commits = self.commits.wrapping_add(1);
         if self.undo.len() > UNDO_LIMIT {
             let mut dropped = self.undo.remove(0);
+            self.trash_undo.remove(0);
             self.pending_sidecar_repairs.append(&mut dropped.retry_sidecars);
         }
         for mut dropped in self.redo.drain(..) {
             self.pending_sidecar_repairs.append(&mut dropped.retry_sidecars);
         }
+        self.trash_redo.clear();
         failure.map_or(Ok(()), Err)
     }
 
@@ -1358,21 +1455,161 @@ impl Session {
         self.commits
     }
 
+    /// Keep the session-only file records aligned with the public catalog history stacks. Some
+    /// callers (and tests) edit `undo` / `redo` directly, so align lazily instead of assuming the
+    /// two stacks never change outside this module.
+    fn sync_trash_slots(&mut self) {
+        self.trash_undo.resize_with(self.undo.len(), || None);
+        self.trash_redo.resize_with(self.redo.len(), || None);
+    }
+
+    fn pop_trash_slot(slots: &mut Vec<Option<TrashRecord>>, entry: &UndoEntry) -> Option<TrashRecord> {
+        slots.pop().flatten().filter(|record| record.matches(entry))
+    }
+
+    fn push_trash_slot(slots: &mut Vec<Option<TrashRecord>>, mut record: Option<TrashRecord>, entry: &UndoEntry) {
+        if let Some(record) = record.as_mut() {
+            record.attach(entry);
+        }
+        slots.push(record);
+    }
+
+    /// Attach a `photo.trashFiles` step's file put-back records to the catalog undo step just
+    /// committed.
+    pub(crate) fn remember_trash_step(&mut self, files: Vec<TrashFileMove>) {
+        self.sync_trash_slots();
+        let Some(entry) = self.undo.last() else { return };
+        let record = TrashRecord { label: entry.label.clone(), op: entry.op.clone(), files };
+        if let Some(slot) = self.trash_undo.last_mut() {
+            *slot = Some(record);
+        }
+    }
+
+    /// Put back the files of a trash step being undone. Returns what could not be restored, for
+    /// the undo result; the catalog step itself always stands.
+    fn undo_trash_record(&self, record: &mut TrashRecord) -> Option<String> {
+        let (mut failures, mut unknown, mut erased) = (Vec::new(), 0usize, 0usize);
+        for file in &mut record.files {
+            let place = std::mem::replace(&mut file.place, TrashFilePlace::InPlace(None));
+            match place {
+                TrashFilePlace::InTrash(at) => match self.trash_bin.put_back(&at, &file.original) {
+                    Ok(()) => file.place = TrashFilePlace::InPlace(FileStamp::of(&file.original)),
+                    Err(e) => {
+                        failures.push(format!("{}: {e}", file.original.display()));
+                        file.place = TrashFilePlace::InTrash(at);
+                    }
+                },
+                other @ TrashFilePlace::SomewhereInTrash => {
+                    unknown += 1;
+                    file.place = other;
+                }
+                other @ TrashFilePlace::Erased => {
+                    erased += 1;
+                    file.place = other;
+                }
+                other => file.place = other,
+            }
+        }
+        let mut notes = Vec::new();
+        if !failures.is_empty() {
+            let mut detail = String::new();
+            if let Some(first) = failures.first() {
+                detail.push_str(first);
+                if failures.len() > 1 {
+                    detail.push_str(&format!("; and {} more", failures.len() - 1));
+                }
+            }
+            notes.push(format!("{} could not be put back from the Trash ({detail})", files_word(failures.len())));
+        }
+        if unknown > 0 {
+            let (are, them) = if unknown == 1 { ("1 file is".to_string(), "it") } else { (format!("{unknown} files are"), "them") };
+            notes.push(format!("{are} still in the Trash: put {them} back from there"));
+        }
+        if erased > 0 {
+            let (were, are) = if erased == 1 { ("1 file was".to_string(), "is") } else { (format!("{erased} files were"), "are") };
+            notes.push(format!("{were} erased and {are} not coming back"));
+        }
+        (!notes.is_empty()).then(|| notes.join("; "))
+    }
+
+    fn catalog_uses_path(&self, path: &std::path::Path) -> bool {
+        let key = crate::cmd::trash_path_key(&path.to_string_lossy());
+        self.catalog
+            .photos()
+            .any(|p| !p.deleted && matches!(&p.source, lightcraft_catalog::Source::File { path: file } if crate::cmd::trash_path_key(file) == key))
+    }
+
+    fn catalog_uses_sidecar(&self, path: &std::path::Path) -> bool {
+        let key = crate::cmd::trash_path_key(&path.to_string_lossy());
+        self.catalog.photos().filter(|p| !p.deleted).any(|p| {
+            let lightcraft_catalog::Source::File { path: original } = &p.source else { return false };
+            crate::sidecar::sidecar_candidates(original, self.xmp.naming)
+                .any(|candidate| crate::cmd::trash_path_key(&candidate.to_string_lossy()) == key)
+        })
+    }
+
+    /// Move the files of a trash step to the Trash again on redo. A redo never erases and never
+    /// moves a file now used by another photo or replaced since undo.
+    fn redo_trash_record(&self, record: &mut TrashRecord) -> Option<String> {
+        let (mut failed, mut reasons) = (0usize, Vec::new());
+        for file in &mut record.files {
+            let place = std::mem::replace(&mut file.place, TrashFilePlace::InPlace(None));
+            match place {
+                TrashFilePlace::InPlace(stamp) => {
+                    let unchanged = stamp.as_ref().is_some_and(|s| s.matches(&file.original));
+                    let used = self.catalog_uses_path(&file.original) || self.catalog_uses_sidecar(&file.original);
+                    if !unchanged {
+                        failed += 1;
+                        reasons.push(format!("{} changed since Undo", file.original.display()));
+                        file.place = TrashFilePlace::InPlace(stamp);
+                    } else if used {
+                        failed += 1;
+                        reasons.push(format!("{} is used by another photo", file.original.display()));
+                        file.place = TrashFilePlace::InPlace(stamp);
+                    } else {
+                        match self.trash_bin.trash(&file.original) {
+                            Ok(Some(at)) => file.place = TrashFilePlace::InTrash(at),
+                            Ok(None) => file.place = TrashFilePlace::SomewhereInTrash,
+                            Err(e) => {
+                                failed += 1;
+                                let why = match e {
+                                    crate::trash::BinError::NoTrash => "this disk has no Trash".to_string(),
+                                    crate::trash::BinError::Failed(why) => why,
+                                };
+                                reasons.push(format!("{}: {why}", file.original.display()));
+                                file.place = TrashFilePlace::InPlace(stamp);
+                            }
+                        }
+                    }
+                }
+                other => file.place = other,
+            }
+        }
+        (failed > 0).then(|| {
+            let detail = reasons.first().cloned().unwrap_or_default();
+            format!("{} could not be moved to the Trash and stayed where they were ({detail})", files_word(failed))
+        })
+    }
+
     /// Fold the last `n` undo steps into one, labelled `label` (commands that commit step by step because each op
     /// depends on the state the previous one left). They stay apart when one of them moved a folder or was applied in
     /// part, or when the files they moved can't each be moved back by one move as undoing them one by one would
     /// ([`Session::merged_stem_shares`]).
     pub fn merge_undo(&mut self, n: usize, label: &str) {
+        self.sync_trash_slots();
         if n < 2 || n > self.undo.len() {
             return;
         }
         let Some(entries) = self.undo.get(self.undo.len() - n..) else { return };
-        // Folder moves and partially applied file steps stay on their own.
-        if entries.iter().any(|e| e.folder.is_some() || !e.retry_inverse.is_empty() || !e.retry_sidecars.is_empty()) {
+        // Folder moves, Trash steps and partially applied file steps stay on their own.
+        if entries.iter().any(|e| e.folder.is_some() || !e.retry_inverse.is_empty() || !e.retry_sidecars.is_empty())
+            || self.trash_undo.get(self.undo.len() - n..).is_some_and(|slots| slots.iter().any(Option::is_some))
+        {
             return;
         }
         let Some(stem_shares) = self.merged_stem_shares(&rename::RealFs, entries) else { return };
         let tail = self.undo.split_off(self.undo.len() - n);
+        let _ = self.trash_undo.split_off(self.undo.len());
         let ops = tail.into_iter().rev().map(|e| e.op).collect();
         self.undo.push(UndoEntry {
             label: label.to_string(),
@@ -1383,6 +1620,7 @@ impl Session {
             stem_shares,
             album_selection: None,
         });
+        self.trash_undo.push(None);
     }
 
     /// The stem shares of the undo steps `steps` (oldest first) merged into one (issue #4713), or `None` when one step
@@ -1439,9 +1677,12 @@ impl Session {
     /// [`Session::step_kept`], or that history is lost.
     #[must_use]
     pub(crate) fn before_step(&mut self) -> BeforeStep {
+        self.sync_trash_slots();
         let redo = std::mem::take(&mut self.redo);
-        let oldest = (self.undo.len() >= UNDO_LIMIT).then(|| self.undo.remove(0));
-        BeforeStep { commits: self.commits, log: self.pending_log.len(), redo, oldest }
+        let trash_redo = std::mem::take(&mut self.trash_redo);
+        let (oldest, oldest_trash) =
+            if self.undo.len() >= UNDO_LIMIT { (Some(self.undo.remove(0)), self.trash_undo.remove(0)) } else { (None, None) };
+        BeforeStep { commits: self.commits, log: self.pending_log.len(), redo, trash_redo, oldest, oldest_trash }
     }
 
     /// The one step committed since `before`, for [`Session::take_back`]; `None` when no step, or more than one, was
@@ -1458,16 +1699,18 @@ impl Session {
     /// [`UNDO_LIMIT`] again, as a commit does), and so does the redo history when nothing was committed to clear it;
     /// otherwise it is dropped as a commit drops it.
     pub(crate) fn step_kept(&mut self, before: BeforeStep) {
-        let BeforeStep { commits, redo, oldest, .. } = before;
+        let BeforeStep { commits, redo, trash_redo, oldest, oldest_trash, .. } = before;
         if let Some(oldest) = oldest {
             self.undo.insert(0, oldest);
+            self.trash_undo.insert(0, oldest_trash);
         }
         while self.undo.len() > UNDO_LIMIT {
             let mut dropped = self.undo.remove(0);
+            self.trash_undo.remove(0);
             self.pending_sidecar_repairs.append(&mut dropped.retry_sidecars);
         }
         if self.commits == commits {
-            self.restore_redo(redo);
+            self.restore_redo(redo, trash_redo);
         } else {
             for mut dropped in redo {
                 self.pending_sidecar_repairs.append(&mut dropped.retry_sidecars);
@@ -1476,9 +1719,11 @@ impl Session {
     }
 
     /// Put `redo`, set aside by [`Session::before_step`], in front of what the redo history holds now.
-    fn restore_redo(&mut self, mut redo: Vec<UndoEntry>) {
+    fn restore_redo(&mut self, mut redo: Vec<UndoEntry>, mut trash_redo: Vec<Option<TrashRecord>>) {
         redo.append(&mut self.redo);
+        trash_redo.append(&mut self.trash_redo);
         self.redo = redo;
+        self.trash_redo = trash_redo;
     }
 
     /// Take back `step`, the step a command committed before it failed, as an undo would, as if it had never been
@@ -1489,6 +1734,7 @@ impl Session {
     /// is logged like an undo. A step that can't be taken back stays on the undo stack, and the error says why; when
     /// its reversal fails part-way, what is left of it goes to the redo stack, as an undo's does.
     pub(crate) fn take_back(&mut self, step: CommittedStep, before: BeforeStep) -> Result<()> {
+        self.sync_trash_slots();
         // A later commit changes the count; an undo, a redo or a merge changes the stack's length (at the cap a commit
         // leaves the length as it was, but changes the count). Undos and redos that bring the length back, with no commit
         // between them, bring back the same steps: the top is the command's step again (its reversal is then logged, as
@@ -1497,14 +1743,25 @@ impl Session {
             self.step_kept(before);
             return Err(EngineError::Other("the step to take back is no longer the last one".into()));
         }
+        if self.undo.last().is_some_and(|e| self.trash_undo.last().and_then(Option::as_ref).is_some_and(|r| r.matches(e))) {
+            self.step_kept(before);
+            return Err(EngineError::Other("Use Undo to take back a step that moved files to the Trash.".into()));
+        }
         let Some(mut e) = self.undo.pop() else {
             self.step_kept(before);
             return Err(EngineError::Other("nothing to take back".into()));
         };
+        let slot = Self::pop_trash_slot(&mut self.trash_undo, &e);
         if let Err(err) = self.apply_with_files(&mut e, &rename::RealFs) {
             match self.rest_of_partial_step(&mut e, &err) {
-                Some(rest) => self.redo.push(rest),
-                None => self.undo.push(e),
+                Some(rest) => {
+                    self.redo.push(rest);
+                    self.trash_redo.push(None);
+                }
+                None => {
+                    self.undo.push(e);
+                    self.trash_undo.push(slot);
+                }
             }
             self.step_kept(before);
             return Err(err);
@@ -1518,8 +1775,9 @@ impl Session {
         // The step is gone, so what it displaced comes back (popping it made room for the oldest step).
         if let Some(oldest) = before.oldest {
             self.undo.insert(0, oldest);
+            self.trash_undo.insert(0, before.oldest_trash);
         }
-        self.restore_redo(before.redo);
+        self.restore_redo(before.redo, before.trash_redo);
         Ok(())
     }
 
@@ -1534,7 +1792,9 @@ impl Session {
     }
 
     pub(crate) fn undo_step_with(&mut self, fs: &dyn rename::MoveFs) -> Result<String> {
+        self.sync_trash_slots();
         let mut e = self.undo.pop().ok_or_else(|| EngineError::Other("nothing to undo".into()))?;
+        let mut slot = Self::pop_trash_slot(&mut self.trash_undo, &e);
         let album_order = self.album_removal_order(&e.op);
         let redo = match self.apply_with_files(&mut e, fs) {
             Ok(r) => r,
@@ -1542,16 +1802,23 @@ impl Session {
                 // (a step that was only partly applied cannot be tried again: what is left of it goes to the other
                 // stack, where taking it back returns the catalog to where it was before the attempt)
                 match self.rest_of_partial_step(&mut e, &err) {
-                    Some(rest) => self.redo.push(rest),
-                    None => self.undo.push(e),
+                    Some(rest) => {
+                        self.redo.push(rest);
+                        self.trash_redo.push(None);
+                    }
+                    None => {
+                        self.undo.push(e);
+                        self.trash_undo.push(slot);
+                    }
                 }
                 return Err(err);
             }
         };
+        let note = slot.as_mut().and_then(|record| self.undo_trash_record(record));
         let album_selection = self.follow_album_change(album_order, e.album_selection);
         self.show_undone(&e.op);
         self.pending_log.push(e.op);
-        self.redo.push(UndoEntry {
+        let redo_entry = UndoEntry {
             label: e.label.clone(),
             op: redo,
             folder: e.folder.as_ref().map(FolderMove::reversed),
@@ -1559,8 +1826,10 @@ impl Session {
             retry_sidecars: Vec::new(),
             stem_shares: std::mem::take(&mut e.stem_shares),
             album_selection,
-        });
-        Ok(e.label)
+        };
+        Self::push_trash_slot(&mut self.trash_redo, slot, &redo_entry);
+        self.redo.push(redo_entry);
+        Ok(noted(e.label, note))
     }
 
     /// The step that takes back what an undo or redo step (`e`) left in the catalog when it failed part-way
@@ -1594,7 +1863,9 @@ impl Session {
     }
 
     pub(crate) fn redo_step_with(&mut self, fs: &dyn rename::MoveFs) -> Result<String> {
+        self.sync_trash_slots();
         let mut e = self.redo.pop().ok_or_else(|| EngineError::Other("nothing to redo".into()))?;
+        let mut slot = Self::pop_trash_slot(&mut self.trash_redo, &e);
         let album_order = self.album_removal_order(&e.op);
         // Finish the drag with its original Auto Sync selection. A new edit
         // clears redo, so hold this entry out of the stack until it commits.
@@ -1602,25 +1873,33 @@ impl Session {
             && let Err(err) = self.end_interaction()
         {
             self.redo.push(e);
+            self.trash_redo.push(slot);
             return Err(err);
         }
         let undo = match self.apply_with_files(&mut e, fs) {
             Ok(r) => r,
             Err(err) => {
                 match self.rest_of_partial_step(&mut e, &err) {
-                    Some(rest) => self.undo.push(rest),
-                    None => self.redo.push(e),
+                    Some(rest) => {
+                        self.undo.push(rest);
+                        self.trash_undo.push(None);
+                    }
+                    None => {
+                        self.redo.push(e);
+                        self.trash_redo.push(slot);
+                    }
                 }
                 return Err(err);
             }
         };
+        let note = slot.as_mut().and_then(|record| self.redo_trash_record(record));
         let album_selection = self.follow_album_change(album_order, e.album_selection);
         // (a drag still open takes the redone edit as its start, as a committed one: its end must not put the
         // white balance from before the redo back)
         self.follow_edit_in_interaction(&e.op);
         self.show_undone(&e.op);
         self.pending_log.push(e.op);
-        self.undo.push(UndoEntry {
+        let undo_entry = UndoEntry {
             label: e.label.clone(),
             op: undo,
             folder: e.folder.as_ref().map(FolderMove::reversed),
@@ -1628,8 +1907,10 @@ impl Session {
             retry_sidecars: Vec::new(),
             stem_shares: std::mem::take(&mut e.stem_shares),
             album_selection,
-        });
-        Ok(e.label)
+        };
+        Self::push_trash_slot(&mut self.trash_undo, slot, &undo_entry);
+        self.undo.push(undo_entry);
+        Ok(noted(e.label, note))
     }
 
     /// After an undo or redo that changed one photo (its edit, rating, flag, label, metadata or
