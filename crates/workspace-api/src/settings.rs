@@ -647,11 +647,27 @@ pub struct AgentStatus {
 }
 
 /// Everything the AI Agents tab displays.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentsSettings {
     pub supported: bool,
     pub status: AgentStatus,
     pub settings: AgentSettings,
+    /// Whether agents may receive rendered photo previews and window screenshots (default on).
+    pub preview_sharing: bool,
+    /// The ready-to-use `craftone-cli mcp` command for the configured folders and mode.
+    pub mcp_snippet: String,
+}
+
+impl Default for AgentsSettings {
+    fn default() -> Self {
+        Self {
+            supported: false,
+            status: AgentStatus::default(),
+            settings: AgentSettings::default(),
+            preview_sharing: true,
+            mcp_snippet: String::new(),
+        }
+    }
 }
 
 /// A typed AI Agents change.
@@ -662,6 +678,12 @@ pub enum AgentAction {
     SetReadRoot(String),
     SetWriteRoot(String),
     SetWhenAppClosed(WhenAppClosed),
+}
+
+/// A typed AI Agents change stored with the app's UI settings instead of `agent-settings.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentsAction {
+    SetPreviewSharing(bool),
 }
 
 #[cfg(test)]
@@ -698,5 +720,12 @@ mod tests {
             assert_eq!(LoupeInfoField::parse(field.key()), Some(field));
         }
         assert!(WhenAppClosed::ALL.iter().all(|choice| WhenAppClosed::parse(choice.key()) == Some(*choice)));
+    }
+
+    #[test]
+    fn agents_settings_share_previews_by_default() {
+        let settings = AgentsSettings::default();
+        assert!(settings.preview_sharing, "previews stay enabled for old or default settings");
+        assert!(settings.mcp_snippet.is_empty(), "the host fills the connection snippet");
     }
 }

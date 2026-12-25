@@ -757,6 +757,10 @@ pub struct UiState {
     pub navigator: bool,
     /// App preferences (Settings dialog).
     pub settings: AppSettings,
+    /// Whether agents may receive rendered photo previews and screenshots (Settings › AI Agents).
+    /// Off only by hand: no command or control input changes it.
+    #[serde(default = "default_true")]
+    pub agent_preview_sharing: bool,
     /// Window full screen requested (⇧⌘F); the host applies it (`None` = no change pending).
     #[serde(skip)]
     pub window_fullscreen: Option<bool>,
@@ -1120,6 +1124,7 @@ impl Default for UiState {
             layout_image: LayoutImage::default(),
             navigator: true,
             settings: AppSettings::default(),
+            agent_preview_sharing: true,
             window_fullscreen: None,
             filter_bar: false,
             local_roots: Vec::new(),
@@ -1341,6 +1346,10 @@ impl UiState {
 fn lenient_generation<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
     Ok(value.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0))
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A list of ids read leniently: what isn't a list is none, and what isn't text in it is left out.

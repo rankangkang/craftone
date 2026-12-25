@@ -5,9 +5,9 @@
 //! port. A change applies at once, as on every Settings page.
 
 use super::{LightcraftApp, Tokens};
-#[cfg(not(target_arch = "wasm32"))]
-use lightcraft_workspace_api::settings::AgentStatus;
 use lightcraft_workspace_api::settings::AgentsSettings;
+#[cfg(not(target_arch = "wasm32"))]
+use lightcraft_workspace_api::settings::{AgentSettings, AgentStatus, AgentsAction};
 #[cfg(not(target_arch = "wasm32"))]
 use lightcraft_workspace_runtime::settings as runtime_settings;
 use lightcraft_workspace_ui::settings::agents as view;
@@ -16,6 +16,8 @@ use lightcraft_workspace_ui::settings::agents as view;
 pub(super) fn agents_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let labels = super::labels(ui.ctx());
     let status = app.agents.status();
+    let settings = runtime_settings::agent_settings_from_engine(app.agents.settings());
+    let mcp_snippet = mcp_connection_snippet(&settings, status.port, status.launch_flags);
     let mut state = AgentsSettings {
         supported: true,
         status: AgentStatus {
@@ -25,7 +27,9 @@ pub(super) fn agents_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens)
             port: status.port,
             problem: status.problem.as_ref().map(ToString::to_string),
         },
-        settings: runtime_settings::agent_settings_from_engine(app.agents.settings()),
+        settings,
+        preview_sharing: app.ui.agent_preview_sharing,
+        mcp_snippet,
     };
     // A path an agent typed is committed only when its field loses the focus, which may be the
     // person's own click later: once control input reached the page, it saves nothing until
@@ -33,11 +37,18 @@ pub(super) fn agents_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens)
     if app.synthetic_in_flight {
         app.agents.page_by_control = true;
     }
-    let actions = view::show(ui, t, &labels, &mut state);
-    if actions.is_empty() {
+    let (agent_actions, ui_actions) = view::show_actions(ui, t, &labels, &mut state);
+    for action in ui_actions {
+        if let Err(e) = apply_agents_action(app, action) {
+            log::warn!("{e}");
+            let ctx = ui.ctx().clone();
+            app.toast_error(&ctx, e);
+        }
+    }
+    if agent_actions.is_empty() {
         return;
     }
-    for action in &actions {
+    for action in &agent_actions {
         if let Err(e) = runtime_settings::apply_agent_action(&mut state, action) {
             log::warn!("{e}");
             let ctx = ui.ctx().clone();
@@ -59,6 +70,37 @@ pub(super) fn agents_tab(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens)
         let ctx = ui.ctx().clone();
         app.toast_error(&ctx, e);
     }
+}
+
+/// UI-only AI Agents changes are human-only, just like `agent-settings.json`.
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_agents_action(app: &mut LightcraftApp, action: AgentsAction) -> Result<(), String> {
+    let AgentsAction::SetPreviewSharing(on) = action;
+    if let Some(refusal) = runtime_settings::agent_save_refusal(app.synthetic_in_flight, app.agents.page_by_control) {
+        return Err(crate::i18n::tr(refusal).to_string());
+    }
+    app.ui.agent_preview_sharing = on;
+    Ok(())
+}
+
+/// The exact command for the configured folders and connection mode:
+/// `craftone-cli mcp` finds the open window by itself, while a `--control` server needs `--connect`.
+#[cfg(not(target_arch = "wasm32"))]
+fn mcp_connection_snippet(settings: &AgentSettings, port: Option<u16>, launch_flags: bool) -> String {
+    let read = shell_arg(&settings.read_root, "<read folder>");
+    let write = shell_arg(&settings.write_root, "<write folder>");
+    let mut snippet = format!("craftone-cli mcp --automation-read-root {read} --automation-write-root {write}");
+    if launch_flags && let Some(port) = port.filter(|&port| port != 0) {
+        snippet.push_str(&format!(" --connect 127.0.0.1:{port}"));
+    }
+    snippet
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shell_arg(value: &str, placeholder: &str) -> String {
+    let value = value.trim();
+    let value = if value.is_empty() { placeholder } else { value };
+    if value.chars().any(char::is_whitespace) { format!("\"{}\"", value.replace('"', "\\\"")) } else { value.to_owned() }
 }
 
 /// The page changed `settings`: saved for the app and `craftone-cli mcp`, unless control input
@@ -113,5 +155,59 @@ mod tests {
         save(&mut app, wider).unwrap();
         assert_eq!(lightcraft_engine::agent_settings::load(&dir).read_root, "/everything");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn agent_preview_sharing_defaults_on_and_round_trips_off() {
+        let legacy: crate::UiState = serde_json::from_value(serde_json::json!({"settings": {"filmNames": false}})).expect("legacy settings");
+        assert!(!legacy.settings.film_names);
+        assert!(legacy.agent_preview_sharing, "settings from before the choice keep preview sharing on");
+
+        let off = crate::UiState { agent_preview_sharing: false, ..crate::UiState::default() };
+        let saved = serde_json::to_value(&off).expect("serialize settings");
+        assert_eq!(saved["agentPreviewSharing"], serde_json::json!(false));
+        let read: crate::UiState = serde_json::from_value(saved).expect("deserialize settings");
+        assert!(!read.agent_preview_sharing);
+    }
+
+    #[test]
+    fn preview_sharing_only_changes_from_human_input() {
+        let mut app = LightcraftApp::new(lightcraft_engine::Session::new(), crate::Services::default());
+        assert!(app.ui.agent_preview_sharing);
+
+        app.synthetic_in_flight = true;
+        assert!(apply_agents_action(&mut app, AgentsAction::SetPreviewSharing(false)).is_err());
+        assert!(app.ui.agent_preview_sharing, "control input cannot turn preview sharing off");
+
+        app.synthetic_in_flight = false;
+        app.agents.page_by_control = true;
+        assert!(apply_agents_action(&mut app, AgentsAction::SetPreviewSharing(false)).is_err());
+        assert!(app.ui.agent_preview_sharing, "a page touched by control stays read-only until Settings closes");
+
+        app.ui.dialog = None;
+        app.end_agents_page_refusal();
+        apply_agents_action(&mut app, AgentsAction::SetPreviewSharing(false)).expect("a human toggle applies");
+        assert!(!app.ui.agent_preview_sharing);
+        apply_agents_action(&mut app, AgentsAction::SetPreviewSharing(true)).expect("a human can turn it back on");
+        assert!(app.ui.agent_preview_sharing);
+    }
+
+    #[test]
+    fn mcp_snippet_matches_configured_roots_and_connection_mode() {
+        let mut settings = AgentSettings { read_root: "/photos/my shoot".into(), write_root: "/photos/out".into(), ..Default::default() };
+        assert_eq!(
+            mcp_connection_snippet(&settings, Some(41_234), false),
+            "craftone-cli mcp --automation-read-root \"/photos/my shoot\" --automation-write-root /photos/out"
+        );
+        assert_eq!(
+            mcp_connection_snippet(&settings, Some(7980), true),
+            "craftone-cli mcp --automation-read-root \"/photos/my shoot\" --automation-write-root /photos/out --connect 127.0.0.1:7980"
+        );
+        settings.read_root.clear();
+        settings.write_root.clear();
+        assert_eq!(
+            mcp_connection_snippet(&settings, None, false),
+            "craftone-cli mcp --automation-read-root \"<read folder>\" --automation-write-root \"<write folder>\""
+        );
     }
 }
