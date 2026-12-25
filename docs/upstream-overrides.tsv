@@ -100,6 +100,7 @@ M	test	crates/catalog/src/tests_lock.rs
 M	test	crates/catalog/src/tests_search_text.rs
 M	pixels	crates/codecs/src/convert.rs
 M	pixels	crates/codecs/src/heif.rs
+M	pixels	crates/codecs/src/lib.rs
 M	product	crates/codecs/src/video.rs
 M	test	crates/codecs/tests/it/heif.rs
 M	product	crates/denoise-core/src/builtin.rs
@@ -136,9 +137,12 @@ M	product	crates/engine/src/demo.rs
 M	product	crates/engine/src/denoise/gpu.rs
 M	files	crates/engine/src/export.rs
 M	files	crates/engine/src/export/batch.rs
-M	product	crates/engine/src/export/encoding.rs
+M	files	crates/engine/src/export/encoding.rs
+M	files	crates/engine/src/export/options.rs
+M	files	crates/engine/src/export/params.rs
 M	files	crates/engine/src/export/place.rs
 M	files	crates/engine/src/export/prepare.rs
+M	test	crates/engine/src/export/tests.rs
 M	files	crates/engine/src/files.rs
 M	files	crates/engine/src/files/fs.rs
 M	files	crates/engine/src/files/probe.rs
@@ -153,7 +157,7 @@ M	product	crates/engine/src/lensfun_download.rs
 M	engine	crates/engine/src/lib.rs
 M	files	crates/engine/src/library.rs
 M	product	crates/engine/src/lightroom_backup.rs
-M	product	crates/engine/src/lightroom_catalog.rs
+M	files	crates/engine/src/lightroom_catalog.rs
 M	test	crates/engine/src/lightroom_catalog/tests.rs
 M	engine	crates/engine/src/map/source.rs
 M	scheduler	crates/engine/src/media.rs
