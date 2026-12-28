@@ -885,7 +885,7 @@ mod tests {
         let scratch = Scratch::new("sidecar");
         let bin = MockBin::new(scratch.path());
         let path = photo_file(&scratch, "with-sidecar.jpg", "PHOTO");
-        let sidecar = scratch.path().join("photos/with-sidecar.xmp");
+        let sidecar = path.with_extension("xmp");
         std::fs::write(&sidecar, "<xmp/>").unwrap();
         let mut s = session(Arc::clone(&bin));
         let id = add_photo(&mut s, 1, &path);
