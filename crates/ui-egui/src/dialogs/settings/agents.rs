@@ -100,7 +100,41 @@ fn mcp_connection_snippet(settings: &AgentSettings, port: Option<u16>, launch_fl
 fn shell_arg(value: &str, placeholder: &str) -> String {
     let value = value.trim();
     let value = if value.is_empty() { placeholder } else { value };
-    if value.chars().any(char::is_whitespace) { format!("\"{}\"", value.replace('"', "\\\"")) } else { value.to_owned() }
+    if shell_arg_is_safe(value) { value.to_owned() } else { quote_shell_arg(value) }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shell_arg_is_safe(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'/' | b'@' | b':' | b'+' | b'-'))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(windows)))]
+fn quote_shell_arg(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), windows))]
+fn quote_shell_arg(value: &str) -> String {
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for c in value.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes.saturating_mul(2).saturating_add(1)));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes.saturating_mul(2)));
+    out.push('"');
+    out
 }
 
 /// The page changed `settings`: saved for the app and `craftone-cli mcp`, unless control input
@@ -192,22 +226,53 @@ mod tests {
         assert!(app.ui.agent_preview_sharing);
     }
 
+    #[cfg(not(windows))]
+    fn quoted(path: &str) -> String {
+        format!("'{path}'")
+    }
+    #[cfg(windows)]
+    fn quoted(path: &str) -> String {
+        format!("\"{path}\"")
+    }
+
     #[test]
     fn mcp_snippet_matches_configured_roots_and_connection_mode() {
         let mut settings = AgentSettings { read_root: "/photos/my shoot".into(), write_root: "/photos/out".into(), ..Default::default() };
+        let read = quoted("/photos/my shoot");
         assert_eq!(
             mcp_connection_snippet(&settings, Some(41_234), false),
-            "craftone-cli mcp --automation-read-root \"/photos/my shoot\" --automation-write-root /photos/out"
+            format!("craftone-cli mcp --automation-read-root {read} --automation-write-root /photos/out")
         );
         assert_eq!(
             mcp_connection_snippet(&settings, Some(7980), true),
-            "craftone-cli mcp --automation-read-root \"/photos/my shoot\" --automation-write-root /photos/out --connect 127.0.0.1:7980"
+            format!("craftone-cli mcp --automation-read-root {read} --automation-write-root /photos/out --connect 127.0.0.1:7980")
         );
         settings.read_root.clear();
         settings.write_root.clear();
         assert_eq!(
             mcp_connection_snippet(&settings, None, false),
-            "craftone-cli mcp --automation-read-root \"<read folder>\" --automation-write-root \"<write folder>\""
+            format!("craftone-cli mcp --automation-read-root {} --automation-write-root {}", quoted("<read folder>"), quoted("<write folder>"))
         );
+    }
+
+    #[test]
+    fn mcp_snippet_quotes_shell_metacharacters() {
+        assert_eq!(shell_arg("/photos/out", "<write folder>"), "/photos/out");
+        assert_eq!(shell_arg("/photos/my shoot", "<read folder>"), quoted("/photos/my shoot"));
+        assert_eq!(shell_arg("/photos/$bar", "<read folder>"), quoted("/photos/$bar"));
+        assert_eq!(shell_arg("/photos/`tick`", "<read folder>"), quoted("/photos/`tick`"));
+        assert_eq!(shell_arg("/photos/a;b", "<read folder>"), quoted("/photos/a;b"));
+        #[cfg(not(windows))]
+        {
+            assert_eq!(shell_arg("/photos/it's", "<read folder>"), "'/photos/it'\\''s'");
+            assert_eq!(shell_arg("/photos/say \"hi\"", "<read folder>"), "'/photos/say \"hi\"'");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(shell_arg("/photos/it's", "<read folder>"), "\"/photos/it's\"");
+            assert_eq!(shell_arg("/photos/say \"hi\"", "<read folder>"), "\"/photos/say \\\"hi\\\"\"");
+        }
+        assert_eq!(shell_arg("", "<read folder>"), quoted("<read folder>"));
+        assert_eq!(shell_arg("   ", "<write folder>"), quoted("<write folder>"));
     }
 }

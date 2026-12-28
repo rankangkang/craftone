@@ -255,9 +255,6 @@ impl Scoped {
     }
 
     fn check_export_resume(&mut self, p: &Value) -> Result<(), String> {
-        if p.get("dryRun").and_then(Value::as_bool) == Some(true) {
-            return Ok(());
-        }
         let id = p.get("id").and_then(Value::as_str).filter(|id| !id.is_empty());
         let listed = self.backend.call("engine.execute", json!({"command": "agent.jobs", "params": {"kind": "export"}}))?;
         let jobs = listed.get("jobs").and_then(Value::as_array).ok_or_else(resume_refused)?;
@@ -306,11 +303,32 @@ impl Scoped {
     }
 }
 
+fn jobs_list_command(method: &str, params: &Value) -> bool {
+    matches!(method, "engine.execute" | "command" | "ui.menu.invoke")
+        && params.get("command").or_else(|| params.get("id")).and_then(Value::as_str) == Some("agent.jobs")
+}
+
+fn job_outside_write_root(roots: &Roots, job: &Value) -> bool {
+    ["destination", "dir"].into_iter().any(|key| job["summary"][key].as_str().is_some_and(|path| roots.write(path).is_err()))
+}
+
+fn confine_agent_jobs(roots: &Roots, result: &mut Value) {
+    let kept = {
+        let Some(jobs) = result.get_mut("jobs").and_then(Value::as_array_mut) else { return };
+        jobs.retain(|job| !job_outside_write_root(roots, job));
+        jobs.len()
+    };
+    if result.get("count").is_some() {
+        result["count"] = json!(kept);
+    }
+}
+
 impl Backend for Scoped {
     fn roots(&self) -> Option<&Roots> {
         Some(&self.roots)
     }
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let list_jobs = jobs_list_command(method, &params);
         match method {
             "engine.commands" | "ui.inspect" | "ui.widgets" => {}
             "engine.execute" | "command" | "ui.menu.invoke" => {
@@ -320,7 +338,11 @@ impl Backend for Scoped {
             "ui.render" | "ui.screenshot" => self.roots.write(params["path"].as_str().ok_or("missing output path")?)?,
             _ => return Err(format!("{method} cannot be confined to the automation roots")),
         }
-        self.backend.call(method, params)
+        let mut result = self.backend.call(method, params)?;
+        if list_jobs {
+            confine_agent_jobs(&self.roots, &mut result);
+        }
+        Ok(result)
     }
     fn has_ui(&self) -> bool {
         self.backend.has_ui()

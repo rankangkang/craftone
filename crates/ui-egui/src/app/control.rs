@@ -11,10 +11,22 @@ const AGENT_SETTINGS_REFUSAL: &str = "Only you can change Settings › AI Agents
 /// Whether `method`/`params` would return rendered photo or window pixels.
 pub(crate) fn preview_sharing_blocked(method: &str, params: &Value) -> bool {
     match method {
-        "ui.render" | "ui.screenshot" => true,
+        "ui.render" | "ui.screenshot" | "app.export" => true,
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let command = params.get("command").and_then(Value::as_str).or_else(|| params.get("id").and_then(Value::as_str));
-            matches!(command, Some("agent.contactSheet" | "agent.tilePreview" | "agent.draftRender" | "slideshow.preview" | "mask.previewHighlights"))
+            matches!(
+                command,
+                Some(
+                    "agent.contactSheet"
+                        | "agent.tilePreview"
+                        | "agent.draftRender"
+                        | "slideshow.preview"
+                        | "mask.previewHighlights"
+                        | "app.export"
+                        | "slideshow.export"
+                        | "export.contactSheet"
+                )
+            )
         }
         _ => false,
     }
@@ -539,9 +551,19 @@ mod tests {
     fn preview_sharing_blocks_pixel_requests_only() {
         assert!(preview_sharing_blocked("ui.render", &json!({})));
         assert!(preview_sharing_blocked("ui.screenshot", &json!({"headless": true})));
-        for command in ["agent.contactSheet", "agent.tilePreview", "agent.draftRender", "slideshow.preview", "mask.previewHighlights"] {
+        for command in [
+            "agent.contactSheet",
+            "agent.tilePreview",
+            "agent.draftRender",
+            "slideshow.preview",
+            "mask.previewHighlights",
+            "app.export",
+            "slideshow.export",
+            "export.contactSheet",
+        ] {
             assert!(preview_sharing_blocked("engine.execute", &json!({"command": command})), "{command}");
         }
+        assert!(preview_sharing_blocked("app.export", &json!({})));
         assert!(preview_sharing_blocked("engine.execute", &json!({"id": "agent.draftRender"})));
         assert!(
             preview_sharing_blocked("engine.execute", &json!({"command": false, "id": "agent.draftRender"})),
@@ -568,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn control_channel_refuses_previews_until_sharing_is_enabled() {
+    fn preview_sharing_control_channel_refuses_previews_until_sharing_is_enabled() {
         let mut h = demo();
         let t = Duration::from_secs(20);
         h.app.ui.agent_preview_sharing = false;
@@ -597,6 +619,9 @@ mod tests {
             ("engine.execute", json!({"command": "agent.contactSheet"})),
             ("engine.execute", json!({"command": "agent.tilePreview"})),
             ("engine.execute", json!({"command": "agent.draftRender"})),
+            ("engine.execute", json!({"command": "app.export", "params": {"dir": "/tmp", "longEdge": 32, "format": "png"}})),
+            ("engine.execute", json!({"command": "slideshow.export", "params": {"format": "pdf", "path": "/tmp/slides.pdf"}})),
+            ("engine.execute", json!({"command": "export.contactSheet", "params": {"dir": "/tmp"}})),
         ] {
             let r = h.request(method, params, t);
             assert_eq!(r["ok"], false, "{method}: {r}");
@@ -614,5 +639,17 @@ mod tests {
         let r = h.request("ui.render", json!({"size": 64}), t);
         assert_eq!(r["ok"], true, "{r}");
         assert!(r["result"]["width"].as_u64().is_some(), "{r}");
+
+        let dir = std::env::temp_dir().join(format!("lc-preview-sharing-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        h.app.services.write = Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string())));
+        let r = h.request(
+            "engine.execute",
+            json!({"command": "app.export", "params": {"dir": dir.to_string_lossy(), "longEdge": 32, "format": "png"}}),
+            t,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
