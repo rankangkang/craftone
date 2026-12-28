@@ -1047,6 +1047,8 @@ impl Session {
         // Photo ids belong to one library; denoise work must not carry into the next.
         self.denoise.library_changed();
         self.media.denoise.clear();
+        // Browse sessions, drafts, tile tokens and requestId records name the old library's photos.
+        self.agent.library_changed();
         // what was learned about the old library's faces is saved, and none of it carries over (photo ids are per library)
         #[cfg(not(target_arch = "wasm32"))]
         self.faces.library_changed();
@@ -1071,6 +1073,9 @@ impl Session {
         }
         self.undo.clear();
         self.redo.clear();
+        // File put-back records are parallel to the history; they must not outlive the library either.
+        self.trash_undo.clear();
+        self.trash_redo.clear();
         // photo ids are per library: positions set in the last one say nothing about this one's
         self.gps_edited.clear();
         self.gps_unconfirmed.clear();
@@ -1567,6 +1572,7 @@ impl Session {
         let result = result.and_then(|()| prefs_pending.or(lib.locations_error.clone()).map_or(Ok(()), |e| Err(EngineError::NotSaved(e))));
         if result.is_ok() {
             self.library_identity = std::sync::Arc::new(());
+            self.agent.library_changed();
         }
         result
     }
@@ -2004,5 +2010,45 @@ mod resolve_tests {
         let res = s.open_library(&file, false);
         assert!(res.is_err(), "a standalone settings file must not be adopted as a library: {res:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Browse sessions, drafts, tile tokens and `requestId` records name the library they were
+    /// made in; opening another library clears them while keeping the id counters monotonic.
+    #[test]
+    fn agent_state_does_not_carry_over_to_another_library() {
+        let root = std::env::temp_dir().join(format!("lc-agent-library-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (first, second) = (root.join("first"), root.join("second"));
+        let mut s = Session::new().with_fs();
+        s.open_library(&first, true).unwrap();
+        let photo = s.catalog.photos().find(|p| !p.deleted).expect("demo photo").id.0;
+        let browse = s.execute("agent.browseOpen", &serde_json::json!({"ids": [photo]})).unwrap();
+        let browse_id = browse["sessionId"].as_str().unwrap().to_string();
+        let draft = s.execute("agent.draftOpen", &serde_json::json!({"photoId": photo})).unwrap();
+        let draft_id = draft["draftId"].as_str().unwrap().to_string();
+        let tile = s.execute("agent.tilePreview", &serde_json::json!({"photoId": photo, "rectNorm": [0.0, 0.0, 0.2, 0.2], "maxSize": 64})).unwrap();
+        let tile_id = tile["tileId"].as_str().unwrap().to_string();
+        s.execute("agent.applyBatch", &serde_json::json!({"requestId": "req-lib", "items": [{"photoId": photo, "rating": 3}]})).unwrap();
+        assert!(s.agent.browse.get(&browse_id).is_some() && s.agent.drafts.get(&draft_id).is_some());
+        assert!(s.agent.tiles.get(&tile_id).is_some() && s.agent.idempotency.get("req-lib").is_some());
+
+        s.open_library(&second, true).unwrap();
+        assert!(s.agent.browse.get(&browse_id).is_none(), "browse sessions belong to the library they opened");
+        assert!(s.agent.drafts.get(&draft_id).is_none(), "drafts belong to the library they opened");
+        assert!(s.agent.tiles.get(&tile_id).is_none(), "tile tokens belong to the library they opened");
+        assert!(s.agent.idempotency.get("req-lib").is_none(), "requestId outcomes belong to the library they ran in");
+
+        let next_photo = s.catalog.photos().find(|p| !p.deleted).expect("demo photo").id.0;
+        let fresh =
+            s.execute("agent.applyBatch", &serde_json::json!({"requestId": "req-lib", "items": [{"photoId": next_photo, "rating": 5}]})).unwrap();
+        assert_eq!(fresh["replayed"], false, "the same requestId in another library is a new request");
+        let next_browse = s.execute("agent.browseOpen", &serde_json::json!({"ids": [next_photo]})).unwrap();
+        assert_eq!(next_browse["sessionId"], "browse-2", "browse ids stay monotonic across libraries");
+        assert!(s.execute("agent.browsePage", &serde_json::json!({"sessionId": browse_id})).is_err());
+
+        s.close_library().unwrap();
+        assert!(s.agent.browse.get("browse-2").is_none() && s.agent.idempotency.get("req-lib").is_none(), "closing clears agent state");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

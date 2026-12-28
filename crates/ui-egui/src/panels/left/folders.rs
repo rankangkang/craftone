@@ -115,8 +115,7 @@ pub(super) fn folder_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, nodes: &[l
             && app.ui.selected_folders.iter().any(|path| lightcraft_workspace_api::sidebar::same_folder(path, &node.path))
         {
             let paths: Vec<String> = app.ui.selected_folders.iter().cloned().collect();
-            let disk = paths.iter().any(|path| snapshot.node(path).is_some_and(|folder| folder.volume || !folder.selectable));
-            if let Some(action) = view::folder_batch_menu(ui, &paths, disk, &style, &labels) {
+            if let Some(action) = view::folder_batch_menu(ui, &paths, &style, &labels) {
                 apply_folder_batch(app, ui, action);
             }
         } else if let Some(action) = view::folder_menu(ui, node, &input, &labels) {
@@ -127,7 +126,13 @@ pub(super) fn folder_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, nodes: &[l
 
 fn apply_folder_batch(app: &mut LightcraftApp, ui: &mut egui::Ui, action: view::FolderBatchAction) {
     let result = match action {
-        view::FolderBatchAction::Remove { paths, disk } => app.run("library.removeFolder", json!({ "paths": paths, "disk": disk })),
+        // Removal asks in a dialog that names one folder or disk, so a batch cannot skip it.
+        view::FolderBatchAction::Remove { disk, .. } => Err(crate::i18n::tr(if disk {
+            "Remove a disk from Library from its own menu so it asks first"
+        } else {
+            "Remove folders one at a time so each asks before its photos move to Recently Deleted"
+        })
+        .to_string()),
         view::FolderBatchAction::SetLabel { paths, label } => {
             app.run("folder.label", json!({ "paths": paths, "label": lightcraft_workspace_api::sidebar::label_id(label) }))
         }
@@ -288,6 +293,7 @@ fn apply_folder_action(app: &mut LightcraftApp, ui: &mut egui::Ui, snapshot: &Fo
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use lightcraft_catalog::{Op, Photo, Source};
     use lightcraft_engine::Session;
     use serde_json::json;
@@ -305,5 +311,26 @@ mod tests {
         session.execute("edit.undo", &json!({})).unwrap();
         session.execute("library.removeFolder", &json!({ "paths": paths })).unwrap();
         session.execute("edit.undo", &json!({})).unwrap();
+    }
+
+    #[test]
+    fn sidebar_batch_folder_remove_is_refused_instead_of_bypassing_confirmation() {
+        let mut session = Session::new();
+        for path in ["/pics/2025/alps/a.jpg", "/pics/2026/beach/c.jpg"] {
+            let id = session.catalog.alloc_photo_id();
+            let photo = Photo::new(id, Source::File { path: path.into() }, "x.jpg", "JPEG", 8, 6, "2026-01-01T00:00:00");
+            session.catalog.apply(Op::AddPhoto { photo: Box::new(photo) }).unwrap();
+        }
+        let mut app = crate::LightcraftApp::new(session, crate::Services { png: None, ..Default::default() });
+        let ctx = egui::Context::default();
+        for (disk, needle) in [(false, "one at a time"), (true, "own menu")] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                apply_folder_batch(&mut app, ui, view::FolderBatchAction::Remove { paths: vec!["/pics/2025/alps".into()], disk });
+            });
+            output.textures_delta.clear();
+            let toast = app.ui.toast.as_ref().map(|toast| toast.0.clone()).unwrap_or_default();
+            assert!(toast.contains(needle), "disk={disk}: {toast}");
+        }
+        assert!(app.runtime().session().catalog.photos().all(|photo| !photo.deleted), "no photo moved to Recently Deleted");
     }
 }

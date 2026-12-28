@@ -41,7 +41,6 @@ pub const KEYS: &[&str] = &[
     "Remove Disk from Library…",
     "Moves every photo imported from this disk to Recently Deleted; no file is touched",
     "Remove from Library…",
-    "Remove {n} Folders from Library…",
     "Moves the photos imported from this folder to Recently Deleted; no file is touched",
 ];
 
@@ -414,18 +413,16 @@ pub fn folder_menu(ui: &mut egui::Ui, node: &FolderNode, input: &FolderMenuInput
 }
 
 /// Draw the batch context menu for two or more selected library folders.
-pub fn folder_batch_menu(ui: &mut egui::Ui, paths: &[String], disk: bool, style: &LabelStyle, labels: &Labels) -> Option<FolderBatchAction> {
+///
+/// Removal is deliberately not offered for a batch: removing a folder (or a whole disk) asks for
+/// confirmation in a dialog that names one folder, so those have to be chosen one at a time.
+pub fn folder_batch_menu(ui: &mut egui::Ui, paths: &[String], style: &LabelStyle, labels: &Labels) -> Option<FolderBatchAction> {
     let mut action = None;
     if let Some(choice) = label_menu(ui, None, style, labels) {
         action = Some(match choice {
             LabelChoice::Label(label) => FolderBatchAction::SetLabel { paths: paths.to_vec(), label },
             LabelChoice::EditNames => FolderBatchAction::EditLabelNames,
         });
-    }
-    rule(ui);
-    let remove = labels.format("Remove {n} Folders from Library…", &[("n", paths.len().to_string())]);
-    if entry("folder", &remove).tip(labels.text("Moves the photos imported from this folder to Recently Deleted; no file is touched")).show(ui) {
-        action = Some(FolderBatchAction::Remove { paths: paths.to_vec(), disk });
     }
     action
 }
@@ -435,11 +432,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn batch_folder_menu_labels_and_intents_cover_remove_and_colour() {
-        let labels = Labels::default();
-        assert_eq!(labels.format("Remove {n} Folders from Library…", &[("n", "3".into())]), "Remove 3 Folders from Library…");
+    fn batch_folder_menu_labels_and_intents_cover_colour() {
+        let style = LabelStyle::default();
+        assert_eq!(style.name(Label::Red), "Red");
+        assert_eq!(style.name(Label::Purple), "Purple");
         let paths = vec!["/pics/a".into(), "/pics/b".into()];
-        assert_eq!(FolderBatchAction::Remove { paths: paths.clone(), disk: false }, FolderBatchAction::Remove { paths: paths.clone(), disk: false });
         assert_eq!(
             FolderBatchAction::SetLabel { paths, label: Some(Label::Red) },
             FolderBatchAction::SetLabel { paths: vec!["/pics/a".into(), "/pics/b".into()], label: Some(Label::Red) }

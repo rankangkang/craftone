@@ -7,6 +7,9 @@ use lightcraft_catalog::{Photo, PhotoId};
 use lightcraft_develop::DevelopSettings;
 use serde_json::{Map, Value, json};
 
+use crate::Result;
+use crate::cmd::bad;
+
 /// How many completed `requestId` results the session keeps.
 pub(crate) const IDEMPOTENCY_CAP: usize = 256;
 /// How many independent browse sessions the session keeps.
@@ -44,6 +47,15 @@ impl Default for AgentState {
 }
 
 impl AgentState {
+    /// Drop everything scoped to the library that was open: browse sessions, drafts, tile tokens
+    /// and `requestId` outcomes. ID counters stay monotonic so ids never repeat across libraries.
+    pub fn library_changed(&mut self) {
+        self.idempotency = IdempotencyStore::default();
+        self.browse = BoundedStore::new(BROWSE_CAP);
+        self.drafts = BoundedStore::new(DRAFT_CAP);
+        self.tiles = BoundedStore::new(TILE_CAP);
+    }
+
     pub(crate) fn alloc_browse_id(&mut self) -> String {
         let id = format!("browse-{}", self.next_browse);
         self.next_browse = self.next_browse.saturating_add(1);
@@ -163,6 +175,8 @@ pub(crate) struct DevelopDraft {
     pub base_version: String,
     pub base_settings: DevelopSettings,
     pub settings: DevelopSettings,
+    /// Bumped by every successful change so tiles rendered before it are refused as stale.
+    pub revision: u64,
 }
 
 /// One 1:1 (or scaled) sub-region preview, used later by cross-tile heal/clone.
@@ -171,12 +185,33 @@ pub(crate) struct TileToken {
     pub id: String,
     pub photo_id: PhotoId,
     pub draft_id: Option<String>,
+    pub draft_revision: Option<u64>,
     pub version_token: String,
     pub image_w: usize,
     pub image_h: usize,
+    /// The full-output pixel window this tile rendered.
+    pub region_px: [usize; 4],
     pub region_norm: [f64; 4],
     pub output_w: usize,
     pub output_h: usize,
+}
+
+/// An optional boolean parameter: absent or `null` is `None`; any other non-boolean is an error.
+pub(crate) fn bool_param(p: &Value, key: &str, cmd: &str) -> Result<Option<bool>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(bad(cmd, format!("`{key}` must be true or false"))),
+    }
+}
+
+/// An optional string parameter: absent or `null` is `None`; any other non-string is an error.
+pub(crate) fn opt_str<'a>(p: &'a Value, key: &str, cmd: &str) -> Result<Option<&'a str>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value)),
+        Some(_) => Err(bad(cmd, format!("`{key}` must be a string"))),
+    }
 }
 
 /// Lowercase hex SHA-256 of `bytes`.
@@ -210,12 +245,14 @@ pub(crate) fn digest_value(value: &Value) -> String {
     sha256_hex(&bytes)
 }
 
-/// Deterministic version token for one photo: source identity plus develop, meta and history length.
+/// Deterministic version token for one photo: source identity, develop, meta, versions, history
+/// position, trash state and virtual-copy origin.
 pub fn photo_version_token(photo: &Photo) -> String {
     let source = match &photo.source {
         lightcraft_catalog::Source::File { path } => json!({"type": "file", "path": path}),
         lightcraft_catalog::Source::Demo { scene } => json!({"type": "demo", "scene": scene}),
     };
+    let versions: Vec<Value> = photo.versions.iter().map(|version| json!({"name": version.name, "settings": version.settings})).collect();
     let payload = json!({
         "id": photo.id.0,
         "source": source,
@@ -228,7 +265,12 @@ pub fn photo_version_token(photo: &Photo) -> String {
         "flag": photo.flag,
         "colorLabel": photo.label,
         "copyName": photo.copy_name,
+        "copyOf": photo.copy_of,
+        "deleted": photo.deleted,
+        "local": photo.local,
         "historyLen": photo.history.len(),
+        "historyCursor": photo.history_cursor,
+        "versions": versions,
     });
     digest_value(&payload)
 }

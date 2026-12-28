@@ -6,8 +6,8 @@ use lightcraft_develop::{DevelopSettings, Spot, controls};
 use serde_json::{Value, json};
 
 use super::agent_browse::{encode_image, live_photo, parse_format, quality_or};
-use super::{CommandSpec, always, bad, bool_or, cmd, str_param};
-use crate::agent_state::{DevelopDraft, photo_version_token};
+use super::{CommandSpec, always, bad, cmd};
+use crate::agent_state::{DevelopDraft, bool_param, opt_str, photo_version_token};
 use crate::{Result, Session};
 
 const OPEN: &str = "agent.draftOpen";
@@ -74,27 +74,33 @@ fn draft_open(s: &mut Session, p: &Value) -> Result<Value> {
     let draft_id = s.agent.alloc_draft_id();
     s.agent.drafts.insert(
         draft_id.clone(),
-        DevelopDraft { id: draft_id.clone(), photo_id, base_version: base_version.clone(), base_settings: settings.clone(), settings },
+        DevelopDraft { id: draft_id.clone(), photo_id, base_version: base_version.clone(), base_settings: settings.clone(), settings, revision: 0 },
     );
     Ok(json!({"draftId": draft_id, "photoId": photo_id.0, "baseVersion": base_version}))
 }
 
 fn draft_update(s: &mut Session, p: &Value) -> Result<Value> {
     let draft_id = require_str(p, "draftId", UPDATE)?;
-    let reset = bool_or(p, "reset", false);
+    let reset = bool_param(p, "reset", UPDATE)?.unwrap_or(false);
     let values = p.get("values").filter(|v| !v.is_null()).cloned();
     let spots = p.get("spots").filter(|v| !v.is_null()).cloned();
     let draft = s.agent.drafts.get_mut(&draft_id).ok_or_else(|| bad(UPDATE, format!("unknown draft `{draft_id}`")))?;
+    let mut next = draft.settings.clone();
     if reset {
-        draft.settings = draft.base_settings.clone();
+        next = draft.base_settings.clone();
     }
+    let mutated = reset || values.is_some() || spots.is_some();
     let mut changed = Vec::new();
     if let Some(values) = values {
-        apply_values(&mut draft.settings, &values, &mut changed)?;
+        apply_values(&mut next, &values, &mut changed)?;
     }
     if let Some(spots) = spots {
-        draft.settings.spots = parse_spots(&spots)?;
+        next.spots = parse_spots(&spots)?;
         changed.push("spots".into());
+    }
+    if mutated {
+        draft.settings = next;
+        draft.revision = draft.revision.saturating_add(1);
     }
     Ok(json!({"draftId": draft.id, "photoId": draft.photo_id.0, "changedControls": changed}))
 }
@@ -129,11 +135,11 @@ fn draft_commit(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let photo = live_photo(s, photo_id, COMMIT)?;
     let current = photo_version_token(photo);
-    let expected = str_param(p, "expectedVersion").unwrap_or(&base_version);
+    let expected = opt_str(p, "expectedVersion", COMMIT)?.unwrap_or(&base_version);
     if current != expected {
         return Err(bad(COMMIT, format!("photo {} version conflict: expected {expected}, actual {current}", photo_id.0)));
     }
-    let label = str_param(p, "label").unwrap_or("Agent Draft");
+    let label = opt_str(p, "label", COMMIT)?.unwrap_or("Agent Draft");
     let op = s.develop_op(photo_id, settings, label).ok_or_else(|| bad(COMMIT, format!("photo {} was not found", photo_id.0)))?;
     s.commit(label, op)?;
     s.agent.drafts.remove(&draft_id);
@@ -186,7 +192,7 @@ fn photo_id_param(p: &Value, cmd: &str) -> Result<PhotoId> {
 }
 
 fn require_str(p: &Value, key: &str, cmd: &str) -> Result<String> {
-    str_param(p, key).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, format!("missing `{key}`")))
+    opt_str(p, key, cmd)?.filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, format!("missing `{key}`")))
 }
 
 fn clamp_size(p: &Value, default: usize, min: usize, max: usize, cmd: &str) -> Result<usize> {
@@ -298,5 +304,41 @@ mod tests {
         assert_eq!(s.undo.len(), undo_mid);
         assert!(s.agent.drafts.get(opened["draftId"].as_str().unwrap()).is_some());
         let _ = photo_version_token(s.catalog.photo(PhotoId(id)).unwrap());
+    }
+
+    #[test]
+    fn draft_update_is_atomic_and_bumps_revision_only_when_it_commits() {
+        let mut s = demo();
+        let id = first_id(&s);
+        let opened = s.execute(OPEN, &json!({"photoId": id})).unwrap();
+        let draft_id = opened["draftId"].as_str().unwrap().to_string();
+        let before = s.agent.drafts.get(&draft_id).unwrap().settings.clone();
+        let revision = s.agent.drafts.get(&draft_id).unwrap().revision;
+
+        let err = s
+            .execute(UPDATE, &json!({"draftId": draft_id, "reset": true, "values": {"light.exposure": 1.0, "no.such.control": 2.0}}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown control"), "{err}");
+        let draft = s.agent.drafts.get(&draft_id).unwrap();
+        assert_eq!(draft.settings, before, "a refused update leaves the settings untouched");
+        assert_eq!(draft.revision, revision, "a refused update does not bump the revision");
+
+        s.execute(UPDATE, &json!({"draftId": draft_id, "values": {"light.exposure": 1.0}})).unwrap();
+        let after = s.agent.drafts.get(&draft_id).unwrap();
+        assert!(after.revision > revision, "a successful update bumps the revision");
+        assert!((controls::get(&after.settings, "light.exposure").unwrap() - 1.0).abs() < 1e-9);
+        let after_revision = after.revision;
+
+        let err = s.execute(UPDATE, &json!({"draftId": draft_id, "values": {"light.contrast": 30.0}, "spots": "bad"})).unwrap_err().to_string();
+        assert!(err.contains("spots"), "{err}");
+        let draft = s.agent.drafts.get(&draft_id).unwrap();
+        assert_eq!(draft.revision, after_revision, "an invalid spots list does not commit the values either");
+        assert!((controls::get(&draft.settings, "light.contrast").unwrap() - controls::get(&before, "light.contrast").unwrap()).abs() < 1e-9);
+
+        assert!(s.execute(UPDATE, &json!({"draftId": draft_id, "reset": "yes"})).is_err());
+        let err = s.execute(COMMIT, &json!({"draftId": draft_id, "expectedVersion": 7})).unwrap_err().to_string();
+        assert!(err.contains("expectedVersion"), "{err}");
+        assert!(s.agent.drafts.get(&draft_id).is_some(), "a wrong-typed expectedVersion commits nothing");
     }
 }

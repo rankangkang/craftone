@@ -740,6 +740,9 @@ pub struct UiState {
     /// A keyword the Keyword List scrolls to next frame (`ui.revealWidget`), once.
     #[serde(skip)]
     pub keyword_list_reveal: Option<String>,
+    /// Bumped when the library changes, so temp Keyword List picks/anchor are dropped once.
+    #[serde(skip)]
+    pub sidebar_epoch: u64,
     /// A keyword being dragged in the Keyword List (onto another to nest it).
     #[serde(skip)]
     pub dragging_keyword: Option<String>,
@@ -1118,6 +1121,7 @@ impl Default for UiState {
             keyword_list_open: Vec::new(),
             keyword_list_selected: None,
             keyword_list_reveal: None,
+            sidebar_epoch: 0,
             dragging_keyword: None,
             info_overlay: InfoOverlay::Off,
             brief_info: BriefInfo::default(),
@@ -1178,6 +1182,19 @@ impl UiState {
     /// bringing back panels the user had put away.)
     pub fn all_panels_hidden(&self) -> bool {
         self.hidden_panels.is_some() && self.no_panel_shown()
+    }
+
+    /// Drop sidebar multi-selections and Keyword List picks that name the library being left.
+    pub(crate) fn clear_sidebar_selection(&mut self) {
+        self.selected_albums.clear();
+        self.album_selection_anchor = None;
+        self.selected_keywords.clear();
+        self.keyword_selection_anchor = None;
+        self.selected_folders.clear();
+        self.folder_selection_anchor = None;
+        self.keyword_list_selected = None;
+        self.keyword_list_reveal = None;
+        self.sidebar_epoch = self.sidebar_epoch.wrapping_add(1);
     }
 
     /// Drop Hide All Panels' snapshot once a panel is shown, so closing that panel again and
