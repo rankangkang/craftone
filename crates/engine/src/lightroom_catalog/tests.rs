@@ -3397,9 +3397,10 @@ fn migration_catalog(dir: &Path, originals: &Path) -> PathBuf {
 fn migration_fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
     let dir = crate::lightroom_fixture::dir(tag);
     let originals = dir.join("originals");
-    let source = originals.join("Photos/keep.png");
+    let photos = originals.join("Photos");
+    let source = photos.join("keep.png");
     write_test_png(&source, 9);
-    std::fs::write(originals.join("Photos/keep.png.xmp"), b"<x:xmpmeta>source metadata</x:xmpmeta>").unwrap();
+    std::fs::write(photos.join("keep.png.xmp"), b"<x:xmpmeta>source metadata</x:xmpmeta>").unwrap();
     let catalog = migration_catalog(&dir, &originals);
     let destination = dir.join("migrated");
     std::fs::create_dir_all(&destination).unwrap();
@@ -3423,7 +3424,7 @@ fn copy_originals_deduplicates_verifies_collisions_and_copies_sidecars() {
     assert_eq!(report["copiedOriginals"], 1, "the physical original is copied once for the master and copy: {report}");
     assert_eq!(report["copyFailed"], json!([]), "{report}");
     assert_eq!(s.undo.len(), 1, "copy migration is one undo step");
-    let missing = originals.join("Photos/missing.png").to_string_lossy().into_owned();
+    let missing = originals.join("Photos").join("missing.png").to_string_lossy().into_owned();
     assert!(report["missing"].as_array().is_some_and(|items| items.iter().any(|item| item == &json!(missing))), "{report}");
     let master_id = PhotoId(report["mapping"]["1"].as_u64().unwrap());
     let copy_id = PhotoId(report["mapping"]["2"].as_u64().unwrap());
