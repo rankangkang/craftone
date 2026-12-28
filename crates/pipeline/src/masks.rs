@@ -495,13 +495,13 @@ fn smooth_plane(p: &mut Plane, sigma: f32) {
 /// Feather 0..100 → Gaussian sigma in pixels, up to ~3 % of the photo's long edge.
 pub fn mask_feather_sigma(feather: f64, px_per_long: f64) -> Option<f32> {
     let k = (feather / 100.0).clamp(0.0, 1.0) as f32;
-    (k > 0.0).then(|| (0.03 * px_per_long as f32 * k).max(0.5))
+    (k > 0.0).then_some((0.03 * px_per_long as f32 * k).max(0.5))
 }
 
 /// Positive Edge 0..100 → Gaussian sigma, matching Object/Prompt (up to 2 % of the photo's long edge).
 pub fn mask_edge_sigma(edge: f64, px_per_long: f64) -> Option<f32> {
     let e = (edge / 100.0).clamp(-1.0, 1.0) as f32;
-    (e > 0.0).then(|| (e * 0.02 * px_per_long as f32).max(0.5))
+    (e > 0.0).then_some((e * 0.02 * px_per_long as f32).max(0.5))
 }
 
 /// Context pixels a window needs around its kept pixels for mask Feather and positive Edge.

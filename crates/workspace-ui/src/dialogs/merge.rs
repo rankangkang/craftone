@@ -266,7 +266,7 @@ pub fn body(ui: &mut Ui, text: &dyn Text, state: &mut ViewState, host: PreviewHo
                     }
                     let label = text.label("Dark frame");
                     let none = text.label("None");
-                    let face = draft.options.dark_frame.map(&name).unwrap_or_else(|| none.to_owned());
+                    let face = draft.options.dark_frame.map(name).unwrap_or_else(|| none.to_owned());
                     let current = draft.options.dark_frame;
                     let dark_disabled = draft.options.disabled.clone();
                     let mut picked = None;

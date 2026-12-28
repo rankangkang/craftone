@@ -104,7 +104,8 @@ M	pixels	crates/codecs/src/lib.rs
 M	product	crates/codecs/src/video.rs
 M	test	crates/codecs/tests/it/heif.rs
 M	product	crates/denoise-core/src/builtin.rs
-M	product	crates/denoise-core/src/known.rs
+# clippy::items_after_test_module moved the inline tests after Download/host; model notice keeps Craftone branding.
+M	test	crates/denoise-core/src/known.rs
 M	pixels	crates/develop/src/controls.rs
 M	pixels	crates/develop/src/lib.rs
 M	pixels	crates/develop/src/presets.rs
@@ -227,6 +228,7 @@ M	pixels	crates/merge/src/hdr.rs
 M	pixels	crates/merge/src/lib.rs
 M	pixels	crates/merge/src/output.rs
 M	pixels	crates/merge/src/pano.rs
+M	pixels	crates/merge/src/pano/camera.rs
 M	pixels	crates/merge/src/pano/finish.rs
 M	pixels	crates/merge/src/response.rs
 M	product	crates/merge/src/synth.rs
