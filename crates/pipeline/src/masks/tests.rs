@@ -698,6 +698,29 @@ fn people_and_subject_use_person_mattes() {
     assert_eq!(eval(&lips), shape_alpha(&lips, &f, w, h, &img, &l, 0.0, None));
 }
 
+/// A dedicated foreground-subject matte drives Subject and Background without changing People.
+#[test]
+fn subject_matte_drives_subject_and_background_but_not_people() {
+    assert_eq!(MatteKind::Subject.code(), 6);
+    assert_eq!(MatteKind::from_code(6), Some(MatteKind::Subject));
+
+    let (w, h) = (200, 100);
+    let img = Rgb32f::filled(w, h, [0.2; 3]);
+    let l = img.map(crate::local::log_lum);
+    let mut mattes = Mattes::default();
+    mattes.push(MatteKind::Subject, left_matte(w, h, 0.5));
+    let f = frame(w, h);
+    let eval = |shape: &MaskShape, m: Option<&Mattes>| shape_alpha(shape, &f, w, h, &img, &l, 0.0, m);
+
+    let subject = eval(&MaskShape::Subject, Some(&mattes));
+    assert!(subject.get(10, 50) > 0.99 && subject.get(190, 50) < 0.01);
+    let background = eval(&MaskShape::Background, Some(&mattes));
+    assert!(background.get(10, 50) < 0.01 && background.get(190, 50) > 0.99);
+
+    let people = MaskShape::People { person: 0, seg: None, parts: Vec::new() };
+    assert_eq!(eval(&people, Some(&mattes)), eval(&people, None));
+}
+
 /// A thousand two-point strokes, each a sweep far past the photo that lays most of a stroke's
 /// own budget: the mask shares one budget across its strokes, so it renders in moments rather
 /// than building and visiting most of a billion dabs.

@@ -26,7 +26,50 @@
 #[allow(unsafe_code)]
 pub mod apple;
 
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod apple_vision;
+
 use std::path::PathBuf;
+
+/// A foreground subject matte: one byte of coverage per pixel, row-major.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubjectMask {
+    pub width: usize,
+    pub height: usize,
+    pub alpha: Vec<u8>,
+}
+
+/// The outcome of foreground subject segmentation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubjectMaskOutcome {
+    /// A foreground subject mask covering the source at the mask's dimensions.
+    Mask(SubjectMask),
+    /// Vision ran and found no foreground subject.
+    Empty,
+    /// The platform or OS version does not provide foreground subject segmentation.
+    Unavailable,
+    /// Segmentation failed for an unusable input, runtime error, or unsupported pixel buffer.
+    Failed,
+}
+
+/// Segment the foreground subject in an opaque 8-bit RGBA image.
+///
+/// Uses macOS Vision's foreground-instance mask on macOS 14 and later; answers
+/// [`SubjectMaskOutcome::Unavailable`] on older macOS and every other platform,
+/// [`SubjectMaskOutcome::Empty`] when no subject is found, and [`SubjectMaskOutcome::Failed`] on a
+/// runtime or input error.
+pub fn foreground_subject_mask_rgba8(width: usize, height: usize, rgba: &[u8]) -> SubjectMaskOutcome {
+    #[cfg(target_os = "macos")]
+    {
+        apple_vision::foreground_subject_mask_rgba8(width, height, rgba)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (width, height, rgba);
+        SubjectMaskOutcome::Unavailable
+    }
+}
 
 /// What Windows says about colour on the monitor showing a window.
 #[derive(Clone, Debug, PartialEq, Eq)]

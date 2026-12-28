@@ -13,7 +13,7 @@ use lightcraft_raster::{Image, Plane, Rgb32f};
 use crate::for_rows;
 use crate::geometry::Frame;
 
-/// What an embedded segmentation matte selects.
+/// What a segmentation matte selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MatteKind {
     Sky,
@@ -23,6 +23,8 @@ pub enum MatteKind {
     Hair,
     Teeth,
     Glasses,
+    /// Foreground subject instances, independent of whether a person was detected.
+    Subject,
 }
 
 impl MatteKind {
@@ -35,6 +37,7 @@ impl MatteKind {
             MatteKind::Hair => 3,
             MatteKind::Teeth => 4,
             MatteKind::Glasses => 5,
+            MatteKind::Subject => 6,
         }
     }
 
@@ -47,6 +50,7 @@ impl MatteKind {
             3 => Some(MatteKind::Hair),
             4 => Some(MatteKind::Teeth),
             5 => Some(MatteKind::Glasses),
+            6 => Some(MatteKind::Subject),
             _ => None,
         }
     }
@@ -122,8 +126,8 @@ impl Mattes {
         Some(SegMask::from_logits(side, &alpha.data))
     }
 
-    /// Whether a mask of the photo's Subject comes from these mattes (a person, or a person's
-    /// parts) rather than from the saliency heuristic.
+    /// Whether a mask of the photo's Subject comes from these mattes (a subject matte, a person, or
+    /// a person's parts) rather than from the saliency heuristic.
     pub fn selects_subject(&self) -> bool {
         !self.for_shape(&MaskShape::Subject).is_empty()
     }
@@ -138,7 +142,10 @@ impl Mattes {
         };
         match shape {
             MaskShape::Sky => self.of(&[Sky]),
-            MaskShape::Subject => person(),
+            MaskShape::Subject => {
+                let subject = self.of(&[Subject]);
+                if subject.is_empty() { person() } else { subject }
+            }
             MaskShape::People { parts, seg: None, .. } => {
                 let wanted: Vec<MatteKind> = parts
                     .iter()

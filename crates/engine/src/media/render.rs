@@ -491,6 +491,8 @@ impl RenderJob {
                 }
                 let src = corrected.as_ref().unwrap_or(src);
                 let info = source.info_or(self.info);
+                let pixel_salt = subject_pixel_salt(&source, &self.settings, self.ai_defringe.as_ref());
+                let info = crate::vision_subject::attach_subject_matte(src, info, &self.settings, self.request.overlay, self.source_key, pixel_salt);
                 if let Some(input) = self.curve_input {
                     // (an over-budget brush mask fails here, as below, rather than sampling a mask missing its later strokes)
                     let rendered = lightcraft_pipeline::curve_input::render(src, &info, &self.settings, &self.request, self.stages.as_deref(), input);
@@ -636,6 +638,26 @@ impl RenderJob {
             Err(e) => self.failed(e),
         }
     }
+}
+
+/// What Denoise and AI Defringe change in the source pixels, for the Vision subject-matte cache key.
+fn subject_pixel_salt(source: &DecodedSource, settings: &DevelopSettings, ai_defringe: Option<&crate::aidefringe::ForRender>) -> u64 {
+    let denoise = settings.denoise_amount();
+    if denoise <= 0.0 && ai_defringe.is_none() {
+        return 0;
+    }
+    let mut h = lightcraft_preview::Hasher128::new();
+    h.str("vision-subject-pixels");
+    if denoise > 0.0 {
+        h.str("denoise").u64(u64::from(denoise.to_bits()));
+        if let Some(twin) = &source.denoised {
+            h.str(&twin.product_key);
+        }
+    }
+    if let Some(ai) = ai_defringe {
+        h.str("aidefringe").u64(ai.key()).u64(u64::from(settings.ai_defringe_amount().to_bits()));
+    }
+    h.finish().0 as u64 | 1
 }
 
 /// `img` fitted into `max_w × max_h` (its aspect kept), when it is big enough to need no

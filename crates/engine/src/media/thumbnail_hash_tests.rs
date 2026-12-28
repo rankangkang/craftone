@@ -615,3 +615,36 @@ fn a_kept_embedded_thumbnail_is_shown_without_asking_whether_the_original_is_onl
     assert!(s.quick_thumb_job(&job).unwrap().run().rendered.is_ok());
     assert_eq!(ASKED.load(SeqCst), 0, "the file was not looked at");
 }
+
+/// macOS Vision subject mattes salt the persistent view key while a visible Subject mask can use
+/// them; a hidden Subject mask alone leaves the existing key unchanged.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_hidden_subject_mask_does_not_salt_the_view_key() {
+    use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape};
+    let mut s = session();
+    let Some(base) = s.catalog.photo(PhotoId(1)) else { return };
+    let settings_hash = 42u64;
+    let original = s.original_view_key(base, true, settings_hash, 0);
+    assert_eq!(crate::vision_subject::render_salt(&base.develop), 0);
+
+    let mut hidden = (*base.develop).clone();
+    hidden.masks.push(Mask {
+        id: 3,
+        visible: false,
+        components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::Subject }],
+        ..Default::default()
+    });
+    assert_eq!(crate::vision_subject::render_salt(&hidden), 0);
+    assert!(
+        s.catalog.apply(Op::SetDevelop { id: PhotoId(1), settings: Arc::new(hidden.clone()), label: "Hidden Subject".into(), edited: None }).is_ok()
+    );
+    let Some(hidden_photo) = s.catalog.photo(PhotoId(1)) else { return };
+    assert_eq!(s.original_view_key(hidden_photo, true, settings_hash, 0), original, "a hidden Subject mask does not salt the view key");
+
+    hidden.masks[0].visible = true;
+    assert_ne!(crate::vision_subject::render_salt(&hidden), 0);
+    assert!(s.catalog.apply(Op::SetDevelop { id: PhotoId(1), settings: Arc::new(hidden), label: "Visible Subject".into(), edited: None }).is_ok());
+    let Some(visible_photo) = s.catalog.photo(PhotoId(1)) else { return };
+    assert_ne!(s.original_view_key(visible_photo, true, settings_hash, 0), original, "a visible Subject mask salts the view key");
+}
