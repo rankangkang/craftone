@@ -814,19 +814,19 @@ pub fn specs() -> Vec<CommandSpec> {
         // ---- orientation
         CommandSpec {
             explicit_targets: true,
-            ..cmd!("photo.rotateLeft", "Rotate Left", ["Photo"], Some("Cmd+["), "{ids?}", has_selection, |s, p| rotate(s, p, false))
+            ..cmd!("photo.rotateLeft", "Rotate Left", ["Photo", "Orientation"], Some("Cmd+["), "{ids?}", has_selection, |s, p| rotate(s, p, false))
         },
         CommandSpec {
             explicit_targets: true,
-            ..cmd!("photo.rotateRight", "Rotate Right", ["Photo"], Some("Cmd+]"), "{ids?}", has_selection, |s, p| rotate(s, p, true))
+            ..cmd!("photo.rotateRight", "Rotate Right", ["Photo", "Orientation"], Some("Cmd+]"), "{ids?}", has_selection, |s, p| rotate(s, p, true))
         },
         CommandSpec {
             explicit_targets: true,
-            ..cmd!("photo.flipHorizontal", "Flip Horizontal", ["Photo"], None, "{ids?}", has_selection, |s, p| flip(s, p, true))
+            ..cmd!("photo.flipHorizontal", "Flip Horizontal", ["Photo", "Orientation"], None, "{ids?}", has_selection, |s, p| flip(s, p, true))
         },
         CommandSpec {
             explicit_targets: true,
-            ..cmd!("photo.flipVertical", "Flip Vertical", ["Photo"], None, "{ids?}", has_selection, |s, p| flip(s, p, false))
+            ..cmd!("photo.flipVertical", "Flip Vertical", ["Photo", "Orientation"], None, "{ids?}", has_selection, |s, p| flip(s, p, false))
         },
         // ---- face / pet regions
         cmd!(
