@@ -84,6 +84,8 @@ fn all_export_options() -> api::ExportOptions {
         add_to_photos: false,
         photos_album: "Trips".into(),
         hdr_transfer: api::HdrCurve::Hlg,
+        preserve_alpha: true,
+        jpeg_matte: api::MatteColor::Black,
     }
 }
 

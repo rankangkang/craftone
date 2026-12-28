@@ -8,7 +8,7 @@
 use lightcraft_develop::{DevelopSettings, EmbeddedLens};
 use lightcraft_geom::{Affine, CropGeometry, Homography, Orientation, Point, Rect};
 use lightcraft_raster::resample::{Filter, resize};
-use lightcraft_raster::{Rgb32f, par_rows};
+use lightcraft_raster::{Plane, Rgb32f, par_rows};
 
 use crate::optics::{Warp, reorient_lens};
 
@@ -358,6 +358,22 @@ impl Frame {
         self.sample_base(base, plan, w, h)
     }
 
+    /// Sample a straight alpha plane with the same orientation, prefilter, crop, straighten and flip as
+    /// [`Frame::sample`]. Uncovered warp pixels are 0, and lateral CA and vignetting gain do not affect it.
+    pub fn sample_alpha(&self, src: &Plane, w: usize, h: usize) -> Plane {
+        if src.width == 0 || src.height == 0 || w == 0 || h == 0 {
+            return Plane::new(w, h);
+        }
+        let oriented = if self.orient == Orientation::Normal { None } else { Some(src.oriented(self.orient)) };
+        let o = oriented.as_ref().unwrap_or(src);
+        let plan = self.sample_plan(src.width, src.height, w, h);
+        let base = match plan.prefilter {
+            Some((nw, nh)) => std::borrow::Cow::Owned(resize(o, nw, nh, self.downscale)),
+            None => std::borrow::Cow::Borrowed(o),
+        };
+        self.sample_alpha_base(&base, plan, w, h)
+    }
+
     /// [`Frame::sample`] of each of `windows` of this frame at its `full_w × full_h` output size: the
     /// same pixels, with the source oriented and prefiltered once for all of them rather than per window.
     pub fn sample_windows(&self, src: &Rgb32f, full_w: usize, full_h: usize, windows: &[crate::PixelWindow]) -> Vec<Rgb32f> {
@@ -420,6 +436,25 @@ impl Frame {
             (SampleMode::Copy, _) => base.into_owned(),
             (SampleMode::Warp(o2t), Some(warp)) => sample_warped(&base, plan.sx, plan.sy, warp, o2t, w, h),
             // `sample_plan` plans a warp only when there is one; without it the same mapping is affine
+            (SampleMode::Warp(o2t), None) => affine(Affine::scale(plan.sx, plan.sy) * o2t),
+            (SampleMode::Affine(xf), _) => affine(xf),
+        }
+    }
+
+    fn sample_alpha_base(&self, base: &Plane, plan: SamplePlan, w: usize, h: usize) -> Plane {
+        let affine = |xf: Affine| {
+            let mut out = Plane::new(w, h);
+            par_rows(&mut out.data, w, |y, row| {
+                for (x, a) in row.iter_mut().enumerate() {
+                    let p = xf.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                    *a = sample_bilinear_plane(base, p.x as f32, p.y as f32);
+                }
+            });
+            out
+        };
+        match (plan.mode, self.warp.as_ref()) {
+            (SampleMode::Copy, _) => base.clone(),
+            (SampleMode::Warp(o2t), Some(warp)) => sample_warped_alpha(base, plan.sx, plan.sy, warp, o2t, w, h),
             (SampleMode::Warp(o2t), None) => affine(Affine::scale(plan.sx, plan.sy) * o2t),
             (SampleMode::Affine(xf), _) => affine(xf),
         }
@@ -561,6 +596,32 @@ fn sample_warped(base: &Rgb32f, sx: f64, sy: f64, wp: &Warp, o2t: Affine, w: usi
         }
     });
     out
+}
+
+fn sample_warped_alpha(base: &Plane, sx: f64, sy: f64, wp: &Warp, o2t: Affine, w: usize, h: usize) -> Plane {
+    let mut out = Plane::new(w, h);
+    par_rows(&mut out.data, w, |y, row| {
+        for (x, a) in row.iter_mut().enumerate() {
+            *a = match wp.frame(&o2t, x, y) {
+                Some((_, g)) => sample_bilinear_plane(base, (g.x * sx) as f32, (g.y * sy) as f32),
+                None => 0.0,
+            };
+        }
+    });
+    out
+}
+
+fn sample_bilinear_plane(p: &Plane, x: f32, y: f32) -> f32 {
+    if p.width == 0 || p.height == 0 {
+        return 0.0;
+    }
+    let fx = x.clamp(-1.0, p.width as f32 + 1.0) - 0.5;
+    let fy = y.clamp(-1.0, p.height as f32 + 1.0) - 0.5;
+    let (x0, y0) = (fx.floor() as isize, fy.floor() as isize);
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let top = p.get_clamped(x0, y0) + (p.get_clamped(x0 + 1, y0) - p.get_clamped(x0, y0)) * tx;
+    let bot = p.get_clamped(x0, y0 + 1) + (p.get_clamped(x0 + 1, y0 + 1) - p.get_clamped(x0, y0 + 1)) * tx;
+    top + (bot - top) * ty
 }
 
 /// Whole-image rectangle in normalized coordinates.

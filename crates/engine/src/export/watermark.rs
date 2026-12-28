@@ -1,5 +1,6 @@
-use super::encoding::srgb8_in;
+use super::encoding::{ALPHA_EPSILON, clamp_alpha, srgb8_in};
 use super::{DeepImage, DeepSamples, Deserialize, OutputSpace, Rgba8, Serialize};
+use lightcraft_raster::Plane;
 
 /// Where a watermark sits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +128,28 @@ pub fn draw_watermark(img: &mut Rgba8, wm: &Watermark) {
     blend_watermark(img, wm, 1.0);
 }
 
+/// Draw `wm` onto straight-alpha `img`, blending in premultiplied encoded space and updating `alpha`
+/// where the watermark paints.
+pub(super) fn draw_watermark_alpha(img: &mut Rgba8, alpha: &mut Plane, wm: &Watermark) {
+    if img.width != alpha.width || img.height != alpha.height {
+        return;
+    }
+    let width = img.width;
+    watermark_coverage(width, img.height, wm, crate::fonts::CRAFT_FONTS, 1.0, |x, y, k, col| {
+        let i = y * width + x;
+        let k = if k.is_finite() { k.clamp(0.0, 1.0) } else { 0.0 };
+        let old = clamp_alpha(alpha.data[i]);
+        let new = k + old * (1.0 - k);
+        let p = &mut img.data[i];
+        for c in 0..3 {
+            let premult = p[c] as f32 * old * (1.0 - k) + col[c] as f32 * k;
+            p[c] = if new <= ALPHA_EPSILON { 0 } else { (premult / new).round().clamp(0.0, 255.0) as u8 };
+        }
+        p[3] = (new * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        alpha.data[i] = new;
+    });
+}
+
 /// Draw `wm` onto `img`, a preview of an export whose short edge is `export_short_edge` pixels.
 /// The smallest text size and shadow offset scale with the preview, so it looks like the file.
 pub fn draw_watermark_preview(img: &mut Rgba8, wm: &Watermark, export_short_edge: usize) {
@@ -180,6 +203,42 @@ pub fn draw_watermark_deep(img: &mut DeepImage, wm: &Watermark) {
                 let target = trc.decode(col[c] as f32 / 255.0);
                 v[i + c] += (target - v[i + c]) * k;
             }
+        }),
+    }
+}
+
+/// [`draw_watermark_deep`] for a straight-alpha image, blending in premultiplied space (encoded for
+/// U16, linear for F32) and updating `alpha` where the watermark paints.
+pub(super) fn draw_watermark_deep_alpha(img: &mut DeepImage, alpha: &mut Plane, wm: &Watermark) {
+    if img.width != alpha.width || img.height != alpha.height {
+        return;
+    }
+    let (width, trc) = (img.width, img.space.trc());
+    match &mut img.samples {
+        DeepSamples::U16(v) => watermark_coverage(width, img.height, wm, crate::fonts::CRAFT_FONTS, 1.0, |x, y, k, col| {
+            let i = y * width + x;
+            let k = if k.is_finite() { k.clamp(0.0, 1.0) } else { 0.0 };
+            let old = clamp_alpha(alpha.data[i]);
+            let new = k + old * (1.0 - k);
+            let rgb = i * 3;
+            for c in 0..3 {
+                let premult = v[rgb + c] as f32 * old * (1.0 - k) + col[c] as f32 * 257.0 * k;
+                v[rgb + c] = if new <= ALPHA_EPSILON { 0 } else { (premult / new).round().clamp(0.0, 65535.0) as u16 };
+            }
+            alpha.data[i] = new;
+        }),
+        DeepSamples::F32(v) => watermark_coverage(width, img.height, wm, crate::fonts::CRAFT_FONTS, 1.0, |x, y, k, col| {
+            let i = y * width + x;
+            let k = if k.is_finite() { k.clamp(0.0, 1.0) } else { 0.0 };
+            let old = clamp_alpha(alpha.data[i]);
+            let new = k + old * (1.0 - k);
+            let rgb = i * 3;
+            for c in 0..3 {
+                let target = trc.decode(col[c] as f32 / 255.0);
+                let straight = (v[rgb + c] * old * (1.0 - k) + target * k) / new;
+                v[rgb + c] = if new <= ALPHA_EPSILON || !straight.is_finite() { 0.0 } else { straight.max(0.0) };
+            }
+            alpha.data[i] = new;
         }),
     }
 }

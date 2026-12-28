@@ -31,24 +31,45 @@ pub use fs::{fs_hooks, fs_pair_loader, fs_reduced_loader};
 pub(crate) use load::{DngWhite, WbScaleOf, dng_tone_curve};
 pub use load::{load_bytes, load_bytes_decoded, load_bytes_with, load_vec, load_vec_pair, load_vec_reduced};
 
-/// Decode a file to linear Rec.2020 without flattening transparency, oriented and fitted like
-/// [`load_bytes`]. Preview and develop still flatten onto white; export uses this when it needs
-/// the source alpha. Camera raws have no alpha plane.
+/// Decode a file to linear Rec.2020 without flattening transparency, as premultiplied RGB plus a
+/// straight alpha plane, oriented and fitted like [`load_bytes`]. Premultiplication happens before
+/// the decode downscale so transparent pixels cannot bleed into opaque neighbours. Preview and
+/// develop still flatten onto white; export uses this when it needs the source alpha. Camera raws
+/// and JPEGs have no alpha plane.
 pub fn load_bytes_unflattened(bytes: &[u8], max_edge: usize) -> Result<(Rgb32f, Option<Plane>), String> {
     if lightcraft_raw::probe(bytes).is_some() {
         let (img, _) = load_bytes(bytes, max_edge)?;
         return Ok((img, None));
     }
-    let d = lightcraft_codecs::decode(bytes, preview::fit_box(max_edge)).map_err(|e| e.to_string())?;
+    if lightcraft_codecs::sniff(bytes) == Some(lightcraft_codecs::Format::Jpeg) {
+        let (img, _) = load_bytes(bytes, max_edge)?;
+        return Ok((img, None));
+    }
+    let d = lightcraft_codecs::decode(bytes, lightcraft_codecs::DecodeOptions::default()).map_err(|e| e.to_string())?;
     let orientation = d.orientation;
-    let (img, alpha) = d.into_working_with_alpha();
-    let (img, alpha) = if img.width.max(img.height) > max_edge {
+    let (mut img, mut alpha) = d.into_working_with_alpha();
+    if let Some(a) = &mut alpha
+        && a.width == img.width
+        && a.height == img.height
+    {
+        for (p, av) in img.data.iter_mut().zip(&mut a.data) {
+            *av = if av.is_finite() { av.clamp(0.0, 1.0) } else { 0.0 };
+            *p = if *av > 0.0 { p.map(|v| if v.is_finite() { v * *av } else { 0.0 }) } else { [0.0; 3] };
+        }
+    }
+    let (mut img, mut alpha) = if img.width.max(img.height) > max_edge {
         let fitted = fit(&img, max_edge, max_edge, Filter::Mitchell);
         let alpha = alpha.map(|a| fit(&a, max_edge, max_edge, Filter::Mitchell));
         (fitted, alpha)
     } else {
         (img, alpha)
     };
+    if let Some(a) = &mut alpha {
+        for (p, av) in img.data.iter_mut().zip(&mut a.data) {
+            *av = if av.is_finite() { av.clamp(0.0, 1.0) } else { 0.0 };
+            *p = if *av > 0.0 { p.map(|v| if v.is_finite() { v } else { 0.0 }) } else { [0.0; 3] };
+        }
+    }
     let o = Orientation::from_exif(orientation);
     Ok((img.into_oriented(o), alpha.map(|a| a.into_oriented(o))))
 }

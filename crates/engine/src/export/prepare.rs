@@ -3,6 +3,7 @@ use super::encoding::{encode_gain_map_jpeg, encode_rendered_alpha, export_metada
 use super::options::{DestinationMode, ExportFormat, MatteColor};
 use super::params::apple_photos_unsupported;
 use super::{ExportOptions, Metadata, OutputDepth};
+use std::sync::Arc;
 
 /// One exported file.
 pub struct Exported {
@@ -347,16 +348,30 @@ fn alpha_export_for(
     job: &crate::media::RenderJob,
     o: &ExportOptions,
 ) -> Option<AlphaExport> {
-    if !(o.preserve_alpha || o.jpeg_matte != MatteColor::White) {
+    let keep = o.preserve_alpha && o.format.holds_alpha();
+    if !keep && o.jpeg_matte == MatteColor::White {
         return None;
     }
     let lightcraft_catalog::Source::File { path } = &p.source else { return None };
+    if !source_may_have_alpha(p, path) {
+        return None;
+    }
     Some(AlphaExport { path: path.clone(), read: session.media.file_bytes.clone(), max_edge: job.level.max_edge() })
+}
+
+fn source_may_have_alpha(p: &lightcraft_catalog::Photo, path: &str) -> bool {
+    if p.kind == lightcraft_catalog::MediaKind::Raw || p.format.eq_ignore_ascii_case("jpeg") || p.format.eq_ignore_ascii_case("jpg") {
+        return false;
+    }
+    let ext = std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str).unwrap_or("");
+    !ext.eq_ignore_ascii_case("jpg") && !ext.eq_ignore_ascii_case("jpeg")
 }
 
 /// Oriented, fitted source alpha kept for an alpha-preserving export.
 struct KeptAlpha {
     plane: lightcraft_raster::Plane,
+    /// The premultiplied source both the render and Automatic Upright resolve from.
+    rgb: Arc<lightcraft_raster::Rgb32f>,
 }
 
 fn prepare_alpha_source(
@@ -373,28 +388,28 @@ fn prepare_alpha_source(
     let (rgb, plane) = crate::files::load_bytes_unflattened(&bytes, alpha.max_edge)?;
     let Some(plane) = plane else { return Ok(None) };
     let keep = opts.preserve_alpha && opts.format.holds_alpha();
-    let source = if keep { rgb } else { matte_working(rgb, &plane, opts.jpeg_matte.linear_rgb()) };
-    let kept = keep.then_some(KeptAlpha { plane });
-    replace_job_source(job, source.clone());
+    let source = if keep { rgb } else { matte_premultiplied(rgb, &plane, opts.jpeg_matte.linear_rgb()) };
+    let source = Arc::new(source);
+    replace_job_source(job, Arc::clone(&source));
     if let Some(hdr) = hdr_job {
-        replace_job_source(hdr, source);
+        replace_job_source(hdr, Arc::clone(&source));
     }
-    Ok(kept)
+    Ok(keep.then_some(KeptAlpha { plane, rgb: source }))
 }
 
-fn matte_working(mut rgb: lightcraft_raster::Rgb32f, alpha: &lightcraft_raster::Plane, bg: [f32; 3]) -> lightcraft_raster::Rgb32f {
+fn matte_premultiplied(mut rgb: lightcraft_raster::Rgb32f, alpha: &lightcraft_raster::Plane, bg: [f32; 3]) -> lightcraft_raster::Rgb32f {
     if alpha.width != rgb.width || alpha.height != rgb.height {
         return rgb;
     }
     for (p, &av) in rgb.data.iter_mut().zip(&alpha.data) {
-        let av = av.clamp(0.0, 1.0);
-        *p = [0, 1, 2].map(|i| p[i] * av + bg[i] * (1.0 - av));
+        let av = if av.is_finite() { av.clamp(0.0, 1.0) } else { 0.0 };
+        *p = [0, 1, 2].map(|i| p[i] + bg[i] * (1.0 - av));
     }
     rgb
 }
 
-fn replace_job_source(job: &mut crate::media::RenderJob, img: lightcraft_raster::Rgb32f) {
-    job.source = crate::media::SourceRef::Loaded(Box::new(crate::media::DecodedSource::new(std::sync::Arc::new(img), Some(job.info.clone()))));
+fn replace_job_source(job: &mut crate::media::RenderJob, img: Arc<lightcraft_raster::Rgb32f>) {
+    job.source = crate::media::SourceRef::Loaded(Box::new(crate::media::DecodedSource::new(img, Some(job.info.clone()))));
     job.cache = None;
 }
 
@@ -402,20 +417,20 @@ fn transform_alpha(
     kept: &KeptAlpha,
     settings: &lightcraft_develop::DevelopSettings,
     info: &lightcraft_pipeline::SourceInfo,
+    request: lightcraft_pipeline::RenderRequest,
     out_w: usize,
     out_h: usize,
 ) -> lightcraft_raster::Plane {
-    let mut gray = lightcraft_raster::Rgb32f::new(kept.plane.width, kept.plane.height);
-    for (p, &a) in gray.data.iter_mut().zip(&kept.plane.data) {
-        let a = a.clamp(0.0, 1.0);
-        *p = [a, a, a];
-    }
-    let mut frame = lightcraft_pipeline::frame_for(&gray, info, settings, true);
-    frame.downscale = lightcraft_pipeline::Downscale::Sharp.filter();
-    let sampled = frame.sample(&gray, out_w.max(1), out_h.max(1));
-    let mut out = lightcraft_raster::Plane::new(sampled.width, sampled.height);
-    for (o, p) in out.data.iter_mut().zip(&sampled.data) {
-        *o = p[0].clamp(0.0, 1.0);
+    let effective = settings.effective();
+    let rendition = lightcraft_pipeline::settings_for(&effective, &request);
+    let profiled = lightcraft_pipeline::profiles::effective(&rendition);
+    let rgb = kept.rgb.as_ref();
+    let resolved = lightcraft_pipeline::upright::resolve(rgb, info, &profiled);
+    let mut frame = lightcraft_pipeline::frame_for(rgb, info, &resolved, request.apply_crop);
+    frame.downscale = request.downscale.filter();
+    let mut out = frame.sample_alpha(&kept.plane, out_w.max(1), out_h.max(1));
+    for a in &mut out.data {
+        *a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
     }
     out
 }
@@ -482,10 +497,11 @@ impl PreparedExport {
                 let kept = prepare_alpha_source(&mut job, hdr_job.as_mut(), alpha.as_ref(), &opts)?;
                 let settings = job.settings.clone();
                 let info = job.info.clone();
+                let request = job.request;
                 let result = job.run();
                 let r = result.rendered?;
                 let gpu_fallback = result.gpu_fallback;
-                let out_alpha = kept.as_ref().map(|k| transform_alpha(k, &settings, &info, r.image.width, r.image.height));
+                let out_alpha = kept.as_ref().map(|k| transform_alpha(k, &settings, &info, request, r.image.width, r.image.height));
                 let bytes = match hdr_job {
                     Some(hj) => {
                         let hr = hj.run().rendered?;

@@ -2,11 +2,25 @@
 
 use lightcraft_engine::catalog::CopyrightStatus;
 use lightcraft_engine::export::{
-    Anchor, Conflict, DestinationMode, DngCompression, ExportFormat, ExportOptions, HdrCurve, MetadataPolicy, OutputSpace, PngCompression, Resize,
-    ResizeMode, RightsOverride, SharpenAmount, SharpenFor, TiffCompression, Watermark,
+    Anchor, Conflict, DestinationMode, DngCompression, ExportFormat, ExportOptions, HdrCurve, MatteColor as EngineMatte, MetadataPolicy, OutputSpace,
+    PngCompression, Resize, ResizeMode, RightsOverride, SharpenAmount, SharpenFor, TiffCompression, Watermark,
 };
 use lightcraft_workspace_api::dialogs::export as api;
 use serde_json::{Value, json};
+
+fn matte_to_engine(value: api::MatteColor) -> EngineMatte {
+    match value {
+        api::MatteColor::White => EngineMatte::White,
+        api::MatteColor::Black => EngineMatte::Black,
+    }
+}
+
+fn matte_from_engine(value: EngineMatte) -> api::MatteColor {
+    match value {
+        EngineMatte::White => api::MatteColor::White,
+        EngineMatte::Black => api::MatteColor::Black,
+    }
+}
 
 pub fn format_to_engine(value: api::ExportFormat) -> ExportFormat {
     match value {
@@ -259,7 +273,8 @@ pub fn options_to_engine(value: &api::ExportOptions) -> ExportOptions {
             api::HdrCurve::Pq => HdrCurve::Pq,
             api::HdrCurve::Hlg => HdrCurve::Hlg,
         },
-        ..Default::default()
+        preserve_alpha: value.preserve_alpha,
+        jpeg_matte: matte_to_engine(value.jpeg_matte),
     }
 }
 
@@ -335,6 +350,8 @@ pub fn options_from_engine(value: &ExportOptions) -> api::ExportOptions {
             HdrCurve::Pq => api::HdrCurve::Pq,
             HdrCurve::Hlg => api::HdrCurve::Hlg,
         },
+        preserve_alpha: value.preserve_alpha,
+        jpeg_matte: matte_from_engine(value.jpeg_matte),
     }
 }
 
@@ -373,8 +390,8 @@ pub fn variant_to_engine(value: &api::Variant) -> lightcraft_engine::export::var
         quality: value.quality,
         remove_location: value.remove_location,
         naming: value.naming.clone(),
-        preserve_alpha: false,
-        jpeg_matte: lightcraft_engine::export::MatteColor::default(),
+        preserve_alpha: value.preserve_alpha,
+        jpeg_matte: matte_to_engine(value.jpeg_matte),
     }
 }
 
@@ -387,6 +404,8 @@ pub fn variant_from_engine(value: &lightcraft_engine::export::variants::Variant)
         quality: value.quality,
         remove_location: value.remove_location,
         naming: value.naming.clone(),
+        preserve_alpha: value.preserve_alpha,
+        jpeg_matte: matte_from_engine(value.jpeg_matte),
     }
 }
 
@@ -467,5 +486,44 @@ pub fn last_export_view(result: &Value, batch: u64, groups: [Vec<usize>; 3]) -> 
         files: files.is_some(),
         rows,
         groups,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alpha_export_options_round_trip_through_engine_and_params() {
+        let options =
+            api::ExportOptions { format: api::ExportFormat::Png, preserve_alpha: true, jpeg_matte: api::MatteColor::Black, ..Default::default() };
+        let engine = options_to_engine(&options);
+        assert!(engine.preserve_alpha);
+        assert_eq!(engine.jpeg_matte, EngineMatte::Black);
+        assert_eq!(options_from_engine(&engine), options);
+        let params = engine.to_json();
+        assert_eq!(params["preserveAlpha"], true);
+        assert_eq!(params["jpegMatte"], "black");
+        let parsed = ExportOptions::from_params(&params).unwrap();
+        assert!(parsed.preserve_alpha);
+        assert_eq!(parsed.jpeg_matte, EngineMatte::Black);
+    }
+
+    #[test]
+    fn alpha_export_variant_round_trip_through_engine_and_set_params() {
+        let variant = api::Variant {
+            subfolder: "Transparent".into(),
+            format: api::ExportFormat::Png,
+            preserve_alpha: true,
+            jpeg_matte: api::MatteColor::Black,
+            ..Default::default()
+        };
+        let engine = variant_to_engine(&variant);
+        assert!(engine.preserve_alpha);
+        assert_eq!(engine.jpeg_matte, EngineMatte::Black);
+        assert_eq!(variant_from_engine(&engine), variant);
+        let params = save_set_params("Web", std::slice::from_ref(&variant), false);
+        assert_eq!(params["variants"][0]["preserveAlpha"], true);
+        assert_eq!(params["variants"][0]["jpegMatte"], "black");
     }
 }

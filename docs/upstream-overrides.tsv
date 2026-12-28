@@ -143,6 +143,7 @@ M	files	crates/engine/src/export/params.rs
 M	files	crates/engine/src/export/place.rs
 M	files	crates/engine/src/export/prepare.rs
 M	test	crates/engine/src/export/tests.rs
+M	files	crates/engine/src/export/watermark.rs
 M	files	crates/engine/src/files.rs
 M	files	crates/engine/src/files/fs.rs
 M	files	crates/engine/src/files/probe.rs
@@ -235,6 +236,7 @@ M	pixels	crates/pipeline/src/auto.rs
 M	pixels	crates/pipeline/src/bridge.rs
 M	engine	crates/pipeline/src/curve_stage.rs
 M	pixels	crates/pipeline/src/finish.rs
+M	pixels	crates/pipeline/src/geometry.rs
 M	pixels	crates/pipeline/src/lens_blur.rs
 M	pixels	crates/pipeline/src/lib.rs
 M	pixels	crates/pipeline/src/mask_space.rs

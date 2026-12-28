@@ -2372,16 +2372,34 @@ fn transparent_export_png() -> Vec<u8> {
     .unwrap()
 }
 
-fn import_transparent_png(tag: &str) -> (crate::Session, lightcraft_catalog::PhotoId, std::path::PathBuf) {
+fn rgba_png(w: usize, h: usize, px: impl Fn(usize, usize) -> [u8; 4]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            data.extend_from_slice(&px(x, y));
+        }
+    }
+    lightcraft_codecs::encode_png(
+        &lightcraft_codecs::EncodeImage::new(w as u32, h as u32, 4, lightcraft_codecs::Samples::U8(&data)),
+        &lightcraft_codecs::EncodeMeta::default(),
+    )
+    .unwrap()
+}
+
+fn import_png_bytes(tag: &str, bytes: &[u8]) -> (crate::Session, lightcraft_catalog::PhotoId, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("lc-export-alpha-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src = dir.join("alpha.png");
-    std::fs::write(&src, transparent_export_png()).unwrap();
+    std::fs::write(&src, bytes).unwrap();
     let mut s = crate::Session::new().with_fs();
     s.execute("library.import", &json!({"paths": [src.to_string_lossy()]})).unwrap();
     let id = s.catalog.photos().next().unwrap().id;
     (s, id, dir)
+}
+
+fn import_transparent_png(tag: &str) -> (crate::Session, lightcraft_catalog::PhotoId, std::path::PathBuf) {
+    import_png_bytes(tag, &transparent_export_png())
 }
 
 fn decoded_alpha(bytes: &[u8]) -> lightcraft_codecs::Decoded {
@@ -2474,4 +2492,104 @@ fn preserve_alpha_defaults_stay_off() {
     assert!(o.preserve_alpha);
     assert_eq!(o.jpeg_matte, MatteColor::Black);
     assert!(ExportOptions::from_json(&o.to_json()).preserve_alpha);
+}
+
+#[test]
+fn hdr_png_preserves_alpha_with_pq_metadata() {
+    let (mut s, id, dir) = import_transparent_png("hdr-png");
+    s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+    s.execute("photo.setMeta", &json!({"ids": [id.0], "caption": "HDR alpha"})).unwrap();
+    s.execute("develop.hdr", &json!({"enabled": true, "maxEv": 2})).unwrap();
+    let out = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "png", "hdr": true, "preserveAlpha": true})), 1).unwrap();
+    assert_eq!(out.bytes[24], 16, "16-bit PNG");
+    assert_eq!(out.bytes[25], 6, "RGBA PNG");
+    let at = out.bytes.windows(4).position(|w| w == b"cICP").expect("cICP chunk");
+    assert_eq!(&out.bytes[at + 4..at + 8], &[9, 16, 0, 1], "BT.2020, PQ, RGB, full range");
+    assert!(out.bytes.windows(4).any(|w| w == b"cLLI"), "cLLI chunk");
+    assert!(!out.bytes.windows(4).any(|w| w == b"iCCP"), "cICP describes the PQ samples, no ICC");
+    let d = decoded_alpha(&out.bytes);
+    assert!(d.has_alpha && d.bit_depth == 16);
+    assert!(alpha_at(&d, 0, 0) < 0.05, "transparent {}", alpha_at(&d, 0, 0));
+    let mid = alpha_at(&d, 3, 1);
+    assert!(mid > 0.3 && mid < 0.7, "semi-transparent {mid}");
+    assert!(alpha_at(&d, 6, 1) > 0.95, "opaque {}", alpha_at(&d, 6, 1));
+    assert!(d.xmp.as_deref().is_some_and(|x| x.contains("HDR alpha")), "EXIF/XMP metadata kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn warped_export_alpha_is_zero_outside_the_source() {
+    let bytes = rgba_png(16, 16, |_, _| [200, 100, 50, 255]);
+    let (mut s, id, dir) = import_png_bytes("warp-alpha", &bytes);
+    s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+    s.execute("develop.set", &json!({"control": "geometry.scale", "value": 50.0})).unwrap();
+    let out = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "png", "preserveAlpha": true})), 1).unwrap();
+    let d = decoded_alpha(&out.bytes);
+    assert!(d.has_alpha);
+    assert!(alpha_at(&d, 0, 0) < 0.05, "uncovered corner alpha {}", alpha_at(&d, 0, 0));
+    assert!(alpha_at(&d, d.width as usize / 2, d.height as usize / 2) > 0.95, "center stays opaque");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn vignetting_does_not_reduce_opaque_alpha() {
+    let bytes = rgba_png(16, 16, |_, _| [200, 100, 50, 255]);
+    let (mut s, id, dir) = import_png_bytes("vignette-alpha", &bytes);
+    s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+    s.execute("develop.set", &json!({"control": "optics.vignetting", "value": -100.0})).unwrap();
+    let out = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "png", "preserveAlpha": true})), 1).unwrap();
+    let d = decoded_alpha(&out.bytes);
+    let min_alpha = d.alpha.as_ref().map_or(1.0, |a| a.data.iter().copied().fold(1.0f32, f32::min));
+    assert!(d.has_alpha && min_alpha > 0.99, "vignetting must not darken alpha (min {min_alpha})");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resizing_transparent_black_next_to_opaque_white_stays_clean_white() {
+    // 4×2: transparent black left column next to opaque white, downscaled to 2×1 so the
+    // left output pixel mixes both.
+    let bytes = rgba_png(4, 2, |x, _| if x == 0 { [0, 0, 0, 0] } else { [255, 255, 255, 255] });
+    let (mut s, id, dir) = import_png_bytes("resize-clean-white", &bytes);
+    s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+    let full = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "png", "preserveAlpha": true})), 1).unwrap();
+    let white = decoded_alpha(&full.bytes).to_srgb8().get(3, 0);
+    let small = export_photo(&mut s, id, &ExportOptions::from_json(&json!({"format": "png", "preserveAlpha": true, "longEdge": 2})), 1).unwrap();
+    let d = decoded_alpha(&small.bytes);
+    assert_eq!((d.width, d.height), (2, 1));
+    let a = alpha_at(&d, 0, 0);
+    assert!(a > 0.15 && a < 0.85, "mixed pixel alpha {a}");
+    let rgb = d.to_srgb8().get(0, 0);
+    for c in 0..3 {
+        assert!(rgb[c].abs_diff(white[c]) <= 12, "mixed pixel {:?} must match opaque white {:?}", rgb, white);
+        assert!(rgb[c] > 230, "mixed pixel {:?} must not have a dark fringe", rgb);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn watermark_on_transparent_background_updates_alpha() {
+    let bytes = rgba_png(128, 96, |_, _| [0, 0, 0, 0]);
+    let (mut s, id, dir) = import_png_bytes("watermark-alpha", &bytes);
+    s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+    let o = ExportOptions::from_json(&json!({
+        "format": "png",
+        "preserveAlpha": true,
+        "metadata": "none",
+        "watermark": {"text": "LightCraft", "size": 0.12, "opacity": 1.0, "shadow": false, "color": [255, 255, 255]}
+    }));
+    let out = export_photo(&mut s, id, &o, 1).unwrap();
+    let d = decoded_alpha(&out.bytes);
+    let a = d.alpha.as_ref().expect("alpha plane");
+    let max_alpha = a.data.iter().copied().fold(0.0f32, f32::max);
+    assert!(max_alpha > 0.9, "watermark glyphs must be opaque (max alpha {max_alpha})");
+    assert!(alpha_at(&d, 0, 0) < 0.05, "background stays transparent");
+    let rgb = d.to_srgb8();
+    let lit: Vec<_> = (0..d.height as usize)
+        .flat_map(|y| (0..d.width as usize).map(move |x| (x, y)))
+        .filter(|&(x, y)| a.get(x, y) > 0.9)
+        .map(|(x, y)| rgb.get(x, y))
+        .collect();
+    assert!(!lit.is_empty());
+    assert!(lit.iter().any(|p| p[0] > 200 && p[1] > 200 && p[2] > 200), "watermark keeps its white colour");
+    let _ = std::fs::remove_dir_all(&dir);
 }

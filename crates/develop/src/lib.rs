@@ -151,6 +151,8 @@ impl DevelopSettings {
         }
         for mask in &mut self.masks {
             mask.adjust.normalize_mask_controls();
+            mask.feather = if mask.feather.is_finite() { mask.feather.clamp(0.0, 100.0) } else { 0.0 };
+            mask.edge = if mask.edge.is_finite() { mask.edge.clamp(-100.0, 100.0) } else { 0.0 };
         }
         self.negative = self.negative.sanitized();
         let c = &mut self.curve;
@@ -741,5 +743,30 @@ mod tests {
         let next = s.next_mask_id();
         assert!(!s.masks.iter().any(|m| m.id == next), "{next}");
         assert_eq!(next, 2);
+    }
+
+    #[test]
+    fn untrusted_mask_feather_and_edge_are_clamped() {
+        let mut v = DevelopSettings::default().to_json();
+        v["masks"] = json!([
+            {"id": 1, "feather": 1e12, "edge": -1e12},
+            {"id": 2, "feather": -5.0, "edge": 1e12},
+            {"id": 3, "feather": 42.0, "edge": -25.0}
+        ]);
+        let s = DevelopSettings::from_untrusted_json(&v).unwrap();
+        assert_eq!((s.masks[0].feather, s.masks[0].edge), (100.0, -100.0));
+        assert_eq!((s.masks[1].feather, s.masks[1].edge), (0.0, 100.0));
+        assert_eq!((s.masks[2].feather, s.masks[2].edge), (42.0, -25.0));
+
+        let mut direct = DevelopSettings {
+            masks: vec![
+                Mask { feather: f64::NAN, edge: f64::INFINITY, ..Default::default() },
+                Mask { feather: f64::NEG_INFINITY, edge: f64::NAN, ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        direct.keep_in_range(&DevelopSettings::default());
+        assert_eq!((direct.masks[0].feather, direct.masks[0].edge), (0.0, 0.0));
+        assert_eq!((direct.masks[1].feather, direct.masks[1].edge), (0.0, 0.0));
     }
 }
