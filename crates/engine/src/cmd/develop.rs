@@ -672,6 +672,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     None => {
                         let src = s.source_now(id, SourceLevel::Thumb).map_err(|e| bad(C, e))?;
                         let info = s.source_info(id);
+                        let source_key = s.catalog.photo(id).map(|p| crate::media::source_identity(p));
+                        let info = crate::vision_subject::ensure_subject_matte(&src, info, source_key, 0);
                         let p = lightcraft_pipeline::lens_blur::subject_point(&src, &d, info.mattes.as_deref())
                             .ok_or_else(|| bad(C, "the photo has no picture to look for a subject in"))?;
                         (p, "photo")

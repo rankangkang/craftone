@@ -110,6 +110,7 @@ pub mod text;
 pub mod tracklog;
 pub mod trash;
 mod view;
+mod vision_subject;
 pub mod walk;
 
 use std::collections::HashMap;

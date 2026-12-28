@@ -96,3 +96,4 @@ rustix = { workspace = true }
 # autorelease pool those calls need on a worker thread
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true, features = ["NSFileManager", "NSURL", "NSString", "NSError", "NSPathUtilities"] }
+lightcraft-wincolor = { workspace = true }

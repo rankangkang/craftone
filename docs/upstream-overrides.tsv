@@ -109,6 +109,7 @@ M	pixels	crates/develop/src/controls.rs
 M	pixels	crates/develop/src/lib.rs
 M	pixels	crates/develop/src/presets.rs
 M	pixels	crates/develop/src/settings.rs
+M	build	crates/engine/Cargo.toml
 M	product	crates/engine/src/aidefringe.rs
 M	product	crates/engine/src/apple_photos.rs
 M	test	crates/engine/src/apple_photos/tests.rs
@@ -163,9 +164,10 @@ M	test	crates/engine/src/lightroom_catalog/tests.rs
 M	engine	crates/engine/src/map/source.rs
 M	scheduler	crates/engine/src/media.rs
 M	scheduler	crates/engine/src/media/cache.rs
-M	product	crates/engine/src/media/render.rs
+M	scheduler	crates/engine/src/media/render.rs
 M	scheduler	crates/engine/src/media/session.rs
 M	scheduler	crates/engine/src/media/source.rs
+M	test	crates/engine/src/media/thumbnail_hash_tests.rs
 M	files	crates/engine/src/merge.rs
 M	product	crates/engine/src/open_path.rs
 M	files	crates/engine/src/originals.rs

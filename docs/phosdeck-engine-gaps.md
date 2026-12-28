@@ -278,7 +278,9 @@
 | 2026-12-25 | E04、E05 | `codecs` 新增无铺底线性 Rec.2020 工作空间转换，导出支持 PNG/TIFF/WebP 保留直通透明通道并随裁剪缩放对齐，JPEG 支持白/黑铺底。 | `codecs` 132 项、`engine export` 223 项测试通过。见 `8fe4db249`。 |
 | 2026-12-25 | B03–B05 | `.lrcat` 逐步历史转为原生 `HistoryEntry`、迁移支持去重校验复制原片，并新增 `import-jobs.json` 复制导入持久化与跨重启校验续传。 | `lightroom` 183 项、`import::resume` 7 项测试通过。见 `8cc7a01f1`、`1ed76bf75`。 |
 | 2026-12-25 | A01–A11 | 补齐 Settings › AI Agents 连接片段与仅限人工修改的预览共享门控，落地引擎与 MCP 一等工具（版本令牌、原子批改与幂等防重、统一持久任务、独立浏览与编号拼图、独立显影草稿、1:1 分块预览与跨块取样修复）。 | `agent_` 18 项、`preview_sharing` 3 项、`lightcraft-mcp` 95 单元 + 8 集成测试通过。见 `077ac8e7c`、`3900a086e`、`2517dc22e`、`f81c716bd`。 |
-| 2026-12-25 | Craftone 轻量项 | 同步完成 HDR 合成半精度中间帧（#29，见 `542303180`）、简体中文增量补全与复数格式化（#21，见 `c87d51dc4`）、侧栏多选批量操作（#31，见 `8c6c320b5`）、All Metadata 多选 Mixed（#30，见 `5d52cddbf`）及蒙版 Feather/Edge 与实时画笔加速（#24，见 `34fea8b47`）。 | `#5 B`（macOS 原生 Vision 主体/背景）因 `objc2-vision` 不在离线 `Cargo.lock` 中且全仓禁止 `unsafe`，留待联网引入依赖后补齐。 |
+| 2026-12-25 | Craftone 轻量项 | 同步完成 HDR 合成半精度中间帧（#29，见 `542303180`）、简体中文增量补全与复数格式化（#21，见 `c87d51dc4`）、侧栏多选批量操作（#31，见 `8c6c320b5`）、All Metadata 多选 Mixed（#30，见 `5d52cddbf`）及蒙版 Feather/Edge 与实时画笔加速（#24，见 `34fea8b47`）。 | 各项定向回归及全仓门禁通过。 |
+| 2026-12-28 | 交叉 Review 修复 | 完成四路对抗式交叉 Review 修复：导出 `preserveAlpha`/`jpegMatte` 工作区往返与 HDR RGBA PQ PNG、Mask Feather/Edge 窗口 halo、预乘 Alpha 与 Upright 对齐（`6f6b8f85b`）；文件回收站/同步/续传/LrC 恢复边界加固（`9bd11198d`）；`crossTileHeal` 裁剪坐标与切库清理/Keyword List 多选（`eeb76054c`）；无窗口 CLI 读取预览共享与写根过滤（`e453ca82e`）。 | 全仓 `fmt`/`upstream`/`layers`/`roots`/`assets`/`parity`/`wasm`/`--workspace` clippy 与各定向套件通过。 |
+| 2026-12-28 | Craftone #5 B | 引入 `objc2-vision 0.3.2`（FFI 隔离在 `crates/wincolor/src/apple_vision.rs`，其余 crate 保持 `#![forbid(unsafe_code)]`），新增 `MatteKind::Subject` 与按分辨率分级缓存的 macOS 原生 Vision 前景主体/背景蒙版，接入渲染工作线程、导出与 `lensBlur.findSubject`；非 macOS/WASM/macOS <14 自动回退启发式。 | `lightcraft-wincolor` 10 项（含 macOS 真机 Vision 测试）、`pipeline mask` 86 项、`engine vision_subject` 11 项、`lens_blur` 11 项及全仓门禁通过。 |
 
 ## 推荐路线回归记录
 

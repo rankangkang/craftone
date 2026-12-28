@@ -111,6 +111,7 @@ impl crate::Session {
         let profile_salt = self.media.camera_profile_salt(&settings.profile.id);
         let lens = super::quick::lens_key(&p);
         let smart_wb = self.smart_wb_key(&p);
+        let subject_salt = crate::vision_subject::render_salt(&settings);
         let key = settings_hash
             ^ ((max_w as u64) << 40)
             ^ ((max_h as u64) << 20)
@@ -123,7 +124,8 @@ impl crate::Session {
             ^ profile_salt.rotate_left(29)
             ^ lens.rotate_left(37)
             ^ decoder.rotate_left(43)
-            ^ smart_wb.rotate_left(47);
+            ^ smart_wb.rotate_left(47)
+            ^ subject_salt;
         let thumb_key = |b: usize| {
             let mut k = Hasher128::new();
             k.str(&content_key).u64(settings_hash).u64(b as u64).u64(RENDER_CACHE_VERSION);
@@ -142,6 +144,9 @@ impl crate::Session {
             }
             if decoder != 0 {
                 k.str("decoder").u64(decoder);
+            }
+            if subject_salt != 0 {
+                k.str("vision-subject-matte").u64(subject_salt);
             }
             k.finish()
         };
@@ -214,7 +219,8 @@ impl crate::Session {
             ^ lens.rotate_left(37)
             ^ decoder.rotate_left(43)
             ^ self.smart_wb_key(&p).rotate_left(47)
-            ^ job.ai_defringe.as_ref().map_or(0, |a| a.key().rotate_left(11));
+            ^ job.ai_defringe.as_ref().map_or(0, |a| a.key().rotate_left(11))
+            ^ crate::vision_subject::render_salt(settings);
         Some(job)
     }
 
@@ -251,6 +257,10 @@ impl crate::Session {
         let decoder = super::quick::decoder_key(p);
         if decoder != 0 {
             k.str("decoder").u64(decoder);
+        }
+        let subject_salt = crate::vision_subject::render_salt(settings);
+        if subject_salt != 0 {
+            k.str("vision-subject-matte").u64(subject_salt);
         }
         k.finish()
     }
@@ -432,6 +442,10 @@ impl crate::Session {
         let decoder = super::quick::decoder_key(p);
         if decoder != 0 {
             k.str("decoder").u64(decoder);
+        }
+        let subject_salt = crate::vision_subject::render_salt(&p.develop);
+        if subject_salt != 0 {
+            k.str("vision-subject-matte").u64(subject_salt);
         }
         k.finish()
     }

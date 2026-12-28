@@ -3,7 +3,7 @@ name = "lightcraft-wincolor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Craftone wincolor (L0): the colour profile Windows assigns to the monitor showing a window. One of the two crates allowed `unsafe` (Win32 calls)."
+description = "Craftone wincolor (L0): Windows display colour profiles, the macOS Metal canvas, and macOS Vision foreground-subject masking. One of the two crates allowed `unsafe` (Win32 and Objective-C calls)."
 
 # The workspace lints: they deny `unsafe_code` (deny, not forbid), which the `win32` module in
 # src/lib.rs allows for its Win32 calls; every other crate root has `#![forbid(unsafe_code)]`. See
@@ -14,10 +14,13 @@ workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["NSView","objc2-core-foundation", "objc2-quartz-core"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std","CFCGTypes"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std","CGColorSpace","objc2"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std","CFCGTypes","CFData"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std","CGColorSpace","CGDataProvider","CGImage","objc2"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std","CVBase","CVBuffer","CVImageBuffer","CVPixelBuffer","CVReturn"] }
+objc2-foundation = { workspace = true, features = ["NSArray","NSDictionary","NSError","NSIndexSet"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std","CALayer","CAMetalLayer","CATransaction","objc2-metal","objc2-core-foundation","objc2-core-graphics"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std","bitflags","MTLAllocation","MTLBuffer","MTLBlitCommandEncoder","MTLCommandBuffer","MTLCommandEncoder","MTLCommandQueue","MTLDevice","MTLDrawable","MTLPixelFormat","MTLResource","MTLTexture","MTLTypes"] }
+objc2-vision = { version = "0.3.2", default-features = false, features = ["std","VNGenerateForegroundInstanceMaskRequest","VNRequest","VNRequestHandler","VNObservation","VNTypes","objc2-core-graphics","objc2-core-video"] }
 raw-window-handle = "0.6"
 half = {version = "2.7.1", default-features = false}
 
