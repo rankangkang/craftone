@@ -30,18 +30,24 @@ impl Labels {
             if let Some(tail) = rest.strip_prefix('{')
                 && let Some((field, after)) = tail.split_once('}')
             {
-                let (name, spec) = field.split_once(':').map_or((field, ""), |(name, spec)| (name, spec));
-                let value = if name.is_empty() {
-                    let i = position;
-                    position += 1;
-                    args.iter().filter(|(key, _)| key.is_empty()).nth(i)
-                } else if let Ok(i) = name.parse::<usize>() {
-                    args.iter().filter(|(key, _)| key.is_empty()).nth(i)
+                let preformatted = if field.contains(':') { args.iter().find(|(key, _)| *key == field) } else { None };
+                let (value, limit) = if let Some((_, value)) = preformatted {
+                    (Some(value), None)
                 } else {
-                    args.iter().find(|(key, _)| *key == name)
+                    let (name, spec) = field.split_once(':').map_or((field, ""), |(name, spec)| (name, spec));
+                    let value = if name.is_empty() {
+                        let i = position;
+                        position += 1;
+                        args.iter().filter(|(key, _)| key.is_empty()).nth(i)
+                    } else if let Ok(i) = name.parse::<usize>() {
+                        args.iter().filter(|(key, _)| key.is_empty()).nth(i)
+                    } else {
+                        args.iter().find(|(key, _)| *key == name)
+                    };
+                    (value.map(|(_, value)| value), spec.strip_prefix('.').and_then(|digits| digits.parse::<usize>().ok()))
                 };
-                if let Some((_, value)) = value {
-                    match spec.strip_prefix('.').and_then(|digits| digits.parse::<usize>().ok()) {
+                if let Some(value) = value {
+                    match limit {
                         Some(limit) => result.extend(value.chars().take(limit)),
                         None => result.push_str(value),
                     }
@@ -79,5 +85,11 @@ mod tests {
             labels.format("Add “{keyword}” to {n} photo{s}", &[("keyword", "人像".to_owned()), ("n", "3".to_owned()), ("s", "s".to_owned())]),
             "将“人像”添加到 3 张照片",
         );
+    }
+
+    #[test]
+    fn format_keeps_preformatted_precision_arguments() {
+        let labels = Labels::new([("{:.1} MB", "{:.1} Mo".to_owned())]);
+        assert_eq!(labels.format("{:.1} MB", &[(":.1", "1.5".to_owned())]), "1.5 Mo");
     }
 }

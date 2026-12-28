@@ -367,7 +367,7 @@ fn workbench_header_sections_and_lens_blur_use_the_owner_and_keep_measurement_pu
     set_adjustment(&mut model, AdjustmentField::Local(LocalField::Tint), 12.0);
     let light_draws = Rc::new(Cell::new(0usize));
     let light_seen = light_draws.clone();
-    let mut h = harness(vec2(460., 1400.), View::<_, AdjustmentAction>::new(model, ()), move |ui, s| {
+    let mut h = harness(vec2(460., 1600.), View::<_, AdjustmentAction>::new(model, ()), move |ui, s| {
         let pass = s.pass;
         let labels = Labels::default();
         let mut emitted = view::Emitted::default();
