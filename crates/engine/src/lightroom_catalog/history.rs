@@ -20,11 +20,44 @@ pub(super) struct Mapping {
     pub(super) user: Orientation,
 }
 
+/// How many history rows could not be parsed into native steps.
+pub(super) fn skipped_unparseable(rows: &[Row], mapping: &Mapping) -> usize {
+    rows.iter()
+        .filter(|row| {
+            let settings_text = text(row, "text");
+            !settings_text.is_empty()
+                && mapped_settings(settings_text, mapping.target, mapping.aspect, mapping.orientation, mapping.stored_aspect, mapping.user).is_err()
+        })
+        .count()
+}
+
+/// Warning text for skipped unparseable history steps.
+pub(super) fn skip_warning(image: i64, skipped: usize) -> Option<String> {
+    (skipped > 0).then(|| {
+        if skipped == 1 {
+            format!("image {image}: 1 unparseable history step was skipped")
+        } else {
+            format!("image {image}: {skipped} unparseable history steps were skipped")
+        }
+    })
+}
+
 /// Replace `photo.history` with the mapped Lightroom steps, ending at the photo's current settings.
-/// Returns how many native steps were installed.
-pub(super) fn install(photo: &mut Photo, rows: &[Row], base: &Arc<DevelopSettings>, keep_existing: bool, mapping: &Mapping) -> usize {
+/// Records a warning when non-empty history rows cannot be parsed, and returns how many native steps were installed.
+pub(super) fn install(
+    photo: &mut Photo,
+    source_id: i64,
+    rows: &[Row],
+    base: &Arc<DevelopSettings>,
+    keep_existing: bool,
+    mapping: &Mapping,
+    warnings: &mut Vec<String>,
+) -> usize {
     if keep_existing || rows.is_empty() {
         return 0;
+    }
+    if let Some(warning) = skip_warning(source_id, skipped_unparseable(rows, mapping)) {
+        warnings.push(warning);
     }
     let steps = steps(rows, base, &photo.develop, mapping);
     let count = steps.len();
@@ -63,6 +96,7 @@ fn steps(rows: &[Row], base: &Arc<DevelopSettings>, current: &Arc<DevelopSetting
         let Ok((partial, _)) =
             mapped_settings(settings_text, mapping.target, mapping.aspect, mapping.orientation, mapping.stored_aspect, mapping.user)
         else {
+            // Counted by [`skipped_unparseable`] so the import report can warn.
             continue;
         };
         let settings = Arc::new(lightcraft_develop::apply_partial(base, &partial, 1.0));

@@ -1489,15 +1489,20 @@ impl Session {
         }
     }
 
-    /// Put back the files of a trash step being undone. Returns what could not be restored, for
-    /// the undo result; the catalog step itself always stands.
-    fn undo_trash_record(&self, record: &mut TrashRecord) -> Option<String> {
+    /// Put back the files of a trash step being undone, before the catalog records are restored.
+    /// On any put-back failure, files already restored in this step go back to the Trash and the
+    /// catalog undo is refused so a record never silently points at a replacement file.
+    fn undo_trash_record(&self, record: &mut TrashRecord) -> Result<Option<String>> {
         let (mut failures, mut unknown, mut erased) = (Vec::new(), 0usize, 0usize);
-        for file in &mut record.files {
+        let mut restored = Vec::new();
+        for (index, file) in record.files.iter_mut().enumerate() {
             let place = std::mem::replace(&mut file.place, TrashFilePlace::InPlace(None));
             match place {
                 TrashFilePlace::InTrash(at) => match self.trash_bin.put_back(&at, &file.original) {
-                    Ok(()) => file.place = TrashFilePlace::InPlace(FileStamp::of(&file.original)),
+                    Ok(()) => {
+                        file.place = TrashFilePlace::InPlace(FileStamp::of(&file.original));
+                        restored.push(index);
+                    }
                     Err(e) => {
                         failures.push(format!("{}: {e}", file.original.display()));
                         file.place = TrashFilePlace::InTrash(at);
@@ -1514,8 +1519,8 @@ impl Session {
                 other => file.place = other,
             }
         }
-        let mut notes = Vec::new();
         if !failures.is_empty() {
+            self.retrash_restored(record, &restored);
             let mut detail = String::new();
             if let Some(first) = failures.first() {
                 detail.push_str(first);
@@ -1523,8 +1528,12 @@ impl Session {
                     detail.push_str(&format!("; and {} more", failures.len() - 1));
                 }
             }
-            notes.push(format!("{} could not be put back from the Trash ({detail})", files_word(failures.len())));
+            return Err(EngineError::Other(format!(
+                "{} could not be put back from the Trash ({detail}); catalog records were left unrestored so they cannot point at a replacement file",
+                files_word(failures.len())
+            )));
         }
+        let mut notes = Vec::new();
         if unknown > 0 {
             let (are, them) = if unknown == 1 { ("1 file is".to_string(), "it") } else { (format!("{unknown} files are"), "them") };
             notes.push(format!("{are} still in the Trash: put {them} back from there"));
@@ -1533,19 +1542,28 @@ impl Session {
             let (were, are) = if erased == 1 { ("1 file was".to_string(), "is") } else { (format!("{erased} files were"), "are") };
             notes.push(format!("{were} erased and {are} not coming back"));
         }
-        (!notes.is_empty()).then(|| notes.join("; "))
+        Ok((!notes.is_empty()).then(|| notes.join("; ")))
+    }
+
+    fn retrash_restored(&self, record: &mut TrashRecord, restored: &[usize]) {
+        for &index in restored {
+            let Some(file) = record.files.get_mut(index) else { continue };
+            match self.trash_bin.trash(&file.original) {
+                Ok(Some(at)) => file.place = TrashFilePlace::InTrash(at),
+                Ok(None) => file.place = TrashFilePlace::SomewhereInTrash,
+                Err(_) => {}
+            }
+        }
     }
 
     fn catalog_uses_path(&self, path: &std::path::Path) -> bool {
         let key = crate::cmd::trash_path_key(&path.to_string_lossy());
-        self.catalog
-            .photos()
-            .any(|p| !p.deleted && matches!(&p.source, lightcraft_catalog::Source::File { path: file } if crate::cmd::trash_path_key(file) == key))
+        self.catalog.photos().any(|p| matches!(&p.source, lightcraft_catalog::Source::File { path: file } if crate::cmd::trash_path_key(file) == key))
     }
 
     fn catalog_uses_sidecar(&self, path: &std::path::Path) -> bool {
         let key = crate::cmd::trash_path_key(&path.to_string_lossy());
-        self.catalog.photos().filter(|p| !p.deleted).any(|p| {
+        self.catalog.photos().any(|p| {
             let lightcraft_catalog::Source::File { path: original } = &p.source else { return false };
             crate::sidecar::sidecar_candidates(original, self.xmp.naming)
                 .any(|candidate| crate::cmd::trash_path_key(&candidate.to_string_lossy()) == key)
@@ -1799,10 +1817,22 @@ impl Session {
         self.sync_trash_slots();
         let mut e = self.undo.pop().ok_or_else(|| EngineError::Other("nothing to undo".into()))?;
         let mut slot = Self::pop_trash_slot(&mut self.trash_undo, &e);
+        let note = match slot.as_mut().map(|record| self.undo_trash_record(record)) {
+            Some(Ok(note)) => note,
+            Some(Err(err)) => {
+                self.undo.push(e);
+                self.trash_undo.push(slot);
+                return Err(err);
+            }
+            None => None,
+        };
         let album_order = self.album_removal_order(&e.op);
         let redo = match self.apply_with_files(&mut e, fs) {
             Ok(r) => r,
             Err(err) => {
+                if let Some(record) = slot.as_mut() {
+                    let _ = self.redo_trash_record(record);
+                }
                 // (a step that was only partly applied cannot be tried again: what is left of it goes to the other
                 // stack, where taking it back returns the catalog to where it was before the attempt)
                 match self.rest_of_partial_step(&mut e, &err) {
@@ -1818,7 +1848,6 @@ impl Session {
                 return Err(err);
             }
         };
-        let note = slot.as_mut().and_then(|record| self.undo_trash_record(record));
         let album_selection = self.follow_album_change(album_order, e.album_selection);
         self.show_undone(&e.op);
         self.pending_log.push(e.op);

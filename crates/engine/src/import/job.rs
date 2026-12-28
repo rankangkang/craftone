@@ -18,7 +18,11 @@ pub fn import_with(s: &mut Session, paths: &[String], opts: &ImportOptions) -> c
     let prepared = job.prepare(paths, &std::sync::atomic::AtomicBool::new(false));
     // probes a scan left for files not imported now stay for a later import
     s.import_probes.extend(std::mem::take(&mut job.cache));
-    commit_prepared(s, &job.opts, &job.now, prepared)
+    let mut report = commit_prepared(s, &job.opts, &job.now, prepared)?;
+    for error in job.journal_errors {
+        report.failed.push((String::new(), error));
+    }
+    Ok(report)
 }
 
 /// Everything the file-system half of an import needs, detached from the session so it can run
@@ -64,6 +68,8 @@ pub struct ImportJob {
     now: String,
     /// Next rename number; `None` once the final representable value has been reserved.
     seq: Option<usize>,
+    /// Copy-import journal write failures, surfaced on the import report.
+    journal_errors: Vec<String>,
     /// Files found so far (folders expanded) and handled so far, for progress.
     pub total: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub done: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -284,6 +290,7 @@ impl ImportJob {
             region_frame: s.xmp.region_frame,
             listed: ListedFolders::default(),
             now,
+            journal_errors: Vec::new(),
             total: Default::default(),
             done: Default::default(),
             read_total: Default::default(),
@@ -291,15 +298,23 @@ impl ImportJob {
         })
     }
 
-    fn record_sources(&self, files: &[String]) {
-        if let (Some(job_id), Some(dir)) = (self.copy_job.as_deref(), self.lib_dir.as_deref())
-            && let Err(e) = super::resume::note_sources(dir, job_id, files)
-        {
-            log::error!("import: could not record copy job items: {e}");
+    fn note_journal_error(&mut self, what: &str, error: String, interrupt: bool) {
+        log::error!("import: {what}: {error}");
+        self.journal_errors.push(format!("{what}: {error}"));
+        if interrupt && let (Some(job_id), Some(dir)) = (self.copy_job.as_deref(), self.lib_dir.as_deref()) {
+            super::resume::mark_interrupted(dir, job_id);
         }
     }
 
-    fn record_source_facts(&self, todo: &[String], probed: &[Result<ProbeInfo, String>]) {
+    fn record_sources(&mut self, files: &[String]) {
+        if let (Some(job_id), Some(dir)) = (self.copy_job.as_deref(), self.lib_dir.as_deref())
+            && let Err(e) = super::resume::note_sources(dir, job_id, files)
+        {
+            self.note_journal_error("could not record copy job items", e, false);
+        }
+    }
+
+    fn record_source_facts(&mut self, todo: &[String], probed: &[Result<ProbeInfo, String>]) {
         if let (Some(job_id), Some(dir)) = (self.copy_job.as_deref(), self.lib_dir.as_deref()) {
             let facts: Vec<(String, Option<String>, u64)> = todo
                 .iter()
@@ -307,12 +322,12 @@ impl ImportJob {
                 .filter_map(|(path, info)| info.as_ref().ok().map(|info| (path.clone(), info.content_hash.clone(), info.file_size)))
                 .collect();
             if let Err(e) = super::resume::note_source_facts(dir, job_id, &facts) {
-                log::error!("import: could not record source facts for the copy job: {e}");
+                self.note_journal_error("could not record source facts for the copy job", e, false);
             }
         }
     }
 
-    fn record_planned_destinations(&self, plan: &Plan) {
+    fn record_planned_destinations(&mut self, plan: &Plan) {
         if let (Some(job_id), Some(dir)) = (self.copy_job.as_deref(), self.lib_dir.as_deref()) {
             let planned: Vec<(String, String)> = plan
                 .transfers
@@ -328,16 +343,16 @@ impl ImportJob {
                 })
                 .collect();
             if let Err(e) = super::resume::note_planned_destinations(dir, job_id, &planned) {
-                log::error!("import: could not record planned copy destinations: {e}");
+                self.note_journal_error("could not record planned copy destinations", e, false);
             }
         }
     }
 
-    fn record_prepared(&self, items: &[PreparedItem]) {
+    fn record_prepared(&mut self, items: &[PreparedItem]) {
         if let (Some(job_id), Some(dir)) = (self.copy_job.as_deref(), self.lib_dir.as_deref())
             && let Err(e) = super::resume::note_prepared(dir, job_id, items)
         {
-            log::error!("import: could not record copy job delivery receipts: {e}");
+            self.note_journal_error("could not record copy job delivery receipts", e, true);
         }
     }
 

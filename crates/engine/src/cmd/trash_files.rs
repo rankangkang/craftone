@@ -19,15 +19,18 @@ use crate::{EngineError, Result, Session, TrashFileMove, TrashFilePlace, files_w
 const PREVIEW: &str = "photo.trashFilesPreview";
 const TRASH: &str = "photo.trashFiles";
 
-/// Normalize a catalog or sidecar path for reference checking, without touching the disk.
+/// Normalize a catalog or sidecar path for shared-original checking.
+///
+/// Existing files resolve through [`std::fs::canonicalize`], and on Unix through `(dev, ino)`, so
+/// symlink aliases of the same underlying file count as one shared original.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn trash_path_key(path: &str) -> String {
     path.to_string()
 }
 
-/// Normalize a catalog or sidecar path for reference checking, without touching the disk.
+/// Path spelling used when the file is not on disk (or canonicalize failed).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn trash_path_key(path: &str) -> String {
+fn spelled_path_key(path: &str) -> String {
     use std::borrow::Cow;
     let mut key = Cow::Borrowed(Path::new(path));
     if (key.is_relative() || path.contains(".."))
@@ -42,6 +45,22 @@ pub(crate) fn trash_path_key(path: &str) -> String {
         return folded;
     }
     key.to_string_lossy().into_owned()
+}
+
+/// Normalize a catalog or sidecar path for shared-original checking.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn trash_path_key(path: &str) -> String {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = std::fs::metadata(&canonical) {
+                return format!("ino:{}:{}", meta.dev(), meta.ino());
+            }
+        }
+        return spelled_path_key(&canonical.to_string_lossy());
+    }
+    spelled_path_key(path)
 }
 
 fn bool_param(p: &Value, key: &str, default: bool, command: &str) -> Result<bool> {
@@ -145,12 +164,14 @@ struct ReferenceData {
 fn reference_data(s: &Session, target_set: &HashSet<PhotoId>) -> ReferenceData {
     let mut owners: HashMap<String, Vec<OtherCopy>> = HashMap::new();
     let target_ids: Vec<PhotoId> = s.catalog.photos().filter(|p| target_set.contains(&p.id)).map(|p| p.id).collect();
-    let mut active_others = Vec::new();
+    let mut remaining = Vec::new();
     for photo in s.catalog.photos() {
-        if photo.deleted || target_set.contains(&photo.id) {
+        // Recently Deleted copies still point at the original on disk and must keep it from being
+        // trashed while another copy of that file is moved.
+        if target_set.contains(&photo.id) {
             continue;
         }
-        active_others.push(photo.id);
+        remaining.push(photo.id);
         if let Source::File { path } = &photo.source {
             owners.entry(trash_path_key(path)).or_default().push(other_copy(photo));
         }
@@ -162,7 +183,7 @@ fn reference_data(s: &Session, target_set: &HashSet<PhotoId>) -> ReferenceData {
     let lookups = s.sidecar_lookups(&target_ids);
     let target_lookups = target_ids.into_iter().zip(lookups).collect();
     let mut other_sidecars = HashSet::new();
-    for id in active_others {
+    for id in remaining {
         let Some(photo) = s.catalog.photo(id) else { continue };
         let Source::File { path } = &photo.source else { continue };
         // Even a file that does not own its shared stem sidecar now could start using it
@@ -431,6 +452,27 @@ fn record_outcome(report: &mut FileReport, s: &Session, outcome: MoveOutcome, pa
     }
 }
 
+/// After a sidecar could not be trashed, put this group's files back so the catalog record stays.
+fn put_back_group(bin: &dyn Bin, report: &mut FileReport, from: usize) {
+    let moved = report.record_files.split_off(from);
+    for file in moved {
+        match &file.place {
+            TrashFilePlace::InTrash(at) => {
+                if bin.put_back(at, &file.original).is_ok() {
+                    report.trashed = report.trashed.saturating_sub(1);
+                } else {
+                    report.record_files.push(file);
+                }
+            }
+            TrashFilePlace::Erased => {
+                report.erased = report.erased.saturating_sub(1);
+                report.record_files.push(file);
+            }
+            _ => report.record_files.push(file),
+        }
+    }
+}
+
 fn rollback_note(bin: &dyn Bin, files: &[TrashFileMove]) -> String {
     let (mut failed, mut unknown, mut erased, mut first_error) = (0usize, 0usize, 0usize, None);
     for file in files {
@@ -498,16 +540,24 @@ fn trash(s: &mut Session, p: &Value) -> Result<Value> {
     let mut report = FileReport::new();
     for group in groups {
         let path = Path::new(&group.path);
+        let moved_from = report.record_files.len();
         let outcome = move_one(bin.as_ref(), path, erase_if_no_trash);
         if !record_outcome(&mut report, s, outcome, path, &group.ids, false) {
             continue;
         }
+        let mut sidecars_ok = true;
         for sidecar in &group.sidecars {
             if !report.sidecar_seen.insert(trash_path_key(&sidecar.to_string_lossy())) {
                 continue;
             }
             let outcome = move_one(bin.as_ref(), sidecar, erase_if_no_trash);
-            let _ = record_outcome(&mut report, s, outcome, sidecar, &group.ids, true);
+            if !record_outcome(&mut report, s, outcome, sidecar, &group.ids, true) {
+                sidecars_ok = false;
+            }
+        }
+        if !sidecars_ok {
+            put_back_group(bin.as_ref(), &mut report, moved_from);
+            continue;
         }
         report.removed_ids.extend(group.ids);
     }
@@ -618,6 +668,7 @@ mod tests {
         no_trash: bool,
         fail_trash: bool,
         fail_put_back: bool,
+        fail_sidecar_trash: bool,
         hint: TrashHere,
         next: AtomicU64,
         calls: Mutex<Vec<String>>,
@@ -631,6 +682,7 @@ mod tests {
                 no_trash: false,
                 fail_trash: false,
                 fail_put_back: false,
+                fail_sidecar_trash: false,
                 hint: TrashHere::Yes,
                 next: AtomicU64::new(0),
                 calls: Mutex::new(Vec::new()),
@@ -658,6 +710,9 @@ mod tests {
             }
             if self.fail_trash {
                 return Err(BinError::Failed("mock refusal".into()));
+            }
+            if self.fail_sidecar_trash && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("xmp")) {
+                return Err(BinError::Failed("mock sidecar refusal".into()));
             }
             if !self.works {
                 return Err(BinError::Failed("Thrash is not available".into()));
@@ -981,12 +1036,84 @@ mod tests {
         let mut s = session(Arc::clone(&bin));
         let id = add_photo(&mut s, 1, &path);
         s.execute("photo.trashFiles", &json!({"ids": [id.0]})).unwrap();
+        std::fs::write(&path, "REPLACEMENT").unwrap();
 
-        let undone = s.execute("edit.undo", &json!({})).unwrap();
-        let label = undone["undone"].as_str().unwrap();
-        assert!(label.contains("could not be put back"), "{label}");
-        assert!(!path.exists());
-        assert!(s.catalog.photo(id).is_some(), "the catalog step still goes back");
+        let undone = s.execute("edit.undo", &json!({}));
+        let err = undone.unwrap_err().to_string();
+        assert!(err.contains("could not be put back"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "REPLACEMENT");
+        assert!(s.catalog.photo(id).is_none(), "a failed put-back must not attach the catalog record to a replacement file");
         assert!(bin.calls().iter().any(|call| call.starts_with("put_back ")));
+        assert_eq!(s.undo.len(), 1, "the trash step stays undoable");
+    }
+
+    #[test]
+    fn a_recently_deleted_copy_protects_the_original_from_being_trashed() {
+        let scratch = Scratch::new("deleted-protects");
+        let bin = MockBin::new(scratch.path());
+        let path = photo_file(&scratch, "shared.jpg", "KEEP");
+        let mut s = session(Arc::clone(&bin));
+        let master = add_photo(&mut s, 1, &path);
+        let copy = add_virtual_copy(&mut s, master, 2, "Copy 1");
+        s.catalog.apply(Op::SetDeleted { id: copy, deleted: true }).unwrap();
+
+        let preview = s.execute("photo.trashFilesPreview", &json!({"ids": [master.0]})).unwrap();
+        assert!(preview["eligible"].as_array().unwrap().is_empty(), "{preview}");
+        let shared = preview["sharedWithOtherCopies"].as_array().unwrap();
+        assert_eq!(shared.len(), 1, "{preview}");
+        assert_eq!(shared[0]["otherCopies"][0]["id"], copy.0);
+
+        let moved = s.execute("photo.trashFiles", &json!({"ids": [master.0]})).unwrap();
+        assert_eq!(moved["trashed"], 0);
+        assert_eq!(moved["removedRecords"], 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "KEEP");
+        assert!(s.catalog.photo(master).is_some());
+        assert_eq!(bin.trash_calls(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_alias_protects_the_shared_original() {
+        let scratch = Scratch::new("symlink-alias");
+        let bin = MockBin::new(scratch.path());
+        let path = photo_file(&scratch, "real.jpg", "ALIAS");
+        let alias = scratch.path().join("photos/alias.jpg");
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        let mut s = session(Arc::clone(&bin));
+        let master = add_photo(&mut s, 1, &path);
+        let other = add_photo(&mut s, 2, &alias);
+
+        let preview = s.execute("photo.trashFilesPreview", &json!({"ids": [master.0]})).unwrap();
+        assert!(preview["eligible"].as_array().unwrap().is_empty(), "{preview}");
+        let shared = preview["sharedWithOtherCopies"].as_array().unwrap();
+        assert_eq!(shared.len(), 1, "{preview}");
+        assert_eq!(shared[0]["otherCopies"][0]["id"], other.0);
+
+        let moved = s.execute("photo.trashFiles", &json!({"ids": [master.0]})).unwrap();
+        assert_eq!(moved["trashed"], 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ALIAS");
+        assert!(s.catalog.photo(master).is_some() && s.catalog.photo(other).is_some());
+        assert_eq!(bin.trash_calls(), 0);
+    }
+
+    #[test]
+    fn a_sidecar_trash_failure_keeps_the_catalog_record() {
+        let scratch = Scratch::new("sidecar-fail");
+        let mut mock = MockBin::new(scratch.path());
+        Arc::get_mut(&mut mock).unwrap().fail_sidecar_trash = true;
+        let bin = mock;
+        let path = photo_file(&scratch, "with-sidecar.jpg", "PHOTO");
+        let sidecar = scratch.path().join("photos/with-sidecar.xmp");
+        std::fs::write(&sidecar, "<xmp/>").unwrap();
+        let mut s = session(Arc::clone(&bin));
+        let id = add_photo(&mut s, 1, &path);
+
+        let moved = s.execute("photo.trashFiles", &json!({"ids": [id.0]})).unwrap();
+        assert_eq!(moved["removedRecords"], 0, "{moved}");
+        assert!(!moved["failed"].as_array().unwrap().is_empty(), "{moved}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "PHOTO");
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), "<xmp/>");
+        assert!(s.catalog.photo(id).is_some());
+        assert!(s.undo.is_empty());
     }
 }
