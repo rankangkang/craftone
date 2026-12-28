@@ -1895,7 +1895,7 @@ fn masks(cx: &mut Cx<'_>, lin: &Buf, prep: &Prep, plan: &Plan<'_>, host: &mut Ho
             let refined = guided_cross(cx, &prep.log_l, &plane, w, h, sigma, 0.02, Combine::Mix(k.sqrt()));
             cx.copy_into(&refined, &alpha, mi * n);
         }
-        apply_gpu_mask_feather_edge(cx, &alpha, mi, plan, m, frame);
+        apply_gpu_mask_feather_edge(cx, &alpha, mi, plan, m);
         let amt = (m.adjust.amount / 100.0) as f32;
         cx.run(
             "finalize",
@@ -1909,28 +1909,21 @@ fn masks(cx: &mut Cx<'_>, lin: &Buf, prep: &Prep, plan: &Plan<'_>, host: &mut Ho
 }
 
 /// Feather then Edge on the combined (and refined) mask, matching [`lightcraft_pipeline::masks::evaluate_one`].
-fn apply_gpu_mask_feather_edge(
-    cx: &mut Cx<'_>,
-    alpha: &Buf,
-    mi: usize,
-    plan: &Plan<'_>,
-    m: &lightcraft_develop::Mask,
-    frame: &lightcraft_pipeline::geometry::Frame,
-) {
+fn apply_gpu_mask_feather_edge(cx: &mut Cx<'_>, alpha: &Buf, mi: usize, plan: &Plan<'_>, m: &lightcraft_develop::Mask) {
     if m.feather <= 0.0 && m.edge == 0.0 {
         return;
     }
     let (w, h) = (plan.w, plan.h);
     let n = w * h;
     let mut plane = cx.slice(alpha, mi * n, n);
-    if let Some(sigma) = lightcraft_pipeline::masks::mask_feather_sigma(m.feather, frame, w, h) {
+    if let Some(sigma) = lightcraft_pipeline::masks::mask_feather_sigma(m.feather, plan.px_per_long) {
         plane = gaussian(cx, &plane, w, h, 1, sigma);
     }
     if m.edge < 0.0 {
         let mut host = cx.read_plane(&plane, w, h);
         lightcraft_pipeline::masks::steepen_mask_edge(&mut host, m.edge);
         plane = cx.gpu.upload(&host.data);
-    } else if let Some(sigma) = lightcraft_pipeline::masks::mask_edge_sigma(m.edge, frame, w, h) {
+    } else if let Some(sigma) = lightcraft_pipeline::masks::mask_edge_sigma(m.edge, plan.px_per_long) {
         plane = gaussian(cx, &plane, w, h, 1, sigma);
     }
     cx.copy_into(&plane, alpha, mi * n);

@@ -257,7 +257,7 @@ pub fn evaluate_one(m: &Mask, frame: &Frame, w: usize, h: usize, img: &Rgb32f, l
             *a += (r - *a) * k.sqrt();
         }
     }
-    apply_mask_feather_edge(&mut alpha, m.feather, m.edge, frame, w, h);
+    apply_mask_feather_edge(&mut alpha, m.feather, m.edge, frame.px_per_long(w));
     if m.invert {
         alpha.data.iter_mut().for_each(|v| *v = 1.0 - *v);
     }
@@ -359,8 +359,8 @@ pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &R
             let e = (*edge / 100.0).clamp(-1.0, 1.0) as f32;
             let gain = if e < 0.0 { 1.0 - 7.0 * e } else { 1.0 };
             sample_seg(seg.as_ref(), detail, gain, frame, w, h, log_l, &mut out);
-            if e > 0.0 {
-                smooth_plane(&mut out, e * 0.02 * frame_px(frame, w));
+            if let Some(sigma) = mask_edge_sigma(*edge, frame.px_per_long(w)) {
+                smooth_plane(&mut out, sigma);
             }
         }
         MaskShape::People { seg: Some(seg), .. } => sample_seg(Some(seg), &[], 1., frame, w, h, log_l, &mut out),
@@ -485,16 +485,40 @@ fn smooth_plane(p: &mut Plane, sigma: f32) {
     *p = lightcraft_raster::blur::gaussian(p, sigma.max(0.5));
 }
 
-/// Feather 0..100 → Gaussian sigma in pixels, up to ~3 % of the output long edge.
-pub fn mask_feather_sigma(feather: f64, frame: &Frame, w: usize, h: usize) -> Option<f32> {
+/// Feather 0..100 → Gaussian sigma in pixels, up to ~3 % of the photo's long edge.
+pub fn mask_feather_sigma(feather: f64, px_per_long: f64) -> Option<f32> {
     let k = (feather / 100.0).clamp(0.0, 1.0) as f32;
-    (k > 0.0).then(|| (0.03 * frame.output_long(w, h) as f32 * k).max(0.5))
+    (k > 0.0).then(|| (0.03 * px_per_long as f32 * k).max(0.5))
 }
 
-/// Positive Edge 0..100 → Gaussian sigma, matching Object/Prompt (up to 2 % of the long edge).
-pub fn mask_edge_sigma(edge: f64, frame: &Frame, w: usize, h: usize) -> Option<f32> {
+/// Positive Edge 0..100 → Gaussian sigma, matching Object/Prompt (up to 2 % of the photo's long edge).
+pub fn mask_edge_sigma(edge: f64, px_per_long: f64) -> Option<f32> {
     let e = (edge / 100.0).clamp(-1.0, 1.0) as f32;
-    (e > 0.0).then(|| (e * 0.02 * frame.output_long(w, h) as f32).max(0.5))
+    (e > 0.0).then(|| (e * 0.02 * px_per_long as f32).max(0.5))
+}
+
+/// Context pixels a window needs around its kept pixels for mask Feather and positive Edge.
+pub fn window_halo(masks: &[Mask], frame: &Frame, full_w: usize, full_h: usize, px_per_long: f64) -> usize {
+    let reach = |sigma: Option<f32>| {
+        sigma.and_then(|sigma| lightcraft_raster::blur::radii_for(sigma.max(0.5), full_w, full_h)).map_or(0, |radii| radii.into_iter().sum())
+    };
+    evaluated_up_to(masks, max_masks(frame, full_w, full_h))
+        .map(|m| {
+            let mask_level = reach(mask_feather_sigma(m.feather, px_per_long)).saturating_add(reach(mask_edge_sigma(m.edge, px_per_long)));
+            let component_level = m
+                .components
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    MaskShape::Object { edge, .. } | MaskShape::Prompt { edge, .. } => mask_edge_sigma(*edge, px_per_long),
+                    _ => None,
+                })
+                .map(|sigma| reach(Some(sigma)))
+                .max()
+                .unwrap_or(0);
+            mask_level.saturating_add(component_level)
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// Negative Edge: steepen the composed alpha around 0.5 with the same logit gain Object/Prompt use
@@ -522,13 +546,13 @@ fn contrast_around_half(a: f32, gain: f32) -> f32 {
 }
 
 /// Mask-level Feather then Edge on a composed (and refined) alpha, before invert and amount.
-pub fn apply_mask_feather_edge(alpha: &mut Plane, feather: f64, edge: f64, frame: &Frame, w: usize, h: usize) {
-    if let Some(sigma) = mask_feather_sigma(feather, frame, w, h) {
+pub fn apply_mask_feather_edge(alpha: &mut Plane, feather: f64, edge: f64, px_per_long: f64) {
+    if let Some(sigma) = mask_feather_sigma(feather, px_per_long) {
         smooth_plane(alpha, sigma);
     }
     if edge < 0.0 {
         steepen_mask_edge(alpha, edge);
-    } else if let Some(sigma) = mask_edge_sigma(edge, frame, w, h) {
+    } else if let Some(sigma) = mask_edge_sigma(edge, px_per_long) {
         smooth_plane(alpha, sigma);
     }
 }
@@ -1233,8 +1257,8 @@ mod feather_edge_tests {
         let f = frame(w, h);
         let mut hard = ramp.clone();
         let mut soft = step.clone();
-        apply_mask_feather_edge(&mut hard, 0.0, -80.0, &f, w, h);
-        apply_mask_feather_edge(&mut soft, 0.0, 80.0, &f, w, h);
+        apply_mask_feather_edge(&mut hard, 0.0, -80.0, f.px_per_long(w));
+        apply_mask_feather_edge(&mut soft, 0.0, 80.0, f.px_per_long(w));
         assert!(mid_slope(&hard) > mid_slope(&ramp) + 0.01, "hard {} vs plain {}", mid_slope(&hard), mid_slope(&ramp));
         assert!(transition_width(&hard) < transition_width(&ramp));
         assert!(transition_width(&soft) > transition_width(&step), "positive Edge feathers a hard step");
@@ -1243,5 +1267,36 @@ mod feather_edge_tests {
         assert!((hard.get(mid, h / 2) - 0.5).abs() < 0.05, "Edge keeps the 0.5 crossing");
         assert!(hard.get(mid - 20, h / 2) < ramp.get(mid - 20, h / 2), "below 0.5 falls toward 0");
         assert!(hard.get(mid + 20, h / 2) > ramp.get(mid + 20, h / 2), "above 0.5 rises toward 1");
+    }
+
+    /// Under a crop, Feather/Edge follow `px_per_long` (the photo's long-edge scale) and Object/Prompt
+    /// Edge uses the same kernel as mask-level Edge.
+    #[test]
+    fn cropped_feather_edge_and_prompt_edge_share_the_photo_scale() {
+        let mut settings = DevelopSettings::default();
+        settings.crop.geometry.rect = lightcraft_geom::Rect { x0: 0.2, y0: 0.0, x1: 0.8, y1: 1.0 };
+        let full = frame(400, 200);
+        let cropped = Frame::new(400, 200, &settings, true);
+        let (fw, fh) = (400, 200);
+        let (cw, ch) = (240, 200);
+        assert!((cropped.px_per_long(cw) - full.px_per_long(fw)).abs() < 1e-9);
+        assert_ne!(cropped.output_long(cw, ch), cropped.px_per_long(cw) as usize);
+
+        let img = Rgb32f::new(400, 200);
+        let log_l = Plane::new(400, 200);
+        let mask = linear_mask(100.0, 100.0, 0.42, 0.62);
+        let full_alpha = evaluate_one(&mask, &full, fw, fh, &img, &log_l, 0.0, None);
+        let cropped_alpha = evaluate_one(&mask, &cropped, cw, ch, &img, &log_l, 0.0, None);
+        let (full_width, cropped_width) = (transition_width(&full_alpha), transition_width(&cropped_alpha));
+        assert!(full_width.abs_diff(cropped_width) <= 4, "full {full_width}, cropped {cropped_width}");
+
+        let logits: Vec<f32> = (0..32 * 32).map(|i| if i % 32 < 16 { -12.0 } else { 12.0 }).collect();
+        let seg = SegMask::from_logits(32, &logits);
+        let prompt = |edge| MaskShape::Prompt { text: "step".into(), seg: Some(seg.clone()), detail: Vec::new(), edge };
+        let baseline = shape_alpha(&prompt(0.0), &cropped, cw, ch, &img, &log_l, 0.0, None);
+        let mut via_mask_edge = baseline.clone();
+        apply_mask_feather_edge(&mut via_mask_edge, 0.0, 100.0, cropped.px_per_long(cw));
+        let prompt_edge = shape_alpha(&prompt(100.0), &cropped, cw, ch, &img, &log_l, 0.0, None);
+        assert_eq!(via_mask_edge, prompt_edge, "mask Edge and Prompt Edge must use the same scale");
     }
 }

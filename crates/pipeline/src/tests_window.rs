@@ -238,6 +238,58 @@ fn mask_edge_refinement_does_not_depend_on_the_window() {
     check_noisy("refine", &s, MID, 3, 0.2);
 }
 
+// Given a mask with max Feather and positive Edge, its blur reaches across the window edge
+// into pixels outside the requested window, so the window reads that context and matches full.
+#[test]
+fn mask_feather_and_positive_edge_include_their_window_halo() {
+    use lightcraft_develop::{LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape};
+    use lightcraft_geom::Point;
+    let mut s = DevelopSettings::default();
+    s.masks.push(Mask {
+        id: 1,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Linear { start: Point::new(0.40, 0.5), end: Point::new(0.50, 0.5) },
+        }],
+        adjust: LocalAdjustments { exposure: 1.5, ..Default::default() },
+        feather: 100.0,
+        edge: 100.0,
+        ..Default::default()
+    });
+    // The window's left edge cuts through the mask transition: without the halo, the blur
+    // clamps there instead of reading the stronger selection outside the window.
+    let win = PixelWindow { x: 420, y: 160, w: 300, h: 300 };
+    let (f, w) = (full(&s), window(&s, win));
+    let (max, mean) = compare_inset(&f, &w, win, 0);
+    assert!(max <= 2 && mean <= 0.2, "mask halo: max {max} (≤ 2), mean {mean:.3} (≤ 0.2)");
+}
+
+#[test]
+fn prompt_edge_includes_its_window_halo() {
+    use lightcraft_develop::{LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape};
+    let mut s = DevelopSettings::default();
+    // A fine grid skips the coarse-grid guided filter, isolating the Edge blur's halo.
+    s.masks.push(Mask {
+        id: 1,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Prompt { text: "middle".into(), seg: Some(middle_seg(1024)), detail: Vec::new(), edge: 100.0 },
+        }],
+        adjust: LocalAdjustments { exposure: 1.5, ..Default::default() },
+        ..Default::default()
+    });
+    // The window's left edge cuts through the prompt's transition; its positive Edge blur
+    // reaches outside the window.
+    let win = PixelWindow { x: 192, y: 170, w: 300, h: 300 };
+    let (f, w) = (full(&s), window(&s, win));
+    let (max, mean) = compare_inset(&f, &w, win, 0);
+    assert!(max <= 3 && mean <= 0.3, "prompt halo: max {max} (≤ 3), mean {mean:.3} (≤ 0.3)");
+}
+
 // Given a mask overlay (the Masking panel's view of the selected mask), a window of it matches the
 // same pixels of the whole render with that overlay, for every view and for drawn, AI and
 // refined shapes: the zoomed loupe can show the overlay as a window (issue #547)

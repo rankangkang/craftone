@@ -209,6 +209,14 @@ pub enum OutputDepth {
     F32Hdr,
 }
 
+/// Background used when a transparent source is flattened for export.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MatteColor {
+    #[default]
+    White,
+    Black,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CopyrightStatus {
     #[default]
@@ -325,6 +333,8 @@ pub struct ExportOptions {
     pub add_to_photos: bool,
     pub photos_album: String,
     pub hdr_transfer: HdrCurve,
+    pub preserve_alpha: bool,
+    pub jpeg_matte: MatteColor,
 }
 
 impl Default for ExportOptions {
@@ -358,6 +368,8 @@ impl Default for ExportOptions {
             add_to_photos: false,
             photos_album: String::new(),
             hdr_transfer: HdrCurve::Pq,
+            preserve_alpha: false,
+            jpeg_matte: MatteColor::White,
         }
     }
 }
@@ -452,6 +464,8 @@ pub struct Variant {
     pub quality: u8,
     pub remove_location: bool,
     pub naming: String,
+    pub preserve_alpha: bool,
+    pub jpeg_matte: MatteColor,
 }
 
 impl Default for Variant {
@@ -464,6 +478,8 @@ impl Default for Variant {
             quality: 90,
             remove_location: false,
             naming: "{name}".into(),
+            preserve_alpha: false,
+            jpeg_matte: MatteColor::White,
         }
     }
 }

@@ -654,17 +654,17 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
             // render; a grown window is cut back to the request)
             let work = if req.depth == OutputDepth::U8 { spots::window_for_reads(s, &frame, full_w, full_h, px_per_long, win) } else { win };
             let mut work = lens_blur::window_for_reads(s, masks::max_masks(&frame, full_w, full_h), full_w, full_h, px_per_long, work);
+            let mask_halo = masks::window_halo(&s.masks, &frame, full_w, full_h, px_per_long);
+            if mask_halo > 0 {
+                work = grow_window(work, mask_halo, full_w, full_h);
+            }
             if local::joint_colour_nr(s)
                 && let Some(params) = local::nrc_params(s, detail_scale)
             {
                 // The joint diffusion reads a chain of neighbours across its scales. Keep
                 // those reads outside the requested zoom window, just as spot reads are, at every depth.
                 let halo = params.passes.last().map_or(0, |p| (6.0 * p.sigma).ceil() as usize).saturating_add(4);
-                let x = work.x.saturating_sub(halo);
-                let y = work.y.saturating_sub(halo);
-                let right = work.x.saturating_add(work.w).saturating_add(halo).min(full_w);
-                let bottom = work.y.saturating_add(work.h).saturating_add(halo).min(full_h);
-                work = PixelWindow { x, y, w: right.saturating_sub(x), h: bottom.saturating_sub(y) }.clamped(full_w, full_h);
+                work = grow_window(work, halo, full_w, full_h);
             }
             if work != win {
                 keep = Some(PixelWindow { x: win.x - work.x, y: win.y - work.y, ..win });
@@ -736,6 +736,14 @@ pub fn plan<'a>(src: &Rgb32f, info: &SourceInfo, s: &'a DevelopSettings, req: &R
         lr_tone,
         frame_context,
     }
+}
+
+fn grow_window(work: PixelWindow, halo: usize, full_w: usize, full_h: usize) -> PixelWindow {
+    let x = work.x.saturating_sub(halo);
+    let y = work.y.saturating_sub(halo);
+    let right = work.x.saturating_add(work.w).saturating_add(halo).min(full_w);
+    let bottom = work.y.saturating_add(work.h).saturating_add(halo).min(full_h);
+    PixelWindow { x, y, w: right.saturating_sub(x), h: bottom.saturating_sub(y) }.clamped(full_w, full_h)
 }
 
 /// The joint colour NR's noise model of the whole frame, measured on fixed tiles of it
