@@ -222,10 +222,14 @@ fn moving_albums(app: &LightcraftApp, dragged: u64) -> Vec<u64> {
 
 fn drop_albums(app: &mut LightcraftApp, snapshot: &AlbumSnapshot, dragged: u64, drop: AlbumDrop) -> Result<serde_json::Value, String> {
     let ids = moving_albums(app, dragged);
-    if ids.len() >= 2
-        && let AlbumDrop::Into(folder) = drop
-    {
-        return app.run("album.move", json!({ "ids": ids, "parent": folder }));
+    if ids.len() >= 2 {
+        return match drop {
+            AlbumDrop::Into(folder) => app.run("album.move", json!({ "ids": ids, "parent": folder })),
+            AlbumDrop::Place { .. } => {
+                Err(crate::i18n::tr("Drop several albums on a folder to move them together; placing between rows moves one album at a time")
+                    .to_string())
+            }
+        };
     }
     runtime::drop_command(app.runtime().session(), snapshot, dragged, drop).and_then(|(command, params)| app.run(command, params))
 }
@@ -373,7 +377,7 @@ fn photo_drop_target(
 
 #[cfg(test)]
 mod tests {
-    use lightcraft_catalog::AlbumId;
+    use super::*;
     use lightcraft_engine::Session;
     use serde_json::json;
 
@@ -397,5 +401,26 @@ mod tests {
         assert_eq!(session.catalog.album(AlbumId(a)).unwrap().parent, Some(AlbumId(folder)));
         session.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(session.catalog.album(AlbumId(a)).unwrap().parent, None);
+    }
+
+    #[test]
+    fn sidebar_multi_album_drop_moves_all_into_a_folder_and_refuses_edge_placement() {
+        let mut app = LightcraftApp::new(Session::new(), crate::Services { png: None, ..Default::default() });
+        let folder = app.run("album.create", json!({ "name": "Folder", "folder": true })).unwrap()["id"].as_u64().unwrap();
+        let a = app.run("album.create", json!({ "name": "A" })).unwrap()["id"].as_u64().unwrap();
+        let b = app.run("album.create", json!({ "name": "B" })).unwrap()["id"].as_u64().unwrap();
+        let c = app.run("album.create", json!({ "name": "C" })).unwrap()["id"].as_u64().unwrap();
+        app.ui.selected_albums = [a, b].into_iter().collect();
+
+        let snapshot = runtime::topology(app.runtime().session());
+        let err = drop_albums(&mut app, &snapshot, a, AlbumDrop::Place { parent: None, before: Some(c), above: true }).unwrap_err();
+        assert!(err.contains("folder"), "multi-album edge placement is refused, not applied to one album: {err}");
+        assert_eq!(app.runtime().session().catalog.album(AlbumId(a)).unwrap().parent, None);
+        assert_eq!(app.runtime().session().catalog.album(AlbumId(b)).unwrap().parent, None);
+
+        let snapshot = runtime::topology(app.runtime().session());
+        drop_albums(&mut app, &snapshot, a, AlbumDrop::Into(folder)).unwrap();
+        assert_eq!(app.runtime().session().catalog.album(AlbumId(a)).unwrap().parent, Some(AlbumId(folder)));
+        assert_eq!(app.runtime().session().catalog.album(AlbumId(b)).unwrap().parent, Some(AlbumId(folder)));
     }
 }

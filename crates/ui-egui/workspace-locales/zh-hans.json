@@ -331,6 +331,7 @@
   "Delete the keyword “{name}”?": "要删除关键字“{name}”吗？",
   "Delete these {n} effect presets?": "删除这 {n} 个效果预设？",
   "Delete {n} Albums…": "删除 {n} 个相册…",
+  "Delete {n} Keywords": "删除 {n} 个关键字",
   "Delete {n} Keywords…": "删除 {n} 个关键字…",
   "Delete…": "删除…",
   "Denoise Method": "降噪方式",

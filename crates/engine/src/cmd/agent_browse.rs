@@ -7,8 +7,8 @@ use lightcraft_catalog::{AlbumId, ColorLabel, Filter, Flag, Photo, PhotoId, Rati
 use lightcraft_raster::Rgba8;
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, bool_or, cmd, str_param};
-use crate::agent_state::{BrowseSession, photo_version_token};
+use super::{CommandSpec, always, bad, cmd};
+use crate::agent_state::{BrowseSession, bool_param, opt_str, photo_version_token};
 use crate::{Result, Session};
 
 const OPEN: &str = "agent.browseOpen";
@@ -98,7 +98,7 @@ fn browse_page(s: &mut Session, p: &Value) -> Result<Value> {
     let slice: Vec<PhotoId> = ids.iter().copied().skip(offset).take(limit).collect();
     let items = page_items(s, &slice);
     let next = offset.saturating_add(slice.len());
-    if bool_or(p, "advance", false)
+    if bool_param(p, "advance", PAGE)?.unwrap_or(false)
         && let Some(session) = s.agent.browse.get_mut(&session_id)
     {
         session.cursor = next.min(total);
@@ -192,7 +192,7 @@ fn freeze_named(s: &Session, p: &Value, ids: Vec<PhotoId>) -> Result<Vec<PhotoId
 
 fn browse_filter(p: &Value) -> Result<Filter> {
     let mut filter = Filter::default();
-    if let Some(search) = str_param(p, "search") {
+    if let Some(search) = opt_str(p, "search", OPEN)? {
         filter.text = search.to_string();
     }
     if let Some(album) = p.get("album").filter(|v| !v.is_null()) {
@@ -207,10 +207,10 @@ fn browse_filter(p: &Value) -> Result<Filter> {
         filter.rating = n as u8;
         filter.rating_op = RatingOp::AtLeast;
     }
-    if let Some(flag) = str_param(p, "flag") {
+    if let Some(flag) = opt_str(p, "flag", OPEN)? {
         filter.flag = Some(Flag::parse(flag).ok_or_else(|| bad(OPEN, "`flag` must be pick|reject|none"))?);
     }
-    if let Some(label) = str_param(p, "label") {
+    if let Some(label) = opt_str(p, "label", OPEN)? {
         if label.eq_ignore_ascii_case("none") {
             filter.unlabeled = true;
         } else {
@@ -222,7 +222,7 @@ fn browse_filter(p: &Value) -> Result<Filter> {
 
 fn browse_sort(p: &Value) -> Result<Sort> {
     let mut sort = Sort::default();
-    if let Some(name) = str_param(p, "sort") {
+    if let Some(name) = opt_str(p, "sort", OPEN)? {
         sort.key = parse_sort_key(name).ok_or_else(|| bad(OPEN, format!("unknown sort `{name}`")))?;
     }
     if let Some(desc) = p.get("descending").filter(|v| !v.is_null()) {
@@ -287,19 +287,21 @@ fn page_items(s: &Session, ids: &[PhotoId]) -> Vec<Value> {
 
 fn sheet_ids(s: &Session, p: &Value) -> Result<Vec<PhotoId>> {
     if let Some(ids) = super::photo_ids(p, SHEET)? {
-        for id in &ids {
-            live_photo(s, *id, SHEET)?;
-        }
-        return Ok(ids);
+        return Ok(ids.into_iter().filter(|id| is_live(s, *id)).collect());
     }
-    let session_id = str_param(p, "sessionId").ok_or_else(|| bad(SHEET, "pass `sessionId` or `ids`"))?;
+    let session_id = opt_str(p, "sessionId", SHEET)?.ok_or_else(|| bad(SHEET, "pass `sessionId` or `ids`"))?;
     let session = s.agent.browse.get(session_id).ok_or_else(|| bad(SHEET, format!("unknown browse session `{session_id}`")))?;
     let page = match p.get("page").filter(|v| !v.is_null()) {
         None => session.cursor / session.page_size.max(1),
         Some(_) => index_or(p, "page", SHEET)?,
     };
     let offset = page.saturating_mul(session.page_size);
-    Ok(session.ids.iter().copied().skip(offset).take(session.page_size.min(SHEET_MAX)).collect())
+    Ok(session.ids.iter().copied().skip(offset).take(session.page_size.min(SHEET_MAX)).filter(|id| is_live(s, *id)).collect())
+}
+
+/// Whether `id` still names a photo that can be shown (neither gone nor in Recently Deleted).
+fn is_live(s: &Session, id: PhotoId) -> bool {
+    s.catalog.photo(id).is_some_and(|photo| !photo.deleted)
 }
 
 fn cell_json(index: usize, photo: &Photo, x: usize, y: usize, cell: usize, width: usize, height: usize) -> Value {
@@ -423,7 +425,7 @@ pub(super) enum ImageFormat {
 }
 
 pub(super) fn parse_format(p: &Value, default: &str, cmd: &str) -> Result<ImageFormat> {
-    match str_param(p, "format").unwrap_or(default) {
+    match opt_str(p, "format", cmd)?.unwrap_or(default) {
         "jpeg" | "jpg" => Ok(ImageFormat::Jpeg),
         "png" => Ok(ImageFormat::Png),
         other => Err(bad(cmd, format!("`format` must be jpeg or png, not `{other}`"))),
@@ -452,7 +454,7 @@ pub(super) fn live_photo<'a>(s: &'a Session, id: PhotoId, cmd: &str) -> Result<&
 }
 
 fn require_str(p: &Value, key: &str, cmd: &str) -> Result<String> {
-    str_param(p, key).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, format!("missing `{key}`")))
+    opt_str(p, key, cmd)?.filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, format!("missing `{key}`")))
 }
 
 fn clamp_usize(p: &Value, key: &str, default: usize, min: usize, max: usize, cmd: &str) -> Result<usize> {
@@ -634,5 +636,34 @@ mod tests {
         let page = s.execute(PAGE, &json!({"sessionId": opened["sessionId"]})).unwrap();
         assert_eq!(sheet["cells"][0]["photoId"], page["items"][0]["photoId"]);
         assert_eq!(sheet["cells"][0]["index"], 1);
+    }
+
+    #[test]
+    fn contact_sheet_skips_trashed_photos_instead_of_aborting() {
+        let mut s = demo();
+        let all = ids(&s, 4);
+        let opened = s.execute(OPEN, &json!({"ids": all, "pageSize": 4})).unwrap();
+        s.execute("photo.delete", &json!({"ids": [all[1]]})).unwrap();
+        let sheet = s.execute(SHEET, &json!({"sessionId": opened["sessionId"], "page": 0, "columns": 3, "cellSize": 64, "format": "png"})).unwrap();
+        let cells = sheet["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), 3, "the trashed photo is skipped, not fatal");
+        assert_eq!(cells.iter().map(|c| c["photoId"].as_u64().unwrap()).collect::<Vec<_>>(), vec![all[0], all[2], all[3]]);
+        let direct = s.execute(SHEET, &json!({"ids": [all[0], all[1], all[2]], "columns": 2, "cellSize": 64, "format": "png"})).unwrap();
+        assert_eq!(direct["cells"].as_array().unwrap().len(), 2, "explicit ids skip a trashed photo too");
+        let err = s.execute(SHEET, &json!({"ids": [all[1]], "columns": 1})).unwrap_err().to_string();
+        assert!(err.contains("no photos"), "{err}");
+    }
+
+    #[test]
+    fn wrong_typed_browse_parameters_are_refused() {
+        let mut s = demo();
+        let id = ids(&s, 1)[0];
+        for params in [json!({"search": 5}), json!({"flag": true}), json!({"label": 2}), json!({"sort": 9}), json!({"pageSize": "4"})] {
+            let err = s.execute(OPEN, &params).unwrap_err();
+            assert!(matches!(err, crate::EngineError::BadParams { .. }), "{params}: {err}");
+        }
+        let opened = s.execute(OPEN, &json!({"ids": [id]})).unwrap();
+        assert!(s.execute(PAGE, &json!({"sessionId": opened["sessionId"], "advance": "yes"})).is_err());
+        assert!(s.execute(SHEET, &json!({"ids": [id], "format": 1})).is_err());
     }
 }

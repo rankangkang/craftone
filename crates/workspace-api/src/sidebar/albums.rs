@@ -55,7 +55,13 @@ pub fn select_toggle<K: Ord + Clone>(selected: &mut BTreeSet<K>, anchor: &mut Op
 
 /// Select every visible key between the anchor (or `fallback`) and `key`.
 pub fn select_range<K: Ord + Clone + PartialEq>(selected: &mut BTreeSet<K>, anchor: &mut Option<K>, visible: &[K], key: K, fallback: Option<K>) {
-    let from = anchor.clone().or(fallback).unwrap_or_else(|| key.clone());
+    // An anchor that is collapsed or filtered out of `visible` cannot start a range: re-anchor on
+    // the clicked row so the next Shift-click extends from here instead of staying stuck.
+    if anchor.as_ref().is_some_and(|item| !visible.contains(item)) {
+        select_plain(selected, anchor, key);
+        return;
+    }
+    let from = anchor.clone().or_else(|| fallback.filter(|item| visible.contains(item))).unwrap_or_else(|| key.clone());
     let start = visible.iter().position(|item| item == &from);
     let end = visible.iter().position(|item| item == &key);
     selected.clear();
@@ -68,9 +74,7 @@ pub fn select_range<K: Ord + Clone + PartialEq>(selected: &mut BTreeSet<K>, anch
             selected.insert(key.clone());
         }
     }
-    if anchor.is_none() {
-        *anchor = Some(from);
-    }
+    *anchor = Some(from);
 }
 
 /// Drop keys that are no longer in the tree. A missing anchor is cleared.
@@ -461,6 +465,27 @@ mod tests {
         assert_eq!(anchor, Some(20), "the anchor stays put across a range");
         select_range(&mut selected, &mut anchor, &visible, 10, Some(20));
         assert_eq!(selected, BTreeSet::from([10, 20]));
+    }
+
+    #[test]
+    fn shift_click_reanchors_when_the_anchor_is_not_visible() {
+        let visible = [10, 20, 30, 40];
+        let mut selected = BTreeSet::from([99]);
+        let mut anchor = Some(99);
+        select_range(&mut selected, &mut anchor, &visible, 30, Some(20));
+        assert_eq!(selected, BTreeSet::from([30]), "a missing anchor selects the clicked row");
+        assert_eq!(anchor, Some(30), "and re-anchors on it");
+        select_range(&mut selected, &mut anchor, &visible, 40, Some(20));
+        assert_eq!(selected, BTreeSet::from([30, 40]), "the next Shift-click extends from the new anchor");
+        assert_eq!(anchor, Some(30));
+
+        let mut selected = BTreeSet::new();
+        let mut anchor = None;
+        select_range(&mut selected, &mut anchor, &visible, 20, Some(99));
+        assert_eq!(selected, BTreeSet::from([20]), "a missing fallback also anchors on the clicked row");
+        assert_eq!(anchor, Some(20));
+        select_range(&mut selected, &mut anchor, &visible, 30, Some(99));
+        assert_eq!(selected, BTreeSet::from([20, 30]));
     }
 
     #[test]

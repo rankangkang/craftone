@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use super::agent_browse::{encode_image, live_photo, parse_format, quality_or};
 use super::masks::SPOT_SIZE;
-use super::{CommandSpec, always, bad, cmd, f64_or, str_param};
-use crate::agent_state::{TileToken, photo_version_token};
+use super::{CommandSpec, always, bad, cmd, f64_or};
+use crate::agent_state::{TileToken, opt_str, photo_version_token};
 use crate::{Result, Session};
 
 const TILE: &str = "agent.tilePreview";
@@ -55,9 +55,11 @@ fn tile_preview(s: &mut Session, p: &Value) -> Result<Value> {
         id: tile_id.clone(),
         photo_id: target.photo_id,
         draft_id: target.draft_id.clone(),
+        draft_revision: target.draft_revision,
         version_token: target.version_token.clone(),
         image_w,
         image_h,
+        region_px: [region.px.x, region.px.y, region.px.w, region.px.h],
         region_norm: region.norm,
         output_w: rendered.image.width,
         output_h: rendered.image.height,
@@ -96,24 +98,30 @@ fn cross_tile_heal(s: &mut Session, p: &Value) -> Result<Value> {
     if target_tile.version_token != source_tile.version_token {
         return Err(bad(HEAL, "target and source tiles have different version tokens"));
     }
-    let space = str_param(p, "coordSpace").unwrap_or("norm");
+    if target_tile.draft_revision != source_tile.draft_revision {
+        return Err(bad(HEAL, "target and source tiles have different draft revisions"));
+    }
+    let space = opt_str(p, "coordSpace", HEAL)?.unwrap_or("norm");
     if space != "norm" && space != "px" {
         return Err(bad(HEAL, "`coordSpace` must be norm or px"));
     }
+    let expected = opt_str(p, "expectedVersion", HEAL)?;
+    let frame = tile_frame(s, &target_tile, expected, HEAL)?;
     let target_pt = point_param(p, "target", HEAL)?;
     let source_pt = point_param(p, "source", HEAL)?;
-    let target_norm = map_tile_point(&target_tile, target_pt, space, HEAL)?;
-    let source_norm = map_tile_point(&source_tile, source_pt, space, HEAL)?;
+    let target_norm = map_tile_point(&target_tile, &frame, target_pt, space, HEAL)?;
+    let source_norm = map_tile_point(&source_tile, &frame, source_pt, space, HEAL)?;
     let spot = heal_spot(p, target_norm, source_norm)?;
     if let Some(draft_id) = target_tile.draft_id.clone() {
-        return apply_to_draft(s, &draft_id, target_tile.photo_id, spot, target_norm, source_norm);
+        return apply_to_draft(s, &draft_id, &target_tile, spot, target_norm, source_norm);
     }
-    apply_to_photo(s, p, &target_tile, spot, target_norm, source_norm)
+    apply_to_photo(s, &target_tile, expected, spot, target_norm, source_norm)
 }
 
 struct Target {
     photo_id: PhotoId,
     draft_id: Option<String>,
+    draft_revision: Option<u64>,
     version_token: String,
     settings: DevelopSettings,
 }
@@ -139,7 +147,7 @@ struct TileRender<'a> {
 }
 
 fn resolve_target(s: &Session, p: &Value, cmd: &str) -> Result<Target> {
-    if let Some(draft_id) = str_param(p, "draftId").filter(|id| !id.is_empty()) {
+    if let Some(draft_id) = opt_str(p, "draftId", cmd)?.filter(|id| !id.is_empty()) {
         let draft = s.agent.drafts.get(draft_id).ok_or_else(|| bad(cmd, format!("unknown draft `{draft_id}`")))?;
         if let Some(photo_id) = p.get("photoId").and_then(Value::as_u64)
             && photo_id != draft.photo_id.0
@@ -150,6 +158,7 @@ fn resolve_target(s: &Session, p: &Value, cmd: &str) -> Result<Target> {
         return Ok(Target {
             photo_id: draft.photo_id,
             draft_id: Some(draft_id.to_string()),
+            draft_revision: Some(draft.revision),
             version_token: photo_version_token(photo),
             settings: draft.settings.clone(),
         });
@@ -159,7 +168,7 @@ fn resolve_target(s: &Session, p: &Value, cmd: &str) -> Result<Target> {
         None => s.active().ok_or_else(|| bad(cmd, "pass `photoId` or `draftId`"))?,
     };
     let photo = live_photo(s, photo_id, cmd)?;
-    Ok(Target { photo_id, draft_id: None, version_token: photo_version_token(photo), settings: (*photo.develop).clone() })
+    Ok(Target { photo_id, draft_id: None, draft_revision: None, version_token: photo_version_token(photo), settings: (*photo.develop).clone() })
 }
 
 fn native_size(s: &Session, id: PhotoId, settings: &DevelopSettings) -> Result<(usize, usize)> {
@@ -265,7 +274,43 @@ fn render_full(s: &mut Session, id: PhotoId, settings: &DevelopSettings, full_w:
     result.rendered.map(|r| r.image).map_err(|e| bad(cmd, e))
 }
 
-fn map_tile_point(tile: &TileToken, point: [f64; 2], space: &str, cmd: &str) -> Result<[f64; 2]> {
+/// The renderer's frame for the photo/draft the tiles were rendered with. A draft tile is refused
+/// after the draft changes; a catalog tile is refused after the photo's version changes.
+fn tile_frame(s: &Session, tile: &TileToken, expected: Option<&str>, cmd: &str) -> Result<lightcraft_pipeline::geometry::Frame> {
+    let photo = live_photo(s, tile.photo_id, cmd)?;
+    let settings = if let Some(draft_id) = tile.draft_id.as_deref() {
+        let draft = s.agent.drafts.get(draft_id).ok_or_else(|| bad(cmd, format!("unknown draft `{draft_id}`")))?;
+        if draft.photo_id != tile.photo_id {
+            return Err(bad(cmd, "draft photo does not match the tiles"));
+        }
+        if Some(draft.revision) != tile.draft_revision {
+            return Err(bad(cmd, "draft changed since this tile was rendered; preview a new tile"));
+        }
+        if let Some(expected) = expected {
+            let current = photo_version_token(photo);
+            if expected != current {
+                return Err(bad(cmd, format!("photo {} version conflict: expected {expected}, actual {current}", tile.photo_id.0)));
+            }
+        }
+        draft.settings.clone()
+    } else {
+        let current = photo_version_token(photo);
+        if current != tile.version_token {
+            return Err(bad(cmd, format!("photo {} version conflict: tile {}, actual {current}", tile.photo_id.0, tile.version_token)));
+        }
+        if let Some(expected) = expected
+            && expected != current
+        {
+            return Err(bad(cmd, format!("photo {} version conflict: expected {expected}, actual {current}", tile.photo_id.0)));
+        }
+        (*photo.develop).clone()
+    };
+    let src_w = photo.width.max(1) as usize;
+    let src_h = photo.height.max(1) as usize;
+    Ok(lightcraft_pipeline::geometry::Frame::with_lens(src_w, src_h, &settings, true, photo.embedded_lens.as_deref()))
+}
+
+fn map_tile_point(tile: &TileToken, frame: &lightcraft_pipeline::geometry::Frame, point: [f64; 2], space: &str, cmd: &str) -> Result<[f64; 2]> {
     let (u, v) = if space == "px" {
         if point[0] < 0.0 || point[1] < 0.0 || point[0] > tile.output_w as f64 || point[1] > tile.output_h as f64 {
             return Err(bad(cmd, "pixel coordinates must lie inside the tile"));
@@ -277,16 +322,20 @@ fn map_tile_point(tile: &TileToken, point: [f64; 2], space: &str, cmd: &str) -> 
         }
         (point[0], point[1])
     };
-    let x = tile.region_norm[0] + u * tile.region_norm[2];
-    let y = tile.region_norm[1] + v * tile.region_norm[3];
-    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+    // The tile is a window of the cropped/straightened output; the renderer's frame maps output
+    // pixels back to the photo's transformed (oriented, uncropped) normalized coordinates.
+    let full_x = tile.region_px[0] as f64 + u * tile.region_px[2] as f64;
+    let full_y = tile.region_px[1] as f64 + v * tile.region_px[3] as f64;
+    let mapped = frame.out_to_norm(tile.image_w, tile.image_h).apply(Point::new(full_x, full_y));
+    let (x, y) = (mapped.x, mapped.y);
+    if !x.is_finite() || !y.is_finite() || !(-1e-6..=1.0 + 1e-6).contains(&x) || !(-1e-6..=1.0 + 1e-6).contains(&y) {
         return Err(bad(cmd, "mapped coordinates must stay in 0.0..=1.0"));
     }
-    Ok([x, y])
+    Ok([x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)])
 }
 
 fn heal_spot(p: &Value, target: [f64; 2], source: [f64; 2]) -> Result<Spot> {
-    let mode = match str_param(p, "mode").unwrap_or("heal") {
+    let mode = match opt_str(p, "mode", HEAL)?.unwrap_or("heal") {
         "heal" => SpotMode::Heal,
         "clone" => SpotMode::Clone,
         other => return Err(bad(HEAL, format!("`mode` must be heal or clone, not `{other}`"))),
@@ -303,14 +352,18 @@ fn heal_spot(p: &Value, target: [f64; 2], source: [f64; 2]) -> Result<Spot> {
     })
 }
 
-fn apply_to_draft(s: &mut Session, draft_id: &str, photo_id: PhotoId, spot: Spot, target_norm: [f64; 2], source_norm: [f64; 2]) -> Result<Value> {
+fn apply_to_draft(s: &mut Session, draft_id: &str, tile: &TileToken, spot: Spot, target_norm: [f64; 2], source_norm: [f64; 2]) -> Result<Value> {
     let draft = s.agent.drafts.get_mut(draft_id).ok_or_else(|| bad(HEAL, format!("unknown draft `{draft_id}`")))?;
-    if draft.photo_id != photo_id {
+    if draft.photo_id != tile.photo_id {
         return Err(bad(HEAL, "draft photo does not match the tiles"));
     }
+    if Some(draft.revision) != tile.draft_revision {
+        return Err(bad(HEAL, "draft changed since this tile was rendered; preview a new tile"));
+    }
     draft.settings.spots.push(spot);
+    draft.revision = draft.revision.saturating_add(1);
     Ok(json!({
-        "photoId": photo_id.0,
+        "photoId": tile.photo_id.0,
         "draftId": draft_id,
         "targetNorm": target_norm,
         "sourceNorm": source_norm,
@@ -318,13 +371,20 @@ fn apply_to_draft(s: &mut Session, draft_id: &str, photo_id: PhotoId, spot: Spot
     }))
 }
 
-fn apply_to_photo(s: &mut Session, p: &Value, tile: &TileToken, spot: Spot, target_norm: [f64; 2], source_norm: [f64; 2]) -> Result<Value> {
+fn apply_to_photo(
+    s: &mut Session,
+    tile: &TileToken,
+    expected: Option<&str>,
+    spot: Spot,
+    target_norm: [f64; 2],
+    source_norm: [f64; 2],
+) -> Result<Value> {
     let photo = live_photo(s, tile.photo_id, HEAL)?;
     let current = photo_version_token(photo);
     if current != tile.version_token {
         return Err(bad(HEAL, format!("photo {} version conflict: tile {}, actual {current}", tile.photo_id.0, tile.version_token)));
     }
-    if let Some(expected) = str_param(p, "expectedVersion")
+    if let Some(expected) = expected
         && expected != current
     {
         return Err(bad(HEAL, format!("photo {} version conflict: expected {expected}, actual {current}", tile.photo_id.0)));
@@ -360,7 +420,7 @@ fn point_param(p: &Value, key: &str, cmd: &str) -> Result<[f64; 2]> {
 }
 
 fn require_str(p: &Value, key: &str, cmd: &str) -> Result<String> {
-    str_param(p, key).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, format!("missing `{key}`")))
+    opt_str(p, key, cmd)?.filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| bad(cmd, format!("missing `{key}`")))
 }
 
 fn clamp_usize(p: &Value, key: &str, default: usize, min: usize, max: usize, cmd: &str) -> Result<usize> {
@@ -512,5 +572,79 @@ mod tests {
         assert!(stale.contains("version"), "{stale}");
         assert_eq!(s.catalog.photo(PhotoId(a)).unwrap().develop.spots.len(), spots_before);
         assert_eq!(s.undo.len(), undo_before);
+    }
+
+    #[test]
+    fn cropped_photo_tiles_map_to_transformed_normalized_coordinates() {
+        let mut s = demo();
+        let (id, _) = two_ids(&s);
+        s.execute("library.select", &json!({"ids": [id]})).unwrap();
+        s.execute("crop.set", &json!({"rect": [0.5, 0.0, 1.0, 1.0]})).unwrap();
+        let target = s.execute(TILE, &json!({"photoId": id, "rectNorm": [0.0, 0.0, 1.0, 1.0], "maxSize": 256, "format": "png"})).unwrap();
+        let source = s.execute(TILE, &json!({"photoId": id, "rectNorm": [0.0, 0.0, 1.0, 1.0], "maxSize": 256, "format": "png"})).unwrap();
+        let size = target["outputSize"].as_array().unwrap();
+        let (w, h) = (size[0].as_f64().unwrap(), size[1].as_f64().unwrap());
+        let healed = s
+            .execute(
+                HEAL,
+                &json!({
+                    "targetTileId": target["tileId"],
+                    "target": [w / 2.0, h / 2.0],
+                    "sourceTileId": source["tileId"],
+                    "source": [w * 0.75, h / 2.0],
+                    "coordSpace": "px"
+                }),
+            )
+            .unwrap();
+        assert!(close(healed["targetNorm"][0].as_f64().unwrap(), 0.75), "right-half crop centre is 0.75, not 0.5: {healed}");
+        assert!(close(healed["targetNorm"][1].as_f64().unwrap(), 0.5), "{healed}");
+        assert!(close(healed["sourceNorm"][0].as_f64().unwrap(), 0.875), "{healed}");
+        let spot = s.catalog.photo(PhotoId(id)).unwrap().develop.spots.last().unwrap();
+        assert!(close(spot.points[0].x, 0.75) && close(spot.points[0].y, 0.5), "spot stored in transformed coordinates: {:?}", spot.points[0]);
+    }
+
+    #[test]
+    fn draft_tiles_are_invalidated_by_changes_and_honor_expected_version() {
+        let mut s = demo();
+        let (id, _) = two_ids(&s);
+        let base = s.execute("agent.version", &json!({"id": id})).unwrap()["versions"][0]["versionToken"].as_str().unwrap().to_string();
+        let draft = s.execute("agent.draftOpen", &json!({"photoId": id})).unwrap();
+        let draft_id = draft["draftId"].as_str().unwrap().to_string();
+        let a = s.execute(TILE, &json!({"draftId": draft_id, "rectNorm": [0.05, 0.05, 0.10, 0.10], "maxSize": 128})).unwrap();
+        let b = s.execute(TILE, &json!({"draftId": draft_id, "rectNorm": [0.30, 0.30, 0.10, 0.10], "maxSize": 128})).unwrap();
+        let heal = |expected: Value| {
+            json!({
+                "targetTileId": a["tileId"],
+                "target": [0.5, 0.5],
+                "sourceTileId": b["tileId"],
+                "source": [0.5, 0.5],
+                "expectedVersion": expected
+            })
+        };
+        assert!(s.execute(HEAL, &heal(json!(7))).is_err(), "a wrong-typed expectedVersion is refused");
+        let err = s.execute(HEAL, &heal(json!("stale"))).unwrap_err().to_string();
+        assert!(err.contains("version conflict"), "{err}");
+        assert!(s.agent.drafts.get(&draft_id).unwrap().settings.spots.is_empty());
+
+        let healed = s.execute(HEAL, &heal(json!(base))).unwrap();
+        assert_eq!(healed["spotCount"], 1);
+        let err = s
+            .execute(HEAL, &json!({"targetTileId": a["tileId"], "target": [0.5, 0.5], "sourceTileId": b["tileId"], "source": [0.5, 0.5]}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("draft changed"), "the heal bumped the draft revision and made old tiles stale: {err}");
+
+        s.execute("agent.draftUpdate", &json!({"draftId": draft_id, "values": {"light.exposure": 0.5}})).unwrap();
+        let err = s
+            .execute(HEAL, &json!({"targetTileId": a["tileId"], "target": [0.5, 0.5], "sourceTileId": b["tileId"], "source": [0.5, 0.5]}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("draft changed"), "draftUpdate invalidates tiles rendered before it: {err}");
+
+        let c = s.execute(TILE, &json!({"draftId": draft_id, "rectNorm": [0.05, 0.05, 0.10, 0.10], "maxSize": 128})).unwrap();
+        let d = s.execute(TILE, &json!({"draftId": draft_id, "rectNorm": [0.30, 0.30, 0.10, 0.10], "maxSize": 128})).unwrap();
+        let again =
+            s.execute(HEAL, &json!({"targetTileId": c["tileId"], "target": [0.5, 0.5], "sourceTileId": d["tileId"], "source": [0.5, 0.5]})).unwrap();
+        assert_eq!(again["spotCount"], 2);
     }
 }

@@ -22,7 +22,7 @@ use lightcraft_workspace_api::{
         is_under, keyword_picked, one_line, rows_in_view, spoken_path,
     },
     keywords::same,
-    sidebar::albums::{ClickKind, apply_click, prune_selection, select_context},
+    sidebar::albums::{apply_click, prune_selection, select_context},
 };
 
 use crate::{
@@ -62,7 +62,7 @@ pub const KEYS: &[&str] = &[
     "Use This as Keyword Shortcut",
     "Purge Unused Keywords",
     "Delete Keyword…",
-    "Delete {n} Keywords…",
+    "Delete {n} Keywords",
     "Part of the keyword shortcut",
     "Cut",
     "Copy",
@@ -81,6 +81,14 @@ fn anchor_id() -> egui::Id {
 /// The Keyword List multi-selection kept for this window.
 pub fn list_picks(ctx: &egui::Context) -> BTreeSet<String> {
     ctx.data(|d| d.get_temp(picks_id())).unwrap_or_default()
+}
+
+/// Drop the Keyword List's multi-selection and anchor (a library switch makes them stale).
+pub fn clear_picks(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove::<BTreeSet<String>>(picks_id());
+        d.remove::<Option<String>>(anchor_id());
+    });
 }
 
 fn list_anchor(ctx: &egui::Context) -> Option<String> {
@@ -180,15 +188,15 @@ impl Held {
     }
 }
 
-#[derive(Clone, Copy)]
 struct List<'a> {
     model: &'a Model<'a>,
     ticks: &'a Ticks,
     can_fold: bool,
     last: &'a Held,
     text: &'a Labels,
-    picks: &'a BTreeSet<String>,
     visible: &'a [String],
+    picks: &'a mut BTreeSet<String>,
+    anchor: &'a mut Option<String>,
 }
 
 fn disclosure_name(text: &Labels, open: bool, name: &str) -> String {
@@ -258,7 +266,7 @@ pub fn panel_view(ui: &mut Ui, model: &Model<'_>, host: &mut dyn Host, text: &La
         }
         let many = picks.len() >= 2;
         let delete_label =
-            if many { text.format("Delete {n} Keywords…", &[("n", picks.len().to_string())]) } else { text.text("Delete Keyword").to_owned() };
+            if many { text.format("Delete {n} Keywords", &[("n", picks.len().to_string())]) } else { text.text("Delete Keyword").to_owned() };
         if header_action(ui, "keywordList:delete", "−", &delete_label, picked.is_some() || many)
             && !measuring(ui)
             && let Some(k) = picked.or(model.selected)
@@ -273,9 +281,6 @@ pub fn panel_view(ui: &mut Ui, model: &Model<'_>, host: &mut dyn Host, text: &La
     ui.add_space(6.0);
     let Some((flat, rows, ticks)) = queried else { return output };
     prune_selection(&mut picks, &mut anchor, |path| flat.has(path));
-    if !measuring(ui) {
-        store_picks(ui.ctx(), picks.clone(), anchor.clone());
-    }
     let visible: Vec<String> = rows.iter().filter_map(|shown| flat.row(*shown).map(|row| row.path.to_string())).collect();
     if rows.is_empty() {
         let none = if filter.trim().is_empty() { "No keywords yet" } else { "No keywords match" };
@@ -310,7 +315,16 @@ pub fn panel_view(ui: &mut Ui, model: &Model<'_>, host: &mut dyn Host, text: &La
     built.sort_unstable();
     built.dedup();
     let mut next = Held { focus: None, menu: None, focused: focused_rec(ui.ctx()).map(|rec| rec.stop.id) };
-    let list = List { model, ticks: &ticks, can_fold: filter.trim().is_empty(), last: &held, text, picks: &picks, visible: &visible };
+    let mut list = List {
+        model,
+        ticks: &ticks,
+        can_fold: filter.trim().is_empty(),
+        last: &held,
+        text,
+        visible: &visible,
+        picks: &mut picks,
+        anchor: &mut anchor,
+    };
     let mut after = 0;
     for i in built {
         let Some(r) = rows.get(i).and_then(|&s| flat.row(s)) else { continue };
@@ -318,7 +332,7 @@ pub fn panel_view(ui: &mut Ui, model: &Model<'_>, host: &mut dyn Host, text: &La
             ui.add_space((i - after) as f32 * pitch);
         }
         let place = SetPosition::new(i).of(rows.len());
-        row(ui, &r, place, &list, host, &mut next, &mut output.actions);
+        row(ui, &r, place, &mut list, host, &mut next, &mut output.actions);
         after = i + 1;
     }
     if after < rows.len() {
@@ -427,8 +441,10 @@ fn header_action(ui: &mut Ui, widget: &str, face: &'static str, label: &str, ena
     shown.clicked()
 }
 
-fn row(ui: &mut Ui, r: &Row<'_>, place: SetPosition, list: &List<'_>, host: &mut dyn Host, next: &mut Held, actions: &mut Vec<Action>) {
-    let List { model, ticks, can_fold, last, text, picks, visible } = *list;
+fn row(ui: &mut Ui, r: &Row<'_>, place: SetPosition, list: &mut List<'_>, host: &mut dyn Host, next: &mut Held, actions: &mut Vec<Action>) {
+    let List { model, ticks, can_fold, last, text, visible, picks, anchor } = list;
+    let (model, ticks, can_fold, last, text, visible) = (*model, *ticks, *can_fold, *last, *text, *visible);
+    let (picks, anchor) = (&mut **picks, &mut **anchor);
     let t = Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
     let picked = model.selected.is_some_and(|k| same(k, r.path)) || keyword_picked(picks, r.path);
@@ -554,11 +570,8 @@ fn row(ui: &mut Ui, r: &Row<'_>, place: SetPosition, list: &List<'_>, host: &mut
     let resp = resp.on_hover_text(hover_path(r.path));
     if resp.clicked() {
         let mods = ui.input(|i| lightcraft_workspace_api::sidebar::albums::ClickMods { command: i.modifiers.command, shift: i.modifiers.shift });
-        let mut next_picks = picks.clone();
-        let mut next_anchor = list_anchor(ui.ctx());
-        let run = apply_click(&mut next_picks, &mut next_anchor, visible, r.path.to_string(), mods, model.selected.map(str::to_string));
-        store_picks(ui.ctx(), next_picks, next_anchor);
-        if run || mods.kind() != ClickKind::Plain {
+        let run = apply_click(picks, anchor, visible, r.path.to_string(), mods, model.selected.map(str::to_string));
+        if run {
             actions.push(Action::Select(r.path.to_string()));
         }
     }
@@ -568,12 +581,9 @@ fn row(ui: &mut Ui, r: &Row<'_>, place: SetPosition, list: &List<'_>, host: &mut
     if !registry::carrying(ui.ctx()) {
         Menu::context(r.path.to_string(), &resp.response).id_salt(("keyword-context", r.path)).show(ui, |ui, _| {
             next.menu = Some(r.path.to_string());
-            let mut next_picks = list_picks(ui.ctx());
-            let mut next_anchor = list_anchor(ui.ctx());
-            let batch = select_context(&mut next_picks, &mut next_anchor, r.path.to_string());
-            store_picks(ui.ctx(), next_picks.clone(), next_anchor);
+            let batch = select_context(&mut *picks, &mut *anchor, r.path.to_string());
             if batch {
-                let delete = text.format("Delete {n} Keywords…", &[("n", next_picks.len().to_string())]);
+                let delete = text.format("Delete {n} Keywords", &[("n", picks.len().to_string())]);
                 if MenuItem::new(delete).id_salt(("keyword-menu", r.path, "delete-many")).show(ui).ran && !measuring(ui) {
                     actions.push(Action::DeleteKeyword(r.path.to_string()));
                 }
@@ -886,5 +896,128 @@ pub mod controls {
             crate::registry::register_response(widget, visual, &shown.response);
         }
         shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lightcraft_workspace_api::keyword_list::KeywordNode;
+
+    struct FakeHost {
+        flat: Arc<Flat>,
+        rows: Arc<Vec<Shown>>,
+        ticks: Arc<Ticks>,
+    }
+
+    impl Host for FakeHost {
+        fn rows(&mut self, _filter: &str, _open: &[String]) -> (Arc<Flat>, Arc<Vec<Shown>>, Arc<Ticks>) {
+            (self.flat.clone(), self.rows.clone(), self.ticks.clone())
+        }
+
+        fn shown_under(&self, _ui: &Ui, _rect: Rect, _pointer: Option<Pos2>) -> bool {
+            false
+        }
+
+        fn photo_drop(&self, _path: &str) -> PhotoDrop {
+            PhotoDrop { total: 0, lacking: 0 }
+        }
+    }
+
+    #[test]
+    fn cmd_and_shift_clicks_keep_picks_after_teardown_and_do_not_select() {
+        let ctx = egui::Context::default();
+        assert!(crate::install(&ctx, craft::host::target::ShellInfo::default(), false).is_ok());
+        let mut fonts = egui::FontDefinitions::default();
+        let family = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts.families.insert(egui::FontFamily::Name(crate::theme::FONT_SEMIBOLD.into()), family);
+        ctx.set_fonts(fonts);
+        crate::theme::apply_kind(&ctx, crate::theme::ThemeKind::default(), 0.0);
+
+        let nodes: Vec<KeywordNode> = ["Alpha", "Beta", "Gamma"]
+            .into_iter()
+            .map(|name| KeywordNode { path: name.into(), name: name.into(), count: 1, children: Vec::new() })
+            .collect();
+        let flat = Arc::new(Flat::of(&nodes));
+        let mut host = FakeHost { flat: flat.clone(), rows: Arc::new(flat.rows("", &[])), ticks: Arc::new(Ticks::default()) };
+        let labels = Labels::default();
+        let open: Vec<String> = Vec::new();
+        let shortcuts: Vec<String> = Vec::new();
+        let model = Model {
+            open: &open,
+            selected: Some("Alpha"),
+            dragging_keyword: None,
+            dragging_photos: None,
+            reveal: None,
+            has_selection: false,
+            default_parent: None,
+            shortcuts: &shortcuts,
+            folded: false,
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(360.0, 600.0));
+        let pass = |time: f64, extra: Vec<egui::Event>, host: &mut FakeHost| -> Vec<Action> {
+            let mut input = egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() };
+            input.events.extend(extra);
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(input, |ui| {
+                actions.extend(panel_view(ui, &model, host, &labels).actions);
+            });
+            output.textures_delta.clear();
+            actions
+        };
+
+        let _ = pass(0.0, Vec::new(), &mut host);
+        let rects = crate::registry::take_registry(&ctx);
+        let rect = |name: &str| rects.iter().rev().find(|(id, _)| id == name).map(|(_, r)| *r).expect(name);
+        let beta = rect("keywordRow:Beta").center();
+        let gamma = rect("keywordRow:Gamma").center();
+
+        let cmd = egui::Modifiers { command: true, ..egui::Modifiers::NONE };
+        let _ = pass(
+            0.1,
+            vec![
+                egui::Event::ModifiersChanged(cmd),
+                egui::Event::PointerMoved(beta),
+                egui::Event::PointerButton { pos: beta, button: egui::PointerButton::Primary, pressed: true, modifiers: cmd },
+            ],
+            &mut host,
+        );
+        let actions = pass(
+            0.2,
+            vec![egui::Event::PointerButton { pos: beta, button: egui::PointerButton::Primary, pressed: false, modifiers: cmd }],
+            &mut host,
+        );
+        assert!(!actions.iter().any(|a| matches!(a, Action::Select(_))), "Cmd-click must not run the single-row Select: {actions:?}");
+        assert_eq!(
+            list_picks(&ctx),
+            BTreeSet::from(["Alpha".to_string(), "Beta".to_string()]),
+            "Cmd-click seeds from the active row and keeps the toggle pick after the panel pass"
+        );
+        let _ = pass(0.3, vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)], &mut host);
+        assert_eq!(list_picks(&ctx), BTreeSet::from(["Alpha".to_string(), "Beta".to_string()]), "picks survive the next pass");
+
+        let shift = egui::Modifiers { shift: true, ..egui::Modifiers::NONE };
+        let _ = pass(
+            0.4,
+            vec![
+                egui::Event::ModifiersChanged(shift),
+                egui::Event::PointerMoved(gamma),
+                egui::Event::PointerButton { pos: gamma, button: egui::PointerButton::Primary, pressed: true, modifiers: shift },
+            ],
+            &mut host,
+        );
+        let actions = pass(
+            0.5,
+            vec![egui::Event::PointerButton { pos: gamma, button: egui::PointerButton::Primary, pressed: false, modifiers: shift }],
+            &mut host,
+        );
+        assert!(!actions.iter().any(|a| matches!(a, Action::Select(_))), "Shift-click must not run the single-row Select: {actions:?}");
+        assert_eq!(
+            list_picks(&ctx),
+            BTreeSet::from(["Beta".to_string(), "Gamma".to_string()]),
+            "Shift-click selects the visible range from the last anchor"
+        );
+        let _ = pass(0.6, vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)], &mut host);
+        assert_eq!(list_picks(&ctx), BTreeSet::from(["Beta".to_string(), "Gamma".to_string()]), "picks survive teardown");
     }
 }

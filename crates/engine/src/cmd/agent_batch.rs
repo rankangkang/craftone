@@ -7,8 +7,8 @@ use lightcraft_catalog::{ColorLabel, Flag, Meta, Op, Photo, PhotoId};
 use lightcraft_develop::{WbMode, controls};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, bool_or, cmd, str_param};
-use crate::agent_state::{apply_batch_digest, photo_version_token};
+use super::{CommandSpec, always, bad, cmd};
+use crate::agent_state::{apply_batch_digest, bool_param, opt_str, photo_version_token};
 use crate::export::variants::MultiBatch;
 use crate::export::write_file_new;
 use crate::import::resume::{self, JobStatus};
@@ -18,6 +18,8 @@ const VERSION: &str = "agent.version";
 const APPLY: &str = "agent.applyBatch";
 const JOBS: &str = "agent.jobs";
 const RESUME: &str = "agent.resumeJob";
+const ITEM_FIELDS: &[&str] =
+    &["photoId", "expectedVersion", "develop", "rating", "flag", "label", "title", "caption", "addKeywords", "removeKeywords"];
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
@@ -94,10 +96,11 @@ fn live_photo<'a>(s: &'a Session, id: PhotoId, cmd: &str) -> Result<&'a Photo> {
 
 fn apply_batch(s: &mut Session, p: &Value) -> Result<Value> {
     let items = parse_items(p)?;
-    let label = str_param(p, "label").map(str::to_string);
-    let request_id = str_param(p, "requestId").filter(|id| !id.is_empty()).map(str::to_string);
-    let dry_run = bool_or(p, "dryRun", false);
-    let digest = apply_batch_digest(&Value::Array(items.clone()), label.as_deref());
+    let label = opt_str(p, "label", APPLY)?.map(str::to_string);
+    let request_id = opt_str(p, "requestId", APPLY)?.filter(|id| !id.is_empty()).map(str::to_string);
+    let dry_run = bool_param(p, "dryRun", APPLY)?.unwrap_or(false);
+    let canonical = canonical_items(&items)?;
+    let digest = apply_batch_digest(&Value::Array(canonical), label.as_deref());
 
     if !dry_run
         && let Some(id) = request_id.as_deref()
@@ -139,6 +142,69 @@ fn parse_items(p: &Value) -> Result<Vec<Value>> {
     Ok(items.clone())
 }
 
+/// The parsed, normalized form of each item: numbers are canonical (so `3` and `3.0` hash alike)
+/// and every item must name at least one recognized edit.
+fn canonical_items(items: &[Value]) -> Result<Vec<Value>> {
+    items.iter().map(canonical_item).collect()
+}
+
+fn canonical_item(item: &Value) -> Result<Value> {
+    let id = item_photo_id(item)?;
+    let map = item.as_object().ok_or_else(|| bad(APPLY, format!("photo {id}: each item must be an object")))?;
+    for key in map.keys() {
+        if !ITEM_FIELDS.contains(&key.as_str()) {
+            return Err(bad(APPLY, format!("photo {id}: unknown field `{key}`")));
+        }
+    }
+    let mut out = serde_json::Map::new();
+    out.insert("photoId".into(), json!(id));
+    if let Some(expected) = opt_str(item, "expectedVersion", APPLY)? {
+        out.insert("expectedVersion".into(), json!(expected));
+    }
+    if let Some(develop) = item.get("develop").filter(|v| !v.is_null()) {
+        let map = develop
+            .as_object()
+            .filter(|m| !m.is_empty())
+            .ok_or_else(|| bad(APPLY, format!("photo {id}: `develop` must be an object of control values")))?;
+        let mut controls = serde_json::Map::new();
+        for (control, value) in map {
+            let number = value
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| bad(APPLY, format!("photo {id}: control `{control}` must be a finite number")))?;
+            controls.insert(control.clone(), json!(if number == 0.0 { 0.0 } else { number }));
+        }
+        out.insert("develop".into(), Value::Object(controls));
+    }
+    if let Some(rating) = item.get("rating").filter(|v| !v.is_null()) {
+        let rating = parse_rating(rating).map_err(|e| bad(APPLY, format!("photo {id}: {e}")))?;
+        out.insert("rating".into(), json!(rating));
+    }
+    if let Some(flag) = item.get("flag").filter(|v| !v.is_null()) {
+        let flag = parse_flag(flag).map_err(|e| bad(APPLY, format!("photo {id}: {e}")))?;
+        out.insert("flag".into(), json!(flag));
+    }
+    if let Some(label) = item.get("label") {
+        let label = parse_label(label).map_err(|e| bad(APPLY, format!("photo {id}: {e}")))?;
+        out.insert("label".into(), json!(label));
+    }
+    for key in ["title", "caption"] {
+        if let Some(text) = optional_string(item, key).map_err(|e| bad(APPLY, format!("photo {id}: {e}")))? {
+            out.insert(key.into(), json!(text));
+        }
+    }
+    for key in ["addKeywords", "removeKeywords"] {
+        let listed = keyword_list(item, key).map_err(|e| bad(APPLY, format!("photo {id}: {e}")))?;
+        if !listed.is_empty() {
+            out.insert(key.into(), json!(listed));
+        }
+    }
+    if !out.keys().any(|key| !matches!(key.as_str(), "photoId" | "expectedVersion")) {
+        return Err(bad(APPLY, format!("photo {id}: each item needs at least one edit")));
+    }
+    Ok(Value::Object(out))
+}
+
 fn item_photo_id(item: &Value) -> Result<u64> {
     item.get("photoId").and_then(Value::as_u64).ok_or_else(|| bad(APPLY, "each item needs a whole-number `photoId`"))
 }
@@ -167,7 +233,8 @@ fn prepare_item(s: &Session, item: &Value) -> std::result::Result<PreparedItem, 
     let id = PhotoId(item_photo_id(item).map_err(|e| e.to_string())?);
     let photo = live_photo(s, id, APPLY).map_err(|e| e.to_string())?;
     let current = photo_version_token(photo);
-    if let Some(expected) = item.get("expectedVersion").and_then(Value::as_str)
+    let expected = opt_str(item, "expectedVersion", APPLY).map_err(|e| e.to_string())?;
+    if let Some(expected) = expected
         && expected != current
     {
         return Err(format!("photo {} version conflict: expected {expected}, actual {current}", id.0));
@@ -356,11 +423,11 @@ fn note_added_keywords(s: &mut Session, prepared: &[PreparedItem]) {
 }
 
 fn jobs_cmd(s: &mut Session, p: &Value) -> Result<Value> {
-    let kind = str_param(p, "kind").unwrap_or("all");
+    let kind = opt_str(p, "kind", JOBS)?.unwrap_or("all");
     if !matches!(kind, "all" | "import" | "export") {
         return Err(bad(JOBS, "`kind` must be all, import or export"));
     }
-    let verify = bool_or(p, "verify", false);
+    let verify = bool_param(p, "verify", JOBS)?.unwrap_or(false);
     let mut jobs = Vec::new();
     if kind != "export" {
         jobs.extend(import_jobs(s, verify)?);
@@ -445,9 +512,9 @@ fn export_job_row(job: &Value) -> Value {
 }
 
 fn resume_job_cmd(s: &mut Session, p: &Value) -> Result<Value> {
-    let kind = str_param(p, "kind").ok_or_else(|| bad(RESUME, "`kind` must be import or export"))?;
-    let id = str_param(p, "id").filter(|id| !id.is_empty());
-    let dry_run = bool_or(p, "dryRun", false);
+    let kind = opt_str(p, "kind", RESUME)?.ok_or_else(|| bad(RESUME, "`kind` must be import or export"))?;
+    let id = opt_str(p, "id", RESUME)?.filter(|id| !id.is_empty());
+    let dry_run = bool_param(p, "dryRun", RESUME)?.unwrap_or(false);
     match kind {
         "import" => resume_import(s, id, dry_run),
         "export" => resume_export(s, id, dry_run),
@@ -714,6 +781,97 @@ mod tests {
         assert!(s.execute("agent.applyBatch", &json!({"items": []})).is_err());
         assert!(s.execute("agent.applyBatch", &json!({"items": [{"photoId": all[0], "rating": 1}, {"photoId": all[0], "rating": 2}]})).is_err());
         assert_eq!(snapshot(&s, &all), before);
+    }
+
+    #[test]
+    fn unknown_fields_and_empty_items_are_refused_before_any_write() {
+        let mut s = demo();
+        let all = ids(&s, 2);
+        let before = snapshot(&s, &all);
+        let undo_before = s.undo.len();
+        let empty = s.execute("agent.applyBatch", &json!({"items": [{"photoId": all[0]}]})).unwrap_err().to_string();
+        assert!(empty.contains("at least one edit"), "{empty}");
+        let typo = s.execute("agent.applyBatch", &json!({"items": [{"photoId": all[0], "rative": 3}]})).unwrap_err().to_string();
+        assert!(typo.contains("unknown field `rative`"), "{typo}");
+        let mixed = s
+            .execute("agent.applyBatch", &json!({"items": [{"photoId": all[0], "rating": 2}, {"photoId": all[1], "flag": "pick", "oops": true}]}))
+            .unwrap_err()
+            .to_string();
+        assert!(mixed.contains("unknown field `oops`"), "{mixed}");
+        let empty_keywords =
+            s.execute("agent.applyBatch", &json!({"items": [{"photoId": all[0], "addKeywords": [], "removeKeywords": []}]})).unwrap_err().to_string();
+        assert!(empty_keywords.contains("at least one edit"), "{empty_keywords}");
+        assert_eq!(snapshot(&s, &all), before, "no item of a refused batch is written");
+        assert_eq!(s.undo.len(), undo_before);
+    }
+
+    #[test]
+    fn request_id_digest_normalizes_numbers_and_wrong_types_are_refused() {
+        let mut s = demo();
+        let all = ids(&s, 1);
+        let first = s.execute("agent.applyBatch", &json!({"requestId": "req-num", "items": [{"photoId": all[0], "rating": 3}]})).unwrap();
+        assert_eq!(first["replayed"], false);
+        let undo_after = s.undo.len();
+        let replay = s.execute("agent.applyBatch", &json!({"requestId": "req-num", "items": [{"photoId": all[0], "rating": 3.0}]})).unwrap();
+        assert_eq!(replay["replayed"], true, "3 and 3.0 are the same rating");
+        assert_eq!(s.undo.len(), undo_after, "a replay writes nothing");
+        assert_eq!(photo(&s, all[0]).rating, 3);
+        let err =
+            s.execute("agent.applyBatch", &json!({"requestId": "req-num", "items": [{"photoId": all[0], "rating": 1}]})).unwrap_err().to_string();
+        assert!(err.contains("requestId conflict"), "{err}");
+
+        let before = snapshot(&s, &all);
+        for payload in [
+            json!({"requestId": 7, "items": [{"photoId": all[0], "rating": 1}]}),
+            json!({"dryRun": "yes", "items": [{"photoId": all[0], "rating": 1}]}),
+            json!({"items": [{"photoId": all[0], "rating": 1, "expectedVersion": 5}]}),
+        ] {
+            assert!(s.execute("agent.applyBatch", &payload).is_err(), "{payload} must be refused");
+        }
+        assert_eq!(snapshot(&s, &all), before, "wrong-typed parameters write nothing");
+        assert!(s.execute("agent.resumeJob", &json!({"kind": "import", "id": 9})).is_err());
+        assert!(s.execute("agent.resumeJob", &json!({"kind": "import", "dryRun": "yes"})).is_err());
+        assert!(s.execute("agent.jobs", &json!({"verify": 1})).is_err());
+    }
+
+    #[test]
+    fn version_token_tracks_versions_history_trash_and_virtual_copies() {
+        let mut s = demo();
+        let id = ids(&s, 1)[0];
+        s.execute("library.select", &json!({"ids": [id]})).unwrap();
+        let token = |s: &Session| photo_version_token(photo(s, id));
+        let t0 = token(&s);
+        s.execute("version.create", &json!({"name": "Look A"})).unwrap();
+        let t1 = token(&s);
+        assert_ne!(t1, t0, "creating a version changes the token");
+        s.execute("develop.set", &json!({"control": "light.exposure", "value": 0.6})).unwrap();
+        assert_ne!(token(&s), t1, "an edit changes the token");
+        s.execute("develop.set", &json!({"control": "light.contrast", "value": 12.0})).unwrap();
+        let t2 = token(&s);
+        assert_ne!(t2, t1, "a second edit changes the token");
+        s.execute("history.previous", &json!({})).unwrap();
+        assert_ne!(token(&s), t2, "moving the history cursor changes the token");
+        s.execute("history.next", &json!({})).unwrap();
+        assert_eq!(token(&s), t2, "moving the cursor back restores the token");
+        s.execute("photo.delete", &json!({"ids": [id]})).unwrap();
+        let deleted = token(&s);
+        assert_ne!(deleted, t2, "moving to Recently Deleted changes the token");
+        s.execute("photo.restore", &json!({"ids": [id]})).unwrap();
+        let restored = token(&s);
+        assert_ne!(restored, deleted, "restoring changes the token again");
+        let mut trashed = photo(&s, id).clone();
+        trashed.deleted = true;
+        assert_ne!(photo_version_token(&trashed), restored, "deleted is part of the token");
+
+        let mut copy = photo(&s, id).clone();
+        copy.copy_of = Some(PhotoId(id + 1));
+        assert_ne!(photo_version_token(&copy), t2, "copy_of is part of the token");
+        copy.copy_of = None;
+        copy.local = true;
+        assert_ne!(photo_version_token(&copy), t2, "local is part of the token");
+        s.execute("library.select", &json!({"ids": [id]})).unwrap();
+        let made = s.execute("photo.virtualCopy", &json!({})).unwrap()["ids"][0].as_u64().unwrap();
+        assert_ne!(photo_version_token(photo(&s, made)), t2, "a virtual copy has its own token");
     }
 
     #[test]

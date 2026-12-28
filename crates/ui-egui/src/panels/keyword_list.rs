@@ -248,7 +248,18 @@ fn apply_menu(app: &mut LightcraftApp, ctx: &egui::Context, action: MenuAction) 
     }
 }
 
+/// Drop the Keyword List's temp picks once when the library or sidebar generation changes.
+fn sync_library_picks(app: &LightcraftApp, ctx: &egui::Context) {
+    let key = egui::Id::unique("keyword-list-library");
+    let library_key = (app.runtime().library_generation(), app.ui.sidebar_epoch);
+    if ctx.data(|d| d.get_temp::<(u64, u64)>(key)) != Some(library_key) {
+        keyword_view::clear_picks(ctx);
+        ctx.data_mut(|d| d.insert_temp(key, library_key));
+    }
+}
+
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    sync_library_picks(app, ui.ctx());
     let text = words(ui.ctx());
     let default_parent = app.runtime().session().catalog.default_keyword_parent();
     let shortcuts = app.runtime().session().catalog.keyword_shortcut();
@@ -547,6 +558,87 @@ mod tests {
         assert_eq!((t.tick("travel"), t.inside("travel")), (Tick::All, &["Italy".to_string()][..]));
         let (c, ids) = library(&[&["travelling|Rome"]]);
         assert_eq!(Ticks::of(&c, &ids).inside("travel"), [] as [&str; 0]);
+    }
+
+    fn headless_keyword_list() -> crate::headless::Headless {
+        let app = crate::LightcraftApp::new(lightcraft_engine::Session::with_demo(), crate::Services { png: None, ..Default::default() });
+        let mut h = crate::headless::Headless::new(app, [1400.0, 1000.0], 1.0);
+        let ask = |h: &mut crate::headless::Headless, method: &str, params: serde_json::Value| {
+            let answer = h.request(method, params.clone(), std::time::Duration::from_secs(20));
+            assert_eq!(answer["ok"], true, "{method} {params}: {answer}");
+            h.settle(std::time::Duration::from_secs(120));
+        };
+        ask(&mut h, "ui.set", serde_json::json!({"view": "photoGrid", "right": "keywords"}));
+        h
+    }
+
+    #[test]
+    fn sidebar_keyword_list_cmd_and_shift_clicks_multiselect_without_replacing_the_single_pick() {
+        let mut h = headless_keyword_list();
+        let ask = |h: &mut crate::headless::Headless, method: &str, params: serde_json::Value| {
+            let answer = h.request(method, params.clone(), std::time::Duration::from_secs(20));
+            assert_eq!(answer["ok"], true, "{method} {params}: {answer}");
+            h.settle(std::time::Duration::from_secs(120));
+        };
+        for name in ["Seam boundary A", "Seam boundary B", "Seam boundary C"] {
+            ask(&mut h, "engine.execute", serde_json::json!({"command": "keyword.create", "params": {"name": name}}));
+        }
+        ask(&mut h, "engine.execute", serde_json::json!({"command": "library.select", "params": {"ids": []}}));
+        ask(&mut h, "ui.clickWidget", serde_json::json!({"id": "field:keywordFilter"}));
+        ask(&mut h, "ui.text", serde_json::json!({"text": "Seam boundary"}));
+
+        ask(&mut h, "ui.clickWidget", serde_json::json!({"id": "keywordRow:Seam boundary A"}));
+        assert_eq!(h.app.ui.keyword_list_selected.as_deref(), Some("Seam boundary A"));
+        ask(&mut h, "ui.clickWidget", serde_json::json!({"id": "keywordRow:Seam boundary C", "cmd": true}));
+        assert_eq!(
+            keyword_view::list_picks(&h.view.ctx),
+            std::collections::BTreeSet::from(["Seam boundary A".to_string(), "Seam boundary C".to_string()]),
+            "Cmd-click keeps both picks after the panel pass finishes"
+        );
+        assert_eq!(h.app.ui.keyword_list_selected.as_deref(), Some("Seam boundary A"), "a Cmd-click is not a single Select");
+        ask(&mut h, "ui.clickWidget", serde_json::json!({"id": "keywordRow:Seam boundary B", "shift": true}));
+        assert_eq!(
+            keyword_view::list_picks(&h.view.ctx),
+            std::collections::BTreeSet::from(["Seam boundary B".to_string(), "Seam boundary C".to_string()]),
+            "Shift-click selects the visible range from the last anchor"
+        );
+        assert_eq!(h.app.ui.keyword_list_selected.as_deref(), Some("Seam boundary A"), "a Shift-click is not a single Select");
+    }
+
+    #[test]
+    fn sidebar_keyword_list_picks_and_sidebar_selection_clear_when_another_library_opens() {
+        let dir = std::env::temp_dir().join(format!("lc-ui-sidebar-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut session = lightcraft_engine::Session::new().with_fs();
+        session.open_library(dir.join("first"), false).unwrap();
+        let app = crate::LightcraftApp::new(session, crate::Services { png: None, ..Default::default() });
+        let mut h = crate::headless::Headless::new(app, [1400.0, 1000.0], 1.0);
+        let ask = |h: &mut crate::headless::Headless, method: &str, params: serde_json::Value| {
+            let answer = h.request(method, params.clone(), std::time::Duration::from_secs(20));
+            assert_eq!(answer["ok"], true, "{method} {params}: {answer}");
+            h.settle(std::time::Duration::from_secs(120));
+        };
+        ask(&mut h, "ui.set", serde_json::json!({"view": "photoGrid", "right": "keywords"}));
+        ask(&mut h, "engine.execute", serde_json::json!({"command": "keyword.create", "params": {"name": "Weddings"}}));
+        ask(&mut h, "ui.clickWidget", serde_json::json!({"id": "keywordRow:Weddings"}));
+        assert!(!keyword_view::list_picks(&h.view.ctx).is_empty(), "the click picked a keyword");
+        h.app.ui.selected_albums.insert(1);
+        h.app.ui.album_selection_anchor = Some(1);
+        h.app.ui.selected_keywords.insert("Weddings".into());
+        h.app.ui.keyword_selection_anchor = Some("Weddings".into());
+        h.app.ui.selected_folders.insert("/pics".into());
+        h.app.ui.folder_selection_anchor = Some("/pics".into());
+
+        let r = h.app.run("app.openLibrary", serde_json::json!({"path": dir.join("second").to_string_lossy()}));
+        assert!(r.is_ok(), "{r:?}");
+        h.settle(std::time::Duration::from_secs(120));
+        assert!(keyword_view::list_picks(&h.view.ctx).is_empty(), "temp Keyword List picks are dropped on library switch");
+        assert!(h.app.ui.selected_albums.is_empty() && h.app.ui.album_selection_anchor.is_none());
+        assert!(h.app.ui.selected_keywords.is_empty() && h.app.ui.keyword_selection_anchor.is_none());
+        assert!(h.app.ui.selected_folders.is_empty() && h.app.ui.folder_selection_anchor.is_none());
+        assert_eq!(h.app.ui.keyword_list_selected, None);
+        drop(h);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

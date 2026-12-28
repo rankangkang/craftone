@@ -402,6 +402,7 @@ pub(crate) fn restore_grid_offset(app: &mut LightcraftApp) -> Option<f32> {
 pub(crate) fn reset_library(app: &mut LightcraftApp) {
     // A person, region, slide or drawn pin can have the same numeric key
     // and catalog revision in the next library.
+    app.ui.clear_sidebar_selection();
     if app.ui.slideshow.is_some() {
         crate::panels::slideshow::end(app);
     }
