@@ -253,6 +253,7 @@ M	test	crates/pipeline/src/tests_signed_retouch.rs
 M	test	crates/pipeline/src/tests_window.rs
 M	pixels	crates/pipeline/src/visualize.rs
 M	product	crates/preview/src/disk.rs
+M	pixels	crates/raster/src/scope.rs
 M	pixels	crates/raw/src/dngwrite.rs
 M	test	crates/raw/tests/it/dng.rs
 M	pixels	crates/segment/src/detector.rs

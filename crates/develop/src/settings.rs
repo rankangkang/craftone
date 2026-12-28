@@ -1666,27 +1666,6 @@ impl Default for Mask {
     }
 }
 
-#[cfg(test)]
-mod mask_feather_edge_serde {
-    use super::Mask;
-
-    /// Older catalogs omit `feather` and `edge`; they load as 0 and stay omitted when written back.
-    #[test]
-    fn mask_feather_and_edge_default_and_skip_when_zero() {
-        let old = r#"{"id":1,"name":"Mask 1","visible":true,"invert":false,"components":[],"adjust":{},"refine":0.0,"on_photo":true}"#;
-        let loaded: Mask = serde_json::from_str(old).expect("legacy mask JSON");
-        assert_eq!((loaded.feather, loaded.edge), (0.0, 0.0));
-        let written = serde_json::to_value(Mask { feather: 0.0, edge: 0.0, ..Mask::default() }).expect("serialize default mask");
-        assert!(written.get("feather").is_none(), "{written}");
-        assert!(written.get("edge").is_none(), "{written}");
-        let kept = serde_json::to_value(Mask { feather: 40.0, edge: -25.0, ..Mask::default() }).expect("serialize edited mask");
-        assert_eq!(kept.get("feather").and_then(|v| v.as_f64()), Some(40.0));
-        assert_eq!(kept.get("edge").and_then(|v| v.as_f64()), Some(-25.0));
-        let round: Mask = serde_json::from_value(kept).expect("round-trip mask");
-        assert_eq!((round.feather, round.edge), (40.0, -25.0));
-    }
-}
-
 impl DevelopSettings {
     /// Calls `f` for every segmentation grid stored in these settings (the `seg` and `detail`
     /// of Object and Prompt mask shapes).
@@ -2087,5 +2066,26 @@ impl DevelopSettings {
         s.light.whites = add(s.light.whites, h.sdr_whites);
         s.effects.clarity = add(s.effects.clarity, h.sdr_clarity);
         std::borrow::Cow::Owned(s)
+    }
+}
+
+#[cfg(test)]
+mod mask_feather_edge_serde {
+    use super::Mask;
+
+    /// Older catalogs omit `feather` and `edge`; they load as 0 and stay omitted when written back.
+    #[test]
+    fn mask_feather_and_edge_default_and_skip_when_zero() {
+        let old = r#"{"id":1,"name":"Mask 1","visible":true,"invert":false,"components":[],"adjust":{},"refine":0.0,"on_photo":true}"#;
+        let loaded: Mask = serde_json::from_str(old).expect("legacy mask JSON");
+        assert_eq!((loaded.feather, loaded.edge), (0.0, 0.0));
+        let written = serde_json::to_value(Mask { feather: 0.0, edge: 0.0, ..Mask::default() }).expect("serialize default mask");
+        assert!(written.get("feather").is_none(), "{written}");
+        assert!(written.get("edge").is_none(), "{written}");
+        let kept = serde_json::to_value(Mask { feather: 40.0, edge: -25.0, ..Mask::default() }).expect("serialize edited mask");
+        assert_eq!(kept.get("feather").and_then(|v| v.as_f64()), Some(40.0));
+        assert_eq!(kept.get("edge").and_then(|v| v.as_f64()), Some(-25.0));
+        let round: Mask = serde_json::from_value(kept).expect("round-trip mask");
+        assert_eq!((round.feather, round.edge), (40.0, -25.0));
     }
 }
