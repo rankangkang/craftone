@@ -1399,6 +1399,10 @@ fn headless_preview_sharing_blocks_pixels_but_allows_metadata_calls() {
         ("ui_screenshot", json!({})),
         ("command_run", json!({"id": "slideshow.preview"})),
         ("command_run", json!({"id": "mask.previewHighlights"})),
+        ("export", json!({"id": id, "dir": std::env::temp_dir().join("lc-preview-export-blocked"), "longEdge": 32, "format": "png"})),
+        ("command_run", json!({"id": "app.export", "params": {"dir": std::env::temp_dir().join("lc-preview-export-blocked"), "longEdge": 32}})),
+        ("command_run", json!({"id": "slideshow.export", "params": {"format": "pdf", "path": "slides.pdf"}})),
+        ("command_run", json!({"id": "export.contactSheet", "params": {"dir": "sheets"}})),
     ];
     for (index, (name, args)) in blocked.into_iter().enumerate() {
         let r = rpc_call(&mut s, 10 + index as u64, name, args);
@@ -1413,6 +1417,34 @@ fn headless_preview_sharing_blocks_pixels_but_allows_metadata_calls() {
     assert_eq!(browse["isError"], false, "{browse}");
     let develop = rpc_call(&mut s, 32, "get_develop", json!({"id": id}));
     assert_eq!(develop["isError"], false, "{develop}");
+}
+
+#[test]
+fn headless_preview_sharing_blocks_export_until_reenabled() {
+    let dir = std::env::temp_dir().join(format!("lc-mcp-preview-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut blocked = Server::new(Box::new(Headless::demo().with_preview_sharing(false)));
+    let id = agent_photo_ids(&mut blocked, 1)[0];
+    let refused = rpc_call(&mut blocked, 2, "export", json!({"id": id, "dir": dir.to_string_lossy(), "longEdge": 32, "format": "png"}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(refused["content"][0]["text"], PREVIEW_SHARING_DISABLED, "{refused}");
+    let refused_cmd = rpc_call(
+        &mut blocked,
+        3,
+        "command_run",
+        json!({"id": "app.export", "params": {"ids": [id], "dir": dir.to_string_lossy(), "longEdge": 32, "format": "png"}}),
+    );
+    assert_eq!(refused_cmd["isError"], true, "{refused_cmd}");
+    assert_eq!(refused_cmd["content"][0]["text"], PREVIEW_SHARING_DISABLED, "{refused_cmd}");
+
+    let mut allowed = Server::new(Box::new(Headless::demo().with_preview_sharing(true)));
+    let id = agent_photo_ids(&mut allowed, 4)[0];
+    let exported = rpc_call(&mut allowed, 5, "export", json!({"id": id, "dir": dir.to_string_lossy(), "longEdge": 32, "format": "png"}));
+    assert_eq!(exported["isError"], false, "{exported}");
+    assert!(exported["structuredContent"]["files"][0]["path"].as_str().is_some(), "{exported}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1561,5 +1593,54 @@ fn scoped_agent_helpers_work_and_job_resume_stays_inside_the_roots() {
     assert!(refused.unwrap_err().contains("outside the permitted automation root"));
     let forwarded: Vec<String> = calls.lock().unwrap().iter().filter_map(|p| p["command"].as_str().map(str::to_string)).collect();
     assert_eq!(forwarded, ["library.importJobs"], "an outside import source was forwarded");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn jobs_list_hides_jobs_outside_the_write_root() {
+    let base = std::env::temp_dir().join(format!("lc-mcp-jobs-filter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (read, write, outside) = (base.join("read"), base.join("write"), base.join("outside"));
+    for dir in [&read, &write, &outside] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let roots = crate::Roots::new(read.to_str(), write.to_str()).unwrap();
+    let listed = json!({
+        "count": 3,
+        "jobs": [
+            {"id": "export-in", "kind": "export", "summary": {"dir": write.join("out").to_string_lossy()}},
+            {"id": "export-out", "kind": "export", "summary": {"dir": outside.join("out").to_string_lossy()}},
+            {"id": "import-out", "kind": "import", "summary": {"destination": outside.join("dest").to_string_lossy()}},
+        ]
+    });
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut scoped = roots.bind(Box::new(ScopedJobsProbe { calls, response: listed }));
+    let result = scoped.call("engine.execute", json!({"command": "agent.jobs", "params": {}})).unwrap();
+    let jobs = result["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1, "{result}");
+    assert_eq!(jobs[0]["id"], "export-in", "{result}");
+    assert_eq!(result["count"], 1, "{result}");
+    let leaked = result.to_string();
+    assert!(!leaked.contains(&outside.to_string_lossy().into_owned()), "{result}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn job_resume_dry_run_refuses_an_export_outside_the_write_root() {
+    let base = std::env::temp_dir().join(format!("lc-mcp-jobs-dry-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (read, write, outside) = (base.join("read"), base.join("write"), base.join("outside"));
+    for dir in [&read, &write, &outside] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let roots = crate::Roots::new(read.to_str(), write.to_str()).unwrap();
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let outside_job = json!({"jobs": [{"id": "export-2", "resumable": true, "summary": {"dir": outside.join("out").to_string_lossy()}}]});
+    let mut scoped = roots.bind(Box::new(ScopedJobsProbe { calls: calls.clone(), response: outside_job }));
+    let refused =
+        scoped.call("engine.execute", json!({"command": "agent.resumeJob", "params": {"kind": "export", "id": "export-2", "dryRun": true}}));
+    assert!(refused.unwrap_err().contains("outside the permitted automation root"));
+    let forwarded: Vec<String> = calls.lock().unwrap().iter().filter_map(|p| p["command"].as_str().map(str::to_string)).collect();
+    assert_eq!(forwarded, ["agent.jobs"], "an outside export dry-run was forwarded");
     let _ = std::fs::remove_dir_all(&base);
 }

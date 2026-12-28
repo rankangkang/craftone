@@ -14,10 +14,22 @@ const PREVIEW_SHARING_DISABLED: &str = "Photo preview sharing is disabled in Set
 
 fn preview_sharing_blocked(method: &str, params: &Value) -> bool {
     match method {
-        "ui.render" | "ui.screenshot" => true,
+        "ui.render" | "ui.screenshot" | "app.export" => true,
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let command = params.get("command").and_then(Value::as_str).or_else(|| params.get("id").and_then(Value::as_str));
-            matches!(command, Some("agent.contactSheet" | "agent.tilePreview" | "agent.draftRender" | "slideshow.preview" | "mask.previewHighlights"))
+            matches!(
+                command,
+                Some(
+                    "agent.contactSheet"
+                        | "agent.tilePreview"
+                        | "agent.draftRender"
+                        | "slideshow.preview"
+                        | "mask.previewHighlights"
+                        | "app.export"
+                        | "slideshow.export"
+                        | "export.contactSheet"
+                )
+            )
         }
         _ => false,
     }

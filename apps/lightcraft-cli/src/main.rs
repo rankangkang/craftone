@@ -477,7 +477,9 @@ fn mcp(args: &[String]) -> Result<(), String> {
         (None, Some(dir)) => {
             use lightcraft_mcp::live;
             let scope = roots.clone();
-            let mut config = live::LiveConfig::new(dir, Box::new(move || Ok(Headless::default().with_roots(scope.clone()))));
+            let preview_sharing = agent_preview_sharing();
+            let mut config =
+                live::LiveConfig::new(dir, Box::new(move || Ok(Headless::default().with_roots(scope.clone()).with_preview_sharing(preview_sharing))));
             config.when_closed = when_closed;
             config.launch = std::env::current_exe().ok().and_then(|exe| live::launcher(&exe));
             Box::new(live::Live::new(config))
@@ -510,7 +512,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
                 let r = h.session.execute("library.import", &json!({"paths": paths})).map_err(|e| e.to_string())?;
                 eprintln!("craftone-cli mcp: imported {} photo(s)", r["imported"].as_array().map_or(0, Vec::len));
             }
-            Box::new(h.with_roots(roots.clone()))
+            Box::new(h.with_roots(roots.clone()).with_preview_sharing(agent_preview_sharing()))
         }
     };
     eprintln!("craftone-cli mcp: serving MCP on stdio ({})", backend.describe());
@@ -874,6 +876,24 @@ fn take_value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a s
     args.get(*i).map(String::as_str).ok_or_else(|| format!("{flag} needs a value"))
 }
 
+/// Whether agents may receive rendered pixels, from the same `<config>/ui.json` the desktop app
+/// saves (`agentPreviewSharing`). Missing, unreadable, or an absent field keeps sharing on.
+fn agent_preview_sharing() -> bool {
+    let Some(dir) = lightcraft_engine::config::config_dir() else { return true };
+    match std::fs::read(dir.join("ui.json")) {
+        Ok(bytes) => preview_sharing_from_ui_json(&bytes),
+        Err(_) => true,
+    }
+}
+
+fn preview_sharing_from_ui_json(bytes: &[u8]) -> bool {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return true;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else { return true };
+    value.get("agentPreviewSharing").and_then(Value::as_bool).unwrap_or(true)
+}
+
 /// The port an `--connect` address names, for the recovery hint. The whole address when it has
 /// no port, so a hint is never built from a guess.
 fn connect_port(addr: &str) -> &str {
@@ -1176,6 +1196,17 @@ mod tests {
         let s = super::file_session();
         assert_eq!(lightcraft_engine::lens_profiles::host_dir(), lightcraft_engine::lensfun_download::default_dir());
         assert!(!s.lens_auto_download, "selecting it is not permission to download it");
+    }
+
+    #[test]
+    fn ui_json_agent_preview_sharing_defaults_on() {
+        assert!(!super::preview_sharing_from_ui_json(br#"{"agentPreviewSharing": false}"#));
+        assert!(super::preview_sharing_from_ui_json(br#"{"agentPreviewSharing": true}"#));
+        assert!(super::preview_sharing_from_ui_json(b""));
+        assert!(super::preview_sharing_from_ui_json(b"   \n"));
+        assert!(super::preview_sharing_from_ui_json(b"{}"));
+        assert!(super::preview_sharing_from_ui_json(br#"{"settings": {}}"#));
+        assert!(super::preview_sharing_from_ui_json(b"not json"));
     }
 }
 
