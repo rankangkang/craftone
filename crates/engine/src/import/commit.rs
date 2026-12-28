@@ -497,11 +497,18 @@ pub fn commit_prepared(s: &mut Session, opts: &ImportOptions, now: &str, prepare
         copy_journal.failed_commit(s, opts);
         return Err(e);
     }
-    copy_journal.finish(s, opts);
+    note_journal_finish(s, opts, &copy_journal, &mut report);
     if !placed.is_empty() {
         finish_moves(s, placed, log0, &mut report);
     }
     Ok(report)
+}
+
+fn note_journal_finish(s: &Session, opts: &ImportOptions, journal: &super::resume::CommitJournal, report: &mut ImportReport) {
+    if let Err(e) = journal.finish(s, opts) {
+        journal.failed_commit(s, opts);
+        report.failed.push((String::new(), format!("could not update the copy import job after commit: {e}")));
+    }
 }
 
 /// A file's backup outcome into the report; the outcome again, for a Move to check before it removes

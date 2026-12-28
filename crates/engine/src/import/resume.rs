@@ -3,7 +3,7 @@
 //! re-reading the destination file, and resuming never overwrites an existing destination.
 
 use super::job::{Prepared, PreparedItem, ReadyFile};
-use super::types::{ImportMode, ImportOptions, Organize};
+use super::types::{ImportMode, ImportOptions, OnDeleted, Organize};
 use crate::Session;
 use lightcraft_catalog::{MediaKind, Photo, PhotoId, Source, safe_file};
 use serde::{Deserialize, Serialize};
@@ -234,12 +234,11 @@ impl CommitJournal {
         }
     }
 
-    pub(super) fn finish(self, s: &Session, opts: &ImportOptions) {
-        if let Some(updates) = self.updates
-            && let Err(e) = record_commit_updates(s, opts, &updates)
-        {
-            log::error!("import: could not update the copy import job after commit: {e}");
+    pub(super) fn finish(&self, s: &Session, opts: &ImportOptions) -> JobResult<()> {
+        if let Some(updates) = &self.updates {
+            record_commit_updates(s, opts, updates)?;
         }
+        Ok(())
     }
 
     pub(super) fn failed_commit(&self, s: &Session, opts: &ImportOptions) {
@@ -323,11 +322,17 @@ fn load_manifest_at(dir: &Path) -> JobResult<Manifest> {
     Ok(manifest)
 }
 
-fn save_manifest_at(dir: &Path, manifest: &mut Manifest) -> JobResult<()> {
-    if manifest.jobs.len() > MAX_JOBS {
-        let drop = manifest.jobs.len() - MAX_JOBS;
-        manifest.jobs.drain(..drop);
+fn prune_finished_jobs(jobs: &mut Vec<CopyImportJob>) {
+    while jobs.len() > MAX_JOBS {
+        let Some(index) = jobs.iter().position(|job| matches!(job.status, JobStatus::Completed | JobStatus::Failed)) else {
+            break;
+        };
+        jobs.remove(index);
     }
+}
+
+fn save_manifest_at(dir: &Path, manifest: &mut Manifest) -> JobResult<()> {
+    prune_finished_jobs(&mut manifest.jobs);
     let bytes = serde_json::to_vec(manifest).map_err(|e| format!("Can't encode the import job manifest: {e}"))?;
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return Err("The import job manifest is too large to save".into());
@@ -1215,21 +1220,39 @@ fn ready_from_copy(source: &str, destination: &str, info: crate::media::ProbeInf
     PreparedItem::Ready(Box::new(ReadyFile { path: source.to_string(), stored: destination.to_string(), info, sidecar, placed: None, backup: None }))
 }
 
-fn find_catalog_photo(s: &Session, path: Option<&str>, hash: Option<&str>) -> Option<PhotoId> {
+fn find_catalog_photo(s: &Session, path: Option<&str>, hash: Option<&str>) -> Option<(PhotoId, bool)> {
     if let Some(path) = path
         && let Some(photo) = s.catalog.photos().find(|photo| match &photo.source {
             Source::File { path: existing } => same_path(existing, path),
             _ => false,
         })
     {
-        return Some(photo.id);
+        return Some((photo.id, photo.deleted));
     }
     hash.and_then(|wanted| {
         s.catalog
             .photos()
             .find(|photo| photo.content_hash.as_deref().and_then(|hash| hash.split(':').next()).is_some_and(|hash| hash.eq_ignore_ascii_case(wanted)))
     })
-    .map(|photo| photo.id)
+    .map(|photo| (photo.id, photo.deleted))
+}
+
+fn catalog_match_action(s: &Session, path: Option<&str>, hash: Option<&str>, policy: OnDeleted) -> CatalogMatch {
+    let Some((id, deleted)) = find_catalog_photo(s, path, hash) else { return CatalogMatch::None };
+    if !deleted {
+        return CatalogMatch::AlreadyDone(id);
+    }
+    match policy {
+        OnDeleted::Restore => CatalogMatch::Restore(id),
+        OnDeleted::Skip => CatalogMatch::AlreadyDone(id),
+        OnDeleted::Fresh => CatalogMatch::None,
+    }
+}
+
+enum CatalogMatch {
+    None,
+    AlreadyDone(PhotoId),
+    Restore(PhotoId),
 }
 
 fn copy_ready(item: &CopyImportItem, outcome: &CopyOutcome) -> PreparedItem {
@@ -1257,19 +1280,36 @@ struct ResumeBuild {
     catalog_plan: Vec<(usize, ResumeKind)>,
     receipts: Vec<(usize, String, String, u64)>,
     existing_updates: Vec<(usize, u64)>,
+    restore: Vec<PhotoId>,
     failures: Vec<ResumeFailure>,
     already_done: usize,
+    restored: usize,
 }
 
-fn prepare_existing(s: &Session, item: &CopyImportItem, index: usize, build: &mut ResumeBuild) -> JobResult<()> {
+fn apply_catalog_match(build: &mut ResumeBuild, index: usize, matched: CatalogMatch) -> bool {
+    match matched {
+        CatalogMatch::AlreadyDone(photo_id) => {
+            build.existing_updates.push((index, photo_id.0));
+            build.already_done += 1;
+            true
+        }
+        CatalogMatch::Restore(photo_id) => {
+            build.existing_updates.push((index, photo_id.0));
+            build.restore.push(photo_id);
+            build.restored += 1;
+            true
+        }
+        CatalogMatch::None => false,
+    }
+}
+
+fn prepare_existing(s: &Session, item: &CopyImportItem, index: usize, policy: OnDeleted, build: &mut ResumeBuild) -> JobResult<()> {
     let Some(destination) = item.destination.as_deref() else {
         build.failures.push(ResumeFailure { source: item.source.clone(), error: "verified copy has no destination".into() });
         return Ok(());
     };
     let catalog_hash = crate::cmd::missing::file_hash(destination);
-    if let Some(photo_id) = find_catalog_photo(s, Some(destination), catalog_hash.as_deref()) {
-        build.existing_updates.push((index, photo_id.0));
-        build.already_done += 1;
+    if apply_catalog_match(build, index, catalog_match_action(s, Some(destination), catalog_hash.as_deref(), policy)) {
         return Ok(());
     }
     let (Some(_), Some(len)) = (item.source_hash.as_deref(), item.source_len) else {
@@ -1301,9 +1341,7 @@ fn prepare_copy_new(
     build: &mut ResumeBuild,
 ) -> JobResult<()> {
     let catalog_hash = crate::cmd::missing::file_hash(&item.source);
-    if let Some(photo_id) = find_catalog_photo(context.session, Some(&item.source), catalog_hash.as_deref()) {
-        build.existing_updates.push((index, photo_id.0));
-        build.already_done += 1;
+    if apply_catalog_match(build, index, catalog_match_action(context.session, Some(&item.source), catalog_hash.as_deref(), OnDeleted::Restore)) {
         return Ok(());
     }
     match copy_to_destination(context.session, context.job, item, verified, seq, context.now) {
@@ -1325,15 +1363,28 @@ fn build_resume(s: &Session, job: &CopyImportJob, verification: &VerifyReport, n
         catalog_plan: Vec::new(),
         receipts: Vec::new(),
         existing_updates: Vec::new(),
+        restore: Vec::new(),
         failures: Vec::new(),
         already_done: 0,
+        restored: 0,
     };
+    let policy = OnDeleted::Restore;
     let mut seq = 1usize.saturating_add(job.items.iter().filter(|item| item.state == ItemState::Cataloged).count());
     for verified in &verification.items {
         let item = job.items.get(verified.index).ok_or("Import job verification index is out of range")?;
         match verified.action {
-            VerifyAction::AlreadyDone | VerifyAction::Skipped => build.already_done += 1,
-            VerifyAction::CatalogExisting => prepare_existing(s, item, verified.index, &mut build)?,
+            VerifyAction::AlreadyDone | VerifyAction::Skipped => {
+                if let Some(photo_id) = item.photo_id.map(PhotoId)
+                    && s.catalog.photo(photo_id).is_some_and(|photo| photo.deleted)
+                    && policy == OnDeleted::Restore
+                {
+                    build.restore.push(photo_id);
+                    build.restored += 1;
+                } else {
+                    build.already_done += 1;
+                }
+            }
+            VerifyAction::CatalogExisting => prepare_existing(s, item, verified.index, policy, &mut build)?,
             VerifyAction::CopyNew => {
                 prepare_copy_new(&context, item, verified, verified.index, seq, &mut build)?;
                 seq = seq.saturating_add(1);
@@ -1344,6 +1395,17 @@ fn build_resume(s: &Session, job: &CopyImportJob, verification: &VerifyReport, n
         }
     }
     Ok(build)
+}
+
+/// Mark a running copy-import job interrupted after a journal write failed.
+pub(super) fn mark_interrupted(dir: &Path, job_id: &str) {
+    if let Err(e) = update_job(dir, job_id, |job| {
+        if matches!(job.status, JobStatus::Running | JobStatus::Interrupted) {
+            job.status = JobStatus::Interrupted;
+        }
+    }) {
+        log::error!("import: could not mark the copy job interrupted after a journal failure: {e}");
+    }
 }
 
 fn update_job(dir: &Path, id: &str, change: impl FnOnce(&mut CopyImportJob)) -> JobResult<()> {
@@ -1433,6 +1495,14 @@ pub fn resume_job(s: &mut Session, job_id: &str) -> JobResult<ResumeReport> {
     persist_precommit(&dir, job_id, &build)?;
     let mut failures = build.failures.clone();
     let mut cataloged = Vec::new();
+    if !build.restore.is_empty() {
+        let ops: Vec<lightcraft_catalog::Op> =
+            build.restore.iter().copied().map(|id| lightcraft_catalog::Op::SetDeleted { id, deleted: false }).collect();
+        if let Err(e) = s.commit("Restore Photos", lightcraft_catalog::Op::Batch { ops }) {
+            let _ = update_job(&dir, job_id, |job| job.status = JobStatus::Interrupted);
+            return Err(format!("Could not restore photos from Recently Deleted: {e}"));
+        }
+    }
     if !build.prepared.items.is_empty() {
         let prepared = std::mem::take(&mut build.prepared);
         let report = match super::commit_prepared(s, &opts, &now, prepared) {
@@ -1457,7 +1527,7 @@ pub fn resume_job(s: &mut Session, job_id: &str) -> JobResult<ResumeReport> {
     let copied_new = cataloged.iter().filter(|(_, kind, _)| matches!(kind, ResumeKind::CopiedNew)).count();
     Ok(ResumeReport {
         job_id: job_id.to_string(),
-        resumed: cataloged_existing + copied_new,
+        resumed: cataloged_existing + copied_new + build.restored,
         cataloged_existing,
         copied_new,
         already_done: build.already_done,
@@ -1836,6 +1906,64 @@ mod tests {
         assert!(session.catalog.is_empty());
         assert!(!destination.join("photo.png").exists());
         drop(session);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn resume_restores_a_matching_photo_left_in_recently_deleted() {
+        let base = temp_dir("restore-deleted");
+        let (src, library, destination) = (base.join("src"), base.join("library"), base.join("destination"));
+        fs::create_dir_all(&destination).unwrap();
+        let source = src.join("photo.png");
+        let copied = destination.join("photo.png");
+        write_png(&source, 71);
+        fs::copy(&source, &copied).unwrap();
+        let mut first = open(&library);
+        let imported = first.execute("library.import", &json!({"paths": [copied.to_string_lossy()]})).unwrap();
+        let photo_id = imported["imported"][0].as_u64().unwrap();
+        first.execute("photo.delete", &json!({"ids": [photo_id]})).unwrap();
+        assert!(first.catalog.photo(PhotoId(photo_id)).unwrap().deleted);
+        drop(first);
+
+        write_job(
+            &library,
+            job("restore-deleted", &destination, vec![item(&source, Some(&copied), ItemState::Copied, None, Some(receipt(&copied)))]),
+        );
+        let mut session = open(&library);
+        let resumed = session.execute("library.resumeImport", &json!({"id": "restore-deleted"})).unwrap();
+        assert_eq!(resumed["failed"], 0, "{resumed}");
+        let photo = session.catalog.photos().find(|photo| photo.id.0 == photo_id).unwrap();
+        assert!(!photo.deleted, "resume must restore a matching Recently Deleted photo instead of leaving it deleted: {resumed}");
+        assert!(photo.in_library());
+        drop(session);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn pruning_the_job_cap_never_evicts_an_interrupted_job() {
+        let base = temp_dir("prune-interrupted");
+        let library = base.join("library");
+        drop(open(&library));
+        let destination = base.join("destination");
+        fs::create_dir_all(&destination).unwrap();
+        let mut jobs = Vec::new();
+        let mut interrupted = job("keep-interrupted", &destination, Vec::new());
+        interrupted.status = JobStatus::Interrupted;
+        jobs.push(interrupted);
+        for i in 0..MAX_JOBS {
+            let mut completed = job(&format!("done-{i}"), &destination, Vec::new());
+            completed.status = JobStatus::Completed;
+            jobs.push(completed);
+        }
+        let mut manifest = Manifest { version: MANIFEST_VERSION, jobs };
+        save_manifest_at(&library, &mut manifest).unwrap();
+        let saved = load_manifest_at(&library).unwrap();
+        assert!(
+            saved.jobs.iter().any(|job| job.id == "keep-interrupted" && job.status == JobStatus::Interrupted),
+            "{:?}",
+            saved.jobs.iter().map(|job| (&job.id, job.status)).collect::<Vec<_>>()
+        );
+        assert!(saved.jobs.len() <= MAX_JOBS, "finished jobs are pruned first: {}", saved.jobs.len());
         let _ = fs::remove_dir_all(base);
     }
 }

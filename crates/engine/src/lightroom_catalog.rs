@@ -1661,7 +1661,7 @@ pub(crate) fn apply_prepared(s: &mut crate::Session, mut data: CatalogImport, co
             stored_aspect,
             user: p.develop.orientation,
         };
-        history_imported += history::install(&mut p, &src.history, &history_base, keep_develop, &mapping);
+        history_imported += history::install(&mut p, src.source_id, &src.history, &history_base, keep_develop, &mapping, &mut warnings);
         s.pin_import_denoisers(&mut p, &mut default_denoiser);
         // Missing files bypass normal-file preparation, including its Local promotion.
         // Import still joins the library, and a virtual copy must inherit that membership.

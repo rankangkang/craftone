@@ -1069,3 +1069,29 @@ fn removing_missing_photos_takes_them_out_of_their_stacks() {
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(s.catalog.stack_of(b).is_some(), "one undo step puts b back in its stack");
 }
+
+#[test]
+fn replacing_a_deleted_photos_file_is_not_restorable_and_does_not_revive_edits() {
+    let dir = Scratch::new("replaced-deleted");
+    let mut s = library(&dir);
+    let a = s.catalog.photos().find(|p| p.file_name == "a.png").unwrap().id;
+    s.execute("photo.rate", &json!({"ids": [a.0], "rating": 4})).unwrap();
+    s.execute("develop.set", &json!({"ids": [a.0], "control": "light.exposure", "value": 0.75})).unwrap();
+    s.execute("photo.delete", &json!({"ids": [a.0]})).unwrap();
+    let folder = dir.path("trip");
+    let original = dir.path("trip/a.png");
+    let scanned = s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
+    assert_eq!(scanned["restorable"].as_array().map(Vec::len), Some(1), "{scanned}");
+
+    write_png(&original, 99);
+    let stale = s.execute("folder.synchronize", &json!({"path": folder, "scanned": true, "restoreRemoved": true}));
+    assert!(stale.is_err(), "replacing a deleted photo's file invalidates the cached scan: {stale:?}");
+
+    let rescanned = s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
+    assert!(rescanned["restorable"].as_array().unwrap().is_empty(), "a replacement file is not restorable: {rescanned}");
+    let synced = s.execute("folder.synchronize", &json!({"path": folder, "restoreRemoved": true})).unwrap();
+    assert_eq!(synced["restored"].as_u64(), Some(0), "{synced}");
+    let photo = s.catalog.photo(a).unwrap();
+    assert!(photo.deleted, "old edits must not revive onto the replacement file");
+    assert_eq!(photo.rating, 4);
+}

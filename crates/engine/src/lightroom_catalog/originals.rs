@@ -130,9 +130,16 @@ fn copy_originals(data: &mut CatalogImport, destination: &Path, reusable: &HashM
                 result
             }
         };
-        if let Ok(path) = result {
-            photo.path = path;
-            photo.original = Original::Local;
+        match result {
+            Ok(path) => {
+                photo.path = path;
+                photo.original = Original::Local;
+            }
+            Err(reason) => {
+                // Do not fall back to an in-place reference: removing the source drive would
+                // silently break the imported photo.
+                photo.original = Original::Refused(format!("could not copy original: {reason}"));
+            }
         }
         masters.insert(photo.source_id, (photo.path.clone(), photo.original.clone()));
     }

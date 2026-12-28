@@ -3265,13 +3265,33 @@ fn imported_history_is_deduplicated_capped_and_ends_at_current_settings() {
     let id = PhotoId(1);
     let mut photo = Photo::new(id, Source::File { path: "/missing/history.png".into() }, "history.png", "PNG", 30, 20, "now");
     photo.develop = current.clone();
-    let count = super::history::install(&mut photo, &rows, &base, false, &mapping);
+    let mut warnings = Vec::new();
+    let count = super::history::install(&mut photo, 1, &rows, &base, false, &mapping, &mut warnings);
+    assert!(warnings.is_empty());
     assert_eq!(count, lightcraft_catalog::HISTORY_LIMIT);
     assert_eq!(photo.history.len(), lightcraft_catalog::HISTORY_LIMIT);
     assert_eq!(photo.history[0].label, "step-6", "the oldest steps are dropped");
     assert_eq!(photo.history[photo.history.len() - 2].label, "Lightroom step", "blank labels use the fallback");
     assert_eq!(photo.history.last().unwrap().label, "Lightroom current");
     assert_eq!(photo.history.last().unwrap().settings.as_ref(), current.as_ref());
+}
+
+#[test]
+fn unparseable_history_steps_are_counted_and_warned() {
+    let mapping = super::history::Mapping {
+        target: crate::crs::Target::Rendered,
+        aspect: 1.5,
+        orientation: lightcraft_geom::Orientation::Normal,
+        stored_aspect: 1.5,
+        user: lightcraft_geom::Orientation::Normal,
+    };
+    let rows = vec![
+        row(json!({"id_local": 1, "dateCreated": 1.0, "name": "Bad", "text": "this is not lua"})),
+        row(json!({"id_local": 2, "dateCreated": 2.0, "name": "Good", "text": "s = { Exposure2012 = 0.5 }"})),
+    ];
+    assert_eq!(super::history::skipped_unparseable(&rows, &mapping), 1);
+    let warning = super::history::skip_warning(7, 1).unwrap();
+    assert!(warning.contains("unparseable history step"), "{warning}");
 }
 
 fn write_test_png(path: &Path, seed: u8) {
@@ -3455,8 +3475,8 @@ fn copy_originals_defaults_to_the_library_and_refuses_in_memory_without_destinat
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A copy failure leaves the original reference usable, reports the failed file, and leaves no
-/// partial destination file or unexpected copy for its virtual copy.
+/// A copy failure skips the master and its virtual copies, reports the failed file, and leaves no
+/// in-place reference that would break if the source drive left.
 #[test]
 fn copy_failure_keeps_the_original_reference_and_reports_copy_failed() {
     let (dir, _originals, source, catalog, _destination) = migration_fixture("copy-failure");
@@ -3473,11 +3493,10 @@ fn copy_failure_keeps_the_original_reference_and_reports_copy_failed() {
     let failed = report["copyFailed"].as_array().unwrap();
     assert_eq!(failed.len(), 1, "one failure for the shared physical original: {report}");
     assert_eq!(failed[0]["path"], source.to_string_lossy().as_ref());
-    let master_id = PhotoId(report["mapping"]["1"].as_u64().unwrap());
-    let copy_id = PhotoId(report["mapping"]["2"].as_u64().unwrap());
-    assert_eq!(source_path(s.catalog.photo(master_id).unwrap()), Some(source.to_string_lossy().as_ref()));
-    assert_eq!(source_path(s.catalog.photo(copy_id).unwrap()), Some(source.to_string_lossy().as_ref()));
-    assert!(stored_source_is_file(s.catalog.photo(master_id).unwrap()));
+    assert!(report["mapping"]["1"].is_null(), "a failed copy must not import the master as an in-place reference: {report}");
+    assert!(report["mapping"]["2"].is_null(), "virtual copies of a failed master are skipped too: {report}");
+    assert!(s.catalog.photos().all(|photo| source_path(photo) != Some(source.to_string_lossy().as_ref())));
+    assert!(source.is_file(), "the source original is left untouched");
     assert_eq!(std::fs::read(&not_a_folder).unwrap(), b"file");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -3499,7 +3518,7 @@ fn copy_failure_on_sidecar_collision_rolls_back_the_original_copy() {
     assert_eq!(report["copyFailed"].as_array().map(Vec::len), Some(1), "{report}");
     assert!(!destination.join("keep.png").exists(), "the main copy was rolled back with its failed sidecar");
     assert_eq!(std::fs::read(&existing_sidecar).unwrap(), b"a different sidecar", "the existing sidecar is untouched");
-    let master_id = PhotoId(report["mapping"]["1"].as_u64().unwrap());
-    assert_eq!(source_path(s.catalog.photo(master_id).unwrap()), Some(source.to_string_lossy().as_ref()));
+    assert!(report["mapping"]["1"].is_null(), "a failed copy must not import the master as an in-place reference: {report}");
+    assert!(s.catalog.photos().all(|photo| source_path(photo) != Some(source.to_string_lossy().as_ref())));
     std::fs::remove_dir_all(dir).unwrap();
 }

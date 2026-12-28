@@ -271,7 +271,8 @@ pub fn scan_with(input: SyncInput, progress: &SyncProgress) -> FolderChanges {
 /// Like [`scan_with`], with an explicit choice of checks for known photos.
 pub fn scan_with_mode(input: SyncInput, progress: &SyncProgress, mode: SyncMode) -> FolderChanges {
     let SyncInput { folder, scan, ids, trashed, naming, region_frame, labels, detector_edits } = input;
-    let seen: Vec<Arc<Photo>> = ids.iter().filter_map(|id| labels.photo(*id)).map(Arc::clone).collect();
+    let mut seen: Vec<Arc<Photo>> = ids.iter().filter_map(|id| labels.photo(*id)).map(Arc::clone).collect();
+    seen.extend(trashed.iter().map(Arc::clone));
     if !cfg!(target_arch = "wasm32") && !Path::new(&folder).is_dir() {
         progress.listed.store(true, std::sync::atomic::Ordering::Release);
         return FolderChanges { path: folder, mode, seen, detector_edits, offline: true, ..Default::default() };
@@ -335,7 +336,7 @@ pub fn scan_with_mode(input: SyncInput, progress: &SyncProgress, mode: SyncMode)
         }
         let Source::File { path } = &p.source else { continue };
         let file = Path::new(path);
-        if listing.or_ask(listing.is_file(file), || file.is_file()) {
+        if listing.or_ask(listing.is_file(file), || file.is_file()) && deleted_file_matches(p, file) {
             restorable.push(FolderPhoto { id: p.id.0, path: path.clone() });
         }
     }
@@ -376,6 +377,28 @@ pub fn scan_with_mode(input: SyncInput, progress: &SyncProgress, mode: SyncMode)
     }
     changes.probes = out.probes;
     changes
+}
+
+/// Whether the file at `path` is still the deleted photo's recorded original.
+fn deleted_file_matches(p: &Photo, path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    let size_recorded = p.file_size > 0;
+    let size_ok = !size_recorded || meta.len() == p.file_size;
+    let mtime_ok = match p.file_modified.as_deref() {
+        Some(recorded) => crate::files::modified_iso(&meta).as_deref() == Some(recorded),
+        None => true,
+    };
+    let identity_recorded = size_recorded || p.file_modified.is_some();
+    if identity_recorded && size_ok && mtime_ok {
+        return true;
+    }
+    if let Some(hash) = crate::cmd::missing::stored_hash(p) {
+        return crate::cmd::missing::file_hash(&path.to_string_lossy()).as_deref() == Some(hash);
+    }
+    !identity_recorded
 }
 
 /// Whether a photo is the same as far as synchronizing goes: its file, its place in the library
@@ -736,11 +759,28 @@ impl Session {
             return None;
         }
         let f = Filter { library_folder: Some(path.to_string()), ..Default::default() };
+        let deleted = Filter { library_folder: Some(path.to_string()), deleted: true, ..Default::default() };
         let mut now: Vec<PhotoId> = self.catalog.query(&f, &Sort::default());
+        now.extend(self.catalog.query(&deleted, &Sort::default()));
         let mut then: Vec<PhotoId> = c.seen.iter().map(|p| p.id).collect();
         now.sort();
         then.sort();
+        let restorable_now: Vec<u64> = c
+            .seen
+            .iter()
+            .filter(|p| p.deleted)
+            .filter(|p| match &p.source {
+                Source::File { path } => Path::new(path).is_file() && deleted_file_matches(p, Path::new(path)),
+                _ => false,
+            })
+            .map(|p| p.id.0)
+            .collect();
+        let mut restorable_then: Vec<u64> = c.restorable.iter().map(|photo| photo.id).collect();
+        let mut restorable_now = restorable_now;
+        restorable_now.sort();
+        restorable_then.sort();
         let unchanged = now == then
+            && restorable_now == restorable_then
             && c.seen
                 .iter()
                 .all(|p| c.detector_edits.get(&p.id).copied().unwrap_or(0) == self.detector_region_edits.get(&p.id).copied().unwrap_or(0))
@@ -1094,7 +1134,16 @@ impl SyncCommit {
             SyncStep::Restore(restore) => {
                 let ops: Vec<Op> = restore
                     .into_iter()
-                    .filter(|id| s.catalog.photo(*id).is_some_and(|p| p.deleted && !p.local))
+                    .filter(|id| {
+                        s.catalog.photo(*id).is_some_and(|p| {
+                            p.deleted
+                                && !p.local
+                                && match &p.source {
+                                    Source::File { path } => deleted_file_matches(p, Path::new(path)),
+                                    _ => false,
+                                }
+                        })
+                    })
                     .map(|id| Op::SetDeleted { id, deleted: false })
                     .collect();
                 let n = ops.len();
@@ -1209,6 +1258,9 @@ mod tests {
         let folder = dir.path("trip").to_string_lossy().into_owned();
         s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
         std::fs::remove_file(&a_path).unwrap();
+        let stale = s.execute("folder.synchronize", &json!({"path": folder, "scanned": true, "restoreRemoved": true}));
+        assert!(stale.is_err(), "removing a restorable file invalidates the cached scan: {stale:?}");
+        s.execute("folder.scanChanges", &json!({"path": folder})).unwrap();
         let r = s.execute("folder.synchronize", &json!({"path": folder, "scanned": true, "restoreRemoved": true})).unwrap();
         assert_eq!(r["restored"].as_u64(), Some(0), "a missing file is not restored: {r}");
         assert!(s.catalog.photo(a).unwrap().deleted);
