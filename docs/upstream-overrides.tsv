@@ -128,6 +128,8 @@ M	product	crates/engine/src/cmd/map.rs
 M	engine	crates/engine/src/cmd/mask_effects.rs
 M	engine	crates/engine/src/cmd/masks.rs
 M	files	crates/engine/src/cmd/merge.rs
+# clippy::items_after_test_module moved inline tests to the end of the file.
+M	test	crates/engine/src/cmd/missing.rs
 M	engine	crates/engine/src/cmd/negative.rs
 M	engine	crates/engine/src/cmd/organize.rs
 M	engine	crates/engine/src/cmd/query.rs
@@ -146,6 +148,8 @@ M	files	crates/engine/src/export/place.rs
 M	files	crates/engine/src/export/prepare.rs
 M	test	crates/engine/src/export/tests.rs
 M	files	crates/engine/src/export/watermark.rs
+# clippy::items_after_test_module moved FacesState before inline tests.
+M	test	crates/engine/src/faces_index.rs
 M	files	crates/engine/src/files.rs
 M	files	crates/engine/src/files/fs.rs
 M	files	crates/engine/src/files/probe.rs
@@ -233,6 +237,7 @@ M	pixels	crates/merge/src/pano/finish.rs
 M	pixels	crates/merge/src/response.rs
 M	product	crates/merge/src/synth.rs
 M	test	crates/merge/tests/it/hdr.rs
+M	test	crates/merge/tests/it/pano.rs
 M	pixels	crates/meta/src/lib.rs
 M	test	crates/meta/src/xmp.rs
 M	test	crates/meta/src/xmp/tests.rs
