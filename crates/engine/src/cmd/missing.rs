@@ -220,85 +220,6 @@ pub(crate) fn hash_reader(mut r: impl std::io::Read) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A reader that gives its bytes a few at a time, and an interruption in between.
-    struct Trickle<'a>(&'a [u8], bool);
-
-    impl std::io::Read for Trickle<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.1 = !self.1;
-            if self.1 {
-                return Err(std::io::ErrorKind::Interrupted.into());
-            }
-            let n = self.0.len().min(buf.len()).min(7);
-            buf[..n].copy_from_slice(&self.0[..n]);
-            self.0 = &self.0[n..];
-            Ok(n)
-        }
-    }
-
-    #[test]
-    fn a_hash_read_in_pieces_is_the_hash_of_the_whole() {
-        // longer than one piece, so the read loop runs more than once
-        let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
-        let whole = lightcraft_preview::hash_bytes(&bytes).to_string();
-        assert_eq!(hash_reader(bytes.as_slice()).as_deref(), Some(whole.as_str()));
-        assert_eq!(hash_reader(Trickle(&bytes[..1000], false)).as_deref(), Some(lightcraft_preview::hash_bytes(&bytes[..1000]).to_string().as_str()));
-        assert_eq!(hash_reader(std::io::empty()).as_deref(), Some(lightcraft_preview::hash_bytes(&[]).to_string().as_str()));
-    }
-
-    /// A scratch folder that goes away with the test, however it ends.
-    struct Scratch(std::path::PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn a_file_hash_is_the_import_hash_and_a_missing_file_has_none() {
-        let dir = Scratch(std::env::temp_dir().join(format!("lc-file-hash-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&dir.0);
-        std::fs::create_dir_all(&dir.0).unwrap();
-        let f = dir.0.join("a.bin");
-        std::fs::write(&f, b"pixels").unwrap();
-        assert_eq!(file_hash(f.to_str().unwrap()), Some(lightcraft_preview::hash_bytes(b"pixels").to_string()));
-        assert_eq!(file_hash(dir.0.join("nope").to_str().unwrap()), None);
-        assert_eq!(file_hash(dir.0.to_str().unwrap()), None, "a folder has no content hash");
-        #[cfg(unix)]
-        assert_eq!(file_hash("/dev/zero"), None, "a device never ends");
-    }
-
-    /// Issue #5329: a camera's file counter wraps, so an old photo with no size or hash on record and a
-    /// newer one with both can share a file name. The newer photo's file is found by its content; the
-    /// old photo, earlier in the catalog, must not take that file by its name alone first.
-    #[test]
-    fn a_content_match_takes_its_file_before_a_name_only_match() {
-        let dir = Scratch(std::env::temp_dir().join(format!("lc-find-verified-first-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&dir.0);
-        std::fs::create_dir_all(dir.0.join("moved")).unwrap();
-        let bytes = b"the newer photo's pixels";
-        std::fs::write(dir.0.join("moved").join("DSC09354.png"), bytes).unwrap();
-        let at = |sub: &str| dir.0.join(sub).join("DSC09354.png").to_string_lossy().into_owned();
-        let old = FindCandidate { id: PhotoId(1), path: at("2025"), size: 0, hash: None };
-        let new = FindCandidate {
-            id: PhotoId(2),
-            path: at("2026"),
-            size: bytes.len() as u64,
-            hash: Some(lightcraft_preview::hash_bytes(bytes).to_string()),
-        };
-        let plan =
-            plan_find_missing(&FindSnapshot { library: 0, revision: 0, photos: vec![old, new] }, dir.0.join("moved").to_str().unwrap()).unwrap();
-        let found: Vec<(PhotoId, bool)> = plan.found.iter().map(|f| (f.id, f.verified)).collect();
-        assert_eq!(found, vec![(PhotoId(2), true)], "{plan:?}");
-        assert_eq!(plan.missing, 1, "the old photo stays missing: {plan:?}");
-    }
-}
-
 /// An in-scope photo ([`Photo::library_file`]) as Find Missing Photos sees it: its file, the size and
 /// content hash the library knows (0 / `None` = unknown).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -687,4 +608,83 @@ pub fn specs() -> Vec<CommandSpec> {
             find_missing
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reader that gives its bytes a few at a time, and an interruption in between.
+    struct Trickle<'a>(&'a [u8], bool);
+
+    impl std::io::Read for Trickle<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.1 = !self.1;
+            if self.1 {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            let n = self.0.len().min(buf.len()).min(7);
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_hash_read_in_pieces_is_the_hash_of_the_whole() {
+        // longer than one piece, so the read loop runs more than once
+        let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let whole = lightcraft_preview::hash_bytes(&bytes).to_string();
+        assert_eq!(hash_reader(bytes.as_slice()).as_deref(), Some(whole.as_str()));
+        assert_eq!(hash_reader(Trickle(&bytes[..1000], false)).as_deref(), Some(lightcraft_preview::hash_bytes(&bytes[..1000]).to_string().as_str()));
+        assert_eq!(hash_reader(std::io::empty()).as_deref(), Some(lightcraft_preview::hash_bytes(&[]).to_string().as_str()));
+    }
+
+    /// A scratch folder that goes away with the test, however it ends.
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_file_hash_is_the_import_hash_and_a_missing_file_has_none() {
+        let dir = Scratch(std::env::temp_dir().join(format!("lc-file-hash-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let f = dir.0.join("a.bin");
+        std::fs::write(&f, b"pixels").unwrap();
+        assert_eq!(file_hash(f.to_str().unwrap()), Some(lightcraft_preview::hash_bytes(b"pixels").to_string()));
+        assert_eq!(file_hash(dir.0.join("nope").to_str().unwrap()), None);
+        assert_eq!(file_hash(dir.0.to_str().unwrap()), None, "a folder has no content hash");
+        #[cfg(unix)]
+        assert_eq!(file_hash("/dev/zero"), None, "a device never ends");
+    }
+
+    /// Issue #5329: a camera's file counter wraps, so an old photo with no size or hash on record and a
+    /// newer one with both can share a file name. The newer photo's file is found by its content; the
+    /// old photo, earlier in the catalog, must not take that file by its name alone first.
+    #[test]
+    fn a_content_match_takes_its_file_before_a_name_only_match() {
+        let dir = Scratch(std::env::temp_dir().join(format!("lc-find-verified-first-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(dir.0.join("moved")).unwrap();
+        let bytes = b"the newer photo's pixels";
+        std::fs::write(dir.0.join("moved").join("DSC09354.png"), bytes).unwrap();
+        let at = |sub: &str| dir.0.join(sub).join("DSC09354.png").to_string_lossy().into_owned();
+        let old = FindCandidate { id: PhotoId(1), path: at("2025"), size: 0, hash: None };
+        let new = FindCandidate {
+            id: PhotoId(2),
+            path: at("2026"),
+            size: bytes.len() as u64,
+            hash: Some(lightcraft_preview::hash_bytes(bytes).to_string()),
+        };
+        let plan =
+            plan_find_missing(&FindSnapshot { library: 0, revision: 0, photos: vec![old, new] }, dir.0.join("moved").to_str().unwrap()).unwrap();
+        let found: Vec<(PhotoId, bool)> = plan.found.iter().map(|f| (f.id, f.verified)).collect();
+        assert_eq!(found, vec![(PhotoId(2), true)], "{plan:?}");
+        assert_eq!(plan.missing, 1, "the old photo stays missing: {plan:?}");
+    }
 }

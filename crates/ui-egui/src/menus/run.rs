@@ -1959,23 +1959,6 @@ fn previous_export_folder(prev: &Value) -> Option<&str> {
     prev.get("dir").and_then(Value::as_str).map(str::trim).filter(|dir| !dir.is_empty())
 }
 
-#[cfg(test)]
-mod export_folder_tests {
-    use lightcraft_workspace_runtime::jobs::export_folder_is_missing;
-    use std::io::{Error, ErrorKind};
-
-    #[test]
-    fn only_a_missing_export_folder_requires_replacement() {
-        assert!(export_folder_is_missing(Err(ErrorKind::NotFound.into())).unwrap());
-        assert!(!export_folder_is_missing(Ok(true)).unwrap());
-        assert_eq!(export_folder_is_missing(Ok(false)).unwrap_err().kind(), ErrorKind::NotADirectory);
-
-        let err = export_folder_is_missing(Err(Error::new(ErrorKind::PermissionDenied, "permission to inspect the folder was denied"))).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
-        assert_eq!(err.to_string(), "permission to inspect the folder was denied");
-    }
-}
-
 fn open_export_dialog(app: &mut LightcraftApp, prev: &Value, dir: String, photos: Option<(u64, Vec<lightcraft_catalog::PhotoId>)>) {
     // Stored settings: a depth the format lacks (saved before #1952) opens at the format's own.
     let mut opts = lightcraft_engine::export::ExportOptions::from_json(&lightcraft_engine::export::ExportOptions::known_keys_only(prev));
@@ -3202,5 +3185,22 @@ fn browser_storage(app: &mut LightcraftApp, command: &str) -> Result<Value, Stri
             restore()?;
             Ok(json!({"started":true}))
         }
+    }
+}
+
+#[cfg(test)]
+mod export_folder_tests {
+    use lightcraft_workspace_runtime::jobs::export_folder_is_missing;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn only_a_missing_export_folder_requires_replacement() {
+        assert!(export_folder_is_missing(Err(ErrorKind::NotFound.into())).unwrap());
+        assert!(!export_folder_is_missing(Ok(true)).unwrap());
+        assert_eq!(export_folder_is_missing(Ok(false)).unwrap_err().kind(), ErrorKind::NotADirectory);
+
+        let err = export_folder_is_missing(Err(Error::new(ErrorKind::PermissionDenied, "permission to inspect the folder was denied"))).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(err.to_string(), "permission to inspect the folder was denied");
     }
 }
